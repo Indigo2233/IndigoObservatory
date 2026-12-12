@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="sky_library_options">Target library options</string>
+    <string name="sky_switch_to_list">Use list view</string>
     <string name="sky_controls_pin">Keep controls visible</string>
     <string name="sky_controls_unpin">Resume auto-hide</string>
     <string name="sky_controls_pinned">Controls pinned</string>

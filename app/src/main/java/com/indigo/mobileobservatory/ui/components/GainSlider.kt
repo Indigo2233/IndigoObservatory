@@ -7,9 +7,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -44,41 +42,29 @@ fun GainControl(
             .toList()
     }
     val interactive = enabled && !writeInProgress && !capability.isReadOnly
-    var editingText by remember { mutableStateOf(false) }
-    var inputInvalid by remember { mutableStateOf(false) }
-    var draftValue by remember(capability, gain) {
-        mutableFloatStateOf(GainValueNormalizer.normalize(capability, gain))
-    }
-    var inputText by remember(capability, gain) {
-        mutableStateOf(GainValueNormalizer.displayValue(capability, gain))
-    }
-
-    LaunchedEffect(capability, gain) {
-        if (!editingText) {
-            draftValue = GainValueNormalizer.normalize(capability, gain)
-            inputText = GainValueNormalizer.displayValue(capability, gain)
-            inputInvalid = false
-        }
-    }
-
-    fun updateDraft(value: Float) {
-        draftValue = GainValueNormalizer.normalize(capability, value)
-        inputText = GainValueNormalizer.displayValue(capability, draftValue)
-        inputInvalid = false
-    }
+    val readback = GainValueNormalizer.normalize(capability, gain)
+    var inputInvalid by remember(capability, gain, interactive) { mutableStateOf(false) }
+    var textDraft by remember(capability, interactive) { mutableStateOf<String?>(null) }
+    var dragValue by remember(capability, interactive) { mutableStateOf<Float?>(null) }
+    val shownGain = dragValue ?: readback
+    val inputText = textDraft ?: GainValueNormalizer.displayValue(capability, shownGain)
 
     fun commit(value: Float) {
-        updateDraft(value)
-        editingText = false
-        onGainChange(draftValue)
+        // A submitted value is not a readback, even if the camera stays at the old gain.
+        textDraft = null
+        dragValue = null
+        inputInvalid = false
+        val requested = GainValueNormalizer.normalize(capability, value)
+        if (interactive && requested != readback) onGainChange(requested)
     }
 
     fun commitFromText() {
-        val parsed = GainValueNormalizer.parseInput(inputText)
+        val draft = textDraft ?: return
+        textDraft = null
+        if (draft == GainValueNormalizer.displayValue(capability, readback)) return
+        val parsed = GainValueNormalizer.parseInput(draft)
         if (parsed == null) {
             inputInvalid = true
-            inputText = GainValueNormalizer.displayValue(capability, gain)
-            editingText = false
             return
         }
         commit(parsed)
@@ -86,13 +72,13 @@ fun GainControl(
 
     val sliderPosition = if (allowedValues.isNotEmpty()) {
         val index = allowedValues.indices.minByOrNull { index ->
-            kotlin.math.abs(allowedValues[index] - draftValue)
+            kotlin.math.abs(allowedValues[index] - shownGain)
         } ?: 0
         if (allowedValues.lastIndex > 0) index.toFloat() / allowedValues.lastIndex else 0f
     } else {
         val lower = minOf(capability.min, capability.max)
         val range = (maxOf(capability.min, capability.max) - lower).takeIf { it > 0f } ?: 1f
-        ((draftValue - lower) / range).coerceIn(0f, 1f)
+        ((shownGain - lower) / range).coerceIn(0f, 1f)
     }
 
     Column(modifier = modifier.fillMaxWidth()) {
@@ -105,7 +91,7 @@ fun GainControl(
             )
             CameraNumberField(
                 capability.label, inputText, interactive,
-                { editingText = true; inputInvalid = false; inputText = it },
+                { dragValue = null; inputInvalid = false; textDraft = it },
                 ::commitFromText,
                 Modifier.width(56.dp + 72.dp * LocalDensity.current.fontScale).testTag("gain_input"),
                 suffix = capability.unit,
@@ -127,9 +113,11 @@ fun GainControl(
                 } else {
                     minOf(capability.min, capability.max) + position * kotlin.math.abs(capability.max - capability.min)
                 }
-                updateDraft(value)
+                textDraft = null
+                inputInvalid = false
+                dragValue = GainValueNormalizer.normalize(capability, value)
             },
-            onValueChangeFinished = { commit(draftValue) },
+            onValueChangeFinished = { dragValue?.let(::commit) },
             enabled = interactive,
             modifier = Modifier
                 .fillMaxWidth()
@@ -140,7 +128,7 @@ fun GainControl(
         val labels = remember(presets, capability) {
             presets.map { "${it.label} ${GainValueNormalizer.displayValue(capability, it.value)}" }
         }
-        CameraPresets(labels, presets.indexOfFirst { it.value == draftValue }, interactive) {
+        CameraPresets(labels, presets.indexOfFirst { it.value == shownGain }, interactive) {
             commit(presets[it].value)
         }
     }

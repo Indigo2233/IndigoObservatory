@@ -1,12 +1,17 @@
 package com.indigo.mobileobservatory.ui.screens
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -36,7 +41,7 @@ import java.io.File
 @Composable
 @OptIn(ExperimentalLayoutApi::class)
 internal fun SkyWorkspaceScreen(viewModel: CameraViewModel, selectedTarget: StarMapTarget?,
-    redNightMode: Boolean,
+    redNightMode: Boolean, useWebMap: Boolean, setWebMap: (Boolean) -> Unit,
     onTargets: () -> Unit, onPreparation: () -> Unit, onPushTo: (StarMapTarget) -> Unit,
     onOpenPushTo: () -> Unit,
     onTargetSelected: (StarMapTarget) -> Unit, onBack: () -> Unit,
@@ -121,7 +126,7 @@ internal fun SkyWorkspaceScreen(viewModel: CameraViewModel, selectedTarget: Star
         viewModel.cameraManager.activeCamera?.roiSensorScale ?: 1
     }
     val sequenceEnabled = SequenceFeature.ENABLED
-    if (BuildConfig.STELLARIUM_ENABLED) {
+    if (useWebMap) {
                     val solvedPositionAngle by viewModel.lastPlateSolvePositionAngleDeg.collectAsStateWithPageLifecycle()
                     val sequenceMosaicPlan by viewModel.sequenceMosaicPlan.collectAsStateWithPageLifecycle()
                     val sequenceGeneration by viewModel.sequenceRuntime.generation.collectAsStateWithPageLifecycle()
@@ -131,6 +136,7 @@ internal fun SkyWorkspaceScreen(viewModel: CameraViewModel, selectedTarget: Star
                     val rotatorConnected by viewModel.rotatorConnected.collectAsStateWithPageLifecycle()
                     val rotatorAngle by viewModel.rotatorAngle.collectAsStateWithPageLifecycle()
                     StarMapScreen(
+                        onUseTargetLibrary = { setWebMap(false) },
                         mountCoordinates = mountCoordinates,
                         mountSite = mountSite,
                         observerSite = observerSite,
@@ -224,7 +230,9 @@ internal fun SkyWorkspaceScreen(viewModel: CameraViewModel, selectedTarget: Star
                     viewModel.gotoMountTarget(target.name, target.raHours, target.decDegrees, target.frame)
             }, onDismiss = { pendingGoto = null })
         }
-        Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        val verticalInset = if (solvedFraming == null) 8.dp else 16.dp
+        Column(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = verticalInset),
+            verticalArrangement = Arrangement.spacedBy(if (solvedFraming == null) 4.dp else 12.dp)) {
             if (solvedFraming != null) {
                 SolvedFramingControls(solvedFraming, opticsApplied, applyFramingOptics, onReturnToCameraPreview)
                 val targetField = remember(opticsRevision, connectionState, roi, appBinning) {
@@ -234,34 +242,40 @@ internal fun SkyWorkspaceScreen(viewModel: CameraViewModel, selectedTarget: Star
                 }
                 NativeSolvedFraming(solvedFraming, selectedTarget, targetField, Modifier.fillMaxWidth().weight(1f))
             } else {
-            Text(stringResource(R.string.star_map), style = MaterialTheme.typography.titleLarge)
-            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (selectedTarget == null) TextButton(onClick = onOpenPushTo, modifier = Modifier.testTag("sky-open-push-to")) {
-                    Text(stringResource(R.string.sse_find_with_scope))
-                }
-                TextButton(onClick = { showOptics = true }) { Text(stringResource(R.string.wf_optics_title)) }
-                TextButton(onClick = { siteDialog = true }) { Text(observerSiteLabel) }
-                TextButton(onClick = onPreparation) { Text(stringResource(R.string.wf_preparation)) }
-                if (precisionGotoProgress.phase != com.indigo.mobileobservatory.mount.PrecisionGotoPhase.IDLE) {
-                    TextButton(onClick = { showPrecision = true }) {
-                        Text(stringResource(R.string.precision_goto_show_progress))
-                    }
-                }
-            }
-            selectedTarget?.let { target ->
-                Card(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(12.dp)) {
-                        Text(target.name)
-                        Button(onClick = { onPushTo(target) }) { Text(stringResource(R.string.wf_start_push_to)) }
-                        if (mountCapabilities.goto && mountConnectionState is com.indigo.mobileobservatory.mount.MountConnectionState.Connected) {
-                            OutlinedButton(onClick = { pendingGoto = target }, enabled = !mountBusy) { Text(stringResource(R.string.goto_label)) }
+                NativeSkyToolbar(
+                    selected = selectedTarget,
+                    siteLabel = if (observerSite == null) stringResource(R.string.sky_set_location) else observerSiteLabel,
+                    onPush = { selectedTarget?.let(onPushTo) ?: onOpenPushTo() },
+                    onPrepare = onPreparation,
+                    onOptics = { showOptics = true },
+                    onLocation = { siteDialog = true },
+                    onReload = if (BuildConfig.STELLARIUM_ENABLED) ({ setWebMap(true) }) else null
+                )
+                val canGoto = selectedTarget != null && mountCapabilities.goto &&
+                    mountConnectionState is com.indigo.mobileobservatory.mount.MountConnectionState.Connected
+                val hasProgress = precisionGotoProgress.phase != com.indigo.mobileobservatory.mount.PrecisionGotoPhase.IDLE
+                if (canGoto || hasProgress) {
+                    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (canGoto) {
+                            OutlinedButton(onClick = { pendingGoto = selectedTarget }, enabled = !mountBusy) {
+                                Text(stringResource(R.string.goto_label))
+                            }
+                        }
+                        if (hasProgress) {
+                            TextButton(onClick = { showPrecision = true },
+                                modifier = Modifier.testTag("precision-goto-details")) {
+                                Text(stringResource(R.string.precision_goto_show_progress))
+                            }
                         }
                     }
                 }
-            }
-            TargetLibraryContent(onGuideTo = { obj -> onPushTo(StarMapTarget("${obj.id} · ${obj.name}", obj.raHours, obj.decDeg, "J2000")) },
-                onSelectTarget = { obj -> onTargetSelected(StarMapTarget("${obj.id} · ${obj.name}", obj.raHours, obj.decDeg, "J2000")) },
-                showSequenceActions = false, modifier = Modifier.weight(1f))
+                TargetLibraryContent(
+                    onGuideTo = { obj -> onPushTo(StarMapTarget("${obj.id} · ${obj.name}", obj.raHours, obj.decDeg, "J2000")) },
+                    onSelectTarget = { obj -> onTargetSelected(StarMapTarget("${obj.id} · ${obj.name}", obj.raHours, obj.decDeg, "J2000")) },
+                    captureTargetName = selectedTarget?.name,
+                    showSequenceActions = false,
+                    modifier = Modifier.weight(1f)
+                )
             }
         }
         androidx.activity.compose.BackHandler(enabled = pageForeground && pendingGoto != null) { pendingGoto = null }
@@ -298,4 +312,92 @@ internal fun SkyWorkspaceScreen(viewModel: CameraViewModel, selectedTarget: Star
     }
     if (siteDialog && pageForeground) ObserverSiteDialog(observerSite, onDismiss = { siteDialog = false })
     androidx.activity.compose.BackHandler(enabled = pageForeground && siteDialog) { siteDialog = false }
+}
+
+/** The selected object owns the main action. Keep setup and renderer recovery out of the list. */
+@Composable
+private fun NativeSkyToolbar(
+    selected: StarMapTarget?,
+    siteLabel: String,
+    onPush: () -> Unit,
+    onPrepare: () -> Unit,
+    onOptics: () -> Unit,
+    onLocation: () -> Unit,
+    onReload: (() -> Unit)?,
+) {
+    val foreground = rememberPageForeground()
+    var expanded by remember(foreground) { mutableStateOf(false) }
+    val host = LocalView.current
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val compact = maxWidth < 284.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
+        Row(
+            modifier = Modifier.fillMaxWidth().testTag("sky-library-toolbar"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = selected?.name ?: stringResource(R.string.target_library_title),
+                modifier = Modifier.weight(1f),
+                style = if (compact) MaterialTheme.typography.titleMedium else MaterialTheme.typography.titleLarge,
+                maxLines = if (!compact && selected == null) 1 else 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            val action = Modifier.testTag("sky-open-push-to")
+            if (compact) {
+                FilledIconButton(onClick = onPush, modifier = action) {
+                    Icon(Icons.Default.MyLocation, stringResource(R.string.sse_find_with_scope))
+                }
+            } else {
+                Button(onClick = onPush, modifier = action, contentPadding = PaddingValues(horizontal = 14.dp)) {
+                    Icon(Icons.Default.MyLocation, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(stringResource(R.string.push_to_title), maxLines = 1)
+                }
+            }
+            Box {
+                IconButton(onClick = { expanded = true }, modifier = Modifier.testTag("sky-library-options")) {
+                    Icon(Icons.Default.MoreVert, stringResource(R.string.sky_library_options))
+                }
+                DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                    if (android.os.Build.VERSION.SDK_INT < 30) {
+                        // A focusable popup can clear the host's hide-navigation bit on Oreo,
+                        // leaving a bright bar over the tabs even after the OS hides its keys.
+                        val popup = LocalView.current.rootView
+                        val focused = LocalWindowInfo.current.isWindowFocused
+                        @Suppress("DEPRECATION")
+                        val flags = remember(popup) { host.rootView.systemUiVisibility }
+                        @Suppress("DEPRECATION")
+                        SideEffect {
+                            popup.systemUiVisibility = flags
+                            if (focused) host.rootView.systemUiVisibility = flags
+                        }
+                    }
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.wf_preparation)) },
+                        leadingIcon = { Icon(Icons.Default.Checklist, null) },
+                        onClick = { expanded = false; onPrepare() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.wf_optics_title)) },
+                        leadingIcon = { Icon(Icons.Default.Tune, null) },
+                        onClick = { expanded = false; onOptics() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text(siteLabel) },
+                        leadingIcon = { Icon(Icons.Default.LocationOn, null) },
+                        onClick = { expanded = false; onLocation() }
+                    )
+                    if (onReload != null) {
+                        Divider()
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.reload_star_map)) },
+                            leadingIcon = { Icon(Icons.Default.Refresh, null) },
+                            modifier = Modifier.testTag("sky-retry-webview"),
+                            onClick = { expanded = false; onReload() }
+                        )
+                    }
+                }
+            }
+        }
+    }
 }

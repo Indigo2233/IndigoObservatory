@@ -175,7 +175,7 @@ fun TargetLibraryContent(
                 label = { Text(stringResource(R.string.target_library_search)) },
                 placeholder = { if (!isSolar) Text(stringResource(R.string.star_map_search_hint)) }
             )
-            Row(Modifier.horizontalScroll(filterScroll), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.horizontalScroll(filterScroll), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (hasSolarTab) {
                     FilterChip(selected = isSolar, onClick = { filter = null },
                         label = { Text(stringResource(R.string.target_library_solar_system)) })

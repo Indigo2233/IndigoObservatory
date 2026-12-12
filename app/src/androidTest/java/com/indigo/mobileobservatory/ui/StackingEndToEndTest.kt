@@ -30,6 +30,7 @@ import com.indigo.mobileobservatory.recording.MediaCategory
 import com.indigo.mobileobservatory.stacking.*
 import com.indigo.mobileobservatory.ui.screens.PlayerScreen
 import com.indigo.mobileobservatory.ui.screens.StackingScreen
+import com.indigo.mobileobservatory.ui.screens.mediaStackAction
 import com.indigo.mobileobservatory.ui.viewmodel.CameraViewModel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -49,6 +50,54 @@ class StackingEndToEndTest {
     @get:Rule val compose = createComposeRule()
     private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
     private val app get() = instrumentation.targetContext.applicationContext as Application
+
+    @Test fun mediaReplacementKeepsOfflineResultUntilConfirmed() {
+        val store = ViewModelStore()
+        val first = fixture(12)
+        val second = fixture(8)
+        lateinit var vm: CameraViewModel
+        lateinit var request: (File) -> Unit
+        var navigations = 0
+        try {
+            instrumentation.runOnMainSync {
+                vm = ViewModelProvider(store, ViewModelProvider.AndroidViewModelFactory(app))[CameraViewModel::class.java]
+                vm.openPlanetaryStack(first)
+            }
+            val coordinator = vm.stacking
+            compose.setContent { MaterialTheme {
+                request = mediaStackAction(vm) { navigations++ }
+            } }
+            waitFor(coordinator, StackTaskPhase.READY)
+            compose.runOnIdle { coordinator.analyze(null, false) }
+            waitFor(coordinator, StackTaskPhase.ANALYZED)
+            assertTrue(coordinator.shouldConfirmReplacement(second))
+            compose.runOnIdle { coordinator.stack(PlanetarySelection(50.0)) }
+            waitFor(coordinator, StackTaskPhase.COMPLETE)
+            compose.waitUntil(30_000) { !coordinator.hasPlanetaryWork() && !coordinator.rendering.value }
+            compose.runOnIdle {
+                coordinator.leave()
+                assertFalse(coordinator.shouldConfirmReplacement(first))
+                request(second)
+            }
+            compose.onNodeWithText(app.getString(R.string.stack_discard_title)).assertIsDisplayed()
+            compose.onNodeWithText(app.getString(R.string.cancel)).performClick()
+            compose.runOnIdle {
+                assertEquals(0, navigations)
+                assertEquals(first, coordinator.task.value.source?.file)
+                assertTrue(coordinator.hasResult(StackMode.PLANETARY))
+                request(second)
+            }
+            compose.onNodeWithText(app.getString(R.string.media_edit_discard)).performClick()
+            waitFor(coordinator, StackTaskPhase.READY)
+            assertEquals(1, navigations)
+            assertEquals(second, coordinator.task.value.source?.file)
+            assertFalse(coordinator.hasResult(StackMode.PLANETARY))
+        } finally {
+            instrumentation.runOnMainSync { store.clear() }
+            first.delete()
+            second.delete()
+        }
+    }
 
     @Test fun planetaryUiAnalyzesSelectsStacksExportsAndReopensTheSameRecipe() {
         val store=ViewModelStore()

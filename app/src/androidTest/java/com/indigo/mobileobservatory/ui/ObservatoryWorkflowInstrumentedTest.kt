@@ -15,6 +15,7 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -61,6 +62,8 @@ class ObservatoryWorkflowInstrumentedTest {
     @get:Rule val compose = createAndroidComposeRule<WorkflowTestActivity>()
     private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
     private val app get() = instrumentation.targetContext.applicationContext as Application
+    private val webMapExpected get() = BuildConfig.STELLARIUM_ENABLED &&
+        android.webkit.WebView.getCurrentWebViewPackage() != null
     private lateinit var store: ViewModelStore
     private lateinit var vm: CameraViewModel
     private lateinit var restoration: StateRestorationTester
@@ -93,6 +96,7 @@ class ObservatoryWorkflowInstrumentedTest {
     }
 
     @After fun closeShell() {
+        compose.releaseTestMap()
         instrumentation.runOnMainSync { store.clear() }
         val edit = app.getSharedPreferences("mobile_observatory", Context.MODE_PRIVATE).edit()
         originalAutoCheck?.let { edit.putBoolean("update_auto_check", it) } ?: edit.remove("update_auto_check")
@@ -120,7 +124,7 @@ class ObservatoryWorkflowInstrumentedTest {
         selectWorkspace("MEDIA")
         systemBack()
         workspace("CAPTURE").assertIsSelected()
-        assertFalse(compose.activity.isFinishing)
+        compose.runOnUiThread { assertFalse(compose.activity.isFinishing) }
     }
 
     @Test fun liveAndPostStackingShareSubjectTabsButKeepSeparateSelectionsAndReturnPaths() {
@@ -173,7 +177,7 @@ class ObservatoryWorkflowInstrumentedTest {
     }
 
     @Test fun skyWorkspaceSurvivesRotationAndReturnsFromDeviceAndSettings() =
-        verifyWorkspaceRotation("STAR_MAP", if (BuildConfig.STELLARIUM_ENABLED) "star-map-canvas" else "sky-open-push-to")
+        verifyWorkspaceRotation("STAR_MAP", if (webMapExpected) "star-map-canvas" else "sky-open-push-to")
 
     @Test fun mediaWorkspaceSurvivesRotationAndReturnsFromDeviceAndSettings() =
         verifyWorkspaceRotation("MEDIA", "media-post-stack")
@@ -195,6 +199,7 @@ class ObservatoryWorkflowInstrumentedTest {
         val settings = compose.onNodeWithText(app.getString(R.string.wf_device_settings))
         settings.performScrollTo().performClick()
         val gain = compose.onNodeWithTag("device-setting-gain")
+        val original = gain.fetchSemanticsNode().config[SemanticsProperties.EditableText].text
         gain.performScrollTo().performSemanticsAction(SemanticsActions.SetText) { it(AnnotatedString("42")) }
         rotateWorkspaceWindow(landscape = true)
         checkDeviceScrimCoversWorkspace()
@@ -203,10 +208,16 @@ class ObservatoryWorkflowInstrumentedTest {
         val confirmation = app.getString(R.string.wf_edit_unsaved_title)
         compose.waitUntil(5_000) { compose.onAllNodesWithText(confirmation).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText(app.getString(R.string.wf_edit_keep)).performClick()
-        gain.assertTextContains("42")
+        gain.performScrollTo().assertIsDisplayed().assertTextContains("42")
+        checkDeviceScrimCoversWorkspace()
         instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
         compose.waitUntil(5_000) { compose.onAllNodesWithText(confirmation).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText(app.getString(R.string.wf_edit_discard)).performClick()
+        gain.assertDoesNotExist()
+        settings.performScrollTo().assertIsDisplayed().performClick()
+        gain.performScrollTo().assertIsDisplayed().assertTextContains(original)
+        // The unmodified editor must also go up one level on a legacy BACK key.
+        instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
         gain.assertDoesNotExist()
         settings.performScrollTo().assertIsDisplayed()
         instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
@@ -221,11 +232,13 @@ class ObservatoryWorkflowInstrumentedTest {
                 else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         }
         compose.waitUntil(10_000) {
-            val activity = compose.activity
-            val window = activity.window.decorView
-            val orientation = if (landscape) Configuration.ORIENTATION_LANDSCAPE else Configuration.ORIENTATION_PORTRAIT
-            activity.resources.configuration.orientation == orientation && window.width > 0 && window.height > 0 &&
-                if (landscape) window.width > window.height else window.width < window.height
+            compose.runOnUiThread {
+                val activity = compose.activity
+                val window = activity.window.decorView
+                val orientation = if (landscape) Configuration.ORIENTATION_LANDSCAPE else Configuration.ORIENTATION_PORTRAIT
+                activity.resources.configuration.orientation == orientation && window.width > 0 && window.height > 0 &&
+                    if (landscape) window.width > window.height else window.width < window.height
+            }
         }
         compose.waitForIdle()
     }
@@ -282,7 +295,7 @@ class ObservatoryWorkflowInstrumentedTest {
             compose.onAllNodesWithText(app.getString(R.string.settings)).fetchSemanticsNodes().isEmpty()
         }
         checkWorkspace()
-        assertFalse(compose.activity.isFinishing)
+        compose.runOnUiThread { assertFalse(compose.activity.isFinishing) }
     }
 
     @Test fun starPreparationAndPolarReturnOneLevelAtATime() {
@@ -293,27 +306,43 @@ class ObservatoryWorkflowInstrumentedTest {
         compose.onNodeWithText(app.getString(R.string.three_point_polar_alignment)).assertDoesNotExist()
         systemBack()
         workspace("STAR_MAP").assertIsSelected()
-        assertFalse(compose.activity.isFinishing)
+        compose.runOnUiThread { assertFalse(compose.activity.isFinishing) }
         systemBack()
         workspace("CAPTURE").assertIsSelected()
     }
 
     @Test fun nativeMapCanConfigureTheSameOpticalSetupWithoutStellarium() {
-        org.junit.Assume.assumeFalse(BuildConfig.STELLARIUM_ENABLED)
+        org.junit.Assume.assumeFalse(webMapExpected)
         selectWorkspace("STAR_MAP")
+        val toolbar = compose.onNodeWithTag("sky-library-toolbar").getUnclippedBoundsInRoot()
+        assertTrue(toolbar.bottom - toolbar.top <= 56.dp)
+        compose.onNodeWithTag("sky-open-push-to").assertIsDisplayed()
+        compose.onNodeWithText(app.getString(R.string.wf_optics_title)).assertDoesNotExist()
+        val menu = compose.onNodeWithTag("sky-library-options")
+        menu.assertIsDisplayed().performClick()
+        if (BuildConfig.STELLARIUM_ENABLED) {
+            compose.onNodeWithTag("sky-retry-webview").assertIsDisplayed().performClick()
+            compose.onNodeWithTag("star-map-canvas").assertDoesNotExist()
+            compose.onNodeWithTag("sky-open-push-to").assertIsDisplayed()
+            menu.assertIsDisplayed().performClick()
+            compose.onNodeWithTag("sky-retry-webview").assertIsDisplayed()
+        } else {
+            compose.onNodeWithTag("sky-retry-webview").assertDoesNotExist()
+        }
         compose.onNodeWithText(app.getString(R.string.wf_optics_title)).assertIsDisplayed().performClick()
         compose.onNodeWithText(app.getString(R.string.fov_simulator_title)).assertIsDisplayed()
         systemBack()
         compose.onNodeWithText(app.getString(R.string.fov_simulator_title)).assertDoesNotExist()
         workspace("STAR_MAP").assertIsSelected()
+        compose.onNodeWithText(app.getString(R.string.wf_preparation)).assertDoesNotExist()
+        menu.assertIsDisplayed().performClick()
         compose.onNodeWithText(app.getString(R.string.wf_preparation)).assertIsDisplayed()
     }
 
     @Test fun pointingWizardConfiguresItsPrimaryTerminalInPlaceAndBackKeepsWizardContext() {
         prepareUnconfirmedPhoneEyepiece()
         selectWorkspace("STAR_MAP")
-        compose.onNodeWithText(app.getString(if (BuildConfig.STELLARIUM_ENABLED)
-            R.string.wf_star_map_preparation else R.string.wf_preparation)).performClick()
+        openPreparation()
         compose.onNodeWithText(app.getString(R.string.wf_pointing_setup)).performClick()
         compose.onNodeWithText(app.getString(R.string.wf_pointing_setup)).assertIsDisplayed()
         val setup = compose.onNodeWithTag("pointing-blocker-MAIN_OPTICS")
@@ -332,8 +361,7 @@ class ObservatoryWorkflowInstrumentedTest {
     @Test fun phoneEyepieceOpticsConfirmationClearsItsBlockerThroughTheActualShellAndViewModel() {
         prepareUnconfirmedPhoneEyepiece()
         selectWorkspace("STAR_MAP")
-        compose.onNodeWithText(app.getString(if (BuildConfig.STELLARIUM_ENABLED)
-            R.string.wf_star_map_preparation else R.string.wf_preparation)).performClick()
+        openPreparation()
         compose.onNodeWithText(app.getString(R.string.wf_pointing_setup)).performClick()
         compose.onNodeWithText(app.getString(R.string.wfp_eyepiece)).assertIsSelected()
         compose.onNodeWithTag("pointing-locked").performScrollTo().performClick().assertIsOn()
@@ -435,7 +463,7 @@ class ObservatoryWorkflowInstrumentedTest {
             compose.onNodeWithText(app.getString(R.string.settings)).assertIsDisplayed()
             systemBack()
             workspace(key).assertIsDisplayed().assertIsSelected()
-            assertFalse(compose.activity.isFinishing)
+            compose.runOnUiThread { assertFalse(compose.activity.isFinishing) }
         }
     }
 
@@ -513,7 +541,7 @@ class ObservatoryWorkflowInstrumentedTest {
         workspace("MEDIA").assertIsSelected()
         systemBack()
         workspace("CAPTURE").assertIsSelected()
-        assertFalse(compose.activity.isFinishing)
+        compose.runOnUiThread { assertFalse(compose.activity.isFinishing) }
     }
 
     @Test fun coveredEaaRetainsExpandedDetailsGroupAndReturnsToCapture() {
@@ -535,7 +563,7 @@ class ObservatoryWorkflowInstrumentedTest {
 
     @Test fun noMountTargetCatalogCanEnterCalibrationAndReturnToTheSameTargetInBothMapBuilds() {
         selectWorkspace("STAR_MAP")
-        if (BuildConfig.STELLARIUM_ENABLED) {
+        if (webMapExpected) {
             compose.onNodeWithText(app.getString(R.string.target_library_title)).performClick()
         }
         compose.onNode(hasSetTextAction() and hasText(app.getString(R.string.target_library_search)))
@@ -557,12 +585,12 @@ class ObservatoryWorkflowInstrumentedTest {
         compose.waitUntil(10_000) { compose.onAllNodesWithTag("push-task-target").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithTag("push-task-target").assertTextContains("M 42", substring = true).assertIsDisplayed()
         systemBack()
-        if (BuildConfig.STELLARIUM_ENABLED) {
+        if (webMapExpected) {
             compose.onNode(hasSetTextAction() and hasText(app.getString(R.string.target_library_search))).assertTextContains("M42")
             systemBack()
         }
         workspace("STAR_MAP").assertIsSelected()
-        assertFalse(compose.activity.isFinishing)
+        compose.runOnUiThread { assertFalse(compose.activity.isFinishing) }
     }
 
     @Test fun disconnectedCameraOpensSkyGuideAndKeepsTheChosenStarUntilChanged() {
@@ -595,7 +623,7 @@ class ObservatoryWorkflowInstrumentedTest {
         compose.onNodeWithTag("push-task-target").assertTextContains("M 42 ·", substring = true)
         compose.onNodeWithContentDescription(app.getString(R.string.back)).performClick()
         workspace("CAPTURE").assertIsSelected()
-        assertFalse(compose.activity.isFinishing)
+        compose.runOnUiThread { assertFalse(compose.activity.isFinishing) }
     }
 
     @Test fun returningFromBorrowedSkyGuideKeepsTheOriginalSkyTask() {
@@ -634,8 +662,7 @@ class ObservatoryWorkflowInstrumentedTest {
     @Test fun preparationAndDeviceSheetRemainOperableInRedModeAtTwoHundredPercentFonts() {
         compose.runOnIdle { fontScale.value = 2f; redNight.value = true }
         selectWorkspace("STAR_MAP")
-        compose.onNodeWithText(app.getString(if (BuildConfig.STELLARIUM_ENABLED)
-            R.string.wf_star_map_preparation else R.string.wf_preparation)).assertIsDisplayed().performClick()
+        openPreparation()
         compose.onNodeWithText(app.getString(R.string.wf_pointing_setup)).assertIsDisplayed()
         compose.onNodeWithContentDescription(app.getString(R.string.back)).assertIsDisplayed().performClick()
         workspace("STAR_MAP").assertIsSelected()
@@ -666,8 +693,7 @@ class ObservatoryWorkflowInstrumentedTest {
         compose.onNodeWithTag("media-import").assertIsDisplayed()
 
         selectWorkspace("STAR_MAP")
-        compose.onNodeWithText(app.getString(if (BuildConfig.STELLARIUM_ENABLED)
-            R.string.wf_star_map_preparation else R.string.wf_preparation)).performClick()
+        openPreparation()
         compose.onNodeWithText(app.getString(R.string.solve_and_offline_database)).performClick()
         assertGradedDatabaseChoices()
         systemBack()
@@ -855,10 +881,15 @@ class ObservatoryWorkflowInstrumentedTest {
         workspace(key).assertIsSelected()
     }
 
+    private fun openPreparation() {
+        if (!webMapExpected) compose.onNodeWithTag("sky-library-options").assertIsDisplayed().performClick()
+        compose.onNodeWithText(app.getString(if (webMapExpected)
+            R.string.wf_star_map_preparation else R.string.wf_preparation)).assertIsDisplayed().performClick()
+    }
+
     private fun openPolarFromSky() {
         selectWorkspace("STAR_MAP")
-        compose.onNodeWithText(app.getString(if (BuildConfig.STELLARIUM_ENABLED)
-            R.string.wf_star_map_preparation else R.string.wf_preparation)).performClick()
+        openPreparation()
         compose.onNodeWithText(app.getString(R.string.polar_alignment)).performClick()
     }
 

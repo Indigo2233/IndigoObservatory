@@ -27,6 +27,8 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -42,12 +44,12 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -338,6 +340,22 @@ private class StarMapJavascriptBridge(
     }
 }
 
+/** Both sets of map actions remain directly accessible at high font scales. */
+@Composable
+private fun SkyActionStrip(content: @Composable RowScope.() -> Unit) {
+    Surface(
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.93f),
+        contentColor = MaterialTheme.colorScheme.onSurface
+    ) {
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            content = content
+        )
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
 @Composable
@@ -392,6 +410,7 @@ fun StarMapScreen(
     onManualMoveStop: (MountDirection) -> Unit = {},
     onStopMount: () -> Unit = {},
     onGoHome: () -> Unit = {},
+    onUseTargetLibrary: (() -> Unit)? = null,
     redNightMode: Boolean = false,
     onBack: () -> Unit
 ) {
@@ -1414,14 +1433,15 @@ fun StarMapScreen(
         applyStarMapTime(synchronizedTime, manual = true)
     }
 
-    LaunchedEffect(webView, mountCoordinates, engineState) {
+    val mountLabel = stringResource(R.string.tab_mount)
+    LaunchedEffect(webView, mountCoordinates, engineState, mountLabel) {
         if (engineState !is StarMapEngineState.Ready) return@LaunchedEffect
         val coordinates = mountCoordinates
         val script = if (coordinates == null) {
             "window.MercStarMap && window.MercStarMap.clearMountCoordinates();"
         } else {
             "window.MercStarMap && window.MercStarMap.setMountCoordinates(" +
-                "${coordinates.raHours},${coordinates.decDeg});"
+                "${coordinates.raHours},${coordinates.decDeg},${JSONObject.quote(mountLabel)});"
         }
         webView?.evaluateJavascript(script, null)
     }
@@ -1581,15 +1601,28 @@ fun StarMapScreen(
         }
     }) {
         val availablePanelHeight = minOf(420.dp, (maxHeight - 78.dp).coerceAtLeast(48.dp))
-        val compactLandscape = maxWidth > maxHeight && maxHeight < 400.dp
         key(webViewSession) {
-            AndroidView(
+            AndroidView<View>(
                 factory = { viewContext ->
+                    // A packaged sky atlas does not guarantee a working system WebView.
+                    // Limit recovery to provider startup. Keep the original map on healthy devices.
+                    val mapView = try {
+                        WebView(viewContext)
+                    } catch (_: RuntimeException) {
+                        null
+                    } catch (_: LinkageError) {
+                        null
+                    }
+                    if (mapView == null) {
+                        engineState = StarMapEngineState.Error(viewContext.getString(R.string.star_map_renderer_crashed))
+                        onUseTargetLibrary?.invoke()
+                        return@AndroidView View(viewContext)
+                    }
                     val assetLoader = WebViewAssetLoader.Builder()
                         .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(viewContext))
                         .addPathHandler("/hips/", hipsCache.pathHandler())
                         .build()
-                    WebView(viewContext).apply {
+                    mapView.apply {
                         setBackgroundColor(Color.BLACK)
                         setLayerType(View.LAYER_TYPE_HARDWARE, null)
                         settings.javaScriptEnabled = true
@@ -1670,7 +1703,7 @@ fun StarMapScreen(
                 },
                 onRelease = { released ->
                     if (webView === released) webView = null
-                    destroyWebView(released)
+                    destroyWebView(released as? WebView)
                 },
                 modifier = Modifier.fillMaxSize().testTag("star-map-canvas")
             )
@@ -1682,142 +1715,114 @@ fun StarMapScreen(
             enter = fadeIn(), exit = fadeOut(),
             modifier = Modifier.align(Alignment.TopStart)
         ) {
-        FlowRow(
-            modifier = Modifier
-                .padding(8.dp)
-                .widthIn(max = if (compactLandscape) (maxWidth - 80.dp).coerceAtLeast(160.dp) else 240.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-                if (!interaction.targetCardVisible || selectedTarget == null) Card {
-                    TextButton(onClick = { selectedTarget?.let(onPushTo) ?: onOpenPushTo() },
-                        modifier = Modifier.testTag("sky-open-push-to")) {
-                        Text(stringResource(R.string.sse_find_with_scope))
+            // One layout owns the top corners so longer labels cannot cover the search button.
+            FlowRow(
+                modifier = Modifier.padding(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                val actionPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                val textStyle = MaterialTheme.typography.labelMedium
+                val ready = engineState is StarMapEngineState.Ready
+                SkyActionStrip {
+                    if (!interaction.targetCardVisible || selectedTarget == null) {
+                        Button(
+                            onClick = { selectedTarget?.let(onPushTo) ?: onOpenPushTo() },
+                            modifier = Modifier.testTag("sky-open-push-to"),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Icon(Icons.Default.MyLocation, null, Modifier.size(16.dp))
+                            Text(stringResource(R.string.push_to_title), Modifier.padding(start = 4.dp),
+                                style = textStyle)
+                        }
+                    }
+                    TextButton(onClick = onOpenTargets, contentPadding = actionPadding) {
+                        Text(stringResource(R.string.target_library_title), style = textStyle)
+                    }
+                    if (ready) {
+                        TextButton(onClick = ::selectMapCenterTarget, contentPadding = actionPadding) {
+                            Text(stringResource(R.string.star_map_use_center), style = textStyle)
+                        }
+                        IconButton(onClick = {
+                            searchQuery = ""
+                            searchDialogVisible = true
+                            overlaysVisible = true
+                        }) {
+                            Icon(Icons.Default.Search, stringResource(R.string.star_map_search))
+                        }
                     }
                 }
-                Card {
-                    TextButton(onClick = onOpenTargets) {
-                        Text(stringResource(R.string.target_library_title))
-                    }
-                }
-                Card {
-                    TextButton(onClick = onOpenPreparation) {
-                        Text(stringResource(R.string.wf_star_map_preparation))
-                    }
-                }
-                Card(colors = if (resolvedObserverSite == null) {
-                    CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
-                } else CardDefaults.cardColors()) {
+                SkyActionStrip {
                     TextButton(
                         onClick = onObserverSiteSettings,
                         modifier = Modifier.testTag("star-map-location"),
-                        colors = ButtonDefaults.textButtonColors(
-                            contentColor = if (resolvedObserverSite == null) MaterialTheme.colorScheme.onErrorContainer
-                                else MaterialTheme.colorScheme.primary
-                        )
+                        contentPadding = actionPadding
                     ) {
+                        Icon(Icons.Default.LocationOn, null, Modifier.size(16.dp))
                         Text(
                             if (resolvedObserverSite == null) stringResource(R.string.sky_set_location)
                                 else observerSiteLabel ?: stringResource(R.string.wf_observer_site),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            Modifier.padding(start = 4.dp).widthIn(max = 144.dp),
+                            style = textStyle, maxLines = 1, overflow = TextOverflow.Ellipsis
                         )
                     }
-                }
-                if (solvedFraming == null && (showFovOverlay && activeComputation?.hasOverlay == true || followMount || followInterrupted)) {
-                    Card {
-                        Column {
-                        Text(pointingSourceCaption,
-                            Modifier.testTag("pointing-follow-source").padding(horizontal = 10.dp, vertical = 6.dp), style = MaterialTheme.typography.labelSmall
-                        )
-                        if (followInterrupted) TextButton(onClick = {
-                            if (currentFollowSource.showCurrent && resolvedObserverSite != null) setFollowMountEnabled(true) else refreshPointing()
-                        }) { Text(stringResource(if (resolvedObserverSite == null) R.string.wf_observer_site else if (currentFollowSource.showCurrent) R.string.wf_follow_resume else R.string.wf_follow_refresh)) }
-                        }
+                    TextButton(onClick = onOpenPreparation, contentPadding = actionPadding) {
+                        Text(stringResource(R.string.wf_star_map_preparation), style = textStyle)
                     }
-                }
-                if (selectedTarget != null && !interaction.targetCardVisible) {
-                    Card {
+                    if (selectedTarget != null && !interaction.targetCardVisible) {
                         TextButton(onClick = {
                             interaction = interaction.selectTarget()
                             overlaysVisible = true
-                        }) {
-                            Text(stringResource(R.string.wf_star_map_current_target))
+                        }, contentPadding = actionPadding) {
+                            Text(stringResource(R.string.wf_star_map_current_target), style = textStyle)
                         }
                     }
                 }
-        }
-        }
-
-        AnimatedVisibility(
-            visible = overlaysVisible || engineState !is StarMapEngineState.Ready,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier.align(Alignment.TopEnd)
-        ) {
-            when (val state = engineState) {
-                StarMapEngineState.Loading -> {
-                    Card(modifier = Modifier.padding(8.dp)) {
-                        Text(
-                            stringResource(R.string.loading_star_map),
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            style = MaterialTheme.typography.bodySmall
-                        )
+                when (val state = engineState) {
+                    StarMapEngineState.Ready -> Unit
+                    StarMapEngineState.Loading -> Card {
+                        Text(stringResource(R.string.loading_star_map), Modifier.padding(10.dp),
+                            style = MaterialTheme.typography.bodySmall)
                     }
-                }
-                StarMapEngineState.Ready -> {
-                    Column(
-                        modifier = Modifier.padding(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                        horizontalAlignment = Alignment.End
-                    ) {
-                        Card {
-                            IconButton(
-                                onClick = {
-                                    searchQuery = ""
-                                    searchDialogVisible = true
-                                    overlaysVisible = true
-                                },
-                                modifier = Modifier.semantics {
-                                    contentDescription =
-                                        context.getString(R.string.star_map_search)
-                                }
-                            ) {
-                                Icon(
-                                    Icons.Default.Search,
-                                    contentDescription = stringResource(R.string.star_map_search)
-                                )
-                            }
-                        }
-                        Card {
-                            TextButton(onClick = ::selectMapCenterTarget) {
-                                Text(
-                                    stringResource(R.string.star_map_use_center),
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
-                        }
-                    }
-                }
-                is StarMapEngineState.Error -> {
-                    Card(
-                        modifier = Modifier
-                            .padding(8.dp)
-                            .widthIn(max = 320.dp)
-                    ) {
+                    is StarMapEngineState.Error -> Card(Modifier.widthIn(max = 320.dp)) {
                         Column(
-                            modifier = Modifier.padding(10.dp),
+                            modifier = Modifier.padding(10.dp).verticalScroll(rememberScrollState()),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text(
-                                state.message,
-                                color = MaterialTheme.colorScheme.error,
-                                style = MaterialTheme.typography.bodySmall
-                            )
+                            Text(state.message, color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodySmall)
                             OutlinedButton(onClick = ::reloadStarMap) {
                                 Icon(Icons.Default.Refresh, contentDescription = null)
                                 Text(stringResource(R.string.reload_star_map))
+                            }
+                            if (onUseTargetLibrary != null) {
+                                TextButton(onClick = onUseTargetLibrary) {
+                                    Text(stringResource(R.string.sky_switch_to_list))
+                                }
+                            }
+                        }
+                    }
+                }
+                if (ready && solvedFraming == null &&
+                    (showFovOverlay && activeComputation?.hasOverlay == true || followMount || followInterrupted)) {
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
+                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                    ) {
+                        Column {
+                            Text(pointingSourceCaption,
+                                Modifier.testTag("pointing-follow-source").padding(horizontal = 10.dp, vertical = 6.dp),
+                                style = MaterialTheme.typography.labelSmall)
+                            if (followInterrupted) TextButton(onClick = {
+                                if (currentFollowSource.showCurrent && resolvedObserverSite != null)
+                                    setFollowMountEnabled(true) else refreshPointing()
+                            }) {
+                                Text(stringResource(when {
+                                    resolvedObserverSite == null -> R.string.wf_observer_site
+                                    currentFollowSource.showCurrent -> R.string.wf_follow_resume
+                                    else -> R.string.wf_follow_refresh
+                                }))
                             }
                         }
                     }

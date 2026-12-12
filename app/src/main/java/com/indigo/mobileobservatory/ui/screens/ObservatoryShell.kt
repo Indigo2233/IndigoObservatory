@@ -271,6 +271,9 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
         viewModel.setTargetName(selected.name)
     }
     val pushTo: (StarMapTarget) -> Unit = { selected -> chooseTarget(selected); open(ObservatoryDestination.PUSH_TO) }
+    // Keep STOP ownership in sync with the renderer even if an installed WebView cannot start.
+    var nativeMapRequested by rememberSaveable { mutableStateOf(false) }
+    val useWebMap = BuildConfig.STELLARIUM_ENABLED && !nativeMapRequested
     val showRoot = navigation.current == null || navigation.current == ObservatoryDestination.SOLVED_FRAMING
     // Registered before child handlers: inner cards, modes, editors and drawers win first.
     BackHandler(enabled = navigation.canGoBack) { back() }
@@ -294,10 +297,13 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
             (maxWidth >= 600.dp || (maxWidth >= 520.dp && maxWidth > maxHeight))
         val railLabels = maxWidth >= 600.dp
         val entries = listOf(
-            ObservatoryNavEntry("STAR_MAP", stringResource(R.string.star_map), Icons.Default.Star),
-            ObservatoryNavEntry("CAPTURE", stringResource(R.string.wf_capture), Icons.Default.CameraAlt),
+            ObservatoryNavEntry("STAR_MAP", stringResource(R.string.star_map), Icons.Default.Star,
+                shortLabel = stringResource(R.string.wf_nav_sky_short)),
+            ObservatoryNavEntry("CAPTURE", stringResource(R.string.wf_capture), Icons.Default.CameraAlt,
+                shortLabel = stringResource(R.string.wf_nav_capture_short)),
             ObservatoryNavEntry("MEDIA", stringResource(R.string.wf_media), Icons.Default.PhotoLibrary),
-            ObservatoryNavEntry("EQUIPMENT", stringResource(R.string.wf_equipment), Icons.Default.Build),
+            ObservatoryNavEntry("EQUIPMENT", stringResource(R.string.wf_equipment), Icons.Default.Build,
+                shortLabel = stringResource(R.string.wf_nav_equipment_short)),
             ObservatoryNavEntry("TOOLS", stringResource(R.string.cockpit_tab_tools), Icons.Default.Widgets))
         val selectKey: (String) -> Unit = { select(ObservatoryWorkspace.valueOf(it)) }
         Row(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Vertical))) {
@@ -353,6 +359,7 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
                                         if (page?.destination == ObservatoryDestination.PLAYER) page.argument else null,
                                         if (page?.destination == ObservatoryDestination.PLAYER) page.category?.let(MediaCategory::valueOf) ?: MediaCategory.RECENT else MediaCategory.RECENT,
                                         redNightMode, open, back, select, chooseTarget, pushTo, openStack,
+                                        useWebMap = useWebMap, setWebMap = { nativeMapRequested = !it },
                                         visitCamera = visitCamera,
                                         openRemountCheck = { relationship, lens ->
                                             requestOpen(ObservatoryDestination.POINTING_SETUP, relationship, lens)
@@ -466,7 +473,7 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
         }
     }
     // Keep emergency motion control above every full-screen task and device sheet.
-    if (!(showRoot && navigation.workspace == ObservatoryWorkspace.STAR_MAP && BuildConfig.STELLARIUM_ENABLED) ||
+    if (!(showRoot && navigation.workspace == ObservatoryWorkspace.STAR_MAP && useWebMap) ||
         quickDevice != null || (irisEnabled && irisExpanded)) {
         MountMotionStopPopup(motion, viewModel::stopMountMotion)
     }
@@ -525,6 +532,7 @@ private fun ObservatoryContent(
     playerFile: String?, playerCategory: MediaCategory, redNightMode: Boolean,
     open: (ObservatoryDestination) -> Unit, back: () -> Unit, select: (ObservatoryWorkspace) -> Unit,
     chooseTarget: (StarMapTarget) -> Unit, pushTo: (StarMapTarget) -> Unit, openStack: (StackMode) -> Unit,
+    useWebMap: Boolean, setWebMap: (Boolean) -> Unit,
     visitCamera: () -> Unit,
     openRemountCheck: (String, String) -> Unit,
     openSolar: (SolarTab) -> Unit,
@@ -752,7 +760,7 @@ private fun ObservatoryContent(
             onCamera = visitCamera,
             onOpenResult = { onPlayer(it, MediaCategory.STACK_RESULTS) })
         ObservatoryDestination.PLAYER -> PlayerScreen(vm.getRecordingsDir(), vm.getCapturesDir(), coordinates,
-            onStackFile = { file -> vm.openPlanetaryStack(file); open(ObservatoryDestination.STACK) },
+            onStackFile = mediaStackAction(vm) { open(ObservatoryDestination.STACK) },
             onSolarScanFile = { file -> solarScanViewModel.selectSource(file); openSolar(SolarTab.RECONSTRUCT) },
             initialFile = playerFile?.let(::File), initialCategory = playerCategory,
             excludeFile = vm.getActiveRecordingFile(), onBack = back,
@@ -781,7 +789,7 @@ private fun ObservatoryContent(
                 onSolarScan = { openSolar(SolarTab.HARDWARE) },
                 onSolarReconstruction = { openSolar(SolarTab.RECONSTRUCT) },
                 onCurrentFrameSolve = onCurrentFrameSolve)
-            ObservatoryWorkspace.STAR_MAP -> SkyWorkspaceScreen(vm, target, redNightMode,
+            ObservatoryWorkspace.STAR_MAP -> SkyWorkspaceScreen(vm, target, redNightMode, useWebMap, setWebMap,
                 onTargets = { open(ObservatoryDestination.TARGETS) },
                 onPreparation = { open(ObservatoryDestination.PREPARATION) }, onPushTo = pushTo,
                 onOpenPushTo = { open(ObservatoryDestination.PUSH_TO) },
@@ -792,7 +800,7 @@ private fun ObservatoryContent(
                     com.indigo.mobileobservatory.astro.OpticsTrainId.SECONDARY to "secondary"),
                 onOpticalPathInvalidated = { train, reason -> vm.pointingRepository.invalidateOpticalPath(train.prefValue(), reason.name) })
             ObservatoryWorkspace.MEDIA -> PlayerScreen(vm.getRecordingsDir(), vm.getCapturesDir(), coordinates,
-                onStackFile = { file -> vm.openPlanetaryStack(file); open(ObservatoryDestination.STACK) },
+                onStackFile = mediaStackAction(vm) { open(ObservatoryDestination.STACK) },
                 onSolarScanFile = { file -> solarScanViewModel.selectSource(file); openSolar(SolarTab.RECONSTRUCT) },
                 initialCategory = MediaCategory.RECENT, excludeFile = vm.getActiveRecordingFile(),
                 isWorkspace = true, onCamera = visitCamera,

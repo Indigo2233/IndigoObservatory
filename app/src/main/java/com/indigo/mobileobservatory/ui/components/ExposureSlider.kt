@@ -32,48 +32,56 @@ fun ExposureSlider(
     val logMin = ln(safeMin)
     val logMax = ln(safeMax)
     val logCurrent = ln(exposureUs.coerceIn(safeMin, safeMax))
-    var sliderPos by remember(exposureUs, safeMin, safeMax) {
-        mutableFloatStateOf(((logCurrent - logMin) / (logMax - logMin)).coerceIn(0f, 1f))
+    val currentPosition = ((logCurrent - logMin) / (logMax - logMin)).coerceIn(0f, 1f)
+    // The camera may reject a write or return a different value. Only an active edit
+    // can override its readback, including while a previous write is completing.
+    var textDraft by remember(enabled, safeMin, safeMax) { mutableStateOf<String?>(null) }
+    var dragPosition by remember(enabled, safeMin, safeMax) { mutableStateOf<Float?>(null) }
+
+    fun exposureAt(position: Float) = when {
+        position <= 0f -> safeMin
+        position >= 1f -> safeMax
+        else -> exp(logMin + position * (logMax - logMin))
     }
 
-    var textValue by remember(exposureUs) { mutableStateOf(ImageUtils.formatExposure(exposureUs)) }
+    fun commit(value: Float?) {
+        textDraft = null
+        dragPosition = null
+        if (enabled && value != null && value != exposureUs) onExposureChange(value)
+    }
 
     fun commitText() {
-        val parsed = ImageUtils.parseExposureUs(textValue) ?: run {
-            textValue = ImageUtils.formatExposure(exposureUs)
-            return
-        }
-        val clamped = parsed.coerceIn(safeMin, safeMax)
-        textValue = ImageUtils.formatExposure(clamped)
-        onExposureChange(clamped)
+        val draft = textDraft ?: return
+        // A formatted readback can have fewer decimals than the camera value.
+        if (draft == ImageUtils.formatExposure(exposureUs)) commit(null)
+        else commit(ImageUtils.parseExposureUs(draft)?.coerceIn(safeMin, safeMax))
     }
 
+    val textValue = textDraft ?: ImageUtils.formatExposure(dragPosition?.let(::exposureAt) ?: exposureUs)
     val presets = ExposureLimits.presets(longExposure, safeMax).filter { it >= safeMin }
     val label = stringResource(R.string.exposure)
     Column(modifier = modifier.fillMaxWidth()) {
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(label, style = MaterialTheme.typography.titleSmall, modifier = Modifier.align(Alignment.CenterVertically))
-            CameraNumberField(label, textValue, enabled, { textValue = it }, ::commitText,
+            CameraNumberField(label, textValue, enabled, { dragPosition = null; textDraft = it }, ::commitText,
                 Modifier.width(56.dp + 72.dp * LocalDensity.current.fontScale).testTag("exposure_input"),
                 keyboardType = KeyboardType.Ascii)
         }
         Slider(
-            value = sliderPos,
+            value = dragPosition ?: currentPosition,
             onValueChange = { pos ->
-                sliderPos = pos
-                val logVal = logMin + pos * (logMax - logMin)
-                textValue = ImageUtils.formatExposure(exp(logVal))
+                textDraft = null
+                dragPosition = pos
             },
             onValueChangeFinished = {
-                val logVal = logMin + sliderPos * (logMax - logMin)
-                onExposureChange(exp(logVal))
+                dragPosition?.let { commit(if (it == currentPosition) null else exposureAt(it)) }
             },
             enabled = enabled,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().testTag("exposure_slider"),
             colors = cameraSliderColors()
         )
         CameraPresets(presets.map(ImageUtils::formatExposure), presets.indexOf(exposureUs), enabled) {
-            onExposureChange(presets[it])
+            commit(presets[it])
         }
     }
 }

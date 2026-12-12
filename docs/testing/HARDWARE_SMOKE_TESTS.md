@@ -14,6 +14,22 @@ transport, measurements, and links to de-identified evidence.
 - Verify upgrade installation from the previous public APK with the production key.
 - Link the final matrix from release notes and retain logs outside ephemeral CI storage.
 
+## Star map compatibility
+
+- Include Android 8.0 (API 26) and a current Android version in UI acceptance.
+  Record the system image, GPU and actual provider/version from `adb shell dumpsys webviewupdate`.
+  The OS version alone does not establish whether WebView, WebAssembly and WebGL work.
+- Full map: use a NonCommercial build on a WebGL-capable device (API 26 reference:
+  Google APIs x86_64, bundled Chrome 69). Check the sky and landscape are drawn,
+  pan and pinch, select a target and open/close the observing panel. Verify the target
+  survives returning from push-to. Check the lock, hidden controls, progress and global STOP
+  using simulation. Run `StarMapCurrentFovInstrumentedTest` and `StarMapPanelInteractionTest`.
+  A skipped test or a target list alone does not count as a rendering pass.
+- Fallback: on API 26 AOSP without a WebView provider, opening the sky workspace
+  must reach the target library without crashing. On a renderer error, use the offered
+  switch to the library. Check search, push-to, Back, progress and STOP, including
+  `PrecisionGotoStopCrashInstrumentedTest`. Confirm the native library in both orientations.
+
 ## Camera
 
 - Connect each supported camera family and start preview.

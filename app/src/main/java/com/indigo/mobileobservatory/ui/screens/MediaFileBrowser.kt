@@ -4,6 +4,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.*
@@ -123,7 +125,7 @@ private fun MediaCategories(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun MediaFileBrowser(
     recordingsDir: File?,
@@ -521,14 +523,26 @@ internal fun MediaFileBrowser(
                 }
             }
             if (displayed.isEmpty()) {
-                Column(Modifier.align(Alignment.Center).padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Column(Modifier.align(Alignment.Center).verticalScroll(rememberScrollState()).padding(16.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(stringResource(when {
                         showTrash -> R.string.trash_empty
                         loading -> R.string.media_loading
                         else -> emptyHint(selectedCategory)
                     }), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (!showTrash && !loading && onCamera != null) {
-                        TextButton(onClick = onCamera) { Text(stringResource(R.string.wf_go_capture)) }
+                    if (!showTrash && !loading) {
+                        FlowRow(Modifier.padding(top = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
+                            if (onImport != null && files.isEmpty()) {
+                                FilledTonalButton(onClick = onImport, enabled = !blocked && importState?.busy != true,
+                                    modifier = Modifier.testTag("media-empty-import")) {
+                                    Text(stringResource(R.string.wf_import_video))
+                                }
+                            }
+                            if (onCamera != null) {
+                                TextButton(onClick = onCamera, enabled = !blocked) { Text(stringResource(R.string.wf_go_capture)) }
+                            }
+                        }
                     }
                 }
             }

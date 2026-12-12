@@ -6,6 +6,9 @@
     <string name="wf_capture">拍摄</string>
     <string name="wf_media">影像</string>
     <string name="wf_equipment">器材</string>
+    <string name="wf_nav_sky_short">星图</string>
+    <string name="wf_nav_capture_short">拍摄</string>
+    <string name="wf_nav_equipment_short">器材</string>
     <string name="wf_recent">最近</string>
     <string name="wf_videos">录像</string>
     <string name="wf_media_empty">拍摄的照片、录像和保存的叠加结果会显示在这里。</string>

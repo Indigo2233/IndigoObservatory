@@ -268,6 +268,16 @@ class StackingCoordinator(
         if (available < requiredBytes) throw IllegalStateException("memory_budget")
     }
 
+    // A single recording can be reopened without losing its preview. A FITS selection
+    // can designate a different set of frames even when the first path is unchanged.
+    private fun needsNewSource(file: File) = sourceFile != file || file.isDirectory ||
+        file.isFitsImage() || looseFitsFiles != null || _task.value.message == "source_changed"
+
+    internal fun shouldConfirmReplacement(file: File? = null): Boolean = synchronized(stateLock) {
+        (file == null || needsNewSource(file) || editedSourceNeedsReload) &&
+            (_task.value.histogram.isNotEmpty() || planetaryProduct != null)
+    }
+
     fun open(mode: StackMode, file: File? = null) {
         synchronized(stateLock) {
             if (closed) return
@@ -278,8 +288,7 @@ class StackingCoordinator(
             scheduleRender(mode)
         }
         if (mode == StackMode.PLANETARY) {
-            if (file != null && (sourceFile != file || file.isDirectory || file.isFitsImage() ||
-                    looseFitsFiles != null || _task.value.message == "source_changed")) loadFile(file)
+            if (file != null && needsNewSource(file)) loadFile(file)
             else if (editedSourceNeedsReload && live.state.value.phase == LiveStackPhase.EMPTY) sourceFile?.let(::reloadSource)
         }
     }

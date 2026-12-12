@@ -245,7 +245,11 @@ class ObservingUiWiringTest {
         assertTrue(starMap.contains("onGoHome()"))
         assertTrue(sky.contains("onGoHome = viewModel::goMountHome"))
         assertTrue(camera.contains("if (!state.showsGlobalStop) return"))
-        assertTrue(shell.contains("navigation.workspace == ObservatoryWorkspace.STAR_MAP && BuildConfig.STELLARIUM_ENABLED"))
+        // The map owns its STOP banner only while it is the active renderer.
+        assertTrue(shell.contains("val useWebMap = BuildConfig.STELLARIUM_ENABLED && !nativeMapRequested"))
+        assertTrue(shell.contains("navigation.workspace == ObservatoryWorkspace.STAR_MAP && useWebMap"))
+        assertTrue(sky.contains("if (useWebMap)"))
+        assertTrue(sky.contains("onUseTargetLibrary = { setWebMap(false) }"))
         assertTrue(shell.contains("MountMotionStopPopup(motion, viewModel::stopMountMotion)"))
         assertTrue(shell.contains("quickDevice != null"))
         assertTrue(camera.contains("MountMotionStopBanner("))

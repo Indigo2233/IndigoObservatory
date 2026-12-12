@@ -58,6 +58,7 @@ class StarMapCurrentFovInstrumentedTest {
 
     @After fun restore() {
         if (!initialized) return
+        compose.releaseTestMap()
         compose.mainClock.autoAdvance = true
         val edit = prefs.edit()
         prefs.all.keys.filter(::relevant).forEach { edit.remove(it) }
@@ -83,7 +84,7 @@ class StarMapCurrentFovInstrumentedTest {
                     y: parseFloat(e.style.top) - parseFloat(e.style.height)/2,
                     width: parseFloat(e.style.width), height: parseFloat(e.style.height)};
                 return {display: getComputedStyle(e).display, text: e.textContent,
-                    points: p ? p.getAttribute('points') : '', left: e.style.left, top: e.style.top,
+                    width: box.width, points: p ? p.getAttribute('points') : '', left: e.style.left, top: e.style.top,
                     inside: getComputedStyle(e).display === 'block' && box.x >= 0 && box.y >= 0 &&
                         box.x + box.width <= innerWidth && box.y + box.height <= innerHeight};
             }
@@ -101,6 +102,25 @@ class StarMapCurrentFovInstrumentedTest {
             predicate(state)
         }
         return state
+    }
+
+    private fun assertReadableLabels() {
+        val labels = eval("""
+            (function () {
+                function fits(id, below) {
+                    var layer = document.getElementById(id);
+                    var frame = (layer.querySelector('polygon') || layer).getBoundingClientRect();
+                    var label = layer.querySelector('.fov-label').getBoundingClientRect();
+                    var center = (frame.top + frame.bottom) / 2;
+                    return label.width > 0 && label.left >= 0 && label.right <= innerWidth &&
+                        (below ? label.top >= center + 44 : label.bottom <= center - 44);
+                }
+                return fits('fov-target', false) && fits('fov-current', true);
+            })()
+        """.trimIndent())
+        assertEquals("Both frame captions should fit and clear the object name", "true", labels)
+        assertTrue(eval("document.getElementById('mount-position').textContent")
+            .contains(context.getString(R.string.tab_mount)))
     }
 
     private fun screenshot(name: String) {
@@ -156,12 +176,42 @@ class StarMapCurrentFovInstrumentedTest {
         awaitState { it.getBoolean("centered") }
     }
 
+    @Test fun liveWebGlCanvasRespondsToPinchAndRetainsTarget() {
+        start()
+        val initial = awaitState { it.getJSONObject("current").getBoolean("inside") &&
+            it.getJSONObject("target").getBoolean("inside") }
+        assertEquals("true", eval("""
+            (function () {
+                var gl = document.getElementById('stel-canvas').getContext('webgl');
+                return typeof WebAssembly !== 'undefined' && !!gl && !gl.isContextLost() &&
+                    gl.drawingBufferWidth > 0 && gl.drawingBufferHeight > 0;
+            })()
+        """.trimIndent()))
+        val before = initial.getJSONObject("current").getDouble("width")
+        assertTrue(before > 0)
+        compose.onNodeWithTag("star-map-canvas").assertIsDisplayed()
+        web.pinchOut()
+        compose.mainClock.advanceTimeBy(520)
+        // The target can be sent before the JS probe is attached. Check the actual
+        // projected polygons and the selected object rather than a replayed bridge call.
+        val targetBefore = initial.getJSONObject("target")
+        assertTrue(targetBefore.getDouble("width") > 0)
+        val enlarged = awaitState {
+            it.getJSONObject("current").getDouble("width") > before * 1.2 &&
+                it.getJSONObject("target").getDouble("width") > targetBefore.getDouble("width") * 1.2
+        }
+        assertEquals("block", enlarged.getJSONObject("target").getString("display"))
+        assertEquals(targetBefore.getString("text"), enlarged.getJSONObject("target").getString("text"))
+        compose.onNodeWithText("Fixed FOV target").assertIsDisplayed()
+    }
+
     @Test fun mountReadbackDrawsBothFramesWithoutSiteAndMotionKeepsTargetPinned() {
         start()
         val initial = awaitState { it.getJSONObject("current").getBoolean("inside") &&
             it.getJSONObject("target").getBoolean("inside") }
         assertTrue(initial.getJSONObject("current").getString("text").contains(context.getString(R.string.wf_fov_mount_estimate)))
         assertTrue(initial.getJSONObject("current").getString("text").contains(context.getString(R.string.wf_fov_north_up_reference)))
+        assertReadableLabels()
         screenshot("current-and-target-reference")
         compose.runOnIdle { coordinates.value = MountCoordinates(5.03, 20.1) }
         val moved = awaitState { !it.isNull("currentArgs") && it.getJSONArray("currentArgs").getDouble(4) == 5.03 &&
@@ -241,6 +291,7 @@ class StarMapCurrentFovInstrumentedTest {
         start()
         awaitState { it.getJSONObject("current").getBoolean("inside") &&
             it.getJSONObject("current").getString("text").contains(context.getString(R.string.wf_fov_mount_estimate)) }
+        assertReadableLabels()
         compose.runOnIdle { readable.value = false }
         awaitState { it.getJSONObject("current").getString("display") == "none" }
         compose.runOnIdle { readable.value = true }

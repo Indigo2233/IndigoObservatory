@@ -64,9 +64,16 @@ class PrecisionGotoStopCrashInstrumentedTest {
     @After fun cleanup() {
         events.cancel()
         if (::vm.isInitialized) compose.runOnIdle { vm.stopVirtualObservation() }
+        compose.releaseTestMap()
         prefs.edit().also { edit ->
             savedExposure?.let { edit.putFloat("precision_exposure_us", it) } ?: edit.remove("precision_exposure_us")
         }.commit()
+    }
+
+    // ActivityScenario.onActivity otherwise waits for the animated WebView to go idle.
+    private fun assertActivityAlive() = compose.runOnUiThread {
+        val activity = compose.activity
+        assertFalse(activity.isFinishing || activity.isDestroyed)
     }
 
     private fun beginCentering() {
@@ -97,7 +104,7 @@ class PrecisionGotoStopCrashInstrumentedTest {
             vm.precisionGotoProgress.value.phase == PrecisionGotoPhase.CANCELLED && !vm.mountMotionState.value.isActive
         }
         compose.waitForIdle()
-        assertFalse(compose.activity.isFinishing || compose.activity.isDestroyed)
+        assertActivityAlive()
         assertEquals(PrecisionGotoPhase.CANCELLED, vm.precisionGotoProgress.value.phase)
     }
 
@@ -145,7 +152,7 @@ class PrecisionGotoStopCrashInstrumentedTest {
         compose.waitUntil(10_000) {
             vm.precisionGotoProgress.value.phase == PrecisionGotoPhase.CANCELLED && !vm.mountMotionState.value.isActive
         }
-        assertFalse(compose.activity.isFinishing || compose.activity.isDestroyed)
+        assertActivityAlive()
     }
 
     @Test fun stopDuringSolvingRetainsTheImageAndTheNextCenteringCanFinish() {
@@ -181,7 +188,7 @@ class PrecisionGotoStopCrashInstrumentedTest {
             compose.onNodeWithText("STOP").performClick()
             compose.waitUntil(10_000) { !vm.mountBusy.value && !vm.mountMotionState.value.isActive }
             compose.onNodeWithTag("workspace-EQUIPMENT").assertIsSelected()
-            assertFalse(compose.activity.isFinishing || compose.activity.isDestroyed)
+            assertActivityAlive()
         }
     }
 
@@ -208,6 +215,6 @@ class PrecisionGotoStopCrashInstrumentedTest {
         beginCentering()
         compose.waitUntil(30_000) { !vm.precisionGotoProgress.value.isActive }
         assertEquals(vm.precisionGotoProgress.value.message, PrecisionGotoPhase.SUCCEEDED, vm.precisionGotoProgress.value.phase)
-        assertFalse(compose.activity.isFinishing || compose.activity.isDestroyed)
+        assertActivityAlive()
     }
 }

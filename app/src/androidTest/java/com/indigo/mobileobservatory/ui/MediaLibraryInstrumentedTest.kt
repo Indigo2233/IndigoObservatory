@@ -53,6 +53,9 @@ class MediaLibraryInstrumentedTest {
         compose.runOnIdle { assertEquals(1, imported.get()); assertEquals(0, stacked.get()) }
         compose.onNodeWithTag("media-post-stack").assertIsDisplayed().performClick()
         compose.runOnIdle { assertEquals(1, imported.get()); assertEquals(1, stacked.get()) }
+        compose.waitUntil(10_000) { compose.onAllNodesWithTag("media-empty-import").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("media-empty-import").assertIsDisplayed().performClick()
+        compose.runOnIdle { assertEquals(2, imported.get()); assertEquals(1, stacked.get()) }
     }
 
     @Test fun exportedPngOpensDirectlyThenReturnsToCallingTask() {

@@ -90,7 +90,7 @@ fun StackingScreen(viewModel: CameraViewModel, mode: StackMode, onBack: () -> Un
     var offlineResultStale by remember(mode, task.source?.identity) { mutableStateOf(false) }
     var pendingDiscard by remember(mode, target, task.source?.identity) { mutableStateOf<(() -> Unit)?>(null) }
     val confirmDiscard: (() -> Unit) -> Unit = { action ->
-        if (task.histogram.isNotEmpty() || coordinator.hasResult(StackMode.PLANETARY)) pendingDiscard = action
+        if (coordinator.shouldConfirmReplacement()) pendingDiscard = action
         else action()
     }
     pendingDiscard?.let { action ->
@@ -149,7 +149,11 @@ fun StackingScreen(viewModel: CameraViewModel, mode: StackMode, onBack: () -> Un
         fitsChoices = mode == StackMode.PLANETARY && target == StackTarget.DEEP_SKY)
     if (browseRecordings) AppRecordingPicker(viewModel,
         onDismiss = { browseRecordings = false },
-        onSelect = { file -> browseRecordings = false; confirmDiscard { viewModel.openPlanetaryStack(file) } },
+        onSelect = { file ->
+            browseRecordings = false
+            if (coordinator.shouldConfirmReplacement(file)) pendingDiscard = { viewModel.openPlanetaryStack(file) }
+            else viewModel.openPlanetaryStack(file)
+        },
         onCamera = { browseRecordings = false; onCamera() },
         onSelectFits = { files -> browseRecordings = false; confirmDiscard { coordinator.loadFitsFiles(files) } },
         deepSkyLights = target == StackTarget.DEEP_SKY)
@@ -319,6 +323,26 @@ fun StackingScreen(viewModel: CameraViewModel, mode: StackMode, onBack: () -> Un
                 onDismiss = { fullscreenImage = false },
                 modifier = Modifier.fillMaxSize())
         }
+    }
+}
+
+/** Defer both navigation and opening the file until the existing offline result is safe to replace. */
+@Composable
+internal fun mediaStackAction(vm: CameraViewModel, onOpened: () -> Unit): (File) -> Unit {
+    var pending by remember(vm) { mutableStateOf<File?>(null) }
+    fun openFile(file: File) {
+        vm.openPlanetaryStack(file)
+        onOpened()
+    }
+    pending?.let { file ->
+        val task by vm.stacking.task.collectAsStateWithPageLifecycle()
+        val calibration by vm.stacking.calibration.state.collectAsStateWithPageLifecycle()
+        StackDiscardDialog(live = false, enabled = !task.busy && !calibration.busy,
+            onCancel = { pending = null },
+            onConfirm = { pending = null; openFile(file) })
+    }
+    return { file ->
+        if (vm.stacking.shouldConfirmReplacement(file)) pending = file else openFile(file)
     }
 }
 

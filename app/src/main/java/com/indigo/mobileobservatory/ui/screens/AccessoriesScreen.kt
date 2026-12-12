@@ -1,6 +1,7 @@
 package com.indigo.mobileobservatory.ui.screens
 
 import android.content.Context
+import android.os.Build
 import android.view.View
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
@@ -50,6 +51,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -73,6 +75,7 @@ import com.indigo.mobileobservatory.ui.devices.DeviceControlDestination
 import com.indigo.mobileobservatory.ui.viewmodel.CameraViewModel
 import com.indigo.mobileobservatory.util.FileLogger
 import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
 
 /**
  * Equipment owns the complete device details. A detail has one parent (the list),
@@ -134,11 +137,24 @@ fun DeviceQuickControlSheet(
     }
     val dismiss: () -> Unit = { if (editing) exit.request("close") else onDismiss() }
     val host = LocalView.current
+    val scope = rememberCoroutineScope()
+    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { value ->
+        if (value == SheetValue.Hidden && editing && (exit.dirty || exit.saving)) {
+            exit.request("close")
+            false
+        } else true
+    })
     ModalBottomSheet(
-        onDismissRequest = dismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { value ->
-            if (value == SheetValue.Hidden && editing && (exit.dirty || exit.saving)) { exit.request("close"); false } else true
-        }),
+        onDismissRequest = {
+            // On API 26–32 Material 3 1.1.2 consumes BACK in its popup and calls
+            // hide() before notifying us. Restore the sheet under the confirmation
+            // so keeping the draft leaves it editable and discarding goes up one level.
+            if (Build.VERSION.SDK_INT < 33 && editing) {
+                scope.launch { sheet.show() }
+                exit.request("back")
+            } else dismiss()
+        },
+        sheetState = sheet,
         containerColor = MaterialTheme.colorScheme.surface
     ) {
         MatchDevicePopupToHostWidth(host)

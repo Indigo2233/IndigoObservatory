@@ -6,6 +6,9 @@
     <string name="wf_capture">Capture</string>
     <string name="wf_media">Media</string>
     <string name="wf_equipment">Equipment</string>
+    <string name="wf_nav_sky_short">Sky</string>
+    <string name="wf_nav_capture_short">Shoot</string>
+    <string name="wf_nav_equipment_short">Gear</string>
     <string name="wf_recent">Recent</string>
     <string name="wf_videos">Videos</string>
     <string name="wf_media_empty">Your photos, videos and saved stacks will appear here.</string>
