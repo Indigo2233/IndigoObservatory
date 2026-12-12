@@ -15,8 +15,8 @@
     <string name="iris_expired_position">This comet position has expired. Look it up again.</string>
     <string name="iris_ra_hours">RA　%1$s h</string>
     <string name="iris_dec_degrees">Dec　%1$s°</string>
-    <string name="iris_fixed_position">Updates the sky target without slewing or starting capture.</string>
-    <string name="iris_snapshot_position">Marks this instant only. The comet will move. Does not change tracking or slew the mount.</string>
+    <string name="iris_fixed_position">Sets the shared target and updates the capture name when idle. No slew or capture will start.</string>
+    <string name="iris_snapshot_position">Sets the shared target and updates the capture name when idle. The marker stays fixed as the comet moves. No tracking change or slew.</string>
     <string name="iris_voice">Voice input</string>
     <string name="iris_voice_stop">Stop reading</string>
     <string name="iris_voice_read">Read last answer aloud</string>
