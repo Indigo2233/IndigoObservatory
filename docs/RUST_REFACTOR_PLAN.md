@@ -131,8 +131,9 @@ C/C++ 共 171,008 行，其中参考代码约占 89.5%。剔除表中最后两�
 - `Mp4YuvConverter` 的 Mono、RGB、Bayer NV12 转换、白平衡、缩放和大型 Bayer 并行路径已进入 Rust。
 - `FrameProcessor.computeHistogram` 的逐像素统计已进入 Rust。Kotlin 保留高位布局探测和拉伸点计算。
 - `PlanetaryQualityEstimator.measure` 已进入 `planetary_stack`。JNI 测试验证了评分、黑帧拒绝、ROI 隔离和取消回调。
-- `imaging_codec` 25 项与 `planetary_stack` 7 项 Rust 测试通过。全量 JVM 回归 1,965 项通过。
+- `imaging_codec` 26 项与 `planetary_stack` 8 项 Rust 测试通过。全量 JVM 回归 1,966 项通过。
 - Android x86_64 新增 7 项 JNI 测试通过，已有 MP4 写入与相机录像集成测试 7 项通过。
+- CodexReview `cr-20261214-001458-a21e3f` 第一轮发现 Bayer 绿色插值窄化回归。修复后第二轮复核无 findings。
 
 ## 5. 原功能回归矩阵
 

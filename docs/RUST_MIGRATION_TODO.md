@@ -94,12 +94,13 @@ cargo install cargo-ndk --locked
 
 ### 批次 2、3 验证记录
 
-- `imaging_codec` 25 项 Rust 测试通过，`planetary_stack` 7 项 Rust 测试通过。
+- `imaging_codec` 26 项 Rust 测试通过，`planetary_stack` 8 项 Rust 测试通过。
 - `cargo fmt --check` 和 Clippy `-D warnings` 对两个 crate 均通过。
-- 全量 JVM 回归 1,965 项通过，0 失败，0 跳过。
+- 全量 JVM 回归 1,966 项通过，0 失败，0 跳过。
 - Android x86_64 新增 JNI 测试 7 项通过，覆盖录像规范化、NV12、直方图、行星质量和取消。
 - 已有 MP4 写入、相机录像裁切、格式切换和软件合并集成测试 7 项通过。
 - `assembleDebug`、`assembleDebugAndroidTest` 和 `lintDebug` 通过。
+- CodexReview `cr-20261214-001458-a21e3f` 第一轮发现 Bayer 绿色邻点先窄化再平均的 P1 回归。修复为 `u16` 内先平均再转 `u8`，增加 Rust、JVM 和 Android 绝对输出测试，第二轮复核无 findings。
 
 ### RUST-01：深空叠加累加器
 
