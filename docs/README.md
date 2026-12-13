@@ -12,6 +12,7 @@
 
 | 文档 | 状态 | 还缺什么 |
 |---|---|---|
+| [Rust 重构计划](RUST_REFACTOR_PLAN.md) · [迁移清单](RUST_MIGRATION_TODO.md) | 8 个 Rust 模块已接入，下一轮为计划阶段 | 软件像素合并的真机基线、差异测试与回退演练 |
 | [铱 · 随身观测助手](IRIS_FIELD_ASSISTANT.md) | 第一版范围与验收 | 个人 API、现场设备与角色交互验证 |
 | [`WF_PHASE_0_1_ACCEPTANCE.md`](WF_PHASE_0_1_ACCEPTANCE.md) | `[~]` 首批代码与分层证据 | 真实新手、物理设备和系统手势验收 |
 | [`WF_REMAINING_IMPLEMENTATION.md`](WF_REMAINING_IMPLEMENTATION.md) | `[~]` 后续整合与验证总账，含相机/制冷闪退 | 最新代码回归、独立实拍与两名新手验收；本轮状态以此为准 |

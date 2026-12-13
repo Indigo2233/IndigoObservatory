@@ -4,6 +4,17 @@
 
 将不依赖 Android 生命周期和 UI 的自研计算代码逐步迁移到 Rust。Android 平台接口、厂商 SDK 和 Compose UI 继续保留 Kotlin/C++ 适配层。
 
+## v1.1.1 后续工作
+
+按 [Rust 重构计划](RUST_REFACTOR_PLAN.md) 逐项验收。新增领域计算优先 Rust，存量代码先测量、回放和比较。以下条目均为计划，原有 RUST-01 至 RUST-08 的验证记录保留在下方。
+
+- [ ] **RUST-09** 固定旧实现输入输出、异常、取消和内存基线，验证比较器能检出故意引入的差异。
+- [~] **RUST-10** `SoftwareBinning` 的整帧像素合并已接入 `imaging_codec`。主机与 Android 34 x86_64 已逐字节验证 27 种格式、2×/3×/4×、大小端、别名和截断输入。待兼容 arm64 真机复核。
+- [ ] **RUST-11A/B** 先处理科学录像样本规范化，再处理 MP4 编码前 NV12 转换。分别验收原始帧与显示帧。
+- [ ] **RUST-12A/B** 按测量结果选择预览和叠加热点，保留原有处理顺序与内存准入规则。
+- [ ] **RUST-07A–D** 依次评估协议、指向、序列策略和状态转移，保留单一设备执行路径。
+- [ ] **RUST-13** 评估导星测量扩展，逐项清理已通过观察期的旧生产实现。
+
 ## 工具链
 
 - Rust stable：`rustc 1.95.0` 或更高版本，太阳线扫使用的 MJSol'Ex v0.0.3 要求该最低版本。
@@ -35,6 +46,22 @@ cargo install cargo-ndk --locked
 校准、星点匹配、深空累积、行星累积和太阳重建的生产计算路径均以 Rust 为准。Kotlin 回退像素循环已从这些路径移除。厂商 SDK、文件句柄、生命周期、权限、UI 和 JNI 数据编排仍由 Kotlin/C++ 适配层负责。
 
 ## 迁移清单
+
+### RUST-10：软件像素合并
+
+- 状态：进行中（代码与主机、模拟器验收完成，arm64 真机待复核）。
+- 实现：`app/src/main/rust/imaging_codec/src/binning.rs` 执行 Mono、RGB 和保留 CFA 相位的 Bayer 合并。JNI 直接访问 Kotlin 源与目标 `ByteArray`，不增加整帧中间副本。
+- Kotlin：`SoftwareBinning` 只保留倍率选择、`ReusableByteArrayPool`、缓冲区所有权、状态映射和 `FrameData` 元数据复制。生产像素循环与回退路径已删除。测试源码使用独立 Kotlin oracle 和固定 SHA-256 摘要验证 Rust。
+- 安全：尺寸乘法、源/目标容量、布局、别名和输出几何在写目标前校验。Rust panic 不跨越 JNI。源数组保持只读，目标在失败时归还缓冲池一次。
+- 验收记录（2026-12-13）：
+  - `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings` 和 `cargo test` 通过，crate 共 15 项测试。
+  - `SoftwareBinningTest` 与 `SoftwareBayerBinningTest` 覆盖 27 种像素格式、3 种倍率和两种字节序，Rust 输出与测试目录的独立 Kotlin oracle 逐字节一致。
+  - `SoftwareBinningInstrumentedTest` 在 Android 34 x86_64 模拟器上 2 项通过。
+  - 2048×2048 BAYER_RG16、2×。迁移前 Kotlin 基线中位 44.80 ms，强制 Rust 后 5 轮中位 8.32 ms，约 5.39×。该结果包含 JNI，不含下游消费，来自模拟器。
+  - 全量 JVM 回归 1,964 项通过，0 失败，0 跳过。`assembleDebug`、`assembleDebugAndroidTest` 和 `lintDebug` 通过。
+  - arm64 库已导出 `Java_com_indigo_mobileobservatory_camera_SoftwareBinningNative_bin`。当前实体手机只有 `armeabi-v7a`，未执行 arm64 真机验收。
+  - CodexReview `cr-20261213-214250-7600a2` 完成，未发现开放 finding。
+  - 相机相关仪器测试 24 项中 23 项通过。唯一失败为照片/FITS 时间断言相差 33 ms，位于 `FITSWriter` 与相机墙钟时间戳之间，尚未在本次迁移中修改。
 
 ### RUST-01：深空叠加累加器
 
@@ -127,8 +154,8 @@ cargo install cargo-ndk --locked
 ### RUST-07：领域状态机
 
 - 状态：待开始。
-- 范围：序列运行时、赤道仪协议解析、配件协议解析、指向计算。
-- 验收：协议回放、并发、取消和错误恢复测试通过。
+- 范围拆分为 07A 配件与架台协议、07B 指向与天文计算、07C 序列条件与触发器、07D 序列状态转移。Kotlin 保留设备执行、协程和持久化。
+- 验收包括协议回放、数值参考、并发、取消、中断恢复和真实设备验证。影子实现禁止发送设备指令。按 [回归矩阵与切换规则](RUST_REFACTOR_PLAN.md) 分项记录。
 
 ### RUST-08：PHD2 数值核心评估
 

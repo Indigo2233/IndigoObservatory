@@ -2,6 +2,8 @@
 
 #![allow(unsafe_code)]
 
+mod binning;
+
 use jni::JNIEnv;
 use jni::objects::{JByteArray, JClass, JObject, JObjectArray, JString};
 use jni::sys::{jboolean, jint, jlong, jsize};
