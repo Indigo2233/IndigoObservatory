@@ -119,7 +119,7 @@ C/C++ 共 171,008 行，其中参考代码约占 89.5%。剔除表中最后两�
 | 性能采样 | 2048×2048 BAYER_RG16、2×。迁移前 Kotlin 基线中位 44.80 ms，强制 Rust 后 5 轮中位 8.32 ms，约为 5.39×提升。该数据含 JNI，不含后续消费者，且来自软件渲染模拟器 |
 | 构建与打包 | arm64 Debug APK 包含 `libimaging_codec_jni.so` 和 `Java_com_indigo_mobileobservatory_camera_SoftwareBinningNative_bin`。x86/x86_64 仪器测试 APK 已实际安装并运行 |
 | 全量回归 | JVM 1,964 项通过，0 失败，0 跳过。Android 测试源码、Debug APK 和 Lint 编译通过 |
-| 独立审查 | CodexReview `cr-20261213-214250-7600a2` 完成，P0–P3 findings 均为空 |
+| 独立审查 | CodexReview `cr-20261213-223457-93e589` 完成两轮 AIS 高强度审查，Rust 专项复核后 findings 仍为空 |
 
 相机相关仪器测试在模拟器上定向运行 24 项，23 项通过。`CameraCfaPipelineInstrumentedTest` 的照片/FITS 时间断言相差 33 ms，失败点为 `FITSWriter` 对比相机墙钟时间戳，软件像素合并测试本身通过。该项保留为独立时序问题，未在本次迁移中修改。详细 XML 在 `out/rust-stage1/camera-cfa-timing-failure.xml`。
 

@@ -60,7 +60,7 @@ cargo install cargo-ndk --locked
   - 2048×2048 BAYER_RG16、2×。迁移前 Kotlin 基线中位 44.80 ms，强制 Rust 后 5 轮中位 8.32 ms，约 5.39×。该结果包含 JNI，不含下游消费，来自模拟器。
   - 全量 JVM 回归 1,964 项通过，0 失败，0 跳过。`assembleDebug`、`assembleDebugAndroidTest` 和 `lintDebug` 通过。
   - arm64 库已导出 `Java_com_indigo_mobileobservatory_camera_SoftwareBinningNative_bin`。当前实体手机只有 `armeabi-v7a`，未执行 arm64 真机验收。
-  - CodexReview `cr-20261213-214250-7600a2` 完成，未发现开放 finding。
+  - CodexReview `cr-20261213-223457-93e589` 完成两轮 AIS 高强度审查和 Rust JNI/数值复核，未发现开放 finding。
   - 相机相关仪器测试 24 项中 23 项通过。唯一失败为照片/FITS 时间断言相差 33 ms，位于 `FITSWriter` 与相机墙钟时间戳之间，尚未在本次迁移中修改。
 
 ### RUST-01：深空叠加累加器
