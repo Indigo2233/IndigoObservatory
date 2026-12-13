@@ -86,6 +86,33 @@ internal class HighBitLayoutDetector(
     }
 }
 
+internal const val FRAME_HISTOGRAM_KIND_MONO8 = 0
+internal const val FRAME_HISTOGRAM_KIND_MONO_HIGH = 1
+internal const val FRAME_HISTOGRAM_KIND_RGB24 = 2
+internal const val FRAME_HISTOGRAM_KIND_RGB48 = 3
+internal const val FRAME_HISTOGRAM_NATIVE_OK = 0
+internal const val FRAME_HISTOGRAM_NATIVE_INVALID_INPUT = -1
+internal const val FRAME_HISTOGRAM_NATIVE_PANIC = -2
+
+internal object FrameProcessorNative {
+    val available: Boolean = try {
+        System.loadLibrary("imaging_codec_jni")
+        true
+    } catch (_: UnsatisfiedLinkError) {
+        false
+    }
+
+    @JvmStatic
+    external fun histogram(
+        source: ByteArray,
+        bins: IntArray,
+        pixels: Int,
+        kind: Int,
+        shift: Int,
+        bigEndian: Boolean
+    ): Int
+}
+
 /** One display recipe shared by live frames, saved frames and their native regions. */
 data class CameraPreviewSettings(
     val autoStretch: Boolean = true, val blackPoint: Int = 0, val whitePoint: Int = 255,
@@ -711,22 +738,18 @@ class FrameProcessor(private val bitmapBufferCount: Int = 2, private val downsam
     }
 
     fun computeHistogram(frame: FrameData, traits: PixelTraits? = null): HistogramData {
-        val totalPixels = frame.width * frame.height
+        val measuredPixels = frame.width.toLong() * frame.height
+        require(measuredPixels in 1..Int.MAX_VALUE.toLong()) {
+            "Preview histogram dimensions exceed the buffer limit"
+        }
+        val totalPixels = measuredPixels.toInt()
         rawByteOrder = traits?.byteOrder ?: ByteOrder.LITTLE_ENDIAN
 
         if (frame.pixelFormat == PixelFormat.RGB48) {
             detectedEffectiveBits = 16
             val numBins = 1024
             val bins = reusableHistogramBins(numBins)
-            for (i in 0 until totalPixels) {
-                val base = i * 6
-                if (base + 5 >= frame.data.size) break
-                val r = (frame.data[base].toInt() and 0xFF) or ((frame.data[base + 1].toInt() and 0xFF) shl 8)
-                val g = (frame.data[base + 2].toInt() and 0xFF) or ((frame.data[base + 3].toInt() and 0xFF) shl 8)
-                val b = (frame.data[base + 4].toInt() and 0xFF) or ((frame.data[base + 5].toInt() and 0xFF) shl 8)
-                val lum = (r * 299 + g * 587 + b * 114) / 1000
-                bins[(lum shr 6).coerceIn(0, 1023)]++
-            }
+            fillHistogramBins(frame, totalPixels, bins, FRAME_HISTOGRAM_KIND_RGB48)
             val maxCount = bins.max()
             return computeStretchPoints(bins, numBins, maxCount, totalPixels)
         }
@@ -735,15 +758,7 @@ class FrameProcessor(private val bitmapBufferCount: Int = 2, private val downsam
             detectedEffectiveBits = 8
             val numBins = 256
             val bins = reusableHistogramBins(numBins)
-            for (i in 0 until totalPixels) {
-                val base = i * 3
-                if (base + 2 >= frame.data.size) break
-                val r = frame.data[base].toInt() and 0xFF
-                val g = frame.data[base + 1].toInt() and 0xFF
-                val b = frame.data[base + 2].toInt() and 0xFF
-                val lum = ((r * 299 + g * 587 + b * 114) / 1000).coerceIn(0, 255)
-                bins[lum]++
-            }
+            fillHistogramBins(frame, totalPixels, bins, FRAME_HISTOGRAM_KIND_RGB24)
             val maxCount = bins.max()
             return computeStretchPoints(bins, numBins, maxCount, totalPixels)
         }
@@ -783,11 +798,7 @@ class FrameProcessor(private val bitmapBufferCount: Int = 2, private val downsam
 
             val numBins = 1024
             val bins = reusableHistogramBins(numBins)
-            for (i in 0 until totalPixels) {
-                var value = readRaw16(frame.data, i * 2)
-                if (detectedBitShift > 0) value = value shr detectedBitShift
-                bins[value.coerceIn(0, 1023)]++
-            }
+            fillHistogramBins(frame, totalPixels, bins, FRAME_HISTOGRAM_KIND_MONO_HIGH)
             val maxCount = bins.max()
             return computeStretchPoints(bins, numBins, maxCount, totalPixels)
         } else {
@@ -795,12 +806,40 @@ class FrameProcessor(private val bitmapBufferCount: Int = 2, private val downsam
             detectedBitShift = 0
             val numBins = 256
             val bins = reusableHistogramBins(numBins)
-            for (i in 0 until totalPixels) {
-                val value = frame.data[i].toInt() and 0xFF
-                bins[value]++
-            }
+            fillHistogramBins(frame, totalPixels, bins, FRAME_HISTOGRAM_KIND_MONO8)
             val maxCount = bins.max()
             return computeStretchPoints(bins, numBins, maxCount, totalPixels)
+        }
+    }
+
+    private fun fillHistogramBins(
+        frame: FrameData,
+        totalPixels: Int,
+        bins: IntArray,
+        kind: Int
+    ) {
+        check(FrameProcessorNative.available) {
+            "Preview histogram Rust library is unavailable"
+        }
+        val status = try {
+            FrameProcessorNative.histogram(
+                frame.data,
+                bins,
+                totalPixels,
+                kind,
+                detectedBitShift.coerceAtLeast(0),
+                rawByteOrder == ByteOrder.BIG_ENDIAN
+            )
+        } catch (_: LinkageError) {
+            throw IllegalStateException("Preview histogram Rust library is unavailable")
+        }
+        when (status) {
+            FRAME_HISTOGRAM_NATIVE_OK -> Unit
+            FRAME_HISTOGRAM_NATIVE_INVALID_INPUT ->
+                throw IllegalArgumentException("Invalid preview histogram input")
+            FRAME_HISTOGRAM_NATIVE_PANIC ->
+                throw IllegalStateException("Preview histogram Rust backend failed")
+            else -> throw IllegalStateException("Unknown preview histogram status $status")
         }
     }
 

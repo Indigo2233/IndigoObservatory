@@ -2,6 +2,8 @@ use jni::objects::{JClass, JDoubleArray, JFloatArray, JObject, JShortArray, Rele
 use jni::sys::{jint, jlong, jshort};
 use jni::JNIEnv;
 
+mod quality;
+
 const INVALID: jint = -1;
 const COVERAGE_LIMIT: jint = -2;
 const CANCELLED: jint = -3;

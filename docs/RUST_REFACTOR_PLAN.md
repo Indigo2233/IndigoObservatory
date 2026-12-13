@@ -125,6 +125,15 @@ C/C++ 共 171,008 行，其中参考代码约占 89.5%。剔除表中最后两�
 
 `RUST-10` 的软件实现验收已经完成。主机和 Android 模拟器验证了功能、JNI、固定摘要、性能和错误路径，arm64 交叉构建、APK 打包与导出符号也已核对。兼容 arm64 真机的负载、内存和冻结样本验证属于独立硬件覆盖矩阵，不改变本次软件迁移的完成状态。当前连接的实体手机仅有 `armeabi-v7a`，不能运行本项目的 `arm64-v8a` 安装包。生产路径保持强制 Rust，不因硬件测试排期恢复 Kotlin 回退。
 
+### 4.4 批次 2、3 实施结果
+
+- `RawRecordingNormalizer` 的样本转换已进入 `imaging_codec`。独立目标缓冲和独占缓冲原地压缩均通过逐字节测试。
+- `Mp4YuvConverter` 的 Mono、RGB、Bayer NV12 转换、白平衡、缩放和大型 Bayer 并行路径已进入 Rust。
+- `FrameProcessor.computeHistogram` 的逐像素统计已进入 Rust。Kotlin 保留高位布局探测和拉伸点计算。
+- `PlanetaryQualityEstimator.measure` 已进入 `planetary_stack`。JNI 测试验证了评分、黑帧拒绝、ROI 隔离和取消回调。
+- `imaging_codec` 25 项与 `planetary_stack` 7 项 Rust 测试通过。全量 JVM 回归 1,965 项通过。
+- Android x86_64 新增 7 项 JNI 测试通过，已有 MP4 写入与相机录像集成测试 7 项通过。
+
 ## 5. 原功能回归矩阵
 
 下表列出现有回归入口和需要补齐的验证场景。测试类名可在 `app/src/test`、`app/src/androidTest` 查找。保留原有断言，单独增加强制调用 Rust 的测试。每个测试必须能报告后端，避免库缺失导致两次都走旧实现。

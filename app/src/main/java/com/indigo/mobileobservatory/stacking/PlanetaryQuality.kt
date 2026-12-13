@@ -42,85 +42,51 @@ object PlanetaryQualityEstimator {
 
     fun measure(image: LinearImage, roi: PixelRoi, edges: PlanetaryImageEdges, checkCancelled: () -> Unit = {}): PlanetaryQuality {
         roi.checked(image.width, image.height)
-        val histogram = IntArray(1024)
-        val noiseHistogram = IntArray(1024)
-        val stride = max(1, sqrt(roi.width.toDouble() * roi.height / 200_000.0).toInt())
-        var count = 0
-        var saturated = 0
-        for (y in roi.top + 2 until roi.bottom - 2 step stride) {
-            checkCancelled()
-            for (x in roi.left + 2 until roi.right - 2 step stride) {
-                val v = PlanetarySampling.luma(image, x, y)
-                if (!v.isFinite()) continue
-                histogram[(v * 1023).toInt().coerceIn(0, 1023)]++
-                if (v >= 0.995f) saturated++
-                val lap = 4 * v - PlanetarySampling.luma(image, x - 1, y) - PlanetarySampling.luma(image, x + 1, y) -
-                    PlanetarySampling.luma(image, x, y - 1) - PlanetarySampling.luma(image, x, y + 1)
-                noiseHistogram[(abs(lap) * 1023).toInt().coerceIn(0, 1023)]++
-                count++
-            }
+        check(PlanetaryQualityNative.available) {
+            "Planetary quality Rust library is unavailable"
         }
-        fun quantile(hist: IntArray, fraction: Double): Double {
-            var n = 0
-            val target = max(1, ceil(count * fraction).toInt())
-            for (i in hist.indices) { n += hist[i]; if (n >= target) return i / 1023.0 }
-            return 0.0
+        val result = DoubleArray(6)
+        val status = try {
+            PlanetaryQualityNative.measure(
+                image.pixels,
+                result,
+                image.width,
+                image.height,
+                image.channels,
+                roi.left,
+                roi.top,
+                roi.width,
+                roi.height,
+                edges.left,
+                edges.top,
+                edges.right,
+                edges.bottom,
+                PlanetaryQualityCancelCheck { checkCancelled(); false }
+            )
+        } catch (_: LinkageError) {
+            throw IllegalStateException("Planetary quality Rust library is unavailable")
         }
-        val background = quantile(histogram, 0.1)
-        val high = quantile(histogram, 0.98)
-        val contrast = high - background
-        // sigma of five-point Laplacian = sqrt(20) sigma, median |normal| = .67449 sigma.
-        val noise = quantile(noiseHistogram, 0.5) / 3.016
-        val threshold = background + max(0.006, max(contrast * 0.12, noise * 4))
-        var target = 0
-        var gradient = 0.0
-        var borderSignal = 0
-        var borderCount = 0
-        for (y in roi.top + 2 until roi.bottom - 2 step stride) {
-            checkCancelled()
-            for (x in roi.left + 2 until roi.right - 2 step stride) {
-                val value = PlanetarySampling.smooth(image, x, y)
-                if (!value.isFinite() || value <= threshold || value >= .995) continue
-                val gx = (PlanetarySampling.smooth(image, x + 1, y) - PlanetarySampling.smooth(image, x - 1, y)) * .5
-                val gy = (PlanetarySampling.smooth(image, x, y + 1) - PlanetarySampling.smooth(image, x, y - 1)) * .5
-                if (!gx.isFinite() || !gy.isFinite()) continue
-                gradient += max(0.0, gx * gx + gy * gy - noise * noise * .15)
-                target++
-            }
+        when (status) {
+            PLANETARY_QUALITY_NATIVE_OK -> Unit
+            PLANETARY_QUALITY_NATIVE_CANCELLED ->
+                throw java.util.concurrent.CancellationException("Planetary quality discarded")
+            PLANETARY_QUALITY_NATIVE_INVALID_INPUT ->
+                throw IllegalArgumentException("Invalid planetary quality input")
+            PLANETARY_QUALITY_NATIVE_PANIC ->
+                throw IllegalStateException("Planetary quality Rust backend failed")
+            else -> throw IllegalStateException("Unknown planetary quality status $status")
         }
-        // Check physical sensor boundaries, not the requested ROI boundary (a cropped lunar ROI is legitimate).
-        val edgeStep = max(1, min(image.width, image.height) / 512)
-        for (x in 1 until image.width - 1 step edgeStep) {
-            for (y in intArrayOf(1, image.height - 2)) {
-                if (y == 1 && !edges.top || y == image.height - 2 && !edges.bottom) continue
-                if (x >= roi.left && x < roi.right && y >= roi.top && y < roi.bottom) {
-                    borderCount++; if (PlanetarySampling.luma(image, x, y) > threshold) borderSignal++
-                }
-            }
+        val rejection = PlanetaryRejection.entries.getOrElse(result[5].toInt()) {
+            error("Unknown planetary quality rejection ${result[5]}")
         }
-        for (y in 1 until image.height - 1 step edgeStep) {
-            for (x in intArrayOf(1, image.width - 2)) {
-                if (x == 1 && !edges.left || x == image.width - 2 && !edges.right) continue
-                if (x >= roi.left && x < roi.right && y >= roi.top && y < roi.bottom) {
-                    borderCount++; if (PlanetarySampling.luma(image, x, y) > threshold) borderSignal++
-                }
-            }
-        }
-        val fraction = target.toDouble() / max(1, count)
-        val sharpness = sqrt(gradient / max(1, target))
-        val snr = contrast / max(0.001, noise)
-        val rejection = when {
-            saturated > count * .25 -> PlanetaryRejection.SATURATION
-            count < 32 || contrast < 0.008 -> PlanetaryRejection.LOW_SIGNAL
-            snr < 5.0 -> PlanetaryRejection.NOISE
-            target < 20 || sharpness < .00015 -> PlanetaryRejection.LOW_SIGNAL
-            // A surface filling the entire ROI is supported; reject partially clipped isolated disks.
-            borderCount > 0 && borderSignal > borderCount * .04 && fraction < .65 -> PlanetaryRejection.OUT_OF_FRAME
-            else -> PlanetaryRejection.NONE
-        }
-        // Absolute sharpness rewards true contrast, normalized term rewards edge/detail resolution.
-        val score = (sharpness / max(.02, contrast) * (snr / (snr + 8)) * sqrt(contrast) * 10).coerceIn(0.0, 1.0)
-        return PlanetaryQuality(if (rejection == PlanetaryRejection.NONE) score else 0.0, sharpness, noise, contrast, fraction, rejection)
+        return PlanetaryQuality(
+            score = result[0],
+            sharpness = result[1],
+            noise = result[2],
+            contrast = result[3],
+            targetFraction = result[4],
+            rejection = rejection
+        )
     }
 }
 
@@ -156,4 +122,41 @@ internal object PlanetarySampling {
         return (p[iy * width + ix] * (1 - fx) + p[iy * width + nx] * fx) * (1 - fy) +
             (p[ny * width + ix] * (1 - fx) + p[ny * width + nx] * fx) * fy
     }
+}
+
+internal fun interface PlanetaryQualityCancelCheck {
+    fun isCancelled(): Boolean
+}
+
+internal const val PLANETARY_QUALITY_NATIVE_OK = 0
+internal const val PLANETARY_QUALITY_NATIVE_INVALID_INPUT = -1
+internal const val PLANETARY_QUALITY_NATIVE_PANIC = -2
+internal const val PLANETARY_QUALITY_NATIVE_CANCELLED = -3
+
+internal object PlanetaryQualityNative {
+    val available: Boolean = try {
+        System.loadLibrary("planetary_stack_jni")
+        true
+    } catch (_: UnsatisfiedLinkError) {
+        false
+    }
+
+    @JvmStatic
+    @Suppress("LongParameterList")
+    external fun measure(
+        samples: FloatArray,
+        result: DoubleArray,
+        width: Int,
+        height: Int,
+        channels: Int,
+        left: Int,
+        top: Int,
+        roiWidth: Int,
+        roiHeight: Int,
+        edgeLeft: Boolean,
+        edgeTop: Boolean,
+        edgeRight: Boolean,
+        edgeBottom: Boolean,
+        cancelled: PlanetaryQualityCancelCheck
+    ): Int
 }

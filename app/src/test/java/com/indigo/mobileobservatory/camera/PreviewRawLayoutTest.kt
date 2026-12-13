@@ -53,6 +53,35 @@ class PreviewRawLayoutTest {
         assertArrayEquals(little, big)
     }
 
+    @Test fun rgbHistogramsUseTheExistingIntegerLumaFormula() {
+        val rgb24 = byteArrayOf(
+            255.toByte(), 0, 0,
+            0, 255.toByte(), 0,
+            0, 0, 255.toByte()
+        )
+        val bins24 = FrameProcessor().computeHistogram(
+            FrameData(rgb24, 3, 1, PixelFormat.RGB24, 1, 0)
+        ).bins
+        assertEquals(1, bins24[76])
+        assertEquals(1, bins24[149])
+        assertEquals(1, bins24[29])
+
+        val rgb48 = ByteArray(6)
+        for (index in 0 until 3) {
+            val value = when (index) {
+                0 -> 65535
+                1 -> 0
+                else -> 0
+            }
+            rgb48[index * 2] = value.toByte()
+            rgb48[index * 2 + 1] = (value ushr 8).toByte()
+        }
+        val bins48 = FrameProcessor().computeHistogram(
+            FrameData(rgb48, 1, 1, PixelFormat.RGB48, 1, 0)
+        ).bins
+        assertEquals(1, bins48[306])
+    }
+
     private fun frame(values: IntArray, order: ByteOrder = ByteOrder.LITTLE_ENDIAN): FrameData {
         val bytes = java.nio.ByteBuffer.allocate(values.size * 2).order(order)
         values.forEach { bytes.putShort(it.toShort()) }

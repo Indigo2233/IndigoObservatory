@@ -46,6 +46,13 @@ class Mp4ColorLayoutTest {
         assertTrue((actual.uv[1].toInt() and 255) > 128)
     }
 
+    @Test fun uniformBrightBayerKeepsNeutralChromaAndCorrectLuma() {
+        val frame = FrameData(ByteArray(16) { 200.toByte() }, 4, 4, PixelFormat.BAYER_RG8, 1, 0)
+        val output = Mp4YuvConverter().convert(frame, 4, 4)
+        assertTrue(output.y.copyOf(16).all { (it.toInt() and 255) == 188 })
+        assertTrue(output.uv.copyOf(8).all { (it.toInt() and 255) == 128 })
+    }
+
     private fun rgb24(rgb: IntArray): FrameData = FrameData(
         ByteArray(4 * 4 * 3) { rgb[it % 3].toByte() }, 4, 4, PixelFormat.RGB24, 1, 0)
 

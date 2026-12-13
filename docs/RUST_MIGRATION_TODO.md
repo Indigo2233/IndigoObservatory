@@ -10,8 +10,8 @@
 
 - [ ] **RUST-09** 固定旧实现输入输出、异常、取消和内存基线，验证比较器能检出故意引入的差异。
 - [x] **RUST-10** `SoftwareBinning` 的整帧像素合并已接入 `imaging_codec`。主机与 Android 34 x86_64 已逐字节验证 27 种格式、2×/3×/4×、大小端、别名和截断输入。arm64 构建、打包和导出符号已核对，真机运行纳入独立硬件覆盖矩阵。
-- [ ] **RUST-11A/B** 先处理科学录像样本规范化，再处理 MP4 编码前 NV12 转换。分别验收原始帧与显示帧。
-- [ ] **RUST-12A/B** 按测量结果选择预览和叠加热点，保留原有处理顺序与内存准入规则。
+- [x] **RUST-11A/B** 科学录像样本规范化和 MP4 编码前 NV12 转换已迁移到 Rust，主路径不再执行 Kotlin 逐像素转换。
+- [x] **RUST-12A/B** 预览直方图统计和行星质量评估已迁移到 Rust，位深探测、拉伸点、采样辅助函数与调用边界保留在 Kotlin。
 - [ ] **RUST-07A–D** 依次评估协议、指向、序列策略和状态转移，保留单一设备执行路径。
 - [ ] **RUST-13** 评估导星测量扩展，逐项清理已通过观察期的旧生产实现。
 
@@ -62,6 +62,44 @@ cargo install cargo-ndk --locked
   - arm64 库已导出 `Java_com_indigo_mobileobservatory_camera_SoftwareBinningNative_bin`。当前实体手机只有 `armeabi-v7a`，因此 arm64 真机运行属于独立硬件覆盖项，不阻塞本软件合并迁移的完成状态。
   - CodexReview `cr-20261213-223457-93e589` 完成两轮 AIS 高强度审查和 Rust JNI/数值复核，未发现开放 finding。
   - 相机相关仪器测试 24 项中 23 项通过。唯一失败为照片/FITS 时间断言相差 33 ms，位于 `FITSWriter` 与相机墙钟时间戳之间，尚未在本次迁移中修改。
+
+### RUST-11A：科学录像样本规范化
+
+- 状态：完成（2026-12-13）。
+- 实现：`imaging_codec/src/recording.rs` 执行逐样本解码、有效位提取、8/16 位容器转换、大小端读入、RGB/BGR 重排、右对齐和小端输出。
+- Kotlin：保留 `PixelFormat` 映射、`PixelTraits` 校验、CFA 标签计算、文件格式、队列和输出事务。`normalize`、`normalizeInto` 与 `normalizeOwnedInPlace` API 不变。
+- 内存：JNI 直接访问源和目标 `ByteArray`。调用方独占缓冲可按 16 → 8 位容器前向压缩，不创建整帧临时副本。
+- 安全：维度、样本宽度、容量、别名和原地扩展在写入前校验。原生库或符号缺失直接报错，不回退 Kotlin 循环。
+
+### RUST-11B：MP4 NV12 转换
+
+- 状态：完成（2026-12-13）。
+- 实现：`imaging_codec/src/mp4_yuv.rs` 执行 Mono、RGB、Bayer 到 NV12 的转换、整数 YUV 公式、白平衡、最近邻缩放和可并行 Bayer 分块。
+- Kotlin：保留复用 Y/UV/灰色工作区、MediaCodec 输入、行跨度和最终提交。空工作区、源和目标别名以及尺寸溢出由 JNI 边界拒绝。
+- 并行：大型偶数宽度 Bayer 帧可分成上下两半并行处理，分界取偶数行，Y 与 UV 写入区域互不重叠。
+
+### RUST-12A：预览直方图
+
+- 状态：完成（2026-12-13）。
+- 实现：`imaging_codec/src/preview_histogram.rs` 执行 Mono8、高位 Mono、RGB24 和 RGB48 的整数亮度统计。
+- Kotlin：继续负责高位布局探测、有效位状态、256/1024 桶复用、拉伸点计算、发布节流和 UI 状态。
+- 兼容：已知端序在统计前应用，12 位左右对齐得到相同直方图，截断 RGB 帧只统计完整像素。
+
+### RUST-12B：行星质量评估
+
+- 状态：完成（2026-12-13）。
+- 实现：`planetary_stack/src/quality.rs` 执行 Laplacian 噪声、亮度分位数、阈值、平滑梯度、物理边缘检测、拒绝原因和评分。
+- Kotlin：保留 ROI 合法性检查、`PlanetaryQuality` 类型、取消异常转换，以及供配准和其他叠加流程使用的 `PlanetarySampling`。
+- 取消：Rust 在采样行之间调用 JNI 取消谓词。谓词返回真或抛出异常时停止，不发布部分质量结果。
+
+### 批次 2、3 验证记录
+
+- `imaging_codec` 25 项 Rust 测试通过，`planetary_stack` 7 项 Rust 测试通过。
+- `cargo fmt --check` 和 Clippy `-D warnings` 对两个 crate 均通过。
+- 全量 JVM 回归 1,965 项通过，0 失败，0 跳过。
+- Android x86_64 新增 JNI 测试 7 项通过，覆盖录像规范化、NV12、直方图、行星质量和取消。
+- 已有 MP4 写入、相机录像裁切、格式切换和软件合并集成测试 7 项通过。
+- `assembleDebug`、`assembleDebugAndroidTest` 和 `lintDebug` 通过。
 
 ### RUST-01：深空叠加累加器
 

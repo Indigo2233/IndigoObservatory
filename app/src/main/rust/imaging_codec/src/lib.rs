@@ -3,6 +3,9 @@
 #![allow(unsafe_code)]
 
 mod binning;
+mod mp4_yuv;
+mod preview_histogram;
+mod recording;
 
 use jni::JNIEnv;
 use jni::objects::{JByteArray, JClass, JObject, JObjectArray, JString};
