@@ -521,7 +521,7 @@ internal fun CaptureWorkspaceScreen(
                             }
                         }
 
-                        if (!simulated && exposureCountdown > 0.5f) {
+                        if (!simulated && exposureCountdown > 0.05f) {
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.Center)

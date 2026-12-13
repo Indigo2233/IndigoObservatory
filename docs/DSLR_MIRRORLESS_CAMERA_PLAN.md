@@ -258,16 +258,15 @@ Live View 是 JPEG，不是 Bayer。`FrameProcessor` 的 debayer 路径不能用
 
 ## 11. 品牌差异（实施时按此后端拆分）
 
-### 11.1 Nikon（第一品牌）
+### 11.1 Nikon（第一品牌：D 系列单反与 Z 系列微单）
 
-- 会话：标准 `OpenSession`。
-- 属性：`ExposureTime`、`ExposureIndex`（ISO）、可选 `FNumber`。
-- Live View：厂商 opcode（Start/End/GetLiveViewImage）。D5100 在 LV 期间部分属性只读——用 `writable`。
-- 拍摄：`InitiateCapture` 或 Nikon Capture；B 门用厂商 B 门或快门保持。
-- 下载：`ObjectAdded` → `GetObject`。NEF 可能数 MB，按块读、给进度。
-- 菜单：USB 须为 MTP/PTP，不能是 Mass Storage。
-
-M0 必须在真机上确认：PID、GetDeviceInfo 字符串、ISO 列表、能否 LV、30 s 与 B 门。
+- 会话：标准 `OpenSession(1)`；若系统 MTP 残留打开态返回 `0x201E (SessionAlreadyOpen)`，先发 `CloseSession (0x1003)` 归零机身 `TransactionID` 再重开会话，避免后续 `0x2004 (InvalidTransactionID)`。
+- 传输层防溢出（实机根因）：D610 的 `GetDeviceInfo` 为 `389` 字节（单包 USB 2.0 `512B`）、Z 6 为 `527` 字节（单包 USB 3.0 `1024B`）。Android `UsbDeviceConnection.bulkTransfer` 若仅按 12 字节头请求会导致 `usbfs` `EOVERFLOW (-1)`；必须通过 `PtpPacketContainerReader` 按端点 `wMaxPacketSize` 整数倍分块读取并拼接 PTP 容器，且首次打开禁止无条件发送 `0x66 DeviceReset` / `CLEAR_HALT` 破坏健康机身的 USB Data Toggle。
+- 主机模式与自动 M 挡：连接时若支持 `0x90C2 (ChangeCameraMode)` 则切入主机模式（使 Z 6 在 `U1/U2/P/A/S` 物理转盘下仍允许改写曝光模式），自动保存并临时将 `0x500E (ExposureProgramMode)` 设为 `1 (Manual)` 解锁快门可写性，断开时恢复原挡位并退出主机模式。
+- 属性：`0x500D ExposureTime`（过滤 `0xFFFFFFFD Time` 与 `0xFFFFFFFF Bulb` 哨兵值，保留 `0.1 ms` 比例换算；同时兼容 `0xD100` 有理数快门）、`0x500F ExposureIndex`（ISO，过滤 `0xFFFF` Hi/Auto 哨兵）、可选 `0x5007 FNumber`。
+- Live View：`0x9201 StartLiveView` 后轮询 `0x90C8 DeviceReady` 等待反光板抬起稳定（D610 实测约 `320 ms`），再循环 `0x9203 GetLiveViewImage`；JPEG 提取使用最后一个 `FF D9`（避免截断在 EXIF 缩略图 EOI），容器上限提升至 `128 MiB` 以容纳 14-bit 无损压缩 `.NEF`。
+- 拍摄与存储（ZWO 式机内 SDRAM 直采）：默认将 `0xD10B (RecordingMedia)` 设为 `1 (SDRAM)` 并通过 `0x9207 (InitiateCaptureRecInMedia, AFSort=0xFFFFFFFF, SaveMedia=1)`（D5000/D90 等老机型回退 `0x90C0` 并在 `0xA002` 时暂切 `0xD161=4 MF`）直拍进机身高速内存，彻底绕开慢速 SD 卡写盘阻塞；退出 Live View 后对反光板下落 ~180 ms 期间的 `0x2019` 自动步进重试；超过机身定时快门上限时走 Nikon B 门（`0x9207` 启动、`0x920C TerminateCapture(0,0)` 终止，注意 `0x920A` 为 `EndMovieRec`）；按文件头魔数（JPEG `FF D8 FF` / TIFF-NEF `4D 4D 00 2A`）识别格式并支持 SDRAM 双阶段 `RAW+JPG` 顺序读取，连接与拍摄前后以 `0x90C3(0)` 清空残留 SDRAM 缓冲。
+- 已内置 PID 识别覆盖：D40/D40X/D60/D80/D90、D300/D300S/D700、D3200/D3300/D3400/D3500、D5000/D5100/D5200/D5300/D5500/D5600、D7000/D7100/D7200/D7500、D500、D600/D610、D750/D780、D800/D800E/D810/D810A/D850、Df、D3/D4/D5/D6，以及 Z 5/Z 6/Z 6 II/Z 6 III/Z 7/Z 7 II/Z 8/Z 9/Z 30/Z 50/Z fc/Z f（其余未知 Nikon PID 仍可通过 VID `0x04B0` + Still Image 接口类 `6/1/1` + `GetDeviceInfo` 型号字符串自动接入）。
 
 ### 11.2 Canon EOS（第二品牌）
 

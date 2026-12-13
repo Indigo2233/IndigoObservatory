@@ -38,6 +38,7 @@ import com.indigo.mobileobservatory.media.MediaBatchViewModel
 import com.indigo.mobileobservatory.media.MediaEditRecipeStore
 import com.indigo.mobileobservatory.media.MediaRename
 import com.indigo.mobileobservatory.media.MediaTrash
+import com.indigo.mobileobservatory.media.StillFitsMetadata
 import com.indigo.mobileobservatory.recording.MediaLibrary
 import com.indigo.mobileobservatory.util.ImageUtils
 import java.io.File
@@ -168,7 +169,11 @@ internal fun MediaFileBrowser(
     val trashEntries by produceState(emptyList<TrashFileEntry>(), trashDir, showTrash, trashRevision) {
         if (showTrash) value = withContext(Dispatchers.IO) {
             trashDir?.listFiles().orEmpty()
-                .filter { !it.name.startsWith('.') && !it.extension.equals("json", true) }
+                .filter {
+                    !it.name.startsWith('.') &&
+                        !it.extension.equals("json", true) &&
+                        !it.name.endsWith(".fits.hdr", true)
+                }
                 .sortedByDescending(File::lastModified)
                 .map {
                     TrashFileEntry(
@@ -569,6 +574,14 @@ private fun MediaFileRow(
         trashExpiresAtMs
             ?.let { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(it)) }
     }
+    val fitsSummary by produceState<String?>(null, info.file.absolutePath, info.size, trashExpiresAtMs) {
+        if (trashExpiresAtMs == null && info.file.isFile) {
+            value = withContext(Dispatchers.IO) {
+                StillFitsMetadata.quickRowSummary(info.file)
+            }
+        }
+    }
+    val rowNote = expiry?.let { stringResource(R.string.media_trash_expires, it) } ?: fitsSummary
     MediaListRow(
         icon = when (info.format) {
             "SER", "PSER", "MP4" -> Icons.Default.Movie
@@ -577,7 +590,7 @@ private fun MediaFileRow(
         },
         title = info.name,
         subtitle = "$date · ${info.format} · ${ImageUtils.formatFileSize(info.size)}",
-        note = expiry?.let { stringResource(R.string.media_trash_expires, it) },
+        note = rowNote,
         modifier = if (selecting) Modifier.semantics { selected = checked }.then(
             if (checked) Modifier.background(MaterialTheme.colorScheme.surfaceVariant) else Modifier
         ) else Modifier,

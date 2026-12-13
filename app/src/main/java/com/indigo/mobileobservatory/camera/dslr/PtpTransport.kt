@@ -23,6 +23,101 @@ internal class PtpTransactionCounter(private var nextValue: Int = 0) {
     }
 }
 
+/**
+ * Packet-aligned PTP Bulk IN container reader.
+ *
+ * Linux/Android usbfs returns -EOVERFLOW (-1 in UsbDeviceConnection.bulkTransfer) whenever
+ * the host submits a Bulk IN URB smaller than the USB packet transmitted by the camera
+ * (for example, requesting 12 bytes when Nikon sends a 389-byte GetDeviceInfo packet).
+ *
+ * Every underlying bulkRead call issued by this reader requests an exact integer multiple
+ * of [maxPacketSize], while preserving any trailing coalesced bytes for the next container.
+ */
+internal class PtpPacketContainerReader(
+    maxPacketSize: Int,
+    chunkTargetBytes: Int = DEFAULT_CHUNK_BYTES,
+    private val bulkRead: (buffer: ByteArray, offset: Int, length: Int, timeoutMs: Int) -> Int
+) {
+    val packetSize: Int = maxPacketSize.coerceAtLeast(64)
+    val chunkSize: Int = ((chunkTargetBytes.coerceAtLeast(packetSize) + packetSize - 1) / packetSize) * packetSize
+
+    private val scratch = ByteArray(chunkSize)
+    private var scratchOffset = 0
+    private var scratchLimit = 0
+
+    fun clearBuffer() {
+        scratchOffset = 0
+        scratchLimit = 0
+    }
+
+    fun readContainer(timeoutMs: Int, operation: String): PtpContainer {
+        val header = ByteArray(PtpConstants.HEADER_SIZE)
+        var headerFilled = 0
+        while (headerFilled < PtpConstants.HEADER_SIZE) {
+            ensureScratchBytes(timeoutMs, operation, headerFilled, PtpConstants.HEADER_SIZE)
+            val take = minOf(PtpConstants.HEADER_SIZE - headerFilled, scratchLimit - scratchOffset)
+            scratch.copyInto(header, destinationOffset = headerFilled, startIndex = scratchOffset, endIndex = scratchOffset + take)
+            scratchOffset += take
+            headerFilled += take
+        }
+
+        val lengthLong = ptpU32(header, 0)
+        if (lengthLong < PtpConstants.HEADER_SIZE || lengthLong > PtpConstants.MAX_CONTAINER_BYTES) {
+            clearBuffer()
+            throw PtpException("$operation PTP container length $lengthLong")
+        }
+        val length = lengthLong.toInt()
+        val type = ptpU16(header, 4)
+        val code = ptpU16(header, 6)
+        val transactionId = ptpU32(header, 8).toInt()
+        if (length == PtpConstants.HEADER_SIZE) {
+            return PtpContainer(type, code, transactionId, ByteArray(0))
+        }
+
+        // Allocate the payload buffer ONCE (avoids a duplicate 24-55 MB copyOfRange allocation on .NEF RAWs).
+        val payloadLength = length - PtpConstants.HEADER_SIZE
+        val payload = ByteArray(payloadLength)
+        var payloadOffset = 0
+
+        // 1) Drain any payload bytes already received inside the initial packet(s).
+        if (scratchOffset < scratchLimit) {
+            val take = minOf(payloadLength - payloadOffset, scratchLimit - scratchOffset)
+            scratch.copyInto(payload, destinationOffset = payloadOffset, startIndex = scratchOffset, endIndex = scratchOffset + take)
+            scratchOffset += take
+            payloadOffset += take
+        }
+
+        // 2) Drain all remaining container bytes through packet-aligned 16 KiB `scratch` reads
+        // (offset = 0, length <= Linux usbfs MAX_USBFS_BUFFER_SIZE = 16,384).
+        while (payloadOffset < payloadLength) {
+            ensureScratchBytes(timeoutMs, operation, PtpConstants.HEADER_SIZE + payloadOffset, length)
+            val take = minOf(payloadLength - payloadOffset, scratchLimit - scratchOffset)
+            scratch.copyInto(payload, destinationOffset = payloadOffset, startIndex = scratchOffset, endIndex = scratchOffset + take)
+            scratchOffset += take
+            payloadOffset += take
+        }
+
+        return PtpContainer(type, code, transactionId, payload)
+    }
+
+    private fun ensureScratchBytes(timeoutMs: Int, operation: String, offset: Int, total: Int) {
+        if (scratchOffset < scratchLimit) return
+        scratchOffset = 0
+        scratchLimit = 0
+        val read = bulkRead(scratch, 0, scratch.size, timeoutMs)
+        if (read <= 0) {
+            throw PtpException("$operation PTP bulk IN failed: $read at $offset/$total")
+        }
+        scratchLimit = read
+    }
+
+    companion object {
+        // Matches Linux kernel drivers/usb/core/devio.c MAX_USBFS_BUFFER_SIZE (16 KiB),
+        // an exact multiple of both USB 2.0 (512 B) and USB 3.0 (1024 B) wMaxPacketSize.
+        private const val DEFAULT_CHUNK_BYTES = 16_384
+    }
+}
+
 object DslrUsb {
     private const val TAG = "DslrUsb"
 
@@ -36,6 +131,11 @@ object DslrUsb {
     fun isGuideForbidden(brand: CameraBrand): Boolean = when (brand) {
         CameraBrand.NIKON, CameraBrand.CANON, CameraBrand.SONY -> true
         else -> false
+    }
+
+    fun displayName(device: UsbDevice): String = when (brandForVendor(device.vendorId)) {
+        CameraBrand.NIKON -> NikonUsbModels.modelName(device.productId, device.productName)
+        else -> device.productName?.takeIf { it.isNotBlank() } ?: "PTP Camera"
     }
 
     fun findPtpInterface(device: UsbDevice): PtpEndpoints? {
@@ -84,24 +184,38 @@ class PtpTransport(
 ) : PtpWire {
     private val lock = Any()
     private val transactionIds = PtpTransactionCounter()
+    private val reader = PtpPacketContainerReader(
+        maxPacketSize = endpoints.bulkIn.maxPacketSize.coerceAtLeast(512)
+    ) { buffer, offset, length, timeout ->
+        bulkInWithRetry(buffer, offset, length, timeout)
+    }
 
     fun claim() {
         if (!connection.claimInterface(endpoints.usbInterface, true)) {
             throw PtpException("Failed to claim PTP interface ${endpoints.usbInterface.id}")
         }
+        reader.clearBuffer()
     }
 
     fun release() {
+        reader.clearBuffer()
         runCatching { connection.releaseInterface(endpoints.usbInterface) }
     }
 
-    fun prepareNikonSession() {
+    /**
+     * Last-resort USB Still Image class reset, used ONLY after a clean PTP OpenSession
+     * attempt has failed at the USB transport layer. Unconditional reset or CLEAR_FEATURE(HALT)
+     * before the first OpenSession desynchronizes USB data toggles on Nikon DSLRs/mirrorless bodies.
+     */
+    fun recoverTransport() {
+        reader.clearBuffer()
+        val interfaceNumber = endpoints.usbInterface.id
         val resetResult = runCatching {
             connection.controlTransfer(
                 PTP_CONTROL_REQUEST_TYPE_CLASS_OUT,
                 PTP_CLASS_REQUEST_DEVICE_RESET,
                 0,
-                0,
+                interfaceNumber,
                 null,
                 0,
                 timeoutMs
@@ -110,7 +224,7 @@ class PtpTransport(
             FileLogger.w(TAG, "PTP device reset failed: ${result.message}")
             -1
         }
-        FileLogger.i(TAG, "PTP device reset result=$resetResult")
+        FileLogger.i(TAG, "PTP device reset iface=$interfaceNumber result=$resetResult")
         if (resetResult >= 0) {
             try {
                 Thread.sleep(NIKON_RESET_SETTLE_MS)
@@ -125,13 +239,16 @@ class PtpTransport(
     }
 
     override fun beginSession() {
-        transactionIds.reset()
+        synchronized(lock) {
+            transactionIds.reset()
+            reader.clearBuffer()
+        }
     }
 
     override fun transact(code: Int, params: LongArray, dataOut: ByteArray?): PtpResult =
         transact(code, params, dataOut, timeoutMs)
 
-    fun transact(code: Int, params: LongArray, dataOut: ByteArray?, timeoutMs: Int): PtpResult {
+    override fun transact(code: Int, params: LongArray, dataOut: ByteArray?, timeoutMs: Int): PtpResult {
         synchronized(lock) {
             val transactionId = transactionIds.next()
             val operation = "0x${code.toString(16).padStart(4, '0')} tx=$transactionId"
@@ -181,62 +298,29 @@ class PtpTransport(
     }
 
     private fun readContainerSkippingEvents(timeoutMs: Int, operation: String): PtpContainer {
-        repeat(8) {
-            val container = readContainer(timeoutMs, operation)
+        repeat(16) {
+            val container = reader.readContainer(timeoutMs, operation)
             if (container.type != PtpConstants.CONTAINER_EVENT) return container
         }
         throw PtpException("$operation PTP bulk IN filled with events")
     }
 
-    private fun readContainer(timeoutMs: Int, operation: String): PtpContainer {
-        val header = ByteArray(PtpConstants.HEADER_SIZE)
-        readFully(header, PtpConstants.HEADER_SIZE, timeoutMs = timeoutMs, operation = operation)
-        val length = ptpU32(header, 0).toInt()
-        if (length < PtpConstants.HEADER_SIZE || length > 24_000_000) {
-            throw PtpException("$operation PTP container length $length")
+    private fun bulkInWithRetry(buffer: ByteArray, offset: Int, length: Int, timeoutMs: Int): Int {
+        val t0 = System.nanoTime()
+        val read = connection.bulkTransfer(endpoints.bulkIn, buffer, offset, length, timeoutMs)
+        if (read > 0) return read
+        val elapsedMs = (System.nanoTime() - t0) / 1_000_000L
+        if (elapsedMs >= (timeoutMs - 250).coerceAtLeast(500)) {
+            // Genuine timeout (e.g. slow SD card flush): do NOT send CLEAR_FEATURE(ENDPOINT_HALT),
+            // which resets the host DATA0/DATA1 toggle mid-transfer and wedges Nikon PTP sessions.
+            return connection.bulkTransfer(endpoints.bulkIn, buffer, offset, length, timeoutMs)
         }
-        if (length == PtpConstants.HEADER_SIZE) return PtpContainer.parse(header)
-        val full = ByteArray(length)
-        header.copyInto(full)
-        readFully(
-            full,
-            length,
-            already = PtpConstants.HEADER_SIZE,
-            timeoutMs = timeoutMs,
-            operation = operation
-        )
-        return PtpContainer.parse(full)
-    }
-
-    private fun readFully(
-        buffer: ByteArray,
-        length: Int,
-        already: Int = 0,
-        timeoutMs: Int,
-        operation: String
-    ) {
-        var offset = already
-        var recoveryAttempted = false
-        while (offset < length) {
-            val sliceLength = length - offset
-            val read = connection.bulkTransfer(
-                endpoints.bulkIn,
-                buffer,
-                offset,
-                sliceLength,
-                timeoutMs
-            )
-            if (read <= 0) {
-                if (!recoveryAttempted) {
-                    recoveryAttempted = true
-                    clearEndpointHalt(endpoints.bulkIn, "IN")
-                    drainInput()
-                    continue
-                }
-                throw PtpException("$operation PTP bulk IN failed: $read at $offset/$length")
-            }
-            offset += read
+        // Immediate endpoint stall (< timeout): clear halt only if the USB connection is still alive.
+        if (!clearEndpointHalt(endpoints.bulkIn, "IN")) {
+            return read
         }
+        val retryTimeoutMs = minOf(timeoutMs, 1_500)
+        return connection.bulkTransfer(endpoints.bulkIn, buffer, offset, length, retryTimeoutMs)
     }
 
     private fun clearEndpointHalt(endpoint: UsbEndpoint, direction: String): Boolean {
@@ -258,8 +342,9 @@ class PtpTransport(
         return result >= 0
     }
 
-    private fun drainInput() {
-        val buffer = ByteArray(endpoints.bulkIn.maxPacketSize.coerceAtLeast(64))
+    fun drainInput() {
+        reader.clearBuffer()
+        val buffer = ByteArray(endpoints.bulkIn.maxPacketSize.coerceAtLeast(512))
         var total = 0
         repeat(MAX_DRAIN_PACKETS) {
             val read = runCatching {
@@ -286,8 +371,8 @@ class PtpTransport(
         private const val USB_CONTROL_REQUEST_TYPE_STANDARD_OUT = 0x02
         private const val USB_STANDARD_REQUEST_CLEAR_FEATURE = 0x01
         private const val USB_FEATURE_ENDPOINT_HALT = 0x00
-        private const val NIKON_RESET_SETTLE_MS = 2_500L
+        private const val NIKON_RESET_SETTLE_MS = 1_500L
         private const val MAX_DRAIN_PACKETS = 8
-        private const val DRAIN_TIMEOUT_MS = 100
+        private const val DRAIN_TIMEOUT_MS = 80
     }
 }

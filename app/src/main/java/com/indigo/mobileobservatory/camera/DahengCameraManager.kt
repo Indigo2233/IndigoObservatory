@@ -234,7 +234,8 @@ class DahengCameraManager(
                             }
                             releaseUsbHold()
                             _connectionState.value = ConnectionState.Disconnected
-                            _devices.value = emptyList()
+                            dropListedDevice(usbDevice)
+                            enumerateDevices()
                         } else {
                             closeCamera()
                             _connectionState.value = ConnectionState.Disconnected
@@ -488,7 +489,7 @@ class DahengCameraManager(
                 val usbManager = context.getSystemService(Context.USB_SERVICE) as UsbManager
                 for ((_, usbDev) in usbManager.deviceList) {
                     if (!DslrUsb.isSupportedMainCamera(usbDev)) continue
-                    val productName = usbDev.productName?.takeIf { it.isNotBlank() } ?: "Nikon PTP"
+                    val productName = DslrUsb.displayName(usbDev)
                     allDevices.add(
                         DeviceEntry(
                             index = allDevices.size,

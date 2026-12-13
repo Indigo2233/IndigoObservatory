@@ -12,7 +12,13 @@ object MediaTrash {
     const val RETENTION_MS = 7L * 24L * 60L * 60L * 1000L
 
     private fun captureSidecar(file: File) = File(file.parentFile, "${file.name}.capture.json")
-    private fun sidecars(file: File) = listOf(MediaLineage.sidecar(file), SolveFailureArchive.logFor(file), captureSidecar(file))
+    private fun fitsHeaderSidecar(file: File) = StillFitsMetadata.fitsHeaderSidecar(file)
+    private fun sidecars(file: File) = listOf(
+        MediaLineage.sidecar(file),
+        SolveFailureArchive.logFor(file),
+        captureSidecar(file),
+        fitsHeaderSidecar(file)
+    )
 
     private fun marker(file: File): File {
         val key = MessageDigest.getInstance("SHA-256").digest(file.name.toByteArray()).joinToString("") { "%02x".format(it.toInt() and 255) }
