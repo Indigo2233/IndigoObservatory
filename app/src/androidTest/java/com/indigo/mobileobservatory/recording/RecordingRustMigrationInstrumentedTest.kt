@@ -70,6 +70,11 @@ class RecordingRustMigrationInstrumentedTest {
 
     @Test
     fun bayerNv12ParallelAndSequentialPathsMatch() {
+        val uniform = FrameData(ByteArray(16) { 200.toByte() }, 4, 4, PixelFormat.BAYER_RG8, 4, 5)
+        val uniformOutput = Mp4YuvConverter().convert(uniform, 4, 4)
+        assertTrue(uniformOutput.y.copyOf(16).all { (it.toInt() and 255) == 188 })
+        assertTrue(uniformOutput.uv.copyOf(8).all { (it.toInt() and 255) == 128 })
+
         val width = 1200
         val height = 835
         val source = ByteArray(width * height * 2) { ((it * 37 + it / 17) and 255).toByte() }
