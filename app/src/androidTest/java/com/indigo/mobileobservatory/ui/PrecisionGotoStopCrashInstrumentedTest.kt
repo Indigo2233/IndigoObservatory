@@ -1,6 +1,16 @@
 package com.indigo.mobileobservatory.ui
 
 import android.content.Context
+import android.os.SystemClock
+import android.util.Log
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.lifecycle.ViewModelProvider
@@ -23,13 +33,28 @@ class PrecisionGotoStopCrashInstrumentedTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
     private val prefs get() = context.getSharedPreferences("mobile_observatory", Context.MODE_PRIVATE)
-    private val vm get() = ViewModelProvider(compose.activity)[CameraViewModel::class.java]
+    // Polling compose.activity on every frame blocks on the busy UI thread. Observe the
+    // actual StateFlows directly so short phases and panel timing remain distinguishable.
+    private lateinit var vm: CameraViewModel
+    private val events = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+    private val started = SystemClock.elapsedRealtime()
+    private fun trace(event: String) {
+        Log.i("CenterStopTest", "+${SystemClock.elapsedRealtime() - started}ms $event")
+    }
     private var savedExposure: Float? = null
 
     @Before fun connectVirtualDevices() {
         savedExposure = if (prefs.contains("precision_exposure_us")) prefs.getFloat("precision_exposure_us", 0f) else null
         prefs.edit().putFloat("precision_exposure_us", 5_000_000f).commit()
-        compose.runOnIdle { vm.startVirtualObservation() }
+        val activity = compose.activity
+        compose.runOnIdle {
+            vm = ViewModelProvider(activity)[CameraViewModel::class.java]
+            vm.precisionGotoProgress.map { it.phase }.distinctUntilChanged()
+                .onEach { trace("mount $it") }.launchIn(events)
+            vm.precisionSamples.samples.map { it.first().phase }.distinctUntilChanged()
+                .onEach { trace("sample $it") }.launchIn(events)
+            vm.startVirtualObservation()
+        }
         compose.waitUntil(25_000) { vm.virtualObservation.value != null || vm.virtualObservationMessage.value.isNotEmpty() }
         assertNotNull(vm.virtualObservationMessage.value, vm.virtualObservation.value)
         compose.waitUntil(15_000) { vm.guideDisplayFrame.value?.stars?.isNotEmpty() == true }
@@ -37,10 +62,18 @@ class PrecisionGotoStopCrashInstrumentedTest {
     }
 
     @After fun cleanup() {
-        compose.runOnIdle { vm.stopVirtualObservation() }
+        events.cancel()
+        if (::vm.isInitialized) compose.runOnIdle { vm.stopVirtualObservation() }
+        compose.releaseTestMap()
         prefs.edit().also { edit ->
             savedExposure?.let { edit.putFloat("precision_exposure_us", it) } ?: edit.remove("precision_exposure_us")
         }.commit()
+    }
+
+    // ActivityScenario.onActivity otherwise waits for the animated WebView to go idle.
+    private fun assertActivityAlive() = compose.runOnUiThread {
+        val activity = compose.activity
+        assertFalse(activity.isFinishing || activity.isDestroyed)
     }
 
     private fun beginCentering() {
@@ -54,20 +87,24 @@ class PrecisionGotoStopCrashInstrumentedTest {
         val stopInDialog = hasText(context.getString(R.string.stop)) and hasAnyAncestor(isDialog())
         try {
             compose.waitUntil(5000) { compose.onAllNodes(stopInDialog).fetchSemanticsNodes().isNotEmpty() }
-        } catch (failure: Exception) {
+        } catch (failure: Throwable) {
+            trace("STOP missing: ${vm.precisionGotoProgress.value.phase}, ${vm.precisionSamples.samples.value.first().phase}")
             val roots = compose.onAllNodes(isRoot(), useUnmergedTree = true)
             val tree = roots.fetchSemanticsNodes().indices.joinToString("\n") { roots[it].printToString(maxDepth = 12) }
             throw AssertionError("Panel STOP missing: ${vm.precisionGotoProgress.value}; motion=${vm.mountMotionState.value}\n$tree", failure)
         }
         val buttons = compose.onAllNodes(stopInDialog)
         buttons.assertCountEquals(1)
+        trace("dialog STOP: ${vm.precisionGotoProgress.value.phase}, ${vm.precisionSamples.samples.value.first().phase}")
+        compose.onNodeWithTag("precision-goto-stage").assertIsDisplayed()
         compose.onNodeWithTag("polar-preview-stop").assertDoesNotExist()
         compose.onNodeWithTag("precision-goto-stop").assertIsDisplayed().performClick()
+        trace("STOP pressed")
         compose.waitUntil(10_000) {
             vm.precisionGotoProgress.value.phase == PrecisionGotoPhase.CANCELLED && !vm.mountMotionState.value.isActive
         }
         compose.waitForIdle()
-        assertFalse(compose.activity.isFinishing || compose.activity.isDestroyed)
+        assertActivityAlive()
         assertEquals(PrecisionGotoPhase.CANCELLED, vm.precisionGotoProgress.value.phase)
     }
 
@@ -115,7 +152,7 @@ class PrecisionGotoStopCrashInstrumentedTest {
         compose.waitUntil(10_000) {
             vm.precisionGotoProgress.value.phase == PrecisionGotoPhase.CANCELLED && !vm.mountMotionState.value.isActive
         }
-        assertFalse(compose.activity.isFinishing || compose.activity.isDestroyed)
+        assertActivityAlive()
     }
 
     @Test fun stopDuringSolvingRetainsTheImageAndTheNextCenteringCanFinish() {
@@ -151,7 +188,7 @@ class PrecisionGotoStopCrashInstrumentedTest {
             compose.onNodeWithText("STOP").performClick()
             compose.waitUntil(10_000) { !vm.mountBusy.value && !vm.mountMotionState.value.isActive }
             compose.onNodeWithTag("workspace-EQUIPMENT").assertIsSelected()
-            assertFalse(compose.activity.isFinishing || compose.activity.isDestroyed)
+            assertActivityAlive()
         }
     }
 
@@ -178,6 +215,6 @@ class PrecisionGotoStopCrashInstrumentedTest {
         beginCentering()
         compose.waitUntil(30_000) { !vm.precisionGotoProgress.value.isActive }
         assertEquals(vm.precisionGotoProgress.value.message, PrecisionGotoPhase.SUCCEEDED, vm.precisionGotoProgress.value.phase)
-        assertFalse(compose.activity.isFinishing || compose.activity.isDestroyed)
+        assertActivityAlive()
     }
 }

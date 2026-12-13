@@ -13,6 +13,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Rule
@@ -95,6 +96,37 @@ class SequenceInterruptedRunTest {
         assertTrue(wrongType.restoreInterruptedSession())
         assertNull(wrongType.remainingDraft.value)
         assertEquals(2, exposures)
+    }
+
+    @Test fun sameSecondCheckpointsUseRunStartTimeAndNeverReviveAnOlderRun() = runBlocking {
+        val sessions = temporary.newFolder("rounded-timestamps")
+        val epoch = 1_797_096_250_000L
+        val older = sessions.resolve("Z-run-${epoch + 10}-901").apply { mkdir() }.resolve("session.json")
+        val newer = sessions.resolve("A-run-${epoch + 50}-102").apply { mkdir() }.resolve("session.json")
+        fun write(file: File, phase: String, modified: Long = epoch) {
+            file.writeText(JSONObject()
+                .put("phase", phase)
+                .put("sequence", JSONObject(emptyAdvancedSequence("Recovery").toJson()))
+                .put("frames", JSONArray())
+                .put("autofocus", JSONArray())
+                .toString())
+            assertTrue(file.setLastModified(modified))
+        }
+        fun restored() = SequenceRuntime(temporary.root, sessions, this, VirtualSequenceHardware())
+        write(older, "Completed")
+        write(newer, "Running")
+        assertEquals(older.lastModified(), newer.lastModified())
+        val review = restored()
+        assertTrue(review.restoreInterruptedSession())
+        assertEquals(SequencePhase.Interrupted, review.state.value.phase)
+        assertFalse(review.running())
+
+        write(older, "Running")
+        write(newer, "Completed")
+        assertFalse(restored().restoreInterruptedSession())
+        // Preserve the primary ordering when the filesystem can distinguish the checkpoints.
+        write(older, "Running", epoch + 2000)
+        assertTrue(restored().restoreInterruptedSession())
     }
 
     @Test fun serviceLossShowsTheSameRecoveryInMemoryAndAfterRelaunch() = runBlocking {

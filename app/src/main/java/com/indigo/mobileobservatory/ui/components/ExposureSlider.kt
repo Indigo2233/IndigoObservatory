@@ -1,20 +1,14 @@
 package com.indigo.mobileobservatory.ui.components
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.input.KeyboardType
 import com.indigo.mobileobservatory.R
 import com.indigo.mobileobservatory.camera.ExposureLimits
 import com.indigo.mobileobservatory.util.ImageUtils
@@ -22,6 +16,7 @@ import kotlin.math.exp
 import kotlin.math.ln
 import androidx.compose.ui.res.stringResource
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ExposureSlider(
     exposureUs: Float,
@@ -37,116 +32,56 @@ fun ExposureSlider(
     val logMin = ln(safeMin)
     val logMax = ln(safeMax)
     val logCurrent = ln(exposureUs.coerceIn(safeMin, safeMax))
-    var sliderPos by remember(exposureUs, safeMin, safeMax) {
-        mutableFloatStateOf(((logCurrent - logMin) / (logMax - logMin)).coerceIn(0f, 1f))
+    val currentPosition = ((logCurrent - logMin) / (logMax - logMin)).coerceIn(0f, 1f)
+    // The camera may reject a write or return a different value. Only an active edit
+    // can override its readback, including while a previous write is completing.
+    var textDraft by remember(enabled, safeMin, safeMax) { mutableStateOf<String?>(null) }
+    var dragPosition by remember(enabled, safeMin, safeMax) { mutableStateOf<Float?>(null) }
+
+    fun exposureAt(position: Float) = when {
+        position <= 0f -> safeMin
+        position >= 1f -> safeMax
+        else -> exp(logMin + position * (logMax - logMin))
     }
 
-    val focusManager = LocalFocusManager.current
-    var textFocused by remember { mutableStateOf(false) }
-    var textValue by remember { mutableStateOf(ImageUtils.formatExposure(exposureUs)) }
-
-    LaunchedEffect(exposureUs) {
-        if (!textFocused) {
-            textValue = ImageUtils.formatExposure(exposureUs)
-        }
+    fun commit(value: Float?) {
+        textDraft = null
+        dragPosition = null
+        if (enabled && value != null && value != exposureUs) onExposureChange(value)
     }
 
     fun commitText() {
-        val parsed = ImageUtils.parseExposureUs(textValue) ?: run {
-            textValue = ImageUtils.formatExposure(exposureUs)
-            return
-        }
-        val clamped = parsed.coerceIn(safeMin, safeMax)
-        textValue = ImageUtils.formatExposure(clamped)
-        onExposureChange(clamped)
+        val draft = textDraft ?: return
+        // A formatted readback can have fewer decimals than the camera value.
+        if (draft == ImageUtils.formatExposure(exposureUs)) commit(null)
+        else commit(ImageUtils.parseExposureUs(draft)?.coerceIn(safeMin, safeMax))
     }
 
-    val presets = ExposureLimits.presets(longExposure, safeMax)
-
+    val textValue = textDraft ?: ImageUtils.formatExposure(dragPosition?.let(::exposureAt) ?: exposureUs)
+    val presets = ExposureLimits.presets(longExposure, safeMax).filter { it >= safeMin }
+    val label = stringResource(R.string.exposure)
     Column(modifier = modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                stringResource(R.string.exposure),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            OutlinedTextField(
-                value = textValue,
-                onValueChange = { if (enabled) textValue = it },
-                enabled = enabled,
-                singleLine = true,
-                textStyle = TextStyle(
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 13.sp,
-                    color = if (enabled) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
-                ),
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = KeyboardType.Decimal,
-                    imeAction = ImeAction.Done
-                ),
-                keyboardActions = KeyboardActions(
-                    onDone = {
-                        commitText()
-                        focusManager.clearFocus()
-                    }
-                ),
-                modifier = Modifier
-                    .width(110.dp)
-                    .height(48.dp)
-                    .onFocusChanged { state ->
-                        if (textFocused && !state.isFocused) {
-                            commitText()
-                        }
-                        textFocused = state.isFocused
-                    }
-            )
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(label, style = MaterialTheme.typography.titleSmall, modifier = Modifier.align(Alignment.CenterVertically))
+            CameraNumberField(label, textValue, enabled, { dragPosition = null; textDraft = it }, ::commitText,
+                Modifier.width(56.dp + 72.dp * LocalDensity.current.fontScale).testTag("exposure_input"),
+                keyboardType = KeyboardType.Ascii)
         }
         Slider(
-            value = sliderPos,
+            value = dragPosition ?: currentPosition,
             onValueChange = { pos ->
-                sliderPos = pos
-                val logVal = logMin + pos * (logMax - logMin)
-                textValue = ImageUtils.formatExposure(exp(logVal))
+                textDraft = null
+                dragPosition = pos
             },
             onValueChangeFinished = {
-                val logVal = logMin + sliderPos * (logMax - logMin)
-                onExposureChange(exp(logVal))
+                dragPosition?.let { commit(if (it == currentPosition) null else exposureAt(it)) }
             },
             enabled = enabled,
-            modifier = Modifier.fillMaxWidth(),
-            colors = SliderDefaults.colors(
-                thumbColor = MaterialTheme.colorScheme.primary,
-                activeTrackColor = MaterialTheme.colorScheme.primary,
-                inactiveTrackColor = MaterialTheme.colorScheme.surfaceVariant
-            )
+            modifier = Modifier.fillMaxWidth().testTag("exposure_slider"),
+            colors = cameraSliderColors()
         )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            for (preset in presets) {
-                TextButton(
-                    onClick = { onExposureChange(preset) },
-                    enabled = enabled,
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                    modifier = Modifier.height(40.dp)
-                ) {
-                    Text(
-                        ImageUtils.formatExposure(preset),
-                        fontSize = 11.sp,
-                        color = if (kotlin.math.abs(exposureUs - preset) < preset * 0.05f)
-                            MaterialTheme.colorScheme.primary
-                        else
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
+        CameraPresets(presets.map(ImageUtils::formatExposure), presets.indexOf(exposureUs), enabled) {
+            commit(presets[it])
         }
     }
 }

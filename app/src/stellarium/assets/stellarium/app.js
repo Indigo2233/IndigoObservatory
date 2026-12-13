@@ -159,7 +159,7 @@
             return;
         }
         mountPositionElement.textContent =
-            "赤道仪  RA " + coordinates.raHours.toFixed(5) +
+            coordinates.label + "  RA " + coordinates.raHours.toFixed(5) +
             " h  Dec " + coordinates.decDegrees.toFixed(4) + "°";
         mountPositionElement.style.display = "block";
     }
@@ -416,6 +416,25 @@
         svg.appendChild(text);
     }
 
+    // Keep the center free for Stellarium's object label, even when the field is
+    // only a few pixels wide. The caption wraps independently of the projected frame.
+    function appendFovLabel(element, value, viewW, centerX, localX, localY, halfHeight, rotation) {
+        if (!value) return;
+        const below = element === fovCurrentElement;
+        const label = document.createElement("span");
+        label.className = "fov-label";
+        const gap = Math.max(halfHeight + 5, 48);
+        const x = Math.max(viewW / 3, Math.min(centerX, 2 * viewW / 3));
+        const shift = rotation || centerX < 0 || centerX > viewW ? 0 : x - centerX;
+        label.style.left = (localX + shift) + "px";
+        label.style.top = (localY + (below ? gap : -gap)) + "px";
+        label.style.maxWidth = Math.max(1, 2 * Math.min(x, viewW - x) - 16) + "px";
+        label.style.transform = "translate(-50%, " + (below ? "0" : "-100%") +
+            ") rotate(" + (-rotation) + "deg)";
+        label.textContent = value;
+        element.appendChild(label);
+    }
+
     function renderProjectedRectOverlay(element, spec, viewW, viewH) {
         if (!window.MercFovPositionAngle ||
             typeof window.MercFovPositionAngle.sensorMosaicPanels !== "function") {
@@ -485,16 +504,9 @@
             const maximumX = Math.max.apply(null, allCorners.map(function (point) { return point.x; }));
             const minimumY = Math.min.apply(null, allCorners.map(function (point) { return point.y; }));
             const maximumY = Math.max.apply(null, allCorners.map(function (point) { return point.y; }));
-            const labelY = element === fovCurrentElement
-                ? Math.min(viewH - 4, maximumY + 18)
-                : Math.max(14, minimumY - 8);
-            appendSvgText(
-                svg,
-                "fov-svg-label",
-                (minimumX + maximumX) / 2,
-                labelY,
-                spec.label
-            );
+            const centerX = (minimumX + maximumX) / 2;
+            appendFovLabel(element, spec.label, viewW, centerX, centerX,
+                (minimumY + maximumY) / 2, (maximumY - minimumY) / 2, 0);
         }
         element.appendChild(svg);
         return true;
@@ -569,14 +581,7 @@
         element.style.transform = "translate(-50%, -50%) rotate(" + rotation + "deg)";
         element.style.display = "block";
         element.textContent = "";
-        if (spec.label) {
-            const label = document.createElement("span");
-            label.className = "fov-label";
-            label.style.transform =
-                "translateX(-50%) rotate(" + (-rotation) + "deg)";
-            label.textContent = spec.label;
-            element.appendChild(label);
-        }
+        appendFovLabel(element, spec.label, viewW, pos.x, boxW / 2, boxH / 2, boxH / 2, rotation);
     }
 
     function zoomToCurrentFov() {
@@ -925,8 +930,9 @@
         setTime: function (epochMillis) {
             applyTime(epochMillis);
         },
-        setMountCoordinates: function (raHours, decDegrees) {
+        setMountCoordinates: function (raHours, decDegrees, label) {
             pendingMountCoordinates = {
+                label: label || "Mount",
                 raHours: Number(raHours),
                 decDegrees: Number(decDegrees)
             };

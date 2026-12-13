@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="sky_library_options">目标库选项</string>
+    <string name="sky_switch_to_list">切换到列表</string>
     <string name="sky_controls_pin">固定显示控件</string>
     <string name="sky_controls_unpin">恢复自动隐藏</string>
     <string name="sky_controls_pinned">控件已锁定</string>

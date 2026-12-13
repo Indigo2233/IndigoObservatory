@@ -23,6 +23,8 @@ body {
     position: fixed;
     left: 12px;
     z-index: 2;
+    box-sizing: border-box;
+    max-width: calc(100% - 24px);
     max-width: min(520px, calc(100% - 24px));
     padding: 8px 10px;
     border-radius: 6px;
@@ -33,6 +35,8 @@ body {
 }
 
 #engine-status {
+    /* Android provides the localized progress indicator. JS can still display engine errors. */
+    display: none;
     top: 12px;
 }
 
@@ -60,15 +64,14 @@ body {
 
 .fov-label {
     position: absolute;
-    left: 50%;
-    top: -22px;
-    transform-origin: center;
-    white-space: nowrap;
-}
-
-#fov-current .fov-label {
-    top: auto;
-    bottom: -22px;
+    z-index: 1;
+    box-sizing: border-box;
+    width: max-content;
+    padding: 2px 5px;
+    border-radius: 4px;
+    background: rgba(3, 7, 13, 0.8);
+    line-height: 1.3;
+    overflow-wrap: break-word;
 }
 
 #fov-current {
@@ -125,23 +128,15 @@ body {
     stroke-dasharray: 8 5;
 }
 
-.fov-panel-number,
-.fov-svg-label {
+.fov-panel-number {
+    font-size: 14px;
+    font-weight: 700;
     fill: currentColor;
     font-family: sans-serif;
     paint-order: stroke;
     stroke: rgba(2, 4, 10, 0.9);
     stroke-width: 3px;
     stroke-linejoin: round;
-}
-
-.fov-panel-number {
-    font-size: 14px;
-    font-weight: 700;
-}
-
-.fov-svg-label {
-    font-size: 12px;
 }
 
 html.night-vision #stel-canvas,

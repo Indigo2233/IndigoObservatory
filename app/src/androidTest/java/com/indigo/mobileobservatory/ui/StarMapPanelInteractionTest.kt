@@ -13,7 +13,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.activity.ComponentActivity
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
@@ -56,7 +57,7 @@ import org.junit.Rule
 import org.junit.Test
 
 class StarMapPanelInteractionTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
     private val prefs get() = context.getSharedPreferences("mobile_observatory", android.content.Context.MODE_PRIVATE)
     private var savedBrowsePrefs = emptyMap<String, Boolean?>()
@@ -70,6 +71,7 @@ class StarMapPanelInteractionTest {
     }
 
     @After fun restoreBrowsePreferences() {
+        compose.releaseTestMap()
         val edit = prefs.edit()
         savedBrowsePrefs.forEach { (key, value) -> if (value == null) edit.remove(key) else edit.putBoolean(key, value) }
         edit.commit()
@@ -451,8 +453,12 @@ class StarMapPanelInteractionTest {
 
     private fun tapBlankAndWaitForControls(visible: Boolean) {
         val before = compose.mainClock.currentTime
-        // Stay to the right of the expanded left panel and below the search tools.
-        compose.onNodeWithTag("star-map-canvas").performTouchInput { click(Offset(width * .95f, height * .4f)) }
+        // The sky rotates. A fixed point above the horizon can land on a real star
+        // (e.g. Dubhe), which should select it. Tap the ground in the 8 dp gutter
+        // outside both the target card and the expanded panel, through the real WebView.
+        compose.onNodeWithTag("star-map-canvas").performTouchInput {
+            click(Offset(width - 4.dp.toPx(), height * .68f))
+        }
         // Wait for the actual WebView/JS/Android bridge, without advancing enough
         // virtual time for the idle timeout to make an immediate-hide test pass.
         compose.waitUntil(10_000) {

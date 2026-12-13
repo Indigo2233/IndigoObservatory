@@ -3,7 +3,8 @@ package com.indigo.mobileobservatory.ui
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.*
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.activity.ComponentActivity
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.platform.app.InstrumentationRegistry
 import com.indigo.mobileobservatory.R
 import com.indigo.mobileobservatory.BuildConfig
@@ -17,12 +18,15 @@ import org.junit.Before
 import org.junit.After
 
 class StarMapMountCapabilityInstrumentedTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
     private fun label(id: Int) = context.getString(id)
     private val target = StarMapTarget("WF capability target", 5.0, 20.0, "J2000")
     @Before fun freezeChromeClock() { org.junit.Assume.assumeTrue(BuildConfig.STELLARIUM_ENABLED); compose.mainClock.autoAdvance = false }
-    @After fun restoreClock() { compose.mainClock.autoAdvance = true }
+    @After fun restoreClock() {
+        compose.releaseTestMap()
+        compose.mainClock.autoAdvance = true
+    }
     private fun ready() {
         compose.waitUntil(45_000) {
             compose.mainClock.advanceTimeBy(32)

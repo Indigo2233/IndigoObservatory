@@ -109,7 +109,9 @@ class QuickAlignmentCamera2InstrumentedTest {
             }
             if (shellWalk) {
                 compose.onNodeWithTag("workspace-STAR_MAP").performClick()
-                if (BuildConfig.STELLARIUM_ENABLED) compose.onNodeWithText(context.getString(R.string.target_library_title)).performClick()
+                if (BuildConfig.STELLARIUM_ENABLED && android.webkit.WebView.getCurrentWebViewPackage() != null) {
+                    compose.onNodeWithText(context.getString(R.string.target_library_title)).performClick()
+                }
                 val search = hasSetTextAction()
                 compose.waitUntil(10_000) { compose.onAllNodes(search).fetchSemanticsNodes().size == 1 }
                 compose.onNode(search).performTextReplacement("M45")

@@ -462,7 +462,13 @@ class SequenceRuntime(
         if (!canRestoreAutomatically()) return false
         val saved = withContext(Dispatchers.IO) {
             val latest = sessionsDir.listFiles()?.asSequence()?.filter { it.isDirectory }
-                ?.map { File(it, "session.json") }?.filter { it.isFile }?.maxByOrNull { it.lastModified() }
+                ?.map { File(it, "session.json") }?.filter { it.isFile }
+                // Oreo can report the same whole-second mtime for successive runs.
+                // Break ties using the start time in <title>-<epochMillis>-<random>.
+                ?.maxWithOrNull(compareBy<File> { it.lastModified() }.thenBy {
+                    it.parentFile?.name?.substringBeforeLast('-', "")
+                        ?.substringAfterLast('-', "")?.toLongOrNull() ?: 0L
+                })
                 ?: return@withContext null
             readInterruptedManifest(latest)
         } ?: return false

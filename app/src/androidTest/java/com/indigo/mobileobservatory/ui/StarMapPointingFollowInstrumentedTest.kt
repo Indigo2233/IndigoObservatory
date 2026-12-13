@@ -46,6 +46,7 @@ class StarMapPointingFollowInstrumentedTest {
     }
     @After fun restore() {
         if (!initialized) return
+        compose.releaseTestMap()
         compose.mainClock.autoAdvance = true
         val edit = prefs.edit()
         prefs.all.keys.filter(::relevant).forEach { edit.remove(it) }
