@@ -1,0 +1,21 @@
+[package]
+name = "dwt_stack"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT"
+publish = false
+
+[lib]
+name = "dwt_stack_jni"
+crate-type = ["cdylib", "rlib"]
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[dependencies]
+jni = "0.21.1"
+serde = { version = "1", features = ["derive"] }

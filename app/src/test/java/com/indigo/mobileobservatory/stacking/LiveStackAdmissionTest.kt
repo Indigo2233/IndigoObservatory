@@ -61,17 +61,17 @@ class LiveStackAdmissionTest {
         assertNull(LiveStackAdmission.issue(key(1024, 576).copy(pixelTraits = traits), 128L shl 20))
     }
 
-    @Test fun compactColourInputStillChargesTheJavaAccumulator() {
+    @Test fun compactColourInputChargesOneMaterializedFloat32Frame() {
         val input = key(3856, 2180).copy(softwareBin = 2)
         assertTrue(LiveFrameDecoder.usesCompactInput(input))
         val plan = LiveFrameDecoder.plan(input)
         val pixels = plan.width.toLong() * plan.height
-        val floatPlan = DeepSkyStacker.estimateWorkingBytes(plan.width, plan.height, plan.channels,
-            LiveStackMemory.PREVIEW_MAX_SIDE, pixels * plan.channels * 4, nativeAccumulator = true)
-        val compactPlan = DeepSkyStacker.estimateWorkingBytes(plan.width, plan.height, plan.channels,
-            LiveStackMemory.PREVIEW_MAX_SIDE, LiveFrameDecoder.outputStorageBytes(input), nativeAccumulator = false)
-        assertTrue(compactPlan - floatPlan > 20L shl 20)
-        assertNull(LiveStackAdmission.issue(input, LiveStackAdmission.workingBytes(input, 0, false)))
+        val retainedCompact = LiveFrameDecoder.outputStorageBytes(input)
+        val materialized = pixels * plan.channels * 4
+        assertEquals(retainedCompact + materialized, LiveFrameDecoder.stackInputStorageBytes(input))
+        val required = LiveStackAdmission.workingBytes(input, 0, false)
+        assertNull(LiveStackAdmission.issue(input, required))
+        assertEquals("memory_budget", LiveStackAdmission.issue(input, required - 1))
     }
 
     @Test fun oversizedMasterBuildRejectsBeforeReadingOrAllocatingPixels() {

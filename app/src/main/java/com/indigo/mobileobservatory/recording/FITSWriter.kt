@@ -37,8 +37,8 @@ class FITSWriter {
         imageType: String? = null
     ) {
         val effectiveFormat = configuredFormat ?: frame.pixelFormat
-        if (effectiveFormat == PixelFormat.RGB24 || frame.pixelFormat == PixelFormat.RGB24) {
-            error("RGB24 Live View frames cannot be written as FITS")
+        if (effectiveFormat.isRgb || frame.pixelFormat.isRgb) {
+            error("RGB frames cannot be written as single-channel FITS")
         }
         val is16 = effectiveFormat.isHighBit
         val bitpix = if (is16) 16 else 8
@@ -119,17 +119,7 @@ class FITSWriter {
     }
 
     private fun buildHeader(cards: List<String>): ByteArray {
-        val totalCards = cards.size
-        val blocksNeeded = (totalCards * CARD_LEN + HEADER_BLOCK - 1) / HEADER_BLOCK
-        val headerSize = blocksNeeded * HEADER_BLOCK
-        val header = ByteArray(headerSize) { 0x20 }
-        var offset = 0
-        for (card in cards) {
-            val cardBytes = card.toByteArray(Charsets.US_ASCII)
-            System.arraycopy(cardBytes, 0, header, offset, cardBytes.size.coerceAtMost(CARD_LEN))
-            offset += CARD_LEN
-        }
-        return header
+        return ImagingCodecNative.fitsHeader(cards.toTypedArray())
     }
 
     private fun writeDataBlock(output: OutputStream, frame: FrameData, is16: Boolean, targetBits: Int) {
@@ -141,23 +131,13 @@ class FITSWriter {
         if (is16) {
             val frameBpp = frame.pixelFormat.bytesPerPixel
             if (frameBpp >= 2) require(pixels * 2 <= frame.data.size) { "Truncated FITS frame" }
-            val shift = (targetBits - 8).coerceAtLeast(0)
             var index = 0
             while (index < pixelCount) {
                 val count = minOf(buffer.size / 2, pixelCount - index)
-                for (i in 0 until count) {
-                    val source = index + i
-                    val unsigned = if (frameBpp < 2) {
-                        if (source < frame.data.size) (frame.data[source].toInt() and 0xff) shl shift else 0
-                    } else {
-                        (frame.data[source * 2].toInt() and 0xff) or
-                            ((frame.data[source * 2 + 1].toInt() and 0xff) shl 8)
-                    }
-                    val signed = unsigned - 32768
-                    buffer[i * 2] = (signed shr 8).toByte()
-                    buffer[i * 2 + 1] = signed.toByte()
-                }
-                output.write(buffer, 0, count * 2)
+                val samples = ImagingCodecNative.fitsSamples(
+                    frame.data, index, count, frameBpp, targetBits
+                )
+                output.write(samples, 0, count * 2)
                 index += count
             }
         } else {

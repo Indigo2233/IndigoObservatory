@@ -66,7 +66,7 @@ Android 各厂商适配器的连续采集入口继续保留，每次运动前停
 | Lowpass2 | `guide_algorithm_lowpass2.cpp`，10 点历史、四点预热、斜率输出、离群重置和连续拒绝重置 |
 | ResistSwitch | `guide_algorithm_resistswitch.cpp`，10 点方向历史、三票与趋势确认、快速换向、反向过冲否决 |
 | Z-filter | `guide_algorithm_zfilter.cpp` 的 IIR 运算；原版 `zfilterfactory` 生成四阶 Bessel/Butterworth 系数，默认曝光系数 2 |
-| Predictive PEC | 直接编译上游 `GaussianProcessGuider`、协方差函数、GP 和 FFT 工具；输入真实 SNR、曝光时间及单调时钟 |
+| Predictive PEC | 按上游 `GaussianProcessGuider`、协方差函数、GP 和 FFT 工具实现 Rust 数值核心；输入真实 SNR、曝光时间及单调时钟 |
 
 PPEC 保留上游默认周期 200 s、预测权重 0.5、推断/周期估计至少两个周期、100 个近似点及
 完整核参数。反应权重按所选算法默认值初始化：Hysteresis 0.7、Lowpass2 0.8、
@@ -103,8 +103,9 @@ QLR 按需计算像素，RAW 保守预筛选减少天空背景区域的重建；
    方法体，使用只替代容器、日志与统计接口的独立程序生成 196 个参考结果。
    覆盖上述六种非 GP 算法、ResistSwitch 快速换向开/关、MinMove 边界和方向变化。
    CSV 和上游文件哈希保存于 `app/src/test/resources/guide/phd2-filter-reference.*`。
-3. JVM 测试编译并加载相同 GP/Z-filter C++ 核心，避免以模拟预测器代替生产核心。
-   PPEC 使用可注入单调时钟回放多个周期，并验证反应死区内的预测输出。
+3. `Phd2FilterReferenceTest.nativePredictiveCoreMatchesCompiledPhd2ReferenceSequence`
+   通过 Rust JNI 重放原 C++ 核心生成的 620 个周期参考，逐周期按 `1e-10` 容差核对。
+   PPEC 另使用可注入单调时钟回放多个周期，并验证反应死区内的预测输出。
 4. 原 IMX585 星场回放扩展至七种算法，使用相同生产修正求解器，检查亚像素测量和闭环误差。
 5. 采集测试覆盖停采后发脉冲、整组命令结束后恢复、采集线程未退出、停止请求及会话更换。
    Android 流程使用真实 ViewModel、采集管线及本机 OnStep 端点，断言曝光与脉冲无重叠。
@@ -118,9 +119,9 @@ QLR 按需计算像素，RAW 保守预筛选减少天空背景区域的重建；
 
 APK 按安装、实机测试或发布需求另行生成，常规算法修改执行编译和测试。
 
-主机 JVM 原生测试要求 PATH 中有支持 C++11 的 `g++` 和 JDK JNI 头文件；Android 构建使用 NDK。
-固定 Eigen 3.4.0，归档 SHA-256 为
-`8586084f71f9bde545ee7fa6d00288b264a2b7ac3607b974e54d13e7162c1c72`，启用 `EIGEN_MPL2_ONLY`。
+主机 JVM 原生测试和 Android 构建均使用 `app/src/main/rust/phd2_guiding` 和 Cargo/NDK。
+固定 Eigen 3.4.0 源码仅作为上游数值和许可参考，归档 SHA-256 为
+`8586084f71f9bde545ee7fa6d00288b264a2b7ac3607b974e54d13e7162c1c72`。
 
 ## 保留的差异与现场范围
 

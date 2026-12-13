@@ -96,32 +96,19 @@ class SERReader(private val file: File,
             val hdrBuf = ByteArray(HEADER_SIZE)
             r.readFully(hdrBuf)
             val bb = ByteBuffer.wrap(hdrBuf).order(ByteOrder.LITTLE_ENDIAN)
-
-            val idBytes = ByteArray(14)
-            bb.get(idBytes)
-            val fileId = String(idBytes, Charsets.US_ASCII).trimEnd('\u0000')
-            require(fileId == "LUCAM-RECORDER" || fileId == "PSER-RECORDER") { "Invalid SER signature" }
-            val isPSER = fileId == "PSER-RECORDER"
-
-            bb.position(14)
-            bb.getInt() // LuID
-            val colorId = bb.getInt()
-            val endianFlag = bb.getInt()
-            val width = bb.getInt()
-            val height = bb.getInt()
-            val pixelDepth = bb.getInt()
-            val frameCount = bb.getInt()
+            val parsed = ImagingCodecNative.parseSerHeader(hdrBuf, r.length())
+            require(parsed.size == 9) { "Invalid SER header decoder response" }
+            val isPSER = parsed[0] != 0L
+            val colorId = parsed[1].toInt()
+            val endianFlag = parsed[2].toInt()
+            val width = parsed[3].toInt()
+            val height = parsed[4].toInt()
+            val pixelDepth = parsed[5].toInt()
+            val frameCount = parsed[6].toInt()
             require(colorId >= 0) { "invalid_source" }
-            require(endianFlag == 0 || endianFlag == 1) { "Invalid SER byte-order flag" }
             val effectiveColorId = cfaInterpretation.effectiveColorId(colorId)
             require(effectiveColorId == 0 || effectiveColorId in 8..11 || effectiveColorId == 100 || effectiveColorId == 101) {
                 "cfa_unknown_header"
-            }
-            require(width > 0 && height > 0) { "Invalid SER dimensions" }
-            require(pixelDepth in 1..16) { "Invalid SER sample depth" }
-            require(frameCount > 0) { "SER contains no readable frames" }
-            if (isPSER) require(colorId < 100 && pixelDepth in listOf(8, 10, 12, 14, 16)) {
-                "Unsupported packed SER format"
             }
 
             bb.position(42)
@@ -137,19 +124,8 @@ class SERReader(private val file: File,
             bb.getLong() // DateTime
             val dateTimeUtc = bb.getLong()
 
-            bytesPerFrame = if (isPSER) {
-                Math.addExact(Math.multiplyExact(width.toLong() * height, pixelDepth.toLong()), 7L) / 8L
-            } else {
-                val bpp = if (pixelDepth > 8) 2 else 1
-                Math.multiplyExact(width.toLong() * height, (bpp * if (colorId >= 100) 3 else 1).toLong())
-            }
-            require(bytesPerFrame in 1..Int.MAX_VALUE.toLong()) { "Frame allocation exceeds addressable memory" }
-            val dataEnd = Math.addExact(HEADER_SIZE.toLong(), Math.multiplyExact(bytesPerFrame, frameCount.toLong()))
-            require(r.length() >= dataEnd) { "Truncated SER frames: need $dataEnd bytes, found ${r.length()}" }
-            val trailerSize = Math.multiplyExact(frameCount.toLong(), 8L)
-            val trailing = r.length() - dataEnd
-            require(trailing == 0L || trailing >= trailerSize) { "Truncated SER timestamp trailer" }
-            timestampOffset = if (trailing >= trailerSize) dataEnd else null
+            bytesPerFrame = parsed[7]
+            timestampOffset = parsed[8].takeIf { it >= 0 }
 
             header = SERHeader(isPSER, colorId, width, height, pixelDepth, frameCount,
                 observer, instrument, telescope, dateTimeUtc, endianFlag)
@@ -355,7 +331,6 @@ class SERReader(private val file: File,
                 // Packed rows need not start at a byte boundary. Read only the row's bit span.
                 val bits = h.pixelDepth
                 val packed = ByteArray(((region.width.toLong() * bits + 14) / 8).toInt())
-                val mask = (1 shl bits) - 1
                 for (y in 0 until region.height) {
                     cancelCheck()
                     val bitStart = ((region.top.toLong() + y) * h.width + region.left) * bits
@@ -363,15 +338,10 @@ class SERReader(private val file: File,
                     val length = ((offset + region.width.toLong() * bits + 7) / 8).toInt()
                     r.seek(base + bitStart / 8)
                     r.readFully(packed, 0, length)
-                    for (x in 0 until region.width) {
-                        val bit = offset + x * bits
-                        val at = bit / 8; val shift = bit % 8
-                        var word = (packed[at].toInt() and 255) or ((packed[at + 1].toInt() and 255) shl 8)
-                        if (shift + bits > 16) word = word or ((packed[at + 2].toInt() and 255) shl 16)
-                        val value = (word ushr shift) and mask
-                        val dest = y * rowBytes + x * 2
-                        raw[dest] = value.toByte(); raw[dest + 1] = (value ushr 8).toByte()
-                    }
+                    val samples = ImagingCodecNative.serUnpackRegion(
+                        packed, offset, region.width, bits
+                    )
+                    samples.copyInto(raw, y * rowBytes)
                 }
             }
             true
@@ -410,21 +380,16 @@ class SERReader(private val file: File,
         val h = checkNotNull(header)
         require(data.size.toLong() >= bytesPerFrame) { "Truncated frame buffer" }
         if (!h.isPSER || h.pixelDepth == 8 || h.pixelDepth == 16) return data
-        val count = h.width * h.height
-        val out = ByteArray(count * 2)
-        var accumulator = 0L; var available = 0; var source = 0
-        val mask = (1L shl h.pixelDepth) - 1L
-        for (i in 0 until count) {
-            if (i % 16384 == 0) cancelCheck()
-            while (available < h.pixelDepth) {
-                accumulator = accumulator or ((data[source++].toLong() and 255L) shl available)
-                available += 8
+        cancelCheck()
+        return ImagingCodecNative.pserUnpack(
+            data,
+            h.pixelDepth,
+            h.width * h.height,
+            ImagingCancelCheck {
+                cancelCheck()
+                false
             }
-            val v = (accumulator and mask).toInt()
-            out[2 * i] = v.toByte(); out[2 * i + 1] = (v ushr 8).toByte()
-            accumulator = accumulator ushr h.pixelDepth; available -= h.pixelDepth
-        }
-        return out
+        )
     }
 
     /** Display compatibility path. Raw stacking must use decodeFrameLinear instead. */

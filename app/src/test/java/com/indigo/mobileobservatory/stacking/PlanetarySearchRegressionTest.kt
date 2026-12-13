@@ -194,12 +194,21 @@ class PlanetarySearchRegressionTest {
                 val expectedSums = DoubleArray(width * height * channels)
                 val expectedWeights = CoverageBuffer(ShortArray(width * height))
                 referenceAccumulate(subject, expectedSums, expectedWeights, warp)
-                val sums = DoubleArray(width * height * channels)
-                val weights = CoverageBuffer(ShortArray(width * height))
-                PlanetaryStacker().accumulate(subject, sums, weights, warp) {}
-                assertArrayEquals("channels=$channels poisoned=$poisoned sums", expectedSums, sums, 0.0)
-                assertArrayEquals("channels=$channels poisoned=$poisoned weights",
-                    expectedWeights.freezeSnapshot().toFloatArray(), weights.freezeSnapshot().toFloatArray(), 0f)
+                val output = FloatArray(width * height * channels)
+                val coverage = NativePlanetaryAccumulator.create(width, height, channels)!!.use { accumulator ->
+                    accumulator.accumulate(subject, warp, StackCancelCheck { false })
+                    accumulator.finish(output, StackCancelCheck { false })
+                }
+                for (p in 0 until width * height) {
+                    for (channel in 0 until channels) {
+                        val index = p * channels + channel
+                        val expected = if (expectedWeights[p] == 0) 0f
+                        else (expectedSums[index] / expectedWeights[p]).toFloat()
+                        assertEquals("channels=$channels poisoned=$poisoned pixel=$p channel=$channel",
+                            expected, output[index], 0f)
+                    }
+                    assertEquals(expectedWeights[p], coverage[p].toInt() and 0xffff)
+                }
             }
         }
     }

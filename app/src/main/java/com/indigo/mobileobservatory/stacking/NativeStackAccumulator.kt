@@ -17,7 +17,7 @@ internal class NativeStackAccumulator private constructor(
         // before starting another admitted frame so it cannot inflate the live working set.
         borrowedPixels = null
         val rejected = StackAccumulatorNative.accumulate(handle, image.pixels, width, height, channels,
-            transform.cosine, transform.sine, transform.dx, transform.dy,
+            transform.cosine, transform.sine, transform.dx, transform.dy, transform.scale,
             config.sigmaThreshold, noiseFloor, config.warmupSamples, cancelled)
         if (rejected == -2) throw CoverageLimitException()
         if (rejected == -3) throw java.util.concurrent.CancellationException("Stack generation discarded")
@@ -90,6 +90,7 @@ internal object StackAccumulatorNative {
     external fun create(width: Int, height: Int, channels: Int): Long
     external fun accumulate(handle: Long, pixels: FloatArray, width: Int, height: Int,
         channels: Int, cosine: Double, sine: Double, dx: Double, dy: Double,
+        scale: Double,
         sigmaThreshold: Double, noiseFloor: Double, warmupSamples: Int,
         cancelled: StackCancelCheck): Int
     external fun readRows(handle: Long, firstRow: Int, rowCount: Int,

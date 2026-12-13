@@ -126,6 +126,7 @@ class PlanetaryStacker {
                 width.toLong() * height * (channels * 24L + 11L) + 8L * 1024 * 1024
             } else Math.multiplyExact(Math.multiplyExact(width.toLong(), height.toLong()), channels * 32L + 23L) + 2L * 1024 * 1024
 
+        @Suppress("UNUSED_PARAMETER")
         internal fun stackMemory(width: Int, height: Int, channels: Int, bounded: Boolean,
                                 reusable: Boolean, native: Boolean): StackWorkingSet {
             val pixels = width.toLong() * height
@@ -135,11 +136,11 @@ class PlanetaryStacker {
             // A bounded decoder transfers its one input image at finish. RGB, two gray
             // planes, and the dense count copy + optional packed counts may coexist.
             val heap = if (reusable) pixels * (4L * channels + 8L) + mesh + LiveStackMemory.HEADROOM +
-                if (native) pixels * 4L else accumulator + pixels * 2L
-                else legacy - if (native) accumulator else 0
+                pixels * 4L
+                else legacy - accumulator
             // JNI may copy, rather than pin, all of GetArrayElements' operands.
-            val nativeBytes = if (native) accumulator + (width.toLong() + height) * 24L +
-                pixels * channels * 4L + maxOf(pixels * 2L, mesh) else 0L
+            val nativeBytes = accumulator + (width.toLong() + height) * 24L +
+                pixels * channels * 4L + maxOf(pixels * 2L, mesh)
             return StackWorkingSet(heap, heap + nativeBytes)
         }
     }
@@ -220,9 +221,9 @@ class PlanetaryStacker {
                 PlanetaryRegistration.fromLuminance(gray, source.channels, roi, options, control.checkCancelled)
             }
         val framePixels = buffered?.let { FloatArray(source.width * source.height * source.channels) }
-        val nativeAccumulator = NativePlanetaryAccumulator.create(source.width, source.height, source.channels)
-        val sums = if (nativeAccumulator == null) DoubleArray(source.width * source.height * source.channels) else null
-        val weights = if (nativeAccumulator == null) CoverageBuffer(ShortArray(source.width * source.height)) else null
+        val nativeAccumulator = checkNotNull(
+            NativePlanetaryAccumulator.create(source.width, source.height, source.channels)
+        ) { "native_planetary_stack_create" }
         try {
             var grayScratch: FloatArray? = null
             val warpWorkspace = PlanetaryWarp.Workspace()
@@ -260,12 +261,12 @@ class PlanetaryStacker {
                             else if (prepared != null && registration.edgeResidual(prepared, warp) > options.maximumEdgeResidual) reason = PlanetaryRejection.EDGE_MISMATCH
                             else {
                                 control.progress(PlanetaryProgress(PlanetaryPhase.STACK, processed, selected))
-                                if (nativeAccumulator != null) nativeAccumulator.accumulate(
+                                nativeAccumulator.accumulate(
                                     image, warp, StackCancelCheck {
                                         control.checkCancelled()
                                         false
                                     }
-                                ) else accumulate(image, checkNotNull(sums), checkNotNull(weights), warp, control.checkCancelled)
+                                )
                                 // Only a full multipoint result is fed forward: a global or
                                 // fallback frame signals that the field itself has moved.
                                 if (hint != null && alignment.mode == PlanetaryRegistrationMode.MULTIPOINT)
@@ -286,30 +287,16 @@ class PlanetaryStacker {
             require(accepted > 0) { "No frames passed registration; use a larger ROI or improve tracking" }
             // All inputs have been consumed. Transfer this buffer to the immutable result after normalization.
             val output = framePixels ?: FloatArray(source.width * source.height * source.channels)
-            val coverage = if (nativeAccumulator != null) {
-                nativeAccumulator.finish(output, StackCancelCheck {
-                    control.checkCancelled()
-                    false
-                })
-            } else {
-                val fallbackWeights = checkNotNull(weights)
-                val fallbackSums = checkNotNull(sums)
-                for (y in 0 until source.height) {
-                    control.checkCancelled()
-                    for (x in 0 until source.width) {
-                        val p = y * source.width + x
-                        for (channel in 0 until source.channels) output[p * source.channels + channel] =
-                            if (fallbackWeights[p] > 0) (fallbackSums[p * source.channels + channel] / fallbackWeights[p]).toFloat() else 0f
-                    }
-                }
-                fallbackWeights.take()
-            }
+            val coverage = nativeAccumulator.finish(output, StackCancelCheck {
+                control.checkCancelled()
+                false
+            })
             control.progress(PlanetaryProgress(PlanetaryPhase.COMPLETE, selected, selected))
             return PlanetaryStackResult(LinearImage(source.width, source.height, source.channels, output), coverage,
                 PlanetaryStackStats(source.frameCount, analysis.validFrames, selected, accepted, analysis.referenceFrame, registration.points.size,
                     modes, reasons, totalCorrelation / accepted, exposure, unknownExposure, (System.nanoTime() - start) / 1_000_000, analysis.estimatedPeakBytes))
         } finally {
-            nativeAccumulator?.close()
+            nativeAccumulator.close()
         }
     }
 
@@ -317,7 +304,7 @@ class PlanetaryStacker {
         require(source.width >= 12 && source.height >= 12 && source.channels in listOf(1, 3) && source.frameCount > 0) { "Unsupported or empty recording" }
         require(source.width.toLong() * source.height <= MAX_PIXELS) { "processing_size" }
         val bytes = stackMemory(source.width, source.height, source.channels, source.boundedDecode,
-            source is BufferedPlanetaryFrameSource, NativePlanetaryAccumulator.available).heapBytes
+            source is BufferedPlanetaryFrameSource, true).heapBytes
         require(bytes <= options.memoryBudgetBytes) { "Stack needs about ${bytes / 1048576} MiB; choose a smaller recording ROI or free memory" }
         options.roi?.checked(source.width, source.height)
         require(options.maxAlignmentPoints in 3..256 && options.maxGlobalShift in 2..128 && options.maxLocalShift in 2..16)
@@ -331,54 +318,4 @@ class PlanetaryStacker {
             image.pixels.size.toLong() == source.width.toLong() * source.height * channels) { "Recording frame dimensions changed or data are truncated" }
     }
 
-    internal fun accumulate(image: LinearImage, sums: DoubleArray, weights: CoverageBuffer, warp: PlanetaryWarp, checkCancelled: () -> Unit) {
-        val width = image.width; val height = image.height; val channels = image.channels
-        val pixels = image.pixels
-        val table = warp.offsets
-        val dxMesh = warp.dx; val dyMesh = warp.dy
-        for (y in 0 until height) {
-            checkCancelled()
-            val rowTop = table.rowBase(y); val rowBottom = table.rowNextBase(y)
-            val meshY = table.rowFraction(y); val notMeshY = 1 - meshY
-            for (x in 0 until width) {
-                val column = table.columnIndex(x); val nextColumn = table.columnNext(x)
-                val meshX = table.columnFraction(x); val notMeshX = 1 - meshX
-                val dxTop = dxMesh[rowTop + column] * notMeshX + dxMesh[rowTop + nextColumn] * meshX
-                val dxBottom = dxMesh[rowBottom + column] * notMeshX + dxMesh[rowBottom + nextColumn] * meshX
-                val dyTop = dyMesh[rowTop + column] * notMeshX + dyMesh[rowTop + nextColumn] * meshX
-                val dyBottom = dyMesh[rowBottom + column] * notMeshX + dyMesh[rowBottom + nextColumn] * meshX
-                val sx = x + (dxTop * notMeshY + dxBottom * meshY)
-                val sy = y + (dyTop * notMeshY + dyBottom * meshY)
-                if (sx < 0 || sy < 0 || sx > width - 1 || sy > height - 1) continue
-                val ix = sx.toInt(); val iy = sy.toInt(); val nx = min(width - 1, ix + 1); val ny = min(height - 1, iy + 1)
-                val fx = sx - ix; val fy = sy - iy
-                val a = (iy * width + ix) * channels; val b = (iy * width + nx) * channels
-                val c = (ny * width + ix) * channels; val d = (ny * width + nx) * channels
-                val p = y * width + x
-                val oneMinusFx = 1 - fx; val oneMinusFy = 1 - fy
-                // A non-finite tap always propagates into its weighted sum, so testing the
-                // interpolated sample is equivalent to testing four inputs per channel and it
-                // keeps every RGB channel on the same coverage decision.
-                if (channels == 1) {
-                    val value = (pixels[a] * oneMinusFx + pixels[b] * fx) * oneMinusFy +
-                        (pixels[c] * oneMinusFx + pixels[d] * fx) * fy
-                    if (!value.isFinite()) continue
-                    sums[p] += value
-                    weights.increment(p)
-                } else {
-                    val first = (pixels[a] * oneMinusFx + pixels[b] * fx) * oneMinusFy +
-                        (pixels[c] * oneMinusFx + pixels[d] * fx) * fy
-                    if (!first.isFinite()) continue
-                    val second = (pixels[a + 1] * oneMinusFx + pixels[b + 1] * fx) * oneMinusFy +
-                        (pixels[c + 1] * oneMinusFx + pixels[d + 1] * fx) * fy
-                    if (!second.isFinite()) continue
-                    val third = (pixels[a + 2] * oneMinusFx + pixels[b + 2] * fx) * oneMinusFy +
-                        (pixels[c + 2] * oneMinusFx + pixels[d + 2] * fx) * fy
-                    if (!third.isFinite()) continue
-                    sums[p * 3] += first; sums[p * 3 + 1] += second; sums[p * 3 + 2] += third
-                    weights.increment(p)
-                }
-            }
-        }
-    }
 }

@@ -4,22 +4,18 @@ import com.indigo.mobileobservatory.camera.FrameData
 import com.indigo.mobileobservatory.camera.PixelFormat
 import java.io.File
 import java.io.RandomAccessFile
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import java.time.Instant
 
 class SERWriter(private val file: File) {
 
     companion object {
         private const val HEADER_SIZE = 178
-        private const val FILE_ID = "LUCAM-RECORDER"
 
         private const val COLOR_MONO = 0
         private const val COLOR_BAYER_RGGB = 8
         private const val COLOR_BAYER_GRBG = 9
         private const val COLOR_BAYER_GBRG = 10
         private const val COLOR_BAYER_BGGR = 11
-        private const val LITTLE_ENDIAN_FLAG = 0
     }
 
     private var raf: RandomAccessFile? = null
@@ -126,38 +122,20 @@ class SERWriter(private val file: File) {
 
     private fun writeHeader() {
         val r = raf ?: return
-        val buf = ByteBuffer.allocate(HEADER_SIZE).order(ByteOrder.LITTLE_ENDIAN)
-
-        val idBytes = FILE_ID.toByteArray(Charsets.US_ASCII)
-        buf.put(idBytes)
-        buf.position(14)
-
-        buf.putInt(0)                    // LuID
-        buf.putInt(colorId)              // ColorID
-        buf.putInt(LITTLE_ENDIAN_FLAG)   // LittleEndian
-        buf.putInt(width)                // ImageWidth
-        buf.putInt(height)               // ImageHeight
-        buf.putInt(pixelDepth)           // PixelDepthPerPlane
-        buf.putInt(0)                    // FrameCount (updated on close)
-
-        val observerBytes = "MobileObservatory".toByteArray(Charsets.US_ASCII)
-        buf.position(42)
-        buf.put(observerBytes, 0, observerBytes.size.coerceAtMost(40))
-        buf.position(82)
-        val instrBytes = (cameraName ?: "Camera").toByteArray(Charsets.US_ASCII)
-        buf.put(instrBytes, 0, instrBytes.size.coerceAtMost(40))
-        buf.position(122)
-        val telStr = filterName ?: ""
-        val telBytes = telStr.toByteArray(Charsets.US_ASCII)
-        buf.put(telBytes, 0, telBytes.size.coerceAtMost(40))
-
-        buf.position(162)
-        val now = SerFrameIndex.fileTime(null)
-        buf.putLong(now) // DateTime
-        buf.putLong(now) // DateTimeUTC
-
+        val header = ImagingCodecNative.serHeader(
+            pser = false,
+            colorId = colorId,
+            width = width,
+            height = height,
+            bitDepth = pixelDepth,
+            frameCount = 0,
+            observer = "MobileObservatory",
+            instrument = cameraName ?: "Camera",
+            telescope = filterName ?: "",
+            fileTime = SerFrameIndex.fileTime(null)
+        )
         r.seek(0)
-        r.write(buf.array())
+        r.write(header)
     }
 
 }

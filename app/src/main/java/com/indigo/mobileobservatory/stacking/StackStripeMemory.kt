@@ -13,6 +13,7 @@ internal object StackStripeMemory {
         val normalized = 3L * strip * (4 * channels + 2)
         val filterBytes = 4L * (2 * halo + 2 * filter)
         val png = channels * (2L * minOf(height, 32) + 6L)
-        return width * (normalized + filterBytes + png) + 256L * 1024
+        return width * (normalized + filterBytes + png) + 256L * 1024 +
+            StarRegistration.detectionPreviewBytes(channels)
     }
 }

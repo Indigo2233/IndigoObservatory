@@ -186,10 +186,11 @@ class CalibrationCoordinator(
                     inputs.singleOrNull()?.path == first.parent -> first.parentFile!!.name
                     else -> first.name
                 }
-                val retainedBias = if (bias !== selection.bias) bias?.heapBytes ?: 0L else 0L
+                val retainedBias = if (bias !== selection.bias)
+                    bias?.let { it.heapBytes + it.nativeBytes } ?: 0L else 0L
                 val master = FitsCalibrationInput.build(type, frames, name,
                     if (type == CalibrationType.FLAT) bias else null,
-                    memoryBudgetBytes - selection.heapBytes - retainedBias,
+                    memoryBudgetBytes - selection.heapBytes - selection.nativeBytes - retainedBias,
                     checkCancelled = { ensureActive() }, progress = { done, total ->
                         _state.update { it.copy(completed = done, total = total) }
                     })
@@ -329,21 +330,29 @@ class CalibrationCoordinator(
         val descriptors = library.list().associateBy { it.id }
         val previous = selection
         val reusable = listOfNotNull(previous.bias, previous.dark, previous.flat).associateBy { it.descriptor.id }
-        val selectedPayloads = ids.map { (type, id) ->
+        val additionalPayloads = ids.mapNotNull { (type, id) ->
             val descriptor = descriptors[id] ?: error("calibration_master_missing")
             check(descriptor.type == type) { "calibration_type_mismatch" }
-            id to descriptor.geometry.sampleCount * 4L
-        }.toMap()
+            if (id in reusable) return@mapNotNull null
+            val extra = extraMapped?.takeIf { master -> master.descriptor.id == id }
+            Triple(
+                id,
+                extra?.heapBytes ?: 0L,
+                extra?.nativeBytes ?: descriptor.geometry.sampleCount * 4L
+            )
+        }
         // During a selection change, old immutable masters remain reachable until the worker
         // commits. Reused masters are already covered; only their replacements add peak bytes.
-        val additionalPayload = selectedPayloads.filterKeys { it !in reusable }.values.sum()
+        val additionalHeap = additionalPayloads.sumOf { it.second }
+        val additionalNative = additionalPayloads.sumOf { it.third }
         require(previous.heapBytes <= memoryBudgetBytes &&
-            previous.nativeBytes + additionalPayload <= memoryBudgetBytes) { "memory_budget" }
-        var remainingPayload = memoryBudgetBytes - previous.nativeBytes
+            previous.heapBytes + additionalHeap <= memoryBudgetBytes &&
+            previous.nativeBytes + additionalNative <= memoryBudgetBytes) { "memory_budget" }
+        var remainingNative = memoryBudgetBytes - previous.nativeBytes
         fun load(type: CalibrationType) = ids[type]?.let {
             val reused = reusable[it] ?: extraMapped?.takeIf { master -> master.descriptor.id == it }
-            val master = reused ?: library.load(it, maxBytes = remainingPayload, cancelCheck = checkCancelled)
-            if (it !in reusable) remainingPayload -= master.memoryBytes
+            val master = reused ?: library.load(it, maxBytes = remainingNative, cancelCheck = checkCancelled)
+            if (it !in reusable) remainingNative -= master.nativeBytes
             master
         }
         return CalibrationSelection(load(CalibrationType.BIAS), load(CalibrationType.DARK), load(CalibrationType.FLAT))

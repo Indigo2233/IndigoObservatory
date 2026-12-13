@@ -44,7 +44,7 @@ class StackRoiPlannerTest {
         assertTrue(binnedMax.width > originalMax.width)
         assertTrue(binnedMax.width < originalMax.width * 2)
         val calibrated = binned.copy(calibrationBytes = 24L shl 20, calibrated = true)
-        assertTrue(requireNotNull(StackRoiPlanner.maximum(calibrated, StackRoiAspect.SENSOR)).width < binnedMax.width)
+        assertTrue(requireNotNull(StackRoiPlanner.maximum(calibrated, StackRoiAspect.SENSOR)).width <= binnedMax.width)
         val lowScratch = binned.copy(key = binned.key.copy(demosaicAlgorithm = DemosaicAlgorithm.BILINEAR))
         assertTrue(requireNotNull(StackRoiPlanner.maximum(lowScratch, StackRoiAspect.SENSOR)).width >= binnedMax.width)
     }

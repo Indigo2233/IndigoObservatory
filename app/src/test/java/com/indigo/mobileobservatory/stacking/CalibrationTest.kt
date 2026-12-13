@@ -36,6 +36,16 @@ class CalibrationTest {
         try { action(); fail("Expected $part") } catch (e: IllegalArgumentException) { assertTrue(e.message, e.message.orEmpty().contains(part)) }
     }
 
+    @Test fun heapMastersReserveTheirLazyDirectCopyInNativeBudget() {
+        val values = FloatArray(geometry.sampleCount) { .25f }
+        val master = heapMaster(CalibrationType.BIAS, values)
+        assertEquals(values.size * 4L, master.heapBytes)
+        assertEquals(values.size * 4L, master.nativeBytes)
+        val selection = CalibrationSelection(bias = master)
+        assertEquals(values.size * 4L, selection.heapBytes)
+        assertEquals(values.size * 4L, selection.nativeBytes)
+    }
+
     @Test fun allEightOptionalSubsetsUseDarkOrBiasExactlyOnceAndPreserveNegativeLights() {
         val bias = master(CalibrationType.BIAS, FloatArray(8) { .1f })
         val dark = master(CalibrationType.DARK, FloatArray(8) { .12f })
@@ -278,21 +288,22 @@ class CalibrationTest {
         }
     }
 
-    @Test fun aliasedBorrowedDestinationUsesSafeKotlinFallbackAndReusesWorkspace() {
+    @Test fun borrowedCalibrationUsesRustAndReusesWorkspaceWithoutAliasingInput() {
         assertTrue("Rust calibration library must load for JVM tests", NativeCalibration.loaded)
         val g = CalibrationGeometry(14, 14, "MONO", 16)
         val bias = master(CalibrationType.BIAS, FloatArray(196) { .05f + (it % 9) * .001f }, g)
         val selected = CalibrationSelection(bias = bias)
         val workspace = CalibrationSelection.Workspace()
+        val firstInput = image(FloatArray(196) { .1f + it * .001f }, g)
         val first = selected.applyBorrowed(
-            image(FloatArray(196) { .1f + it * .001f }, g),
+            firstInput,
             g,
             capture,
             workspace
         )
-        val aliasedInput = image(first.pixels, g)
-        val expected = selected.apply(aliasedInput, g, capture)
-        val actual = selected.applyBorrowed(aliasedInput, g, capture, workspace)
+        val secondInput = image(FloatArray(196) { .2f - it * .0005f }, g)
+        val expected = selected.apply(secondInput, g, capture)
+        val actual = selected.applyBorrowed(secondInput, g, capture, workspace)
         assertSame(first.pixels, actual.pixels)
         assertArrayEquals(expected.pixels, actual.pixels, 0f)
         workspace.release()

@@ -109,6 +109,38 @@ class LiveCompactInputTest {
         assertEquals(0L, decoder.retainedBytes)
     }
 
+    @Test fun compactMaterializationObservesCancellationAfterPartialWork() {
+        val compact = CompactLinearImage16(128, 128, 3)
+        var checks = 0
+        assertThrows(CancellationException::class.java) {
+            DeepSkyStacker.materializeLinearImage(compact) {
+                checks++
+                checks >= 2
+            }
+        }
+        assertTrue(checks >= 2)
+    }
+
+    @Test fun cancellingCompactMaterializationDiscardsTheExistingDeepSkyGeneration() {
+        val input = stars()
+        val settings = key(input)
+        val decoder = LiveFrameDecoder()
+        val engine = DeepSkyStacker()
+        try {
+            val compact = decoder.decodeInput(input, settings, CalibrationSelection(), CalibrationCapture())
+            assertTrue(engine.add(compact, 5.0).accepted)
+            assertNotNull(engine.snapshot())
+            assertThrows(CancellationException::class.java) {
+                engine.add(compact, 5.0) { true }
+            }
+            assertEquals(0, engine.stats.accepted)
+            assertNull(engine.snapshot())
+        } finally {
+            engine.reset()
+            decoder.release()
+        }
+    }
+
     @Test fun confirmedSdkBinUsesCompactColourWhileUnbinnedMonoAndPlanetaryKeepFloatInputs() {
         val colour = frame(PixelFormat.BAYER_RG16)
         val decoder = LiveFrameDecoder()

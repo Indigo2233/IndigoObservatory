@@ -130,6 +130,14 @@ internal class LiveFrameDecoder {
             else plan.width.toLong() * plan.height * plan.channels * 4
         }
 
+        /** Compact frames are retained while one reusable Float32 frame feeds Rust registration. */
+        fun stackInputStorageBytes(key: StackSessionKey): Long {
+            val plan = plan(key)
+            val retained = outputStorageBytes(key)
+            return retained + if (usesCompactInput(key))
+                plan.width.toLong() * plan.height * plan.channels * 4 else 0L
+        }
+
         fun compactScratchBytes(key: StackSessionKey): Long = if (usesCompactInput(key))
             OfflineRegionPlan.TILE.toLong() * OfflineRegionPlan.TILE * 3 * 4 else 0
 

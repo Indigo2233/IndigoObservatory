@@ -32,6 +32,8 @@ cargo install cargo-ndk --locked
 5. 每项完成后执行 `codexreview-loop`，处理审查结果，再提交并推送。
 6. 未经 profile 证明的模块不因语言偏好迁移。
 
+校准、星点匹配、深空累积、行星累积和太阳重建的生产计算路径均以 Rust 为准。Kotlin 回退像素循环已从这些路径移除。厂商 SDK、文件句柄、生命周期、权限、UI 和 JNI 数据编排仍由 Kotlin/C++ 适配层负责。
+
 ## 迁移清单
 
 ### RUST-01：深空叠加累加器
@@ -104,15 +106,23 @@ cargo install cargo-ndk --locked
 
 ### RUST-05B：星点检测与配准
 
-- 状态：待开始。
-- 范围：星点质心、HFR、刚体配准。
-- 验收：现有 `DeepSkyAlgorithmsTest` 和配准回归通过。
+- 状态：已完成（2026-12-13）。
+- 范围：可复用星点检测工作区、星点质心、形状统计、相似变换配准和取消。
+- 目标实现：`app/src/main/rust/dwt_stack`。该 crate 集成维护者提供的 DWT-Drizzle CPU 核心，包含三角匹配、邻帧调整、PWS 权重和 Drizzle 累积。Kotlin `StarRegistration` 仅保留 JNI 数据交换、异常转换和已有统计工具，不再包含星点配准算法。
+- 生产接入范围：星点检测、相似变换配准和当前 Rust 深空逐帧累积。DWT crate 已提供 PWS/Drizzle 后端，生产深空流程改用该后端仍需单独完成流式接口、内存预算和数值验收。
+- 验收：
+  - Rust DWT 配准 22 项单元测试通过。
+  - `DeepSkyAlgorithmsTest`、`OfflineDeepSkyStackerTest` 及配准回归通过。
+  - 相似变换支持 scale、旋转和平移，Rust 深空累加器已同步缩放采样。
 
 ### RUST-06：FITS、SER、PSER 编解码
 
-- 状态：待开始。
-- 范围：头解析、像素解码、行带编码和校验。
-- 验收：真实文件回放、字节级兼容、损坏输入和取消测试通过。
+- 状态：已完成（2026-12-13）。
+- 范围：FITS 头块和 16 位有符号数据转换、标准 SER 头、PSER 头、PSER 位打包/解包、打包 SER 区域解码。
+- 目标实现：`app/src/main/rust/imaging_codec`。Kotlin 只负责文件句柄、时间戳 trailer 和格式映射。
+- 验收：
+  - 10/12/14 位打包往返、非字节对齐区域解码和 FITS 大端有符号样本测试通过。
+  - `FITSWriterTest`、`SERWriterTest`、`SERPrecisionReaderTest`、`SERPreviewReaderTest` 通过。
 
 ### RUST-07：领域状态机
 
@@ -122,9 +132,14 @@ cargo install cargo-ndk --locked
 
 ### RUST-08：PHD2 数值核心评估
 
-- 状态：待开始。
-- 范围：仅评估是否从上游 C++ 迁移。
-- 约束：默认保留上游 C++，除非 profile 和数值回归证明迁移收益明确。
+- 状态：已完成（2026-12-13）。
+- 范围：Gaussian Process Guider、周期核、显式线性趋势、数据正则化、Z-filter 系数和 JNI。
+- 目标实现：`app/src/main/rust/phd2_guiding`。Android CMake 与 host JVM 测试不再编译 Eigen/PHD2 C++ 数值实现。
+- 验收：
+  - Z-filter 系数与 PHD2 C++ 参考值逐项一致。
+  - `Phd2FilterReferenceTest` 和 `GuideFitsReplayTest` 通过。
+  - 通过 Rust JNI 重放原 C++ 核心生成的 620 个预测周期，输出按 `1e-10` 容差逐周期一致。
+  - 协方差信号方差、显式趋势布局、数据正则化、8192 点历史窗口、Hamming/4096 点 FFT 周期估计、全量推断和 Z-filter 路径已按原 C++ 实现对齐。
 
 ## 暂不迁移
 

@@ -120,6 +120,7 @@ internal class Phd2GuideFilter(private val ra: Boolean) {
 internal class Phd2Predictive : AutoCloseable {
     private var handle = 0L
     private var settings: GuideFilterParameters? = null
+    @Synchronized
     fun result(input: Double, snr: Double, exposureSeconds: Double, timestampSeconds: Double,
         aggression: Double, minMove: Double, parameters: GuideFilterParameters): Double {
         if (handle == 0L) { NativePhd2.load(); handle = NativePhd2.create(); check(handle != 0L) }
@@ -129,6 +130,7 @@ internal class Phd2Predictive : AutoCloseable {
         }
         return NativePhd2.result(handle, input, snr, exposureSeconds, timestampSeconds, aggression, minMove)
     }
+    @Synchronized
     override fun close() { if (handle != 0L) { NativePhd2.destroy(handle); handle = 0L }; settings = null }
 }
 

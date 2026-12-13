@@ -18,8 +18,6 @@ class LivePlanetaryEngine(
     private val requireAdditionalSystemMemory: (Long) -> Unit = {}
 ) : LiveStackEngine {
     private var width = 0; private var height = 0; private var channels = 0
-    private var sums = DoubleArray(0)
-    private var weights: CoverageBuffer? = null
     private var native: NativePlanetaryAccumulator? = null
     private var sourcePlane = FloatArray(0)
     private var reference: PlanetaryRegistration? = null
@@ -29,7 +27,6 @@ class LivePlanetaryEngine(
     private var bootstrapValidFrames = 0
     private var improvedEdgeFailures = 0
     private var referenceRestartRequired = false
-    private val accumulator = PlanetaryStacker()
     private val warpWorkspace = PlanetaryWarp.Workspace()
     private val hint = LocalShiftHint()
     private val qualityScores = DoubleArray(qualityWindowFrames.also { require(it in 2..4096) })
@@ -117,10 +114,8 @@ class LivePlanetaryEngine(
                 val selected = checkNotNull(bootstrapBest)
                 registration = PlanetaryRegistration.fromLuminance(selected, channels, roi, options, ::checkCancelled)
                 requireAdditionalSystemMemory(NativePlanetaryAccumulator.accumulatorBytes(width, height, channels))
-                native = NativePlanetaryAccumulator.create(width, height, channels)
-                if (native == null) {
-                    sums = DoubleArray(image.pixels.size)
-                    weights = CoverageBuffer(ShortArray(image.pixelCount))
+                native = checkNotNull(NativePlanetaryAccumulator.create(width, height, channels)) {
+                    "native_planetary_stack_create"
                 }
                 sourcePlane = FloatArray(image.pixelCount)
                 reference = registration
@@ -154,9 +149,8 @@ class LivePlanetaryEngine(
                 return reject(PlanetaryRejection.EDGE_MISMATCH.name)
             }
             improvedEdgeFailures = 0
-            val backend = native
-            if (backend != null) backend.accumulate(image, warp, StackCancelCheck(cancelled))
-            else accumulator.accumulate(image, sums, checkNotNull(weights), warp, ::checkCancelled)
+            checkNotNull(native) { "native_planetary_stack_missing" }
+                .accumulate(image, warp, StackCancelCheck(cancelled))
             // Only a full multipoint result is fed forward; a global or fallback frame means
             // the distortion field itself moved and the previous per-point guesses are stale.
             if (alignment.mode == PlanetaryRegistrationMode.MULTIPOINT)
@@ -185,7 +179,7 @@ class LivePlanetaryEngine(
         reference = null
         bootstrapBest = null; bootstrapBestQuality = -1.0; bootstrapBestFrame = 0
         bootstrapValidFrames = 0; improvedEdgeFailures = 0; referenceRestartRequired = false
-        sums = DoubleArray(0); weights = null; sourcePlane = FloatArray(0)
+        sourcePlane = FloatArray(0)
         warpWorkspace.clear()
         hint.clear()
         width = 0; height = 0; channels = 0
@@ -197,21 +191,8 @@ class LivePlanetaryEngine(
     }
 
     private fun readGrid(first: Int, rows: Int, step: Int, output: FloatArray, coverage: ShortArray) {
-        val backend = native
-        if (backend != null) {
-            backend.readGrid(first, rows, step, output, coverage)
-            return
-        }
-        val counts = checkNotNull(weights)
-        var dst = 0
-        for (y in 0 until rows) for (x in 0 until width step step) {
-            val p = (first + y * step) * width + x
-            val n = counts[p]
-            coverage[dst] = n.toShort()
-            for (c in 0 until channels) output[dst * channels + c] =
-                if (n == 0) 0f else (sums[p * channels + c] / n).toFloat()
-            dst++
-        }
+        checkNotNull(native) { "native_planetary_stack_missing" }
+            .readGrid(first, rows, step, output, coverage)
     }
 
     override fun snapshot(state: LiveStackState): LiveStackSnapshot? =
@@ -239,7 +220,7 @@ class LivePlanetaryEngine(
     override fun snapshotDetails(): Map<String, Any> = mapOf(
             "algorithm" to "planetary_online_rolling_quality_ncc_double_accumulation",
             "target" to "planetary",
-            "accumulatorBackend" to if (native != null) "rust_f64_u16" else "jvm_f64_u16",
+            "accumulatorBackend" to "rust_f64_u16",
             "qualitySelection" to "recent_window_threshold_including_current_frame_with_ties",
             "qualityKeepPercent" to qualityKeepPercent,
             "qualityWindowFrames" to qualityWindowFrames,

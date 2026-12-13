@@ -34,11 +34,11 @@ public class GuideReconstructionBenchmark {
                     data[offset + 1] = (byte) (value >> 8);
                 }
         }
-        return new FrameData(data, width, height, PixelFormat.BAYER_RG14, 1, 0, null);
+        return new FrameData(data, width, height, PixelFormat.BAYER_RG14, 1, 0, null, false);
     }
 
     private static long localMeasurements(FrameData frame) {
-        GuideImage image = new GuideImage(frame);
+        GuideImage image = new GuideImage(frame, true, false);
         long mass = 0;
         for (int star = 0; star < 20; star++) {
             int x = (int) Math.round(center(star % 5, frame.getWidth(), 5) - .5);
@@ -97,7 +97,7 @@ public class GuideReconstructionBenchmark {
                             if (sampleBytes == 2) data[offset+1] = (byte) (value >> 8);
                         }
                     }
-                    hash = payload(hash, GuideStarAnalysis.INSTANCE.measure(new FrameData(data,64,64,format,1,0,null),
+                    hash = payload(hash, GuideStarAnalysis.INSTANCE.measure(new FrameData(data,64,64,format,1,0,null,false),
                         target((float) cx,(float) cy), maximum));
                     cases++;
                 }

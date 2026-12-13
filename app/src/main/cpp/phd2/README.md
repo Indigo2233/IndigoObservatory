@@ -19,8 +19,12 @@ period estimation and filter coefficient calculations are unchanged.
 Source: https://gitlab.com/libeigen/eigen/-/archive/3.4.0/eigen-3.4.0.tar.gz
 
 Archive SHA-256: `8586084f71f9bde545ee7fa6d00288b264a2b7ac3607b974e54d13e7162c1c72`.
-Compile with `EIGEN_MPL2_ONLY` and `EIGEN_DONT_PARALLELIZE`.
 
-The Android target `phd2_guiding` has its own SONAME and does not link or replace
-vendor camera/USB libraries. Host JVM tests compile the same sources as a JNI
-library using `g++` and the current JDK headers. See `docs/GUIDING_PHD2_ALIGNMENT.md`.
+The production Android and host-test implementation now lives in
+`app/src/main/rust/phd2_guiding`. The C++ and Eigen sources are retained as the
+license and numerical reference used to validate the Rust port. Neither Android
+CMake nor Gradle compiles them into `libphd2_guiding.so`.
+
+The Rust library has its own SONAME and does not link or replace vendor
+camera/USB libraries. See `docs/GUIDING_PHD2_ALIGNMENT.md` and
+`docs/RUST_MIGRATION_TODO.md`.

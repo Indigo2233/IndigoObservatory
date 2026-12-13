@@ -12,10 +12,10 @@ class StackWorkingSetTest {
     private val key = StackSessionKey("678", w, h, PixelFormat.BAYER_RG16, Roi(0, 0, w, h),
         1, 1, 20_000.0, 1f, "none", "raw", target = StackTarget.PLANETARY)
 
-    @Test fun managedAndPhysicalLimitsCanEachVetoANativePlan() {
+    @Test fun managedAndPhysicalLimitsCanEachVetoTheRustOnlyPlan() {
         val full = LiveStackMemory.workingSet(key, 0, false, planetNative = true)
         val kotlin = LiveStackMemory.workingSet(key, 0, false, planetNative = false)
-        assertTrue(kotlin.heapBytes - full.heapBytes >= w.toLong() * h * 26)
+        assertEquals(full, kotlin)
         assertTrue(full.fits(full.heapBytes, full.totalBytes))
         assertFalse(full.fits(full.heapBytes - 1, Long.MAX_VALUE))
         assertFalse(full.fits(Long.MAX_VALUE, full.totalBytes - 1))
@@ -26,8 +26,7 @@ class StackWorkingSetTest {
         val plan = OfflineRegionPlan(w, h, key.format, roi, key.demosaicAlgorithm, key.target)
         val native = plan.workingSet(planetNative = true)
         val fallback = plan.workingSet(planetNative = false)
-        assertTrue(native.heapBytes < fallback.heapBytes)
-        assertTrue(native.totalBytes > fallback.totalBytes)
+        assertEquals(native, fallback)
         val actual = plan.workingSet()
         assertEquals("offline_memory_budget", plan.issue(actual.heapBytes, actual.totalBytes - 1))
         val suggestion = requireNotNull(plan.suggested(actual.heapBytes, actual.totalBytes * 3 / 4))

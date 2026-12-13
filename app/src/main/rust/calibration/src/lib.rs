@@ -1,11 +1,13 @@
-use jni::objects::{JByteBuffer, JClass, JFloatArray, JObject, ReleaseMode};
-use jni::sys::{jint, jlong};
+use jni::objects::{JByteBuffer, JClass, JFloatArray, JObject, JShortArray, ReleaseMode};
+use jni::sys::{jboolean, jdouble, jint, jlong};
 use jni::JNIEnv;
 
 const INVALID: jint = -1;
 const NONFINITE_INPUT: jint = -2;
 const CANCELLED: jint = -3;
 const NONFINITE_OUTPUT: jint = -4;
+const INVALID_SOURCE: jint = -5;
+const INVALID_FLAT: jint = -6;
 
 fn cancellation_callback(
     env: &JNIEnv,
@@ -273,6 +275,360 @@ fn direct_samples<'a>(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn accumulate_mean(
+    output: &mut [f32],
+    source: &[f32],
+    divisor: f64,
+    counts: Option<&mut [i16]>,
+    prepared_flat: bool,
+    cancelled: &mut dyn FnMut() -> bool,
+) -> Result<usize, jint> {
+    if source.len() < output.len() {
+        return Err(INVALID);
+    }
+    let mut clipped = 0_usize;
+    match counts {
+        Some(counts) if counts.len() >= output.len() => {
+            for index in 0..output.len() {
+                if index % 16_384 == 0 && cancelled() {
+                    return Err(CANCELLED);
+                }
+                let value = source[index];
+                if !value.is_finite()
+                    || !((0.0..=1.0).contains(&value) || prepared_flat && value > 1.0)
+                {
+                    return Err(INVALID_SOURCE);
+                }
+                if value == 0.0 || (value == 1.0 && !prepared_flat) {
+                    clipped += 1;
+                    continue;
+                }
+                let count = counts[index] as u16 as u32;
+                if count >= u16::MAX as u32 {
+                    return Err(INVALID_FLAT);
+                }
+                let next = count + 1;
+                output[index] += (value - output[index]) / next as f32;
+                counts[index] = next as i16;
+            }
+        }
+        Some(_) => return Err(INVALID),
+        None => {
+            if !divisor.is_finite() || divisor <= 0.0 {
+                return Err(INVALID);
+            }
+            let divisor = divisor as f32;
+            for index in 0..output.len() {
+                if index % 16_384 == 0 && cancelled() {
+                    return Err(CANCELLED);
+                }
+                let value = source[index];
+                if !value.is_finite() || !(0.0..=1.0).contains(&value) {
+                    return Err(INVALID_SOURCE);
+                }
+                output[index] += (value - output[index]) / divisor;
+            }
+        }
+    }
+    Ok(clipped)
+}
+
+fn group_for(index: usize, width: usize, channels: usize, bayer: bool) -> usize {
+    if channels == 3 {
+        index % 3
+    } else if bayer {
+        let pixel = index;
+        ((pixel / width) & 1) * 2 + ((pixel % width) & 1)
+    } else {
+        0
+    }
+}
+
+fn normalize_flat(
+    output: &mut [f32],
+    counts: &[i16],
+    width: usize,
+    channels: usize,
+    bayer: bool,
+    bias: Option<&BigEndianSamples<'_>>,
+    cancelled: &mut dyn FnMut() -> bool,
+) -> Result<usize, jint> {
+    if width == 0 || output.is_empty() || !output.len().is_multiple_of(width) {
+        return Err(INVALID);
+    }
+    if channels != 1 && channels != 3 {
+        return Err(INVALID);
+    }
+    if counts.len() < output.len() {
+        return Err(INVALID);
+    }
+    if bias.is_some_and(|samples| samples.bytes.len() < output.len() * 4) {
+        return Err(INVALID);
+    }
+    let groups = if bayer { 4 } else { channels };
+    let mut sums = vec![0.0_f64; groups];
+    let mut group_counts = vec![0_u64; groups];
+    let mut valid = vec![false; output.len()];
+    let mut invalid = 0_usize;
+    for index in 0..output.len() {
+        if index % 16_384 == 0 && cancelled() {
+            return Err(CANCELLED);
+        }
+        let bias_value = bias
+            .map(|samples| unsafe { read_big_endian_f32(samples.bytes.as_ptr(), index) })
+            .unwrap_or(0.0);
+        let corrected = output[index] as f64 - bias_value as f64;
+        let usable = counts[index] as u16 != 0 && corrected.is_finite() && corrected > 1.0e-6;
+        if !usable {
+            invalid += 1;
+            continue;
+        }
+        valid[index] = true;
+        let group = group_for(index, width, channels, bayer);
+        sums[group] += corrected;
+        group_counts[group] += 1;
+        output[index] = corrected as f32;
+    }
+    for group in 0..groups {
+        if group_counts[group] == 0 {
+            return Err(INVALID_FLAT);
+        }
+        sums[group] /= group_counts[group] as f64;
+    }
+    for index in 0..output.len() {
+        if index % 16_384 == 0 && cancelled() {
+            return Err(CANCELLED);
+        }
+        if valid[index] {
+            output[index] =
+                (output[index] as f64 / sums[group_for(index, width, channels, bayer)]) as f32;
+        } else {
+            output[index] = f32::NAN;
+        }
+    }
+    for index in 0..output.len() {
+        if index % 16_384 == 0 && cancelled() {
+            return Err(CANCELLED);
+        }
+        if valid[index] {
+            continue;
+        }
+        let pixel = index / channels;
+        let channel = index % channels;
+        let x = pixel % width;
+        let y = pixel / width;
+        let group = group_for(index, width, channels, bayer);
+        let mut values = Vec::with_capacity(24);
+        for dy in -2_i32..=2 {
+            for dx in -2_i32..=2 {
+                if dx == 0 && dy == 0 {
+                    continue;
+                }
+                let nx = x as i32 + dx;
+                let ny = y as i32 + dy;
+                if nx < 0 || ny < 0 || nx >= width as i32 {
+                    continue;
+                }
+                let candidate_pixel = ny as usize * width + nx as usize;
+                if candidate_pixel >= output.len() / channels {
+                    continue;
+                }
+                let candidate = candidate_pixel * channels + channel;
+                if group_for(candidate, width, channels, bayer) != group || !valid[candidate] {
+                    continue;
+                }
+                values.push(output[candidate]);
+            }
+        }
+        if values.is_empty() {
+            return Err(INVALID_FLAT);
+        }
+        values.sort_by(f32::total_cmp);
+        let middle = values.len() / 2;
+        let repaired = if values.len() % 2 == 1 {
+            values[middle]
+        } else {
+            (values[middle - 1] + values[middle]) / 2.0
+        };
+        if !repaired.is_finite() || repaired <= 1.0e-6 {
+            return Err(INVALID_FLAT);
+        }
+        output[index] = repaired;
+    }
+    Ok(invalid)
+}
+
+fn validate_samples(values: impl Iterator<Item = f32>, flat: bool) -> bool {
+    values.into_iter().all(|value| {
+        value.is_finite()
+            && if flat {
+                value > 1.0e-6
+            } else {
+                (0.0..=1.0).contains(&value)
+            }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_indigo_mobileobservatory_stacking_NativeCalibrationBridge_validateHeap(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    samples: JFloatArray<'_>,
+    flat: jboolean,
+) -> jboolean {
+    // SAFETY: JNI owns the live array reference for this call and the guard releases it on
+    // every return path.
+    let Ok(values) = (unsafe { env.get_array_elements(&samples, ReleaseMode::NoCopyBack) }) else {
+        return 0;
+    };
+    validate_samples(values.iter().copied(), flat != 0) as jboolean
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_indigo_mobileobservatory_stacking_NativeCalibrationBridge_validateDirect(
+    env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    buffer: JByteBuffer<'_>,
+    sample_count: jint,
+    flat: jboolean,
+) -> jboolean {
+    let Some(samples) = direct_samples(&env, &buffer) else {
+        return 0;
+    };
+    let count = usize::try_from(sample_count).unwrap_or(0);
+    if count == 0 || samples.bytes.len() < count.saturating_mul(4) {
+        return 0;
+    }
+    let values =
+        (0..count).map(|index| unsafe { read_big_endian_f32(samples.bytes.as_ptr(), index) });
+    validate_samples(values, flat != 0) as jboolean
+}
+
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_com_indigo_mobileobservatory_stacking_NativeCalibrationBridge_accumulateMean(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    output_array: JFloatArray<'_>,
+    source_array: JFloatArray<'_>,
+    divisor: jdouble,
+    counts_array: JShortArray<'_>,
+    prepared_flat: jboolean,
+    cancelled: JObject<'_>,
+) -> jint {
+    if cancelled.is_null() {
+        return INVALID;
+    }
+    match env.is_same_object(&output_array, &source_array) {
+        Ok(false) => {}
+        _ => return INVALID,
+    }
+    // SAFETY: Output and source are distinct JVM arrays. The output guard uses CopyBack and
+    // the source guard is read-only, preventing aliased mutable slices.
+    let Ok(mut output) = (unsafe { env.get_array_elements(&output_array, ReleaseMode::CopyBack) })
+    else {
+        return INVALID;
+    };
+    // SAFETY: The source reference remains live until this function returns and is never
+    // modified by native code.
+    let Ok(source) = (unsafe { env.get_array_elements(&source_array, ReleaseMode::NoCopyBack) })
+    else {
+        return INVALID;
+    };
+    let flat = !counts_array.is_null();
+    let mut counts = if flat {
+        // SAFETY: A non-null counts array is live, uses CopyBack, and has a distinct JVM type
+        // from the float arrays.
+        match unsafe { env.get_array_elements(&counts_array, ReleaseMode::CopyBack) } {
+            Ok(counts) => Some(counts),
+            Err(_) => return INVALID,
+        }
+    } else {
+        None
+    };
+    let cancel_class = match env.get_object_class(&cancelled) {
+        Ok(class) => class,
+        Err(_) => return INVALID,
+    };
+    let method = match env.get_method_id(&cancel_class, "isCancelled", "()Z") {
+        Ok(method) => method,
+        Err(_) => return INVALID,
+    };
+    let mut cancel = cancellation_callback(&env, &cancelled, method);
+    let result = accumulate_mean(
+        &mut output,
+        &source,
+        divisor,
+        counts.as_deref_mut(),
+        prepared_flat != 0,
+        &mut cancel,
+    );
+    match result {
+        Ok(clipped) => clipped.min(jint::MAX as usize) as jint,
+        Err(code) => code,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_indigo_mobileobservatory_stacking_NativeCalibrationBridge_normalizeFlat(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    output_array: JFloatArray<'_>,
+    counts_array: JShortArray<'_>,
+    bias_buffer: JByteBuffer<'_>,
+    width: jint,
+    channels: jint,
+    bayer: jboolean,
+    cancelled: JObject<'_>,
+) -> jint {
+    if cancelled.is_null() {
+        return INVALID;
+    }
+    // SAFETY: The JNI array stays live for this invocation and is released with CopyBack.
+    let Ok(mut output) = (unsafe { env.get_array_elements(&output_array, ReleaseMode::CopyBack) })
+    else {
+        return INVALID;
+    };
+    // SAFETY: Counts are read-only and have a distinct JVM element type from the output.
+    let Ok(counts) = (unsafe { env.get_array_elements(&counts_array, ReleaseMode::NoCopyBack) })
+    else {
+        return INVALID;
+    };
+    let bias = if bias_buffer.is_null() {
+        None
+    } else {
+        match direct_samples(&env, &bias_buffer) {
+            Some(samples) => Some(samples),
+            None => return INVALID,
+        }
+    };
+    let width = usize::try_from(width).unwrap_or(0);
+    let channels = usize::try_from(channels).unwrap_or(0);
+    let cancel_class = match env.get_object_class(&cancelled) {
+        Ok(class) => class,
+        Err(_) => return INVALID,
+    };
+    let method = match env.get_method_id(&cancel_class, "isCancelled", "()Z") {
+        Ok(method) => method,
+        Err(_) => return INVALID,
+    };
+    let mut cancel = cancellation_callback(&env, &cancelled, method);
+    let result = normalize_flat(
+        &mut output,
+        &counts,
+        width,
+        channels,
+        bayer != 0,
+        bias.as_ref(),
+        &mut cancel,
+    );
+    match result {
+        Ok(invalid) => invalid.min(jint::MAX as usize) as jint,
+        Err(code) => code,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 #[no_mangle]
 pub extern "system" fn Java_com_indigo_mobileobservatory_stacking_NativeCalibrationBridge_apply(
     mut env: JNIEnv,
@@ -365,7 +721,7 @@ pub extern "system" fn Java_com_indigo_mobileobservatory_stacking_NativeCalibrat
 
 #[cfg(test)]
 mod tests {
-    use super::{calibrate, BigEndianSamples};
+    use super::{accumulate_mean, calibrate, normalize_flat, BigEndianSamples};
 
     fn biased_samples(values: &[f32]) -> Vec<u8> {
         values
@@ -599,5 +955,30 @@ mod tests {
             -3
         );
         assert_eq!(calls, 2);
+    }
+
+    #[test]
+    fn mean_and_flat_normalization_cancel_after_partial_work() {
+        let source = vec![1.0_f32; 40_000];
+        let mut mean = vec![0.0_f32; 40_000];
+        let mut checks = 0;
+        assert_eq!(
+            accumulate_mean(&mut mean, &source, 2.0, None, false, &mut || {
+                checks += 1;
+                checks == 2
+            }),
+            Err(-3)
+        );
+
+        let mut flat = vec![0.5_f32; 40_000];
+        let counts = vec![1_i16; 40_000];
+        let mut checks = 0;
+        assert_eq!(
+            normalize_flat(&mut flat, &counts, 400, 1, false, None, &mut || {
+                checks += 1;
+                checks == 2
+            }),
+            Err(-3)
+        );
     }
 }

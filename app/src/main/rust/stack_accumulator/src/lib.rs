@@ -64,6 +64,7 @@ impl Accumulator {
         sine: f64,
         dx: f64,
         dy: f64,
+        scale: f64,
         sigma_threshold: f64,
         noise_floor: f64,
         warmup_samples: i32,
@@ -105,6 +106,7 @@ impl Accumulator {
                 sine,
                 dx,
                 dy,
+                scale,
                 sigma_threshold,
                 noise_floor,
                 warmup_samples,
@@ -121,6 +123,7 @@ impl Accumulator {
                 sine,
                 dx,
                 dy,
+                scale,
                 sigma_threshold,
                 noise_floor,
                 warmup_samples,
@@ -144,6 +147,7 @@ fn accumulate_channels<const CHANNELS: usize>(
     sine: f64,
     dx: f64,
     dy: f64,
+    scale: f64,
     sigma_threshold: f64,
     noise_floor: f64,
     warmup_samples: i32,
@@ -177,8 +181,8 @@ fn accumulate_channels<const CHANNELS: usize>(
             let middle_row = y * width;
             let lower_row = (y + 1).min(height - 1) * width;
             for x in 0..width {
-                let sx = cosine * (x as f64 - dx) + sine * (y as f64 - dy);
-                let sy = -sine * (x as f64 - dx) + cosine * (y as f64 - dy);
+                let sx = (cosine * (x as f64 - dx) + sine * (y as f64 - dy)) / scale;
+                let sy = (-sine * (x as f64 - dx) + cosine * (y as f64 - dy)) / scale;
                 if sx < -1e-7 || sy < -1e-7 || sx > max_x + 1e-7 || sy > max_y + 1e-7 {
                     continue;
                 }
@@ -328,6 +332,7 @@ pub extern "system" fn Java_com_indigo_mobileobservatory_stacking_StackAccumulat
     sine: jdouble,
     dx: jdouble,
     dy: jdouble,
+    scale: jdouble,
     sigma_threshold: jdouble,
     noise_floor: jdouble,
     warmup_samples: jint,
@@ -342,6 +347,8 @@ pub extern "system" fn Java_com_indigo_mobileobservatory_stacking_StackAccumulat
         || accumulator.width != width as usize
         || accumulator.height != height as usize
         || accumulator.channels != channels as usize
+        || !scale.is_finite()
+        || scale <= 0.0
     {
         return INVALID;
     }
@@ -409,6 +416,7 @@ pub extern "system" fn Java_com_indigo_mobileobservatory_stacking_StackAccumulat
         sine,
         dx,
         dy,
+        scale,
         sigma_threshold,
         noise_floor,
         warmup_samples,
@@ -546,7 +554,7 @@ mod tests {
         let frame = [1.0_f32, 2.0, 3.0, 4.0];
 
         assert_eq!(
-            accumulator.accumulate(&frame, 1.0, 0.0, 0.0, 0.0, 5.0, 0.0, 5, || false),
+            accumulator.accumulate(&frame, 1.0, 0.0, 0.0, 0.0, 1.0, 5.0, 0.0, 5, || false),
             0
         );
         assert_eq!(accumulator.mean, frame);
@@ -554,7 +562,7 @@ mod tests {
         assert_eq!(accumulator.m2, vec![0.0; 4]);
 
         assert_eq!(
-            accumulator.accumulate(&frame, 1.0, 0.0, 0.0, 0.0, 5.0, 0.0, 5, || false),
+            accumulator.accumulate(&frame, 1.0, 0.0, 0.0, 0.0, 1.0, 5.0, 0.0, 5, || false),
             0
         );
         assert_eq!(accumulator.mean, frame);
@@ -568,7 +576,7 @@ mod tests {
 
         for _ in 0..2 {
             assert_eq!(
-                accumulator.accumulate(&frame, 1.0, 0.0, 0.0, 0.0, 5.0, 0.0, 5, || false),
+                accumulator.accumulate(&frame, 1.0, 0.0, 0.0, 0.0, 1.0, 5.0, 0.0, 5, || false),
                 0
             );
         }
@@ -583,7 +591,7 @@ mod tests {
         let frame = [1.0_f32, 2.0, 3.0, 4.0];
 
         assert_eq!(
-            accumulator.accumulate(&frame, 1.0, 0.0, 0.0, 0.0, 5.0, 0.0, 5, || true),
+            accumulator.accumulate(&frame, 1.0, 0.0, 0.0, 0.0, 1.0, 5.0, 0.0, 5, || true),
             -3
         );
         assert_eq!(accumulator.mean, vec![0.0; 4]);
@@ -594,7 +602,7 @@ mod tests {
     fn rejects_invalid_frame_length() {
         let mut accumulator = Accumulator::new(2, 2, 1).expect("accumulator");
         assert_eq!(
-            accumulator.accumulate(&[1.0_f32], 1.0, 0.0, 0.0, 0.0, 5.0, 0.0, 5, || false),
+            accumulator.accumulate(&[1.0_f32], 1.0, 0.0, 0.0, 0.0, 1.0, 5.0, 0.0, 5, || false),
             -1
         );
     }

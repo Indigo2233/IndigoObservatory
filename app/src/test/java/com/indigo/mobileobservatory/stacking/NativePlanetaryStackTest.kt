@@ -73,7 +73,7 @@ class NativePlanetaryStackTest {
 
         val expectedSums = DoubleArray(frame.pixels.size)
         val expectedWeights = CoverageBuffer(ShortArray(width * height))
-        PlanetaryStacker().accumulate(frame, expectedSums, expectedWeights, warp) {}
+        referenceAccumulate(frame, expectedSums, expectedWeights, warp)
         val expectedOutput = FloatArray(frame.pixels.size) { index ->
             val pixel = index / 3
             if (expectedWeights[pixel] > 0) (expectedSums[index] / expectedWeights[pixel]).toFloat() else 0f
@@ -88,6 +88,51 @@ class NativePlanetaryStackTest {
                 IntArray(width * height) { expectedWeights[it] },
                 coverage.toFloatArray().map { it.toInt() }.toIntArray()
             )
+        }
+    }
+
+    private fun referenceAccumulate(
+        image: LinearImage,
+        sums: DoubleArray,
+        weights: CoverageBuffer,
+        warp: PlanetaryWarp
+    ) {
+        val width = image.width
+        val height = image.height
+        val channels = image.channels
+        for (y in 0 until height) for (x in 0 until width) {
+            val sx = x + warp.offset(warp.dx, x, y)
+            val sy = y + warp.offset(warp.dy, x, y)
+            if (sx < 0 || sy < 0 || sx > width - 1 || sy > height - 1) continue
+            val ix = sx.toInt()
+            val iy = sy.toInt()
+            val nx = minOf(width - 1, ix + 1)
+            val ny = minOf(height - 1, iy + 1)
+            val fx = sx - ix
+            val fy = sy - iy
+            val a = (iy * width + ix) * channels
+            val b = (iy * width + nx) * channels
+            val c = (ny * width + ix) * channels
+            val d = (ny * width + nx) * channels
+            var finite = true
+            for (channel in 0 until channels) {
+                if (!image.pixels[a + channel].isFinite() ||
+                    !image.pixels[b + channel].isFinite() ||
+                    !image.pixels[c + channel].isFinite() ||
+                    !image.pixels[d + channel].isFinite()
+                ) {
+                    finite = false
+                    break
+                }
+            }
+            if (!finite) continue
+            val pixel = y * width + x
+            for (channel in 0 until channels) {
+                sums[pixel * channels + channel] +=
+                    (image.pixels[a + channel] * (1 - fx) + image.pixels[b + channel] * fx) * (1 - fy) +
+                    (image.pixels[c + channel] * (1 - fx) + image.pixels[d + channel] * fx) * fy
+            }
+            weights.increment(pixel)
         }
     }
 }

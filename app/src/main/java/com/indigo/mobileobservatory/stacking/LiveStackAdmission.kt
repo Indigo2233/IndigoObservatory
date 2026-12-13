@@ -11,8 +11,8 @@ internal object LiveStackAdmission {
         if (key.width < 1 || key.height < 1 || key.softwareBin !in 1..4 || key.hardwareBin < 1 ||
             key.width / key.softwareBin < 12 || key.height / key.softwareBin < 12) return "processing_size"
         val pixels = key.width.toLong() * key.height
-        // The raw packet is copied once. Tiles are calibrated/demosaiced before Bin;
-        // only the output needs a full-resolution scientific image allocation.
+        // The raw packet is copied once. Compact deep-sky output is retained while one
+        // reusable Float32 frame feeds Rust registration and accumulation.
         if (!outputFitsPixelLimit(key.width, key.height, key.softwareBin)) return "processing_size"
         if (pixels > LiveStackSession.MAX_INPUT_BYTES / key.format.bytesPerPixel) return "input_budget"
         if (key.format.isBayer && key.hardwareBin % 2 == 0 && !key.pixelTraits.bayerPatternAtOutput) return "bayer_hardware_bin"

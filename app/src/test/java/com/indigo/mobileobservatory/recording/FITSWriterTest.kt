@@ -183,4 +183,19 @@ class FITSWriterTest {
             file.delete()
         }
     }
+
+    @Test(expected = IllegalStateException::class)
+    fun `refuses RGB48 scientific frames`() {
+        val file = Files.createTempFile("indigo-rgb48", ".fits").toFile()
+        try {
+            FITSWriter().write(
+                file = file,
+                frame = FrameData(ByteArray(24), 2, 2, PixelFormat.RGB48, frameId = 1L, timestamp = 0L),
+                exposureSeconds = 1f,
+                gain = 100f
+            )
+        } finally {
+            file.delete()
+        }
+    }
 }

@@ -57,4 +57,30 @@ class Phd2FilterReferenceTest {
         assertTrue("Learned prediction remains active below reactive MinMove", kotlin.math.abs(predicted) > 1e-6)
         filter.reset()
     }
+
+    @Test fun nativePredictiveCoreMatchesCompiledPhd2ReferenceSequence() {
+        val rows = requireNotNull(javaClass.getResourceAsStream("/guide/phd2-predictive-reference.csv"))
+            .bufferedReader().use { it.readLines() }.drop(1)
+        assertEquals(620, rows.size)
+        val filter = Phd2GuideFilter(true)
+        val parameters = GuideFilterParameters(periodSeconds = 200.0, estimatePeriod = true)
+        for (row in rows) {
+            val columns = row.split(',')
+            val cycle = columns[0].toDouble()
+            val input = columns[1].toDouble()
+            val expected = columns[2].toDouble()
+            val actual = filter.result(
+                input,
+                GuideAlgorithm.PREDICTIVE_RA,
+                .7,
+                .15,
+                parameters,
+                20.0,
+                2.0,
+                cycle * 2.0
+            )
+            assertEquals(row, expected, actual, 1e-10)
+        }
+        filter.reset()
+    }
 }

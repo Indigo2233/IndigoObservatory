@@ -108,31 +108,7 @@ abstract class VerifyRustLibraryPackaging : DefaultTask() {
     }
 }
 
-// Exercise the same upstream PPEC core in host JVM tests as in the Android JNI library.
-val phd2HostDirectory = layout.buildDirectory.dir("phd2-host")
 val phd2WindowsHost = System.getProperty("os.name").startsWith("Windows")
-val phd2HostLibrary = phd2HostDirectory.map { it.file(if (phd2WindowsHost) "phd2_guiding.dll" else "libphd2_guiding.so") }
-val phd2Jni = File(System.getProperty("java.home"), "include")
-val phd2NativeRoot = file("src/main/cpp")
-val phd2HostFlags = mutableListOf("g++", "-std=c++11", "-O1", "-DNDEBUG", "-DEIGEN_MPL2_ONLY", "-DEIGEN_DONT_PARALLELIZE", "-shared")
-if (phd2WindowsHost) phd2HostFlags += listOf("-static-libgcc", "-static-libstdc++", "-static") else phd2HostFlags += "-fPIC"
-phd2HostFlags += listOf("-I${phd2Jni.absolutePath}", "-I${File(phd2Jni, if (phd2WindowsHost) "win32" else "linux").absolutePath}",
-    "-I${File(phd2NativeRoot, "phd2/eigen").absolutePath}", "-I${File(phd2NativeRoot, "phd2/src").absolutePath}",
-    "-I${File(phd2NativeRoot, "phd2/tools").absolutePath}")
-phd2HostFlags += listOf("phd2_guiding_jni.cpp", "phd2/src/gaussian_process_guider.cpp", "phd2/src/gaussian_process.cpp",
-    "phd2/src/covariance_functions.cpp", "phd2/src/zfilterfactory.cpp", "phd2/tools/math_tools.cpp").map { File(phd2NativeRoot, it).absolutePath }
-phd2HostFlags += listOf("-o", phd2HostLibrary.get().asFile.absolutePath)
-phd2HostDirectory.get().asFile.mkdirs()
-val buildPhd2Host by tasks.registering(Exec::class) {
-    inputs.files(fileTree("src/main/cpp/phd2"), file("src/main/cpp/phd2_guiding_jni.cpp"))
-    outputs.file(phd2HostLibrary)
-    commandLine(phd2HostFlags)
-}
-tasks.withType<Test>().configureEach {
-    dependsOn(buildPhd2Host)
-    systemProperty("java.library.path", phd2HostDirectory.get().asFile.absolutePath)
-}
-
 val stellariumNonCommercial =
     providers.gradleProperty("stellariumNonCommercial").orNull == "true"
 
@@ -177,12 +153,18 @@ val rustDemosaicDirectory = file("src/main/rust/demosaic")
 val rustCalibrationDirectory = file("src/main/rust/calibration")
 val rustMjsolexDirectory = file("src/main/rust/mjsolex")
 val rustSolarScanDirectory = file("src/main/rust/solar_scan")
+val rustDwtStackDirectory = file("src/main/rust/dwt_stack")
+val rustImagingCodecDirectory = file("src/main/rust/imaging_codec")
+val rustPhd2GuidingDirectory = file("src/main/rust/phd2_guiding")
 val rustStackJniLibsDirectory = layout.buildDirectory.dir("rustJniLibs/stack")
 val rustPlanetaryJniLibsDirectory = layout.buildDirectory.dir("rustJniLibs/planetary")
 val rustDemosaicJniLibsDirectory = layout.buildDirectory.dir("rustJniLibs/demosaic")
 val rustCalibrationJniLibsDirectory = layout.buildDirectory.dir("rustJniLibs/calibration")
 val rustSolarScanCargoOutputDirectory = layout.buildDirectory.dir("rustJniLibs/solar_scan-cargo")
 val rustSolarScanJniLibsDirectory = layout.buildDirectory.dir("rustJniLibs/solar_scan")
+val rustDwtStackJniLibsDirectory = layout.buildDirectory.dir("rustJniLibs/dwt_stack")
+val rustImagingCodecJniLibsDirectory = layout.buildDirectory.dir("rustJniLibs/imaging_codec")
+val rustPhd2GuidingJniLibsDirectory = layout.buildDirectory.dir("rustJniLibs/phd2_guiding")
 val rustTargets = if (emulatorTest) listOf("x86", "x86_64") else listOf("arm64-v8a")
 val rustAndroidTargetDirectory = layout.buildDirectory.dir("rust-target/android")
 val rustHostTargetDirectory = layout.buildDirectory.dir("rust-target/host")
@@ -201,6 +183,15 @@ val rustCalibrationHostLibrary = rustHostLibraryDirectory.map {
 }
 val rustSolarScanHostLibrary = rustHostLibraryDirectory.map {
     it.file(if (phd2WindowsHost) "solar_scan_jni.dll" else "libsolar_scan_jni.so")
+}
+val rustDwtStackHostLibrary = rustHostLibraryDirectory.map {
+    it.file(if (phd2WindowsHost) "dwt_stack_jni.dll" else "libdwt_stack_jni.so")
+}
+val rustImagingCodecHostLibrary = rustHostLibraryDirectory.map {
+    it.file(if (phd2WindowsHost) "imaging_codec_jni.dll" else "libimaging_codec_jni.so")
+}
+val rustPhd2HostLibrary = rustHostLibraryDirectory.map {
+    it.file(if (phd2WindowsHost) "phd2_guiding.dll" else "libphd2_guiding.so")
 }
 
 val applyMjsolexCorePatch by tasks.registering(ApplyGitPatch::class) {
@@ -360,6 +351,96 @@ val buildRustCalibration by tasks.registering(Exec::class) {
     )
 }
 
+val buildRustDwtStack by tasks.registering(Exec::class) {
+    group = "build"
+    description = "Builds the DWT star registration and Drizzle core for the selected Android ABI."
+    workingDir(rustDwtStackDirectory)
+    inputs.files(
+        fileTree(rustDwtStackDirectory) {
+            exclude("target/**")
+        }
+    )
+    inputs.property("rustTargets", rustTargets)
+    outputs.dir(rustDwtStackJniLibsDirectory)
+    environment("CARGO_TARGET_DIR", rustAndroidTargetDirectory.get().asFile.absolutePath)
+    environment("CARGO_BUILD_JOBS", "1")
+    commandLine(
+        buildList {
+            add("cargo")
+            add("ndk")
+            rustTargets.forEach {
+                add("-t")
+                add(it)
+            }
+            add("-o")
+            add(rustDwtStackJniLibsDirectory.get().asFile.absolutePath)
+            add("build")
+            add("--release")
+            add("--locked")
+        }
+    )
+}
+
+val buildRustImagingCodec by tasks.registering(Exec::class) {
+    group = "build"
+    description = "Builds the Rust FITS, SER, and packed SER pixel codec."
+    workingDir(rustImagingCodecDirectory)
+    inputs.files(
+        fileTree(rustImagingCodecDirectory) {
+            exclude("target/**")
+        }
+    )
+    inputs.property("rustTargets", rustTargets)
+    outputs.dir(rustImagingCodecJniLibsDirectory)
+    environment("CARGO_TARGET_DIR", rustAndroidTargetDirectory.get().asFile.absolutePath)
+    environment("CARGO_BUILD_JOBS", "1")
+    commandLine(
+        buildList {
+            add("cargo")
+            add("ndk")
+            rustTargets.forEach {
+                add("-t")
+                add(it)
+            }
+            add("-o")
+            add(rustImagingCodecJniLibsDirectory.get().asFile.absolutePath)
+            add("build")
+            add("--release")
+            add("--locked")
+        }
+    )
+}
+
+val buildRustPhd2Guiding by tasks.registering(Exec::class) {
+    group = "build"
+    description = "Builds the Rust PHD2 Gaussian-process and Z-filter core."
+    workingDir(rustPhd2GuidingDirectory)
+    inputs.files(
+        fileTree(rustPhd2GuidingDirectory) {
+            exclude("target/**")
+        }
+    )
+    inputs.property("rustTargets", rustTargets)
+    outputs.dir(rustPhd2GuidingJniLibsDirectory)
+    environment("CARGO_TARGET_DIR", rustAndroidTargetDirectory.get().asFile.absolutePath)
+    environment("CARGO_BUILD_JOBS", "1")
+    commandLine(
+        buildList {
+            add("cargo")
+            add("ndk")
+            rustTargets.forEach {
+                add("-t")
+                add(it)
+            }
+            add("-o")
+            add(rustPhd2GuidingJniLibsDirectory.get().asFile.absolutePath)
+            add("build")
+            add("--release")
+            add("--locked")
+        }
+    )
+}
+
 val buildRustSolarScanCargo by tasks.registering(Exec::class) {
     group = "build"
     description = "Builds the MJSol'Ex Rust reconstruction JNI libraries."
@@ -474,6 +555,69 @@ val buildRustCalibrationHost by tasks.registering(Exec::class) {
     commandLine("cargo", "build", "--manifest-path", file("src/main/rust/calibration/Cargo.toml").absolutePath)
 }
 
+val buildRustDwtStackHost by tasks.registering(Exec::class) {
+    group = "verification"
+    description = "Builds the DWT star registration and Drizzle core for host JVM tests."
+    workingDir(rustDwtStackDirectory)
+    inputs.files(
+        fileTree(rustDwtStackDirectory) {
+            exclude("target/**")
+        }
+    )
+    outputs.file(rustDwtStackHostLibrary)
+    environment("CARGO_TARGET_DIR", rustHostTargetDirectory.get().asFile.absolutePath)
+    environment("CARGO_BUILD_JOBS", "1")
+    commandLine(
+        "cargo",
+        "build",
+        "--manifest-path",
+        file("src/main/rust/dwt_stack/Cargo.toml").absolutePath,
+        "--locked"
+    )
+}
+
+val buildRustImagingCodecHost by tasks.registering(Exec::class) {
+    group = "verification"
+    description = "Builds the Rust FITS, SER, and packed SER codec for host tests."
+    workingDir(rustImagingCodecDirectory)
+    inputs.files(
+        fileTree(rustImagingCodecDirectory) {
+            exclude("target/**")
+        }
+    )
+    outputs.file(rustImagingCodecHostLibrary)
+    environment("CARGO_TARGET_DIR", rustHostTargetDirectory.get().asFile.absolutePath)
+    environment("CARGO_BUILD_JOBS", "1")
+    commandLine(
+        "cargo",
+        "build",
+        "--manifest-path",
+        file("src/main/rust/imaging_codec/Cargo.toml").absolutePath,
+        "--locked"
+    )
+}
+
+val buildPhd2Host by tasks.registering(Exec::class) {
+    group = "verification"
+    description = "Builds the Rust PHD2 numerical core for host JVM tests."
+    workingDir(rustPhd2GuidingDirectory)
+    inputs.files(
+        fileTree(rustPhd2GuidingDirectory) {
+            exclude("target/**")
+        }
+    )
+    outputs.file(rustPhd2HostLibrary)
+    environment("CARGO_TARGET_DIR", rustHostTargetDirectory.get().asFile.absolutePath)
+    environment("CARGO_BUILD_JOBS", "1")
+    commandLine(
+        "cargo",
+        "build",
+        "--manifest-path",
+        file("src/main/rust/phd2_guiding/Cargo.toml").absolutePath,
+        "--locked"
+    )
+}
+
 val buildRustSolarScanHost by tasks.registering(Exec::class) {
     group = "verification"
     description = "Builds the MJSol'Ex Rust reconstruction core for host JVM tests."
@@ -507,6 +651,9 @@ val buildRustNativeLibraries by tasks.registering {
         buildRustPlanetaryStack,
         buildRustDemosaic,
         buildRustCalibration,
+        buildRustDwtStack,
+        buildRustImagingCodec,
+        buildRustPhd2Guiding,
         verifyRustSolarScanPackaging
     )
 }
@@ -514,6 +661,9 @@ val buildRustNativeLibraries by tasks.registering {
 buildRustPlanetaryStack.configure { mustRunAfter(buildRustStackAccumulator) }
 buildRustDemosaic.configure { mustRunAfter(buildRustPlanetaryStack) }
 buildRustCalibration.configure { mustRunAfter(buildRustDemosaic) }
+buildRustDwtStack.configure { mustRunAfter(buildRustCalibration) }
+buildRustImagingCodec.configure { mustRunAfter(buildRustDwtStack) }
+buildRustPhd2Guiding.configure { mustRunAfter(buildRustImagingCodec) }
 buildRustSolarScanCargo.configure { mustRunAfter(buildRustCalibration) }
 
 tasks.matching { it.name == "preBuild" || it.name.endsWith("JniLibFolders") }.configureEach {
@@ -528,6 +678,9 @@ val buildRustHostLibraries by tasks.registering {
         buildRustPlanetaryStackHost,
         buildRustDemosaicHost,
         buildRustCalibrationHost,
+        buildRustDwtStackHost,
+        buildRustImagingCodecHost,
+        buildPhd2Host,
         buildRustSolarScanHost
     )
 }
@@ -535,6 +688,9 @@ val buildRustHostLibraries by tasks.registering {
 buildRustPlanetaryStackHost.configure { mustRunAfter(buildRustStackAccumulatorHost) }
 buildRustDemosaicHost.configure { mustRunAfter(buildRustPlanetaryStackHost) }
 buildRustCalibrationHost.configure { mustRunAfter(buildRustDemosaicHost) }
+buildRustDwtStackHost.configure { mustRunAfter(buildRustCalibrationHost) }
+buildRustImagingCodecHost.configure { mustRunAfter(buildRustDwtStackHost) }
+buildPhd2Host.configure { mustRunAfter(buildRustImagingCodecHost) }
 buildRustSolarScanHost.configure { mustRunAfter(buildRustCalibrationHost) }
 buildRustStackAccumulatorHost.configure { mustRunAfter(buildRustCalibration) }
 buildRustHostLibraries.configure { mustRunAfter(buildRustNativeLibraries) }
@@ -544,8 +700,7 @@ tasks.withType<Test>().configureEach {
     systemProperty(
         "java.library.path",
         listOf(
-            rustHostLibraryDirectory.get().asFile.absolutePath,
-            phd2HostDirectory.get().asFile.absolutePath
+            rustHostLibraryDirectory.get().asFile.absolutePath
         ).joinToString(File.pathSeparator)
     )
 }
@@ -595,8 +750,8 @@ android {
         manifestPlaceholders["observatoryAppLabel"] = "@string/app_name"
         minSdk = 26
         targetSdk = 34
-        versionCode = 77
-        versionName = "1.1.0"
+        versionCode = 78
+        versionName = "1.1.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("boolean", "STELLARIUM_ENABLED", stellariumNonCommercial.toString())
         buildConfigField("boolean", "SEQUENCE_ENABLED", sequenceEnabled.toString())
@@ -724,6 +879,9 @@ android {
             jniLibs.srcDir(rustPlanetaryJniLibsDirectory)
             jniLibs.srcDir(rustDemosaicJniLibsDirectory)
             jniLibs.srcDir(rustCalibrationJniLibsDirectory)
+            jniLibs.srcDir(rustDwtStackJniLibsDirectory)
+            jniLibs.srcDir(rustImagingCodecJniLibsDirectory)
+            jniLibs.srcDir(rustPhd2GuidingJniLibsDirectory)
             jniLibs.srcDir(rustSolarScanJniLibsDirectory)
             if (stellariumNonCommercial) {
                 assets.srcDir("src/stellarium/assets")

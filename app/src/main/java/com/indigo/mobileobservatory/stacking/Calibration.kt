@@ -89,15 +89,23 @@ internal interface CalibrationSamples {
     fun get(index: Int): Float
     fun copy(): FloatArray
     fun nativeBuffer(): ByteBuffer?
+    fun validate(flat: Boolean): Boolean
 }
 
 private class HeapCalibrationSamples(private val values: FloatArray) : CalibrationSamples {
+    private var directBuffer: ByteBuffer? = null
     override val size: Int get() = values.size
     override val heapBytes: Long get() = values.size * 4L
-    override val nativeBytes: Long get() = 0L
+    // Reserve the lazy direct copy in admission even before the first native use.
+    override val nativeBytes: Long get() = values.size * 4L
     override fun get(index: Int): Float = values[index]
     override fun copy(): FloatArray = values.copyOf()
-    override fun nativeBuffer(): ByteBuffer? = null
+    @Synchronized override fun nativeBuffer(): ByteBuffer =
+        directBuffer ?: ByteBuffer.allocateDirect(values.size * 4).order(ByteOrder.BIG_ENDIAN).also { buffer ->
+            buffer.asFloatBuffer().put(values)
+            directBuffer = buffer
+        }
+    override fun validate(flat: Boolean): Boolean = NativeCalibration.validate(values, flat)
 }
 
 private class NativeCalibrationSamples(
@@ -116,6 +124,8 @@ private class NativeCalibrationSamples(
     override fun get(index: Int): Float = buffer.getFloat(offset + index * 4)
     override fun copy(): FloatArray = FloatArray(size) { get(it) }
     override fun nativeBuffer(): ByteBuffer = buffer
+    override fun validate(flat: Boolean): Boolean =
+        NativeCalibration.validate(buffer, size, flat)
 }
 
 /** Masters cannot expose mutable retained pixels. Library masters use read-only mapped Float32
@@ -129,10 +139,7 @@ class CalibrationMaster internal constructor(
 
     init {
         require(samples.size == descriptor.geometry.sampleCount) { "calibration_buffer" }
-        require((0 until samples.size).all {
-            val value = samples.get(it)
-            value.isFinite() && if (descriptor.type == CalibrationType.FLAT) value > 1e-6f else value in 0f..1f
-        }) {
+        require(samples.validate(descriptor.type == CalibrationType.FLAT)) {
             "calibration_invalid_master"
         }
     }
@@ -277,24 +284,10 @@ class CalibrationSelection(
         if (!enabled) return sensor
         val subtraction = dark ?: bias
         val output = FloatArray(sensor.pixels.size)
-        val rowSamples = region.width * sensor.channels
         val startOffset = (region.top.toLong() * geometry.width + region.left) * sensor.channels
         val masterRowPitch = geometry.width.toLong() * sensor.channels
-        if (applyNative(sensor, output, startOffset, masterRowPitch, subtraction, flat, cancelCheck)) {
-            return sensor.copy(pixels = output)
-        }
-        for (y in 0 until region.height) {
-            cancelCheck()
-            val original = ((region.top + y) * geometry.width + region.left) * sensor.channels
-            val start = y * rowSamples
-            for (x in 0 until rowSamples) {
-                val input = sensor.pixels[start + x]
-                require(input.isFinite()) { "calibration_nonfinite_light" }
-                val index = original + x
-                val value = (input.toDouble() - (subtraction?.sample(index)?.toDouble() ?: 0.0)) / (flat?.sample(index) ?: 1f)
-                output[start + x] = value.toFloat()
-                require(output[start + x].isFinite()) { "calibration_nonfinite_output" }
-            }
+        check(applyNative(sensor, output, startOffset, masterRowPitch, subtraction, flat, cancelCheck)) {
+            "native_calibration"
         }
         return sensor.copy(pixels = output)
     }
@@ -326,24 +319,10 @@ class CalibrationSelection(
         val subtraction = dark ?: bias
         val output = workspace.acquire(sensor.pixels.size)
         try {
-            val rowSamples = region.width * sensor.channels
             val startOffset = (region.top.toLong() * geometry.width + region.left) * sensor.channels
             val masterRowPitch = geometry.width.toLong() * sensor.channels
-            if (applyNative(sensor, output, startOffset, masterRowPitch, subtraction, flat, cancelCheck)) {
-                return sensor.copy(pixels = output)
-            }
-            for (y in 0 until region.height) {
-                cancelCheck()
-                val original = ((region.top + y) * geometry.width + region.left) * sensor.channels
-                val start = y * rowSamples
-                for (x in 0 until rowSamples) {
-                    val input = sensor.pixels[start + x]
-                    require(input.isFinite()) { "calibration_nonfinite_light" }
-                    val index = original + x
-                    val value = (input.toDouble() - (subtraction?.sample(index)?.toDouble() ?: 0.0)) / (flat?.sample(index) ?: 1f)
-                    output[start + x] = value.toFloat()
-                    require(output[start + x].isFinite()) { "calibration_nonfinite_output" }
-                }
+            check(applyNative(sensor, output, startOffset, masterRowPitch, subtraction, flat, cancelCheck)) {
+                "native_calibration"
             }
             return sensor.copy(pixels = output)
         } finally {
@@ -362,17 +341,8 @@ class CalibrationSelection(
         val output = workspace?.acquire(sensor.pixels.size) ?: FloatArray(sensor.pixels.size)
         try {
             val masterRowPitch = geometry.width.toLong() * sensor.channels
-            if (applyNative(sensor, output, 0L, masterRowPitch, subtraction, flat, cancelCheck)) {
-                return sensor.copy(pixels = output)
-            }
-            for (i in output.indices) {
-                if (i % 16384 == 0) cancelCheck()
-                val input = sensor.pixels[i]
-                require(input.isFinite()) { "calibration_nonfinite_light" }
-                val response = flat?.sample(i) ?: 1f
-                val value = (input.toDouble() - (subtraction?.sample(i)?.toDouble() ?: 0.0)) / response
-                output[i] = value.toFloat()
-                require(output[i].isFinite()) { "calibration_nonfinite_output" }
+            check(applyNative(sensor, output, 0L, masterRowPitch, subtraction, flat, cancelCheck)) {
+                "native_calibration"
             }
             return sensor.copy(pixels = output)
         } finally {
@@ -439,71 +409,28 @@ object CalibrationBuilder {
             val image = readFrame(frame)
             geometry.check(image)
             val divisor = (frame + 1).toDouble()
-            var clipped = 0
-            for (index in output.indices) {
-                if (index % 16384 == 0) cancelCheck()
-                val value = image.pixels[index]
-                require(value.isFinite() && (value in 0f..1f || (preparedFlat && value > 1f))) { "calibration_invalid_source" }
-                if (flatSamples != null) {
-                    if (value == 0f || (value == 1f && !preparedFlat)) {
-                        clipped++
-                        continue
-                    }
-                    val count = flatSamples[index].toInt() and 0xffff
-                    check(count < 65_535) { "calibration_frame_count" }
-                    val next = count + 1
-                    output[index] += (value - output[index]) / next
-                    flatSamples[index] = next.toShort()
-                } else {
-                    output[index] = (output[index] + (value - output[index]) / divisor).toFloat()
-                }
-            }
+            cancelCheck()
+            val clipped = NativeCalibration.accumulateMean(
+                output, image.pixels, divisor, flatSamples, preparedFlat, cancelCheck
+            )
             require(clipped.toDouble() <= geometry.sampleCount * MAX_FLAT_CLIPPED_FRACTION) {
                 "calibration_clipped_flat"
             }
             progress(frame + 1, frameCount)
         }
         if (type == CalibrationType.FLAT) {
-            val groupCount = if (geometry.isBayer) 4 else geometry.channels
-            val sums = DoubleArray(groupCount)
-            val counts = LongArray(groupCount)
-            val valid = BooleanArray(output.size)
-            var invalid = 0
-            for (index in output.indices) {
-                if (index % 16384 == 0) cancelCheck()
-                val corrected = output[index].toDouble() - (bias?.sample(index)?.toDouble() ?: 0.0)
-                val usable = flatSamples!![index].toInt() and 0xffff != 0 && corrected.isFinite() && corrected > 1e-6
-                if (!usable) {
-                    invalid++
-                    continue
-                }
-                valid[index] = true
-                val group = geometry.group(index)
-                sums[group] += corrected
-                counts[group]++
-                output[index] = corrected.toFloat()
-            }
+            cancelCheck()
+            val invalid = NativeCalibration.normalizeFlat(
+                output,
+                checkNotNull(flatSamples),
+                bias?.nativeBuffer(),
+                geometry.width,
+                geometry.channels,
+                geometry.isBayer,
+                cancelCheck
+            )
             require(invalid.toDouble() <= geometry.sampleCount * MAX_FLAT_INVALID_FRACTION) {
                 "calibration_invalid_flat_response"
-            }
-            for (group in 0 until groupCount) {
-                require(counts[group] > 0) { "calibration_invalid_flat_response" }
-                sums[group] /= counts[group].toDouble()
-            }
-            for (index in output.indices) {
-                if (index % 16384 == 0) cancelCheck()
-                if (valid[index]) output[index] =
-                    (output[index].toDouble() / sums[geometry.group(index)]).toFloat()
-                else output[index] = Float.NaN
-            }
-            // A few dead or hot pixels are common. Repair them only from valid samples of the
-            // same CFA/colour group, and only when the unusable area stays below the safety cap.
-            for (index in output.indices) if (!valid[index]) {
-                if (index % 16384 == 0) cancelCheck()
-                val repaired = sameGroupNeighborMedian(geometry, output, valid, index)
-                    ?: error("calibration_invalid_flat_response")
-                require(repaired.isFinite() && repaired > 1e-6f) { "calibration_invalid_flat_response" }
-                output[index] = repaired
             }
         }
         cancelCheck()
@@ -515,28 +442,4 @@ object CalibrationBuilder {
         return CalibrationMaster.direct(descriptor, direct)
     }
 
-    private fun sameGroupNeighborMedian(geometry: CalibrationGeometry, normalized: FloatArray,
-                                        valid: BooleanArray, index: Int): Float? {
-        val channels = geometry.channels
-        val pixel = index / channels
-        val channel = index % channels
-        val x = pixel % geometry.width
-        val y = pixel / geometry.width
-        val group = geometry.group(index)
-        val values = FloatArray(24)
-        var count = 0
-        for (dy in -2..2) for (dx in -2..2) {
-            if (dx == 0 && dy == 0) continue
-            val nx = x + dx
-            val ny = y + dy
-            if (nx !in 0 until geometry.width || ny !in 0 until geometry.height) continue
-            val candidate = (ny * geometry.width + nx) * channels + channel
-            if (geometry.group(candidate) != group || !valid[candidate]) continue
-            values[count++] = normalized[candidate]
-        }
-        if (count == 0) return null
-        values.sort(0, count)
-        return if (count % 2 == 1) values[count / 2]
-        else (values[count / 2 - 1] + values[count / 2]) / 2f
-    }
 }
