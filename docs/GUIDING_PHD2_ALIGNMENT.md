@@ -121,8 +121,9 @@ QLR 按需计算像素，RAW 保守预筛选减少天空背景区域的重建；
 APK 按安装、实机测试或发布需求另行生成，常规算法修改执行编译和测试。
 
 主机 JVM 原生测试和 Android 构建均使用 `app/src/main/rust/phd2_guiding` 和 Cargo/NDK。
-固定 Eigen 3.4.0 源码仅作为上游数值和许可参考，归档 SHA-256 为
-`8586084f71f9bde545ee7fa6d00288b264a2b7ac3607b974e54d13e7162c1c72`。
+PHD2 固定提交 `70e9fd178b3122b6553646c60f462cb09335dcc5` 与 Eigen 3.4.0
+作为外部参考保存在本仓库之外。建立方式和参考文件清单见
+[PHD2 外部参考仓库](PHD2_EXTERNAL_REFERENCE.md)。
 
 ## 保留的差异与现场范围
 
@@ -133,5 +134,6 @@ APK 按安装、实机测试或发布需求另行生成，常规算法修改执�
 - 已有用户显式设置保留，Android 数值范围、SDK 停采和单次脉冲上限沿用设备约束。
 - 自动回放验证数值和调度；实际极轴误差、风扰、机械回差及长曝光星形需要真实器材确认。
 
-许可及对应源码见 `app/src/main/assets/THIRD_PARTY_PHD2.txt` 与
-`app/src/main/cpp/phd2/README.md`。PHD2 为 BSD 许可，Eigen 为 MPL-2.0；保留原始文件声明。
+许可声明见 `app/src/main/assets/THIRD_PARTY_PHD2.txt`。PHD2 为 BSD 许可，
+Eigen 为 MPL-2.0。上游源码、固定提交和主机参考补丁说明见
+[PHD2 外部参考仓库](PHD2_EXTERNAL_REFERENCE.md)。

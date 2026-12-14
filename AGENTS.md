@@ -94,6 +94,18 @@ committed in April 2026 and breaks post-2020 ZWO cameras; never restore it.
 - Rust 1.95 or newer is required. Update the toolchain and workflow pins
   deliberately when moving the MJSol'Ex revision.
 
+### PHD2 external reference
+
+- PHD2 and Eigen source files are external references and must not be added to
+  this repository. Production guidance filtering uses
+  `app/src/main/rust/phd2_guiding`.
+- Clone PHD2 outside this workspace, check out
+  `70e9fd178b3122b6553646c60f462cb09335dcc5`, and apply
+  `patches/phd2-reference.patch` with `git apply --ignore-whitespace` only in
+  that external checkout. See `docs/PHD2_EXTERNAL_REFERENCE.md`.
+- Keep `app/src/main/assets/THIRD_PARTY_PHD2.txt` synchronized with the
+  reference revision and applicable BSD/MPL notices.
+
 ## Native package changes
 
 The camera JNI functions use package-qualified exported names. Any future Android

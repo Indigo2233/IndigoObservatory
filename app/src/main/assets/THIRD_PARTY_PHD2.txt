@@ -1,3 +1,17 @@
+PHD2 numerical-reference notices
+
+Upstream: https://github.com/OpenPHDGuiding/phd2
+Pinned reference commit: 70e9fd178b3122b6553646c60f462cb09335dcc5
+
+The PHD2 numerical core used by Indigo Observatory is implemented in Rust at
+app/src/main/rust/phd2_guiding. PHD2 and Eigen source files are not redistributed
+in the current source tree or APK. External checkout instructions and the
+host-reference patch are recorded in docs/PHD2_EXTERNAL_REFERENCE.md.
+
+Eigen 3.4.0 was used only for the historical C++ numerical oracle. The Rust
+implementation has no Eigen dependency. This file retains the applicable
+license and attribution notices.
+
 Copyright (c) 2013-2019, Open PHD Guiding development team
 Copyright (c) 2014-2015, Max Planck Society
 All rights reserved.

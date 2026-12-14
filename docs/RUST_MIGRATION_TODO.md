@@ -219,6 +219,7 @@ cargo install cargo-ndk --locked
 - 状态：已完成（2026-12-13）。
 - 范围：Gaussian Process Guider、周期核、显式线性趋势、数据正则化、Z-filter 系数和 JNI。
 - 目标实现：`app/src/main/rust/phd2_guiding`。Android CMake 与 host JVM 测试不再编译 Eigen/PHD2 C++ 数值实现。
+- 外部参考：2026-12-14 已从当前文件树移除 `app/src/main/cpp/phd2` 和旧 `phd2_guiding_jni.cpp`。PHD2 与 Eigen 通过 [外部参考仓库](PHD2_EXTERNAL_REFERENCE.md) 的固定版本读取。
 - 验收：
   - Z-filter 系数与 PHD2 C++ 参考值逐项一致。
   - `Phd2FilterReferenceTest` 和 `GuideFitsReplayTest` 通过。
