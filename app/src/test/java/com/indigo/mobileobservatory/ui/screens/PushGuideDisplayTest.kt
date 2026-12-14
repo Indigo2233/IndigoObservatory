@@ -44,11 +44,15 @@ class PushGuideDisplayTest {
         val instant = java.time.Instant.parse("2026-12-03T04:00:00Z")
         for (latitude in listOf(-35.0, 35.0)) {
             val site = com.indigo.mobileobservatory.astro.ObserverSite(latitude, 125.0)
-            val project = com.indigo.mobileobservatory.astro.CoordinateTransform.fieldProjector(instant, site)
             val current = com.indigo.mobileobservatory.astro.EquatorialCoordinates(359.0, -30.0)
             val goal = com.indigo.mobileobservatory.astro.EquatorialCoordinates(1.0, -29.0)
-            val a = ManualGuideAxes.EQUATORIAL.project(project(current), latitude)
-            val b = ManualGuideAxes.EQUATORIAL.project(project(goal), latitude)
+            val projected = com.indigo.mobileobservatory.astro.CoordinateTransform.projectField(
+                listOf(current, goal),
+                instant,
+                site
+            )
+            val a = ManualGuideAxes.EQUATORIAL.project(projected[0], latitude)
+            val b = ManualGuideAxes.EQUATORIAL.project(projected[1], latitude)
             assertEquals(2.0, PushToGuidance.shortestAzimuthDelta(a.longitudeDeg, b.longitudeDeg), .02)
             assertEquals(1.0, b.latitudeDeg - a.latitudeDeg, .02)
         }

@@ -3,15 +3,13 @@ package com.indigo.mobileobservatory.polar
 import com.indigo.mobileobservatory.astro.CoordinateTransform
 import com.indigo.mobileobservatory.astro.EquatorialCoordinates
 import com.indigo.mobileobservatory.astro.ObserverSite
-import com.indigo.mobileobservatory.astro.Refraction
 import com.indigo.mobileobservatory.astro.RefractionParameters
 import com.indigo.mobileobservatory.astro.TopocentricCoordinates
-import com.indigo.mobileobservatory.astro.normalizeSigned180
+import com.indigo.mobileobservatory.domain.callObservatoryDomain
+import com.indigo.mobileobservatory.domain.observatoryObject
 import java.time.Instant
-import kotlin.math.abs
-import kotlin.math.hypot
-import kotlin.math.max
-import kotlin.math.min
+import org.json.JSONArray
+import org.json.JSONObject
 
 /** A plate solved field centre in J2000 equatorial coordinates together with its observation time. */
 data class PolarSolvePoint(
@@ -90,49 +88,44 @@ class PolarErrorDetermination(
 
     val axisPosition: PolarPosition
     val initial: PolarAlignmentResult
+    private val resolvedPoleAltitudeDeg: Double
 
     init {
-        var planeVector = PolarVector3.determinePlaneVector(
-            firstPosition.vector,
-            secondPosition.vector,
-            thirdPosition.vector
+        val result = requireNotNull(
+            callObservatoryDomain(
+                "polar.determineAxis",
+                JSONObject()
+                    .put("first", firstPosition.vector.toDomainJson())
+                    .put("second", secondPosition.vector.toDomainJson())
+                    .put("third", thirdPosition.vector.toDomainJson())
+                    .put("latitudeDeg", site.latitudeDeg)
+                    .put("refraction", refraction.toDomainJson())
+                    .put("correctForRefraction", correctForRefraction)
+            ).observatoryObject()
         )
-        if ((northern && planeVector.x < 0.0) || (!northern && planeVector.x > 0.0)) {
-            planeVector = -planeVector
-        }
-        axisPosition = PolarPosition.of(planeVector)
-        initial = errorFor(axisPosition.topocentric)
+        axisPosition = PolarPosition.of(result.getJSONObject("axis").toPolarVector3())
+        initial = result.getJSONObject("initial").toPolarAlignmentResult()
+        resolvedPoleAltitudeDeg = result.getDouble("poleAltitudeDeg")
     }
 
     /** Altitude of the pole the measured axis is compared against. */
-    val poleAltitudeDeg: Double
-        get() {
-            val geometric = abs(site.latitudeDeg)
-            if (correctForRefraction) return geometric
-            val refracted = Refraction.refractedAltitudeDeg(geometric, refraction)
-            return if (refracted.isFinite()) refracted else geometric
-        }
+    val poleAltitudeDeg: Double get() = resolvedPoleAltitudeDeg
 
     /** Converts an arbitrary mount axis direction into altitude/azimuth error components. */
     fun errorFor(axis: TopocentricCoordinates): PolarAlignmentResult {
-        val pole = poleAltitudeDeg
-        val altitudeError = if (northern) {
-            axis.altitudeDeg - pole
-        } else {
-            pole - axis.altitudeDeg
-        }
-        val azimuthError = if (northern) {
-            normalizeSigned180(axis.azimuthDeg)
-        } else {
-            normalizeSigned180(axis.azimuthDeg + 180.0)
-        }
-        return PolarAlignmentResult(
-            axisAzimuthDeg = axis.azimuthDeg,
-            axisAltitudeDeg = axis.altitudeDeg,
-            altitudeErrorDeg = altitudeError,
-            azimuthErrorDeg = azimuthError,
-            totalErrorDeg = hypot(altitudeError, azimuthError)
+        val result = requireNotNull(
+            callObservatoryDomain(
+                "polar.errorFor",
+                JSONObject()
+                    .put("latitudeDeg", site.latitudeDeg)
+                    .put("poleAltitudeDeg", poleAltitudeDeg)
+                    .put("axisAltitudeDeg", axis.altitudeDeg)
+                    .put("axisAzimuthDeg", axis.azimuthDeg)
+                    .put("refraction", refraction.toDomainJson())
+                    .put("correctForRefraction", correctForRefraction)
+            ).observatoryObject()
         )
+        return result.toPolarAlignmentResult()
     }
 
     /**
@@ -140,16 +133,19 @@ class PolarErrorDetermination(
      * same fields as the initial solve.
      */
     fun resultForResidual(azimuthErrorDeg: Double, altitudeErrorDeg: Double): PolarAlignmentResult {
-        val pole = poleAltitudeDeg
-        val axisAltitude = if (northern) pole + altitudeErrorDeg else pole - altitudeErrorDeg
-        val axisAzimuth = if (northern) azimuthErrorDeg else azimuthErrorDeg - 180.0
-        return PolarAlignmentResult(
-            axisAzimuthDeg = com.indigo.mobileobservatory.astro.normalize360(axisAzimuth),
-            axisAltitudeDeg = axisAltitude,
-            altitudeErrorDeg = altitudeErrorDeg,
-            azimuthErrorDeg = azimuthErrorDeg,
-            totalErrorDeg = hypot(altitudeErrorDeg, azimuthErrorDeg)
+        val result = requireNotNull(
+            callObservatoryDomain(
+                "polar.resultForResidual",
+                JSONObject()
+                    .put("latitudeDeg", site.latitudeDeg)
+                    .put("poleAltitudeDeg", poleAltitudeDeg)
+                    .put("axisAltitudeDeg", poleAltitudeDeg)
+                    .put("refraction", refraction.toDomainJson())
+                    .put("azimuthErrorDeg", azimuthErrorDeg)
+                    .put("altitudeErrorDeg", altitudeErrorDeg)
+            ).observatoryObject()
         )
+        return result.toPolarAlignmentResult()
     }
 
     /** Three points too close in declination make the plane fit ill conditioned. */
@@ -171,12 +167,18 @@ class PolarErrorDetermination(
             site,
             refraction
         )
-        val distanceToEast = abs(normalizeSigned180(topocentric.azimuthDeg - 90.0))
-        val distanceToWest = abs(normalizeSigned180(topocentric.azimuthDeg - 270.0))
+        val result = requireNotNull(
+            callObservatoryDomain(
+                "polar.correctionFieldInfo",
+                JSONObject()
+                    .put("azimuthDeg", topocentric.azimuthDeg)
+                    .put("altitudeDeg", topocentric.altitudeDeg)
+            ).observatoryObject()
+        )
         return CorrectionFieldInfo(
-            azimuthDeg = topocentric.azimuthDeg,
-            altitudeDeg = topocentric.altitudeDeg,
-            distanceToEastWestDeg = min(distanceToEast, distanceToWest)
+            azimuthDeg = result.getDouble("azimuthDeg"),
+            altitudeDeg = result.getDouble("altitudeDeg"),
+            distanceToEastWestDeg = result.getDouble("distanceToEastWestDeg")
         )
     }
 
@@ -197,9 +199,13 @@ class PolarErrorDetermination(
         )
         val referenceVector = PolarVector3.fromTopocentric(referenceTopocentric)
 
-        return PolarMountRotation.forResidual(referenceVector,
-            initial.azimuthErrorDeg, initial.altitudeErrorDeg,
-            initial.azimuthErrorDeg - azimuthAngleDeg, initial.altitudeErrorDeg - altitudeAngleDeg).toTopocentric()
+        return PolarMountRotation.forResidual(
+            referenceVector,
+            initial.azimuthErrorDeg,
+            initial.altitudeErrorDeg,
+            initial.azimuthErrorDeg - azimuthAngleDeg,
+            initial.altitudeErrorDeg - altitudeAngleDeg
+        ).toTopocentric()
     }
 
     companion object {
@@ -210,12 +216,13 @@ class PolarErrorDetermination(
 
 object PolarAlignmentCalculator {
     /** Declination spread of the three measurement points, in arcseconds. */
-    fun declinationSpreadArcsec(decDegrees: List<Double>): Double {
-        if (decDegrees.size < 3) return 0.0
-        val minimum = decDegrees.reduce { a, b -> min(a, b) }
-        val maximum = decDegrees.reduce { a, b -> max(a, b) }
-        return (maximum - minimum) * 3600.0
-    }
+    fun declinationSpreadArcsec(decDegrees: List<Double>): Double =
+        requireNotNull(
+            (callObservatoryDomain(
+                "polar.declinationSpreadArcsec",
+                JSONObject().put("declinations", JSONArray(decDegrees))
+            ) as? Number)?.toDouble()
+        )
 
     fun determine(
         points: List<PolarSolvePoint>,
@@ -238,3 +245,17 @@ object PolarAlignmentCalculator {
         )
     }
 }
+
+private fun RefractionParameters.toDomainJson(): JSONObject = JSONObject()
+    .put("pressureHPa", pressureHPa)
+    .put("temperatureC", temperatureC)
+    .put("relativeHumidity", relativeHumidity)
+    .put("wavelengthMicron", wavelengthMicron)
+
+private fun JSONObject.toPolarAlignmentResult(): PolarAlignmentResult = PolarAlignmentResult(
+    axisAzimuthDeg = getDouble("axisAzimuthDeg"),
+    axisAltitudeDeg = getDouble("axisAltitudeDeg"),
+    altitudeErrorDeg = getDouble("altitudeErrorDeg"),
+    azimuthErrorDeg = getDouble("azimuthErrorDeg"),
+    totalErrorDeg = getDouble("totalErrorDeg")
+)

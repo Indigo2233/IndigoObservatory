@@ -89,8 +89,14 @@ class WideFieldPositionAngleTest {
             val blind = WideFieldSolver.solve(request)
             assertTrue("local: ${local.message}", local.success); assertTrue("blind: ${blind.message}", blind.success)
             assertTrue(local.quality.usedImuPrior); assertFalse(local.quality.blindFallbackUsed)
-            assertTrue(shortestRotationDeltaDeg(roll, local.rotationDeg!!) < .03)
-            assertTrue(shortestRotationDeltaDeg(roll, blind.rotationDeg!!) < .03)
+            assertTrue(
+                "local rotation ${local.rotationDeg} expected $roll at $site",
+                shortestRotationDeltaDeg(roll, local.rotationDeg!!) < .03
+            )
+            assertTrue(
+                "blind rotation ${blind.rotationDeg} expected $roll at $site",
+                shortestRotationDeltaDeg(roll, blind.rotationDeg!!) < .03
+            )
             assertTrue(shortestRotationDeltaDeg(local.rotationDeg!!, blind.rotationDeg!!) < .03)
             assertEquals(40.0, local.raDeg!!, .03); assertEquals(20.0, local.decDeg!!, .03)
             assertNotNull(local.quality.diagnostics?.localElapsedNanos)

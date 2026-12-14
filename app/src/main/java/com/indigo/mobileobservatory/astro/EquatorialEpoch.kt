@@ -1,6 +1,10 @@
 package com.indigo.mobileobservatory.astro
 
+import com.indigo.mobileobservatory.domain.callObservatoryDomain
+import com.indigo.mobileobservatory.domain.observatoryDouble
+import com.indigo.mobileobservatory.domain.observatoryObject
 import java.time.Instant
+import org.json.JSONObject
 
 /**
  * Convert between ICRS/J2000 equatorial coordinates and the true equator and
@@ -56,15 +60,18 @@ object EquatorialEpoch {
         transpose: Boolean,
         instant: Instant
     ): EquatorialCoordinates {
-        val t = AstroTime.centuriesTt(instant)
-        val matrix = Precession.biasPrecessionNutationMatrix(t, Nutation.compute(t))
-        val rotated = (if (transpose) matrix.transpose() else matrix) * Vec3.ofSpherical(
-            coordinates.raDeg.toRad(),
-            coordinates.decDeg.toRad()
+        val rotated = requireNotNull(
+            callObservatoryDomain(
+                if (transpose) "astro.jnowToJ2000" else "astro.j2000ToJnow",
+                JSONObject()
+                    .put("raDeg", coordinates.raDeg)
+                    .put("decDeg", coordinates.decDeg)
+                    .put("epochMillis", instant.toEpochMilli())
+            ).observatoryObject()
         )
         return EquatorialCoordinates(
-            raDeg = normalize360(rotated.longitudeRad().toDeg()),
-            decDeg = rotated.latitudeRad().toDeg()
+            raDeg = requireNotNull(rotated.opt("raDeg").observatoryDouble()),
+            decDeg = requireNotNull(rotated.opt("decDeg").observatoryDouble())
         )
     }
 }

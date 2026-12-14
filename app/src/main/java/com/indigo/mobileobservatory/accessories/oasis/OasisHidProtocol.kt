@@ -1,6 +1,14 @@
 package com.indigo.mobileobservatory.accessories.oasis
 
-import kotlin.math.ln
+import com.indigo.mobileobservatory.domain.callObservatoryDomain
+import com.indigo.mobileobservatory.domain.observatoryBytes
+import com.indigo.mobileobservatory.domain.observatoryBoolean
+import com.indigo.mobileobservatory.domain.observatoryDouble
+import com.indigo.mobileobservatory.domain.observatoryInt
+import com.indigo.mobileobservatory.domain.observatoryObject
+import com.indigo.mobileobservatory.domain.observatoryString
+import com.indigo.mobileobservatory.domain.toObservatoryJson
+import org.json.JSONObject
 
 object OasisUsbIds {
     const val vendorId = 0x338F
@@ -18,57 +26,53 @@ data class OasisHidMessage(
 
 object OasisHidProtocol {
     const val reportLength = 65
-    private const val maxPayloadLength = reportLength - 3
 
     fun encode(command: Int, payload: ByteArray = byteArrayOf()): ByteArray {
         require(command in 0..0xFF)
-        require(payload.size <= maxPayloadLength)
-        return ByteArray(reportLength).also { report ->
-            report[1] = command.toByte()
-            report[2] = payload.size.toByte()
-            payload.copyInto(report, destinationOffset = 3)
+        return callObservatoryDomain(
+            "oasis.encode",
+            JSONObject()
+                .put("command", command)
+                .put("payload", payload.toObservatoryJson())
+        ).observatoryBytes()
+    }
+
+    fun endpointReport(report: ByteArray, maxPacketSize: Int): ByteArray =
+        callObservatoryDomain(
+            "oasis.endpointReport",
+            JSONObject()
+                .put("report", report.toObservatoryJson())
+                .put("maxPacketSize", maxPacketSize)
+        ).observatoryBytes()
+
+    fun decode(report: ByteArray, length: Int = report.size): OasisHidMessage? =
+        callObservatoryDomain(
+            "oasis.decode",
+            JSONObject()
+                .put("report", report.toObservatoryJson())
+                .put("length", length)
+        ).observatoryObject()?.let { message ->
+            OasisHidMessage(
+                command = requireNotNull(message.opt("command").observatoryInt()),
+                payload = message.opt("payload").observatoryBytes()
+            )
         }
-    }
 
-    fun endpointReport(report: ByteArray, maxPacketSize: Int): ByteArray {
-        return if (report.size == maxPacketSize + 1 && report.firstOrNull() == 0.toByte()) {
-            report.copyOfRange(1, report.size)
-        } else {
-            report
-        }
-    }
+    fun int32(value: Int): ByteArray =
+        callObservatoryDomain(
+            "oasis.int32Encode",
+            JSONObject().put("value", value)
+        ).observatoryBytes()
 
-    fun decode(report: ByteArray, length: Int = report.size): OasisHidMessage? {
-        if (length < 2) return null
-        val hasReportId = report[0].toInt() and 0xFF == 0
-        val headerOffset = if (hasReportId) 1 else 0
-        if (length < headerOffset + 2) return null
-        val command = report[headerOffset].toInt() and 0xFF
-        val payloadLength = report[headerOffset + 1].toInt() and 0xFF
-        if (payloadLength > length - headerOffset - 2) return null
-        return OasisHidMessage(
-            command = command,
-            payload = report.copyOfRange(headerOffset + 2, headerOffset + 2 + payloadLength)
-        )
-    }
+    fun int32(payload: ByteArray, offset: Int): Int? =
+        callObservatoryDomain(
+            "oasis.int32Decode",
+            JSONObject()
+                .put("payload", payload.toObservatoryJson())
+                .put("offset", offset)
+        ).observatoryInt()
 
-    fun int32(value: Int): ByteArray = byteArrayOf(
-        (value ushr 24).toByte(),
-        (value ushr 16).toByte(),
-        (value ushr 8).toByte(),
-        value.toByte()
-    )
-
-    fun int32(payload: ByteArray, offset: Int): Int? {
-        if (offset < 0 || offset + 4 > payload.size) return null
-        return ((payload[offset].toInt() and 0xFF) shl 24) or
-            ((payload[offset + 1].toInt() and 0xFF) shl 16) or
-            ((payload[offset + 2].toInt() and 0xFF) shl 8) or
-            (payload[offset + 3].toInt() and 0xFF)
-    }
-
-    fun uint8(payload: ByteArray, offset: Int): Int? =
-        payload.getOrNull(offset)?.toInt()?.and(0xFF)
+    fun uint8(payload: ByteArray, offset: Int): Int? = payload.getOrNull(offset)?.toInt()?.and(0xFF)
 }
 
 enum class OasisFocuserGeneration {
@@ -132,9 +136,10 @@ object OasisFocuserProtocol {
 
     fun relativeMovePayload(steps: Int): ByteArray {
         require(steps != Int.MIN_VALUE)
-        val direction = if (steps >= 0) 1 else 0
-        val magnitude = if (steps >= 0) steps else -steps
-        return byteArrayOf(direction.toByte()) + OasisHidProtocol.int32(magnitude)
+        return callObservatoryDomain(
+            "oasis.relativeMovePayload",
+            JSONObject().put("steps", steps)
+        ).observatoryBytes()
     }
 
     fun expectedStatusLength(generation: OasisFocuserGeneration): Int = when (generation) {
@@ -148,29 +153,34 @@ object OasisFocuserProtocol {
     }
 
     fun parseStatus(payload: ByteArray): OasisFocuserStatus? {
-        if (payload.size < 14) return null
-        val moving = OasisHidProtocol.uint8(payload, 8) != 0
-        val position = OasisHidProtocol.int32(payload, 10) ?: return null
-        val externalTemperature = OasisHidProtocol.int32(payload, 4)
-            ?.takeUnless { it == Int.MIN_VALUE }
-            ?.let { (it and 0xFFFF).toShort().toInt() / 100f }
-        val boardTemperature = OasisHidProtocol.int32(payload, 0)
-            ?.let(::ntcTemperature)
-        return OasisFocuserStatus(position, moving, externalTemperature ?: boardTemperature)
+        return callObservatoryDomain(
+            "oasis.focuserStatus",
+            JSONObject().put("payload", payload.toObservatoryJson())
+        ).observatoryObject()?.let { status ->
+            OasisFocuserStatus(
+                position = requireNotNull(status.opt("position").observatoryInt()),
+                moving = requireNotNull(status.opt("moving").observatoryBoolean()),
+                temperatureC = status.opt("temperatureC").observatoryDouble()?.toFloat()
+            )
+        }
     }
 
     fun parseConfig(payload: ByteArray): OasisFocuserConfig? {
-        if (payload.size < 18) return null
-        return OasisFocuserConfig(
-            maxStep = OasisHidProtocol.int32(payload, 4) ?: return null,
-            backlash = OasisHidProtocol.int32(payload, 8) ?: return null,
-            speed = OasisHidProtocol.uint8(payload, 12) ?: return null,
-            reverseDirection = OasisHidProtocol.uint8(payload, 13) ?: return null,
-            backlashDirection = OasisHidProtocol.uint8(payload, 14) ?: return null,
-            beepOnMove = OasisHidProtocol.uint8(payload, 15) ?: return null,
-            beepOnStartup = OasisHidProtocol.uint8(payload, 16) ?: return null,
-            bluetoothOn = OasisHidProtocol.uint8(payload, 17) ?: return null
-        )
+        return callObservatoryDomain(
+            "oasis.focuserConfig",
+            JSONObject().put("payload", payload.toObservatoryJson())
+        ).observatoryObject()?.let { config ->
+            OasisFocuserConfig(
+                maxStep = requireNotNull(config.opt("maxStep").observatoryInt()),
+                backlash = requireNotNull(config.opt("backlash").observatoryInt()),
+                speed = requireNotNull(config.opt("speed").observatoryInt()),
+                reverseDirection = requireNotNull(config.opt("reverseDirection").observatoryInt()),
+                backlashDirection = requireNotNull(config.opt("backlashDirection").observatoryInt()),
+                beepOnMove = requireNotNull(config.opt("beepOnMove").observatoryInt()),
+                beepOnStartup = requireNotNull(config.opt("beepOnStartup").observatoryInt()),
+                bluetoothOn = requireNotNull(config.opt("bluetoothOn").observatoryInt())
+            )
+        }
     }
 
     fun configPayload(
@@ -178,24 +188,24 @@ object OasisFocuserProtocol {
         mask: Int,
         config: OasisFocuserConfig
     ): ByteArray {
-        val payload = ByteArray(expectedConfigLength(generation))
-        OasisHidProtocol.int32(mask).copyInto(payload, destinationOffset = 0)
-        OasisHidProtocol.int32(config.maxStep).copyInto(payload, destinationOffset = 4)
-        OasisHidProtocol.int32(config.backlash).copyInto(payload, destinationOffset = 8)
-        payload[12] = config.speed.toByte()
-        payload[13] = config.reverseDirection.toByte()
-        payload[14] = config.backlashDirection.toByte()
-        payload[15] = config.beepOnMove.toByte()
-        payload[16] = config.beepOnStartup.toByte()
-        payload[17] = config.bluetoothOn.toByte()
-        return payload
-    }
-
-    private fun ntcTemperature(raw: Int): Float? {
-        if (raw !in 1..0xFFE) return null
-        val resistance = (0xFFF - raw).toDouble() / raw.toDouble()
-        val kelvin = 1.0 / (ln(resistance) / 3950.0 + 1.0 / 298.15)
-        return (kelvin - 273.15).toFloat()
+        return callObservatoryDomain(
+            "oasis.focuserConfigPayload",
+            JSONObject()
+                .put("generation", generation.name)
+                .put("mask", mask)
+                .put(
+                    "config",
+                    JSONObject()
+                        .put("maxStep", config.maxStep)
+                        .put("backlash", config.backlash)
+                        .put("speed", config.speed)
+                        .put("reverseDirection", config.reverseDirection)
+                        .put("backlashDirection", config.backlashDirection)
+                        .put("beepOnMove", config.beepOnMove)
+                        .put("beepOnStartup", config.beepOnStartup)
+                        .put("bluetoothOn", config.bluetoothOn)
+                )
+        ).observatoryBytes()
     }
 }
 
@@ -222,44 +232,40 @@ object OasisFilterWheelProtocol {
     const val statusBenchmarking = 3
 
     fun parseStatus(payload: ByteArray): OasisFilterWheelStatus? {
-        if (payload.size < 6) return null
-        val rawTemperature = OasisHidProtocol.int32(payload, 0)
-        return OasisFilterWheelStatus(
-            state = OasisHidProtocol.uint8(payload, 4) ?: return null,
-            position = OasisHidProtocol.uint8(payload, 5) ?: return null,
-            temperatureC = rawTemperature?.let(::ntcTemperature)
-        )
+        return callObservatoryDomain(
+            "oasis.filterWheelStatus",
+            JSONObject().put("payload", payload.toObservatoryJson())
+        ).observatoryObject()?.let { status ->
+            OasisFilterWheelStatus(
+                state = requireNotNull(status.opt("state").observatoryInt()),
+                position = requireNotNull(status.opt("position").observatoryInt()),
+                temperatureC = status.opt("temperatureC").observatoryDouble()?.toFloat()
+            )
+        }
     }
 
     fun slotNamePayload(slot: Int, name: String): ByteArray {
         require(slot in 1..0xFF)
-        val encodedName = name.encodeToByteArray()
-        val payload = ByteArray(17)
-        payload[0] = slot.toByte()
-        encodedName.copyInto(
-            payload,
-            destinationOffset = 1,
-            endIndex = minOf(16, encodedName.size)
-        )
-        return payload
+        return callObservatoryDomain(
+            "oasis.slotNamePayload",
+            JSONObject()
+                .put("slot", slot)
+                .put("name", name)
+        ).observatoryBytes()
     }
 
     fun slotNameQueryPayload(slot: Int): ByteArray {
         require(slot in 1..0xFF)
-        return ByteArray(17).also { it[0] = slot.toByte() }
+        return callObservatoryDomain(
+            "oasis.slotNameQueryPayload",
+            JSONObject().put("slot", slot)
+        ).observatoryBytes()
     }
 
     fun parseSlotName(payload: ByteArray): String? {
-        if (payload.size < 17) return null
-        val nullIndex = payload.copyOfRange(1, payload.size).indexOf(0)
-        val end = if (nullIndex < 0) payload.size else nullIndex + 1
-        return payload.copyOfRange(1, end).decodeToString().trim()
-    }
-
-    private fun ntcTemperature(raw: Int): Float? {
-        if (raw !in 1..0xFFE) return null
-        val resistance = (0xFFF - raw).toDouble() / raw.toDouble()
-        val kelvin = 1.0 / (ln(resistance) / 3950.0 + 1.0 / 298.15)
-        return (kelvin - 273.15).toFloat()
+        return callObservatoryDomain(
+            "oasis.parseSlotName",
+            JSONObject().put("payload", payload.toObservatoryJson())
+        ).observatoryString()
     }
 }

@@ -63,6 +63,15 @@ class GeminiPowerProtocolTest {
     }
 
     @Test
+    fun returnsStructuredErrorForNonStatusFrame() {
+        val result = GeminiPowerProtocol.parseStatusDetailed("*V308#")
+
+        assertNull(result.telemetry)
+        assertEquals("frame does not start with *G", result.error)
+        assertNull(GeminiPowerProtocol.parseStatus("*V308#"))
+    }
+
+    @Test
     fun parsesCompactFirmwareStatusCapturedFromHardware() {
         val telemetry = GeminiPowerProtocol.parseStatus(
             "*G1111101011A10B2S117T 26.60H\n69.50#"

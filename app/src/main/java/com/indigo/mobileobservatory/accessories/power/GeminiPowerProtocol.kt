@@ -1,6 +1,13 @@
 package com.indigo.mobileobservatory.accessories.power
 
-import kotlin.math.ln
+import com.indigo.mobileobservatory.domain.callObservatoryDomain
+import com.indigo.mobileobservatory.domain.observatoryBoolean
+import com.indigo.mobileobservatory.domain.observatoryDouble
+import com.indigo.mobileobservatory.domain.observatoryInt
+import com.indigo.mobileobservatory.domain.observatoryObject
+import com.indigo.mobileobservatory.domain.observatoryString
+import org.json.JSONArray
+import org.json.JSONObject
 
 enum class DewHeaterMode { AUTOMATIC, MANUAL_PWM, BINARY_SWITCH }
 
@@ -88,19 +95,17 @@ object GeminiPowerProtocol {
     const val ADV3_IDENTITY = "GeminiPowerBoxPlusAdv3"
     const val V3_IDENTITY = "GeminiPowerBoxPlusV3"
 
-    private val statusTerminators = charArrayOf(
-        'D', 'U', 'A', 'T', 'A', 'M', 'B', 'M', 'C', 'C', 'S', 'T', 'H', 'D', 'V', 'C', 'P'
-    )
-    private val compactStatus = Regex(
-        "^([012]{4,32})A(\\d{1,3})B(\\d{1,3})S([+-]?\\d+(?:\\.\\d+)?)" +
-            "T\\s*([+-]?\\d+(?:\\.\\d+)?)H\\s*(\\d+(?:\\.\\d+)?)$"
-    )
-
     fun parseIdentity(frame: String): String? =
-        normalizedPayload(frame, "*H")?.takeIf { it.startsWith("GeminiPowerBox") }
+        callObservatoryDomain(
+            "gemini.identity",
+            JSONObject().put("frame", frame)
+        ).observatoryString()
 
     fun parseFirmware(frame: String): Int? =
-        normalizedPayload(frame, "*V")?.takeWhile { it.isDigit() }?.toIntOrNull()
+        callObservatoryDomain(
+            "gemini.firmware",
+            JSONObject().put("frame", frame)
+        ).observatoryInt()
 
     fun parseStatus(frame: String): GeminiPowerTelemetry? = parseStatusDetailed(frame).telemetry
 
@@ -108,62 +113,16 @@ object GeminiPowerProtocol {
         frames.firstNotNullOfOrNull { parseStatus(it) }
 
     fun parseStatusDetailed(frame: String): GeminiStatusParseResult {
-        fun invalid(reason: String) = GeminiStatusParseResult(error = reason)
-
-        val payload = normalizedPayload(frame, "*G")
-            ?: return invalid("frame does not start with *G")
-        parseCompactStatus(payload)?.let { return GeminiStatusParseResult(telemetry = it) }
-        val leadingBits = payload.takeWhile { it == '0' || it == '1' }
-        if (leadingBits.length >= 4 && payload.getOrNull(leadingBits.length) == 'A') {
-            return invalid("invalid compact Gemini status fields")
-        }
-        val fields = ArrayList<String>(statusTerminators.size)
-        var position = 0
-        statusTerminators.forEachIndexed { index, terminator ->
-            val end = payload.indexOf(terminator, position)
-            if (end < 0) return invalid("missing field terminator $terminator at index $index")
-            fields += payload.substring(position, end)
-            position = end + 1
-        }
-        if (position != payload.length) return invalid("trailing data after final P")
-
-        val dc = parseBits(fields[0]) ?: return invalid("invalid DC bits '${fields[0]}'")
-        val usb = parseBits(fields[1]) ?: return invalid("invalid USB bits '${fields[1]}'")
-        val ambientAttached = parseBoolean(fields[2])
-            ?: return invalid("invalid AHT20 flag '${fields[2]}'")
-        val deviceTemperatureAttached = parseBoolean(fields[3])
-            ?: return invalid("invalid DS18B20 flag '${fields[3]}'")
-        val heater1 = parseHeater(fields[4], fields[5], fields[8])
-            ?: return invalid("invalid dew channel 1 fields '${fields[4]},${fields[5]},${fields[8]}'")
-        val heater2 = parseHeater(fields[6], fields[7], fields[9])
-            ?: return invalid("invalid dew channel 2 fields '${fields[6]},${fields[7]},${fields[9]}'")
-        val deviceTemperature = finiteDouble(fields[10])
-            ?: return invalid("invalid device temperature '${fields[10]}'")
-        val ambientTemperature = finiteDouble(fields[11])
-            ?: return invalid("invalid ambient temperature '${fields[11]}'")
-        val humidity = finiteDouble(fields[12])?.takeIf { it in 0.0..100.0 }
-            ?: return invalid("invalid humidity '${fields[12]}'")
-        val dewPoint = finiteDouble(fields[13]) ?: return invalid("invalid dew point '${fields[13]}'")
-        val voltage = finiteDouble(fields[14]) ?: return invalid("invalid voltage '${fields[14]}'")
-        val current = finiteDouble(fields[15]) ?: return invalid("invalid current '${fields[15]}'")
-        val power = finiteDouble(fields[16]) ?: return invalid("invalid power '${fields[16]}'")
-
+        val result = requireNotNull(
+            callObservatoryDomain(
+                "gemini.status",
+                JSONObject().put("frame", frame)
+            ).observatoryObject()
+        )
+        val telemetry = result.opt("telemetry").observatoryObject()?.let(::parseTelemetry)
         return GeminiStatusParseResult(
-            telemetry = GeminiPowerTelemetry(
-                statusFormat = GeminiStatusFormat.EXTENDED,
-                dcOutputs = dc,
-                usbOutputs = usb,
-                dewHeaters = listOf(heater1, heater2),
-                ambientSensorAttached = ambientAttached,
-                deviceTemperatureSensorAttached = deviceTemperatureAttached,
-                deviceTemperatureC = deviceTemperature,
-                ambientTemperatureC = ambientTemperature,
-                humidityPercent = humidity,
-                dewPointC = dewPoint,
-                inputVoltageV = voltage,
-                outputCurrentA = current,
-                outputPowerW = power
-            )
+            telemetry = telemetry,
+            error = result.opt("error").observatoryString()
         )
     }
 
@@ -269,121 +228,36 @@ object GeminiPowerProtocol {
         return ">$command$value#"
     }
 
-    private fun normalizedPayload(frame: String, prefix: String): String? {
-        val normalized = frame.trim().removeSuffix("#").trim()
-        if (!normalized.startsWith(prefix)) return null
-        return normalized.removePrefix(prefix)
-    }
-
-    private fun parseBits(value: String): List<Boolean>? {
-        if (value.isEmpty() || value.length > 32 || value.any { it != '0' && it != '1' }) return null
-        return value.map { it == '1' }
-    }
-
-    private fun parseBoolean(value: String): Boolean? = when (value) {
-        "0" -> false
-        "1" -> true
-        else -> null
-    }
-
-    private fun parseHeater(enabled: String, mode: String, output: String): DewHeaterState? {
-        val parsedEnabled = parseBoolean(enabled) ?: return null
-        val parsedMode = when (mode.toIntOrNull()) {
-            0 -> DewHeaterMode.AUTOMATIC
-            1 -> DewHeaterMode.MANUAL_PWM
-            2 -> DewHeaterMode.BINARY_SWITCH
-            else -> return null
+    private fun parseTelemetry(value: JSONObject): GeminiPowerTelemetry {
+        fun booleans(key: String): List<Boolean> {
+            val array = value.getJSONArray(key)
+            return List(array.length()) { index -> array.getBoolean(index) }
         }
-        val parsedOutput = finiteDouble(output)?.takeIf { it in 0.0..100.0 } ?: return null
-        return DewHeaterState(parsedEnabled, parsedMode, parsedOutput)
-    }
 
-    /**
-     * Compact layout: four DC states, one or more reported USB states, two
-     * enabled/mode pairs for the dew channels, and the probe-presence flag.
-     * A single USB state is the legacy aggregate USB switch. Multiple states
-     * are exposed individually from the frame without using a model table.
-     */
-    private fun parseCompactStatus(payload: String): GeminiPowerTelemetry? {
-        val match = compactStatus.matchEntire(payload) ?: return null
-        val outputField = match.groupValues[1]
-        val compactTailLength = 5
-        if (outputField.length < 4 + 1 + compactTailLength) return null
-        val dewOffset = outputField.length - compactTailLength
-        val dcOutputs = parseBits(outputField.substring(0, 4)) ?: return null
-        val usbStatus = parseBits(outputField.substring(4, dewOffset)) ?: return null
-        val usbMasterEnabled = usbStatus.singleOrNull()
-        val usbOutputs = if (usbMasterEnabled == null) usbStatus else emptyList()
-        val dewA = finiteDouble(match.groupValues[2])?.takeIf { it in 0.0..255.0 } ?: return null
-        val dewB = finiteDouble(match.groupValues[3])?.takeIf { it in 0.0..255.0 } ?: return null
-        val heaterA = parseCompactHeater(
-            outputField[dewOffset],
-            outputField[dewOffset + 1],
-            dewA
-        ) ?: return null
-        val heaterB = parseCompactHeater(
-            outputField[dewOffset + 2],
-            outputField[dewOffset + 3],
-            dewB
-        ) ?: return null
-        val deviceTemperatureProbeAttached = parseBoolean(outputField[dewOffset + 4].toString())
-            ?: return null
-        val deviceTemperatureRaw = parseCompactDeviceTemperature(match.groupValues[4]) ?: return null
-        val ambientTemperature = finiteDouble(match.groupValues[5]) ?: return null
-        val humidity = finiteDouble(match.groupValues[6])?.takeIf { it in 0.0..100.0 } ?: return null
-        val deviceTemperatureAttached = deviceTemperatureProbeAttached && deviceTemperatureRaw > -126.5
-
+        val dewHeaters = value.getJSONArray("dewHeaters")
         return GeminiPowerTelemetry(
-            statusFormat = GeminiStatusFormat.COMPACT,
-            dcOutputs = dcOutputs,
-            usbMasterEnabled = usbMasterEnabled,
-            usbOutputs = usbOutputs,
-            usbControlCount = usbOutputs.size,
-            dewHeaters = listOf(heaterA, heaterB),
-            ambientSensorAttached = true,
-            deviceTemperatureSensorAttached = deviceTemperatureAttached,
-            deviceTemperatureC = deviceTemperatureRaw.takeIf { deviceTemperatureAttached },
-            ambientTemperatureC = ambientTemperature,
-            humidityPercent = humidity,
-            dewPointC = calculateDewPoint(ambientTemperature, humidity),
-            inputVoltageV = null,
-            outputCurrentA = null,
-            outputPowerW = null
+            statusFormat = GeminiStatusFormat.valueOf(value.getString("statusFormat")),
+            dcOutputs = booleans("dcOutputs"),
+            usbMasterEnabled = value.opt("usbMasterEnabled").observatoryBoolean(),
+            usbOutputs = booleans("usbOutputs"),
+            usbControlCount = value.getInt("usbControlCount"),
+            dewHeaters = List(dewHeaters.length()) { index ->
+                val heater = dewHeaters.getJSONObject(index)
+                DewHeaterState(
+                    enabled = heater.getBoolean("enabled"),
+                    mode = DewHeaterMode.valueOf(heater.getString("mode")),
+                    outputValue = heater.getDouble("outputValue")
+                )
+            },
+            ambientSensorAttached = value.getBoolean("ambientSensorAttached"),
+            deviceTemperatureSensorAttached = value.getBoolean("deviceTemperatureSensorAttached"),
+            deviceTemperatureC = value.opt("deviceTemperatureC").observatoryDouble(),
+            ambientTemperatureC = value.opt("ambientTemperatureC").observatoryDouble(),
+            humidityPercent = value.opt("humidityPercent").observatoryDouble(),
+            dewPointC = value.opt("dewPointC").observatoryDouble(),
+            inputVoltageV = value.opt("inputVoltageV").observatoryDouble(),
+            outputCurrentA = value.opt("outputCurrentA").observatoryDouble(),
+            outputPowerW = value.opt("outputPowerW").observatoryDouble()
         )
     }
-
-    private fun parseCompactHeater(
-        enabled: Char,
-        mode: Char,
-        outputValue: Double
-    ): DewHeaterState? {
-        val parsedMode = when (mode) {
-            '0' -> DewHeaterMode.AUTOMATIC
-            '1' -> DewHeaterMode.MANUAL_PWM
-            '2' -> DewHeaterMode.BINARY_SWITCH
-            else -> return null
-        }
-        val parsedEnabled = when (enabled) {
-            '0' -> false
-            '1' -> true
-            else -> return null
-        }
-        return DewHeaterState(parsedEnabled, parsedMode, outputValue)
-    }
-
-    private fun parseCompactDeviceTemperature(value: String): Double? {
-        val parsed = finiteDouble(value) ?: return null
-        return if ('.' in value) parsed else parsed / 10.0
-    }
-
-    private fun calculateDewPoint(temperatureC: Double, humidityPercent: Double): Double? {
-        if (humidityPercent <= 0.0) return null
-        val a = 17.62
-        val b = 243.12
-        val gamma = ln(humidityPercent / 100.0) + a * temperatureC / (b + temperatureC)
-        return b * gamma / (a - gamma)
-    }
-
-    private fun finiteDouble(value: String): Double? =
-        value.toDoubleOrNull()?.takeIf { it.isFinite() }
 }

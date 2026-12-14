@@ -46,8 +46,8 @@ object PhoneSkyResourceBudget {
         require(remainingFrames in 1..16)
         val frame = frameBytes(plan.outputWidth, plan.outputHeight, bpp)
         val pixels = bytes(plan.outputWidth.toLong(), plan.outputHeight.toLong())
-        // Retained captures + one stack result + float extraction + FITS/preview scratch.
-        requireHeap(sum(bytes(frame, remainingFrames.toLong() + 3), bytes(pixels, 4),
+        // Retained captures + stack result + Java/JNI float extraction + FITS/preview scratch.
+        requireHeap(sum(bytes(frame, remainingFrames.toLong() + 3), bytes(pixels, 8),
             bytes(plan.coveredWidth.toLong(), 8), bytes(plan.outputWidth.toLong(), 8)), budget)
     }
     fun requireNativeCapture(width: Int, height: Int, raw: Boolean, availablePhysicalBytes: Long) {

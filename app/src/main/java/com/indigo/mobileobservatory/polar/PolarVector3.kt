@@ -8,6 +8,7 @@ import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.sqrt
+import org.json.JSONObject
 
 /**
  * Direction in the local horizontal frame, using the same axis convention as NINA's TPPA plugin:
@@ -68,3 +69,14 @@ data class PolarVector3(val x: Double, val y: Double, val z: Double) {
         }
     }
 }
+
+internal fun PolarVector3.toDomainJson(): JSONObject = JSONObject()
+    .put("x", x)
+    .put("y", y)
+    .put("z", z)
+
+internal fun JSONObject.toPolarVector3(): PolarVector3 = PolarVector3(
+    x = getDouble("x"),
+    y = getDouble("y"),
+    z = getDouble("z")
+)

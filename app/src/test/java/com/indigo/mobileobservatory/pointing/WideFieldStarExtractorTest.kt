@@ -1,5 +1,8 @@
 package com.indigo.mobileobservatory.pointing
 
+import com.indigo.mobileobservatory.camera.FrameData
+import com.indigo.mobileobservatory.camera.PixelFormat
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -40,6 +43,16 @@ class WideFieldStarExtractorTest {
         val dense = WideFieldStarExtractor.estimateLimitingMagnitude(80, 60.0, 45.0)
         assertTrue(dense > sparse)
         assertTrue(sparse in 3f..10f)
+        assertEquals(
+            Float.NEGATIVE_INFINITY,
+            WideFieldStarExtractor.estimateLimitingMagnitude(0, 60.0, 45.0),
+            0f
+        )
+        assertEquals(
+            Float.NEGATIVE_INFINITY,
+            WideFieldStarExtractor.estimateLimitingMagnitude(-1, 60.0, 45.0),
+            0f
+        )
     }
 
     @Test
@@ -101,6 +114,38 @@ class WideFieldStarExtractorTest {
         assertEquals(center.toFloat(), star.x, 0.01f)
         assertEquals(center.toFloat(), star.y, 0.01f)
         assertEquals(1.0f, star.roundness, 0.01f)
+    }
+
+    @Test
+    fun convertsMono8AndLittleEndianMono16ThroughRust() {
+        assertArrayEquals(
+            floatArrayOf(0f, 1f, 127f, 255f),
+            WideFieldStarExtractor.frameToFloatPixels(
+                FrameData(
+                    byteArrayOf(0, 1, 127, 255.toByte()),
+                    2,
+                    2,
+                    PixelFormat.MONO8,
+                    1,
+                    2
+                )
+            ),
+            0f
+        )
+        assertArrayEquals(
+            floatArrayOf(4660f, 43981f),
+            WideFieldStarExtractor.frameToFloatPixels(
+                FrameData(
+                    byteArrayOf(0x34, 0x12, 0xCD.toByte(), 0xAB.toByte()),
+                    2,
+                    1,
+                    PixelFormat.MONO12,
+                    1,
+                    2
+                )
+            ),
+            0f
+        )
     }
 
     private fun paintStar(pixels: FloatArray, width: Int, cx: Int, cy: Int, peak: Float) {

@@ -1,5 +1,15 @@
 package com.indigo.mobileobservatory.accessories.zwo
 
+import com.indigo.mobileobservatory.domain.callObservatoryDomain
+import com.indigo.mobileobservatory.domain.observatoryBoolean
+import com.indigo.mobileobservatory.domain.observatoryBytes
+import com.indigo.mobileobservatory.domain.observatoryDouble
+import com.indigo.mobileobservatory.domain.observatoryInt
+import com.indigo.mobileobservatory.domain.observatoryObject
+import com.indigo.mobileobservatory.domain.observatoryString
+import com.indigo.mobileobservatory.domain.toObservatoryJson
+import org.json.JSONObject
+
 object ZwoEafUsbIds {
     const val vendorId = 0x03C3
     const val productId = 0x1F10
@@ -48,80 +58,76 @@ object ZwoEafProtocol {
 
     fun query(selector: Int): ByteArray {
         require(selector in 0..0xFF)
-        return ByteArray(reportLength).also {
-            it[0] = outputReportId.toByte()
-            it[1] = 0x7E
-            it[2] = 0x5A
-            it[3] = 0x02
-            it[4] = selector.toByte()
-        }
+        return callObservatoryDomain(
+            "zwoEaf.query",
+            JSONObject().put("selector", selector)
+        ).observatoryBytes()
     }
 
     fun parseIdentity(identityReport: ByteArray, serialReport: ByteArray): ZwoEafIdentity? {
-        if (!isReply(identityReport, selectorIdentity) ||
-            !isReply(serialReport, selectorSerial)
-        ) return null
-        val model = identityReport.copyOfRange(8, 16)
-            .takeWhile { it != 0.toByte() }
-            .toByteArray()
-            .decodeToString()
-            .trim()
-        val serial = serialReport.copyOfRange(4, 12)
-            .joinToString(separator = "") { "%02x".format(it.toInt() and 0xFF) }
-        if (model.isBlank() || serial.all { it == '0' }) return null
-        return ZwoEafIdentity(
-            model = model,
-            firmwareMajor = identityReport.u8(4),
-            firmwareMinor = identityReport.u8(5),
-            firmwarePatch = identityReport.u8(6),
-            serial = serial
-        )
-    }
-
-    fun supportsVerifiedProtocol(identity: ZwoEafIdentity): Boolean {
-        val firmwareNumber = identity.firmwareMajor * 10_000 +
-            identity.firmwareMinor * 100 + identity.firmwarePatch
-        return identity.model == "EAFN" && firmwareNumber >= 30_306
-    }
-
-    fun parseStatus(report: ByteArray): ZwoEafStatus? {
-        if (!isReply(report, selectorStatus)) return null
-        val position = u24(report[7], report[8], report[9])
-        val maxStep = (report.u8(6) shl 16) or
-            (report.u8(14) shl 8) or report.u8(15)
-        if (position !in 0..maxTravel || maxStep !in 1..maxTravel) return null
-        val flags = report.u8(13)
-        val handControllerActive = flags and 0x04 != 0
-        val rawTemperature = (report.u8(11) shl 8) or report.u8(12)
-        val temperature = rawTemperature / 100f - 300f
-        return ZwoEafStatus(
-            position = position,
-            moving = report.u8(4) == 1,
-            maxStep = maxStep,
-            backlash = report.u8(5),
-            beep = flags and 0x01 != 0,
-            reverse = flags and 0x02 != 0,
-            handControllerActive = handControllerActive,
-            temperatureC = temperature.takeIf { it > -273f && !handControllerActive },
-            errorCode = if (report.u8(4) > 1) report.u8(4) else flags ushr 4
-        )
-    }
-
-    fun moveCommand(status: ZwoEafStatus, target: Int): ByteArray {
-        require(!status.moving && !status.handControllerActive && status.errorCode == 0)
-        require(target in 0..status.maxStep)
-        return stateCommand(status).also {
-            it[4] = 1
-            putU24(it, 7, target)
+        return callObservatoryDomain(
+            "zwoEaf.parseIdentity",
+            JSONObject()
+                .put("identityReport", identityReport.toObservatoryJson())
+                .put("serialReport", serialReport.toObservatoryJson())
+        ).observatoryObject()?.let { identity ->
+            ZwoEafIdentity(
+                model = identity.getString("model"),
+                firmwareMajor = identity.getInt("firmwareMajor"),
+                firmwareMinor = identity.getInt("firmwareMinor"),
+                firmwarePatch = identity.getInt("firmwarePatch"),
+                serial = identity.getString("serial")
+            )
         }
     }
 
-    fun stopCommand(status: ZwoEafStatus): ByteArray = stateCommand(status)
+    fun supportsVerifiedProtocol(identity: ZwoEafIdentity): Boolean =
+        callObservatoryDomain(
+            "zwoEaf.supportsVerifiedProtocol",
+            JSONObject().put("identity", identity.toJson())
+        ).observatoryBoolean() == true
+
+    fun parseStatus(report: ByteArray): ZwoEafStatus? {
+        return callObservatoryDomain(
+            "zwoEaf.parseStatus",
+            JSONObject().put("report", report.toObservatoryJson())
+        ).observatoryObject()?.let { status ->
+            ZwoEafStatus(
+                position = status.getInt("position"),
+                moving = status.getBoolean("moving"),
+                maxStep = status.getInt("maxStep"),
+                backlash = status.getInt("backlash"),
+                beep = status.getBoolean("beep"),
+                reverse = status.getBoolean("reverse"),
+                handControllerActive = status.getBoolean("handControllerActive"),
+                temperatureC = status.opt("temperatureC").observatoryDouble()?.toFloat(),
+                errorCode = status.getInt("errorCode")
+            )
+        }
+    }
+
+    fun moveCommand(status: ZwoEafStatus, target: Int): ByteArray {
+        return callObservatoryDomain(
+            "zwoEaf.moveCommand",
+            JSONObject()
+                .put("status", status.toJson())
+                .put("target", target)
+        ).observatoryBytes()
+    }
+
+    fun stopCommand(status: ZwoEafStatus): ByteArray =
+        callObservatoryDomain(
+            "zwoEaf.stopCommand",
+            JSONObject().put("status", status.toJson())
+        ).observatoryBytes()
 
     fun resetPositionCommand(status: ZwoEafStatus, position: Int): ByteArray {
-        require(!status.moving && !status.handControllerActive && status.errorCode == 0)
-        require(position in 0..status.maxStep)
-        return stateCommand(status.copy(position = position)).also { it[10] = 1 }
+        return callObservatoryDomain(
+            "zwoEaf.resetPositionCommand",
+            JSONObject()
+                .put("status", status.toJson())
+                .put("position", position)
+        ).observatoryBytes()
     }
 
     fun settingsCommand(
@@ -130,47 +136,39 @@ object ZwoEafProtocol {
         backlash: Int = status.backlash,
         maxStep: Int = status.maxStep
     ): ByteArray {
-        require(!status.moving && !status.handControllerActive && status.errorCode == 0)
-        require(backlash in 0..0xFF)
-        require(maxStep in 1..maxTravel && maxStep >= status.position)
-        return stateCommand(
-            status.copy(reverse = reverse, backlash = backlash, maxStep = maxStep)
-        ).also {
-            if (maxStep != status.maxStep) it[10] = 2
-        }
+        return callObservatoryDomain(
+            "zwoEaf.settingsCommand",
+            JSONObject()
+                .put("status", status.toJson())
+                .put("reverse", reverse)
+                .put("backlash", backlash)
+                .put("maxStep", maxStep)
+        ).observatoryBytes()
     }
 
     fun isReply(report: ByteArray, selector: Int): Boolean =
-        report.size >= reportLength &&
-            report.u8(0) == inputReportId &&
-            report.u8(1) == 0x7E &&
-            report.u8(2) == 0x5A &&
-            report.u8(3) == selector
+        callObservatoryDomain(
+            "zwoEaf.isReply",
+            JSONObject()
+                .put("report", report.toObservatoryJson())
+                .put("selector", selector)
+        ).observatoryBoolean() == true
 
-    private fun stateCommand(status: ZwoEafStatus): ByteArray = ByteArray(reportLength).also {
-        it[0] = outputReportId.toByte()
-        it[1] = 0x7E
-        it[2] = 0x5A
-        it[3] = selectorStatus.toByte()
-        it[5] = status.backlash.toByte()
-        it[6] = (status.maxStep ushr 16).toByte()
-        putU24(it, 7, status.position)
-        it[13] = ((if (status.beep) 1 else 0) or
-            (if (status.reverse) 2 else 0)).toByte()
-        it[14] = (status.maxStep ushr 8).toByte()
-        it[15] = status.maxStep.toByte()
-    }
+    private fun ZwoEafIdentity.toJson(): JSONObject = JSONObject()
+        .put("model", model)
+        .put("firmwareMajor", firmwareMajor)
+        .put("firmwareMinor", firmwareMinor)
+        .put("firmwarePatch", firmwarePatch)
+        .put("serial", serial)
 
-    private fun putU24(target: ByteArray, offset: Int, value: Int) {
-        target[offset] = (value ushr 16).toByte()
-        target[offset + 1] = (value ushr 8).toByte()
-        target[offset + 2] = value.toByte()
-    }
-
-    private fun u24(a: Byte, b: Byte, c: Byte): Int =
-        ((a.toInt() and 0xFF) shl 16) or
-            ((b.toInt() and 0xFF) shl 8) or
-            (c.toInt() and 0xFF)
-
-    private fun ByteArray.u8(index: Int): Int = this[index].toInt() and 0xFF
+    private fun ZwoEafStatus.toJson(): JSONObject = JSONObject()
+        .put("position", position)
+        .put("moving", moving)
+        .put("maxStep", maxStep)
+        .put("backlash", backlash)
+        .put("beep", beep)
+        .put("reverse", reverse)
+        .put("handControllerActive", handControllerActive)
+        .put("temperatureC", temperatureC ?: JSONObject.NULL)
+        .put("errorCode", errorCode)
 }

@@ -127,10 +127,13 @@ internal fun PushToNightChart(
     val starTime = instant.epochSecond / starIntervalSeconds
     val landmarks by produceState<List<ChartStar>>(emptyList(), site, axes, stars, starTime) {
         value = withContext(Dispatchers.Default) {
-            val projectField = CoordinateTransform.fieldProjector(instant, site)
-            stars.map { star ->
-                val sky = projectField(EquatorialCoordinates(star.raDeg, star.decDeg))
-                ChartStar(axes.project(sky, site.latitudeDeg), star.magnitude, star.name)
+            val sky = CoordinateTransform.projectField(
+                stars.map { EquatorialCoordinates(it.raDeg, it.decDeg) },
+                instant,
+                site
+            )
+            stars.mapIndexed { index, star ->
+                ChartStar(axes.project(sky[index], site.latitudeDeg), star.magnitude, star.name)
             }
         }
     }

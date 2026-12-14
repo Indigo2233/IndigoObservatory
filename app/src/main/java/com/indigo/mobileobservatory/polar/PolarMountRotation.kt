@@ -1,5 +1,9 @@
 package com.indigo.mobileobservatory.polar
 
+import com.indigo.mobileobservatory.domain.callObservatoryDomain
+import com.indigo.mobileobservatory.domain.observatoryObject
+import org.json.JSONObject
+
 /**
  * Mechanical knob rotation in north/west/zenith coordinates.
  *
@@ -15,14 +19,14 @@ internal object PolarMountRotation {
         initialAltitudeErrorDeg: Double,
         residualAzimuthErrorDeg: Double,
         residualAltitudeErrorDeg: Double
-    ): PolarVector3 {
-        val meridian = PolarVector3.rotateByRodrigues(
-            vector, PolarErrorDetermination.ZENITH_AXIS, initialAzimuthErrorDeg)
-        val altitude = PolarVector3.rotateByRodrigues(
-            meridian, PolarErrorDetermination.WEST_AXIS, initialAltitudeErrorDeg - residualAltitudeErrorDeg)
-        return PolarVector3.rotateByRodrigues(
-            altitude, PolarErrorDetermination.ZENITH_AXIS, -residualAzimuthErrorDeg)
-    }
+    ): PolarVector3 = rotate(
+        vector = vector,
+        initialAzimuthErrorDeg = initialAzimuthErrorDeg,
+        initialAltitudeErrorDeg = initialAltitudeErrorDeg,
+        residualAzimuthErrorDeg = residualAzimuthErrorDeg,
+        residualAltitudeErrorDeg = residualAltitudeErrorDeg,
+        inverse = false
+    )
 
     fun inverseForResidual(
         vector: PolarVector3,
@@ -30,12 +34,35 @@ internal object PolarMountRotation {
         initialAltitudeErrorDeg: Double,
         residualAzimuthErrorDeg: Double,
         residualAltitudeErrorDeg: Double
+    ): PolarVector3 = rotate(
+        vector = vector,
+        initialAzimuthErrorDeg = initialAzimuthErrorDeg,
+        initialAltitudeErrorDeg = initialAltitudeErrorDeg,
+        residualAzimuthErrorDeg = residualAzimuthErrorDeg,
+        residualAltitudeErrorDeg = residualAltitudeErrorDeg,
+        inverse = true
+    )
+
+    private fun rotate(
+        vector: PolarVector3,
+        initialAzimuthErrorDeg: Double,
+        initialAltitudeErrorDeg: Double,
+        residualAzimuthErrorDeg: Double,
+        residualAltitudeErrorDeg: Double,
+        inverse: Boolean
     ): PolarVector3 {
-        val meridian = PolarVector3.rotateByRodrigues(
-            vector, PolarErrorDetermination.ZENITH_AXIS, residualAzimuthErrorDeg)
-        val altitude = PolarVector3.rotateByRodrigues(
-            meridian, PolarErrorDetermination.WEST_AXIS, residualAltitudeErrorDeg - initialAltitudeErrorDeg)
-        return PolarVector3.rotateByRodrigues(
-            altitude, PolarErrorDetermination.ZENITH_AXIS, -initialAzimuthErrorDeg)
+        val result = requireNotNull(
+            callObservatoryDomain(
+                "polar.rotateForResidual",
+                JSONObject()
+                    .put("vector", vector.toDomainJson())
+                    .put("initialAzimuthErrorDeg", initialAzimuthErrorDeg)
+                    .put("initialAltitudeErrorDeg", initialAltitudeErrorDeg)
+                    .put("residualAzimuthErrorDeg", residualAzimuthErrorDeg)
+                    .put("residualAltitudeErrorDeg", residualAltitudeErrorDeg)
+                    .put("inverse", inverse)
+            ).observatoryObject()
+        )
+        return result.getJSONObject("vector").toPolarVector3()
     }
 }

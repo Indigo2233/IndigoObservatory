@@ -1,5 +1,7 @@
 package com.indigo.mobileobservatory.pointing
 
+import com.indigo.mobileobservatory.domain.callObservatoryDomain
+import com.indigo.mobileobservatory.domain.observatoryObject
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.InputStream
@@ -8,9 +10,8 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.DigestOutputStream
 import java.security.MessageDigest
-import kotlin.math.acos
-import kotlin.math.cos
-import kotlin.math.sin
+import org.json.JSONArray
+import org.json.JSONObject
 
 /** Compact immutable rows. Each key's original generation order is preserved. */
 internal class WideFieldTriangleIndex(val keys: LongArray, private val vertices: IntArray) {
@@ -38,31 +39,31 @@ internal class WideFieldTriangleIndex(val keys: LongArray, private val vertices:
         fun packKey(a: Int, b: Int, c: Int): Long = (a.toLong() shl 20) or (b.toLong() shl 10) or c.toLong()
 
         fun build(stars: List<PhoneCatalogStar>, bucket: FovBucket): WideFieldTriangleIndex {
-            val vectors = stars.map { star ->
-                val ra = Math.toRadians(star.raDeg); val dec = Math.toRadians(star.decDeg)
-                doubleArrayOf(cos(dec) * cos(ra), cos(dec) * sin(ra), sin(dec))
-            }
-            fun distance(a: Int, b: Int) = acos(vectors[a].indices.sumOf { vectors[a][it] * vectors[b][it] }.coerceIn(-1.0, 1.0))
-            val anchors = stars.indices.filter { stars[it].magnitude <= ANCHOR_MAGNITUDE }
-            val rows = ArrayList<Row>()
-            for (anchor in anchors) {
-                val neighbours = anchors.asSequence().filter { it != anchor }.sortedBy { distance(anchor, it) }
-                    .take(bucket.neighbourCount).toList()
-                for (i in 0 until neighbours.size - 1) for (j in i + 1 until neighbours.size) {
-                    val b = neighbours[i]; val c = neighbours[j]
-                    val sides = doubleArrayOf(distance(anchor, b), distance(anchor, c), distance(b, c)).also { it.sort() }
-                    if (sides[2] > Math.toRadians(bucket.maxSideDeg)) continue
-                    rows += Row(packKey((Math.toDegrees(sides[0]) / STEP_DEG).toInt(),
-                        (Math.toDegrees(sides[1]) / STEP_DEG).toInt(), (Math.toDegrees(sides[2]) / STEP_DEG).toInt()), anchor, b, c)
+            val starArray = JSONArray().also { array ->
+                stars.forEach { star ->
+                    array.put(
+                        JSONObject()
+                            .put("raDeg", star.raDeg)
+                            .put("decDeg", star.decDeg)
+                            .put("magnitude", star.magnitude)
+                    )
                 }
             }
-            rows.sortWith(compareBy { it.key }) // Stable: tie order matches the old per-key insertion order.
-            val ids = IntArray(rows.size * 3)
-            val keys = LongArray(rows.size)
-            rows.forEachIndexed { i, row -> keys[i] = row.key; ids[i * 3] = row.a; ids[i * 3 + 1] = row.b; ids[i * 3 + 2] = row.c }
-            return WideFieldTriangleIndex(keys, ids)
+            val result = requireNotNull(
+                callObservatoryDomain(
+                    "wideField.buildTriangleIndex",
+                    JSONObject()
+                        .put("stars", starArray)
+                        .put("maxSideDeg", bucket.maxSideDeg)
+                        .put("neighbourCount", bucket.neighbourCount)
+                ).observatoryObject()
+            )
+            val keyValues = result.getJSONArray("keys")
+            val keys = LongArray(keyValues.length()) { keyValues.getLong(it) }
+            val vertexValues = result.getJSONArray("vertices")
+            val vertices = IntArray(vertexValues.length()) { vertexValues.getInt(it) }
+            return WideFieldTriangleIndex(keys, vertices)
         }
-        private data class Row(val key: Long, val a: Int, val b: Int, val c: Int)
     }
 }
 

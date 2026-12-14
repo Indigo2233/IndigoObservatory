@@ -58,14 +58,14 @@ object VisibilityRanker {
                 .filter { candidate -> showpiece.none { it.id == candidate.id } }
             return (showpiece + rest).take(limit)
         }
-        return pool.mapNotNull { obj ->
-            val alt = CoordinateTransform.j2000ToTopocentric(
-                EquatorialCoordinates(obj.raHours * 15.0, obj.decDeg),
-                instant,
-                site,
-                refraction = null
-            ).altitudeDeg
-            if (alt < MIN_ALTITUDE_DEG) return@mapNotNull null
+        val horizontal = CoordinateTransform.projectField(
+            pool.map { EquatorialCoordinates(it.raHours * 15.0, it.decDeg) },
+            instant,
+            site
+        )
+        return pool.mapIndexedNotNull { index, obj ->
+            val alt = horizontal[index].altitudeDeg
+            if (alt < MIN_ALTITUDE_DEG) return@mapIndexedNotNull null
             Triple(score(obj, alt), -alt, obj)
         }
             .sortedWith(compareBy({ it.first }, { it.second }, { it.third.id }))

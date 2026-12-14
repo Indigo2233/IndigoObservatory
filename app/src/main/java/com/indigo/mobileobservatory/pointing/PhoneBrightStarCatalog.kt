@@ -27,15 +27,17 @@ class PhoneBrightStarCatalog private constructor(val stars: List<PhoneCatalogSta
         instant: Instant,
         site: ObserverSite,
         maximumMagnitude: Double = 6.0
-    ): List<PhoneCatalogStar> = stars.asSequence()
-        .filter { it.magnitude <= maximumMagnitude }
-        .filter {
-            val horizontal = CoordinateTransform.j2000ToTopocentric(
-                EquatorialCoordinates(it.raDeg, it.decDeg), instant, site, refraction = null
-            )
-            angularDistanceDeg(center, horizontal) <= radiusDeg
+    ): List<PhoneCatalogStar> {
+        val candidates = stars.filter { it.magnitude <= maximumMagnitude }
+        val horizontal = CoordinateTransform.projectField(
+            candidates.map { EquatorialCoordinates(it.raDeg, it.decDeg) },
+            instant,
+            site
+        )
+        return candidates.filterIndexed { index, _ ->
+            angularDistanceDeg(center, horizontal[index]) <= radiusDeg
         }
-        .toList()
+    }
 
     companion object {
         const val ASSET_PATH = "catalog/phone_hyg_v41_m6.csv"

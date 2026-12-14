@@ -156,6 +156,7 @@ val rustSolarScanDirectory = file("src/main/rust/solar_scan")
 val rustDwtStackDirectory = file("src/main/rust/dwt_stack")
 val rustImagingCodecDirectory = file("src/main/rust/imaging_codec")
 val rustPhd2GuidingDirectory = file("src/main/rust/phd2_guiding")
+val rustObservatoryDomainDirectory = file("src/main/rust/observatory_domain")
 val rustStackJniLibsDirectory = layout.buildDirectory.dir("rustJniLibs/stack")
 val rustPlanetaryJniLibsDirectory = layout.buildDirectory.dir("rustJniLibs/planetary")
 val rustDemosaicJniLibsDirectory = layout.buildDirectory.dir("rustJniLibs/demosaic")
@@ -165,6 +166,7 @@ val rustSolarScanJniLibsDirectory = layout.buildDirectory.dir("rustJniLibs/solar
 val rustDwtStackJniLibsDirectory = layout.buildDirectory.dir("rustJniLibs/dwt_stack")
 val rustImagingCodecJniLibsDirectory = layout.buildDirectory.dir("rustJniLibs/imaging_codec")
 val rustPhd2GuidingJniLibsDirectory = layout.buildDirectory.dir("rustJniLibs/phd2_guiding")
+val rustObservatoryDomainJniLibsDirectory = layout.buildDirectory.dir("rustJniLibs/observatory_domain")
 val rustTargets = if (emulatorTest) listOf("x86", "x86_64") else listOf("arm64-v8a")
 val rustAndroidTargetDirectory = layout.buildDirectory.dir("rust-target/android")
 val rustHostTargetDirectory = layout.buildDirectory.dir("rust-target/host")
@@ -192,6 +194,9 @@ val rustImagingCodecHostLibrary = rustHostLibraryDirectory.map {
 }
 val rustPhd2HostLibrary = rustHostLibraryDirectory.map {
     it.file(if (phd2WindowsHost) "phd2_guiding.dll" else "libphd2_guiding.so")
+}
+val rustObservatoryDomainHostLibrary = rustHostLibraryDirectory.map {
+    it.file(if (phd2WindowsHost) "observatory_domain_jni.dll" else "libobservatory_domain_jni.so")
 }
 
 val applyMjsolexCorePatch by tasks.registering(ApplyGitPatch::class) {
@@ -411,6 +416,36 @@ val buildRustImagingCodec by tasks.registering(Exec::class) {
     )
 }
 
+val buildRustObservatoryDomain by tasks.registering(Exec::class) {
+    group = "build"
+    description = "Builds the Rust observatory protocol and astronomy core."
+    workingDir(rustObservatoryDomainDirectory)
+    inputs.files(
+        fileTree(rustObservatoryDomainDirectory) {
+            exclude("target/**")
+        }
+    )
+    inputs.property("rustTargets", rustTargets)
+    outputs.dir(rustObservatoryDomainJniLibsDirectory)
+    environment("CARGO_TARGET_DIR", rustAndroidTargetDirectory.get().asFile.absolutePath)
+    environment("CARGO_BUILD_JOBS", "1")
+    commandLine(
+        buildList {
+            add("cargo")
+            add("ndk")
+            rustTargets.forEach {
+                add("-t")
+                add(it)
+            }
+            add("-o")
+            add(rustObservatoryDomainJniLibsDirectory.get().asFile.absolutePath)
+            add("build")
+            add("--release")
+            add("--locked")
+        }
+    )
+}
+
 val buildRustPhd2Guiding by tasks.registering(Exec::class) {
     group = "build"
     description = "Builds the Rust PHD2 Gaussian-process and Z-filter core."
@@ -597,6 +632,27 @@ val buildRustImagingCodecHost by tasks.registering(Exec::class) {
     )
 }
 
+val buildRustObservatoryDomainHost by tasks.registering(Exec::class) {
+    group = "verification"
+    description = "Builds the Rust observatory protocol and astronomy core for host tests."
+    workingDir(rustObservatoryDomainDirectory)
+    inputs.files(
+        fileTree(rustObservatoryDomainDirectory) {
+            exclude("target/**")
+        }
+    )
+    outputs.file(rustObservatoryDomainHostLibrary)
+    environment("CARGO_TARGET_DIR", rustHostTargetDirectory.get().asFile.absolutePath)
+    environment("CARGO_BUILD_JOBS", "1")
+    commandLine(
+        "cargo",
+        "build",
+        "--manifest-path",
+        file("src/main/rust/observatory_domain/Cargo.toml").absolutePath,
+        "--locked"
+    )
+}
+
 val buildPhd2Host by tasks.registering(Exec::class) {
     group = "verification"
     description = "Builds the Rust PHD2 numerical core for host JVM tests."
@@ -653,6 +709,7 @@ val buildRustNativeLibraries by tasks.registering {
         buildRustCalibration,
         buildRustDwtStack,
         buildRustImagingCodec,
+        buildRustObservatoryDomain,
         buildRustPhd2Guiding,
         verifyRustSolarScanPackaging
     )
@@ -663,7 +720,8 @@ buildRustDemosaic.configure { mustRunAfter(buildRustPlanetaryStack) }
 buildRustCalibration.configure { mustRunAfter(buildRustDemosaic) }
 buildRustDwtStack.configure { mustRunAfter(buildRustCalibration) }
 buildRustImagingCodec.configure { mustRunAfter(buildRustDwtStack) }
-buildRustPhd2Guiding.configure { mustRunAfter(buildRustImagingCodec) }
+buildRustObservatoryDomain.configure { mustRunAfter(buildRustImagingCodec) }
+buildRustPhd2Guiding.configure { mustRunAfter(buildRustObservatoryDomain) }
 buildRustSolarScanCargo.configure { mustRunAfter(buildRustCalibration) }
 
 tasks.matching { it.name == "preBuild" || it.name.endsWith("JniLibFolders") }.configureEach {
@@ -680,6 +738,7 @@ val buildRustHostLibraries by tasks.registering {
         buildRustCalibrationHost,
         buildRustDwtStackHost,
         buildRustImagingCodecHost,
+        buildRustObservatoryDomainHost,
         buildPhd2Host,
         buildRustSolarScanHost
     )
@@ -690,7 +749,8 @@ buildRustDemosaicHost.configure { mustRunAfter(buildRustPlanetaryStackHost) }
 buildRustCalibrationHost.configure { mustRunAfter(buildRustDemosaicHost) }
 buildRustDwtStackHost.configure { mustRunAfter(buildRustCalibrationHost) }
 buildRustImagingCodecHost.configure { mustRunAfter(buildRustDwtStackHost) }
-buildPhd2Host.configure { mustRunAfter(buildRustImagingCodecHost) }
+buildRustObservatoryDomainHost.configure { mustRunAfter(buildRustImagingCodecHost) }
+buildPhd2Host.configure { mustRunAfter(buildRustObservatoryDomainHost) }
 buildRustSolarScanHost.configure { mustRunAfter(buildRustCalibrationHost) }
 buildRustStackAccumulatorHost.configure { mustRunAfter(buildRustCalibration) }
 buildRustHostLibraries.configure { mustRunAfter(buildRustNativeLibraries) }
@@ -881,6 +941,7 @@ android {
             jniLibs.srcDir(rustCalibrationJniLibsDirectory)
             jniLibs.srcDir(rustDwtStackJniLibsDirectory)
             jniLibs.srcDir(rustImagingCodecJniLibsDirectory)
+            jniLibs.srcDir(rustObservatoryDomainJniLibsDirectory)
             jniLibs.srcDir(rustPhd2GuidingJniLibsDirectory)
             jniLibs.srcDir(rustSolarScanJniLibsDirectory)
             if (stellariumNonCommercial) {

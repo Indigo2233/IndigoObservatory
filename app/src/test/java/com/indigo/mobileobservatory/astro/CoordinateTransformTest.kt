@@ -131,4 +131,22 @@ class CoordinateTransformTest {
             0.1
         )
     }
+
+    @Test
+    fun batchFieldProjectionMatchesSingleCoordinateReduction() {
+        val instant = Instant.parse(cases[1].instant)
+        val coordinates = cases.map { EquatorialCoordinates(it.raDeg, it.decDeg) }
+        val batch = CoordinateTransform.projectField(coordinates, instant, site)
+        assertEquals(coordinates.size, batch.size)
+        coordinates.forEachIndexed { index, coordinate ->
+            val single = CoordinateTransform.j2000ToTopocentric(
+                coordinate,
+                instant,
+                site,
+                null
+            )
+            assertEquals(single.altitudeDeg, batch[index].altitudeDeg, 1e-12)
+            assertEquals(single.azimuthDeg, batch[index].azimuthDeg, 1e-12)
+        }
+    }
 }

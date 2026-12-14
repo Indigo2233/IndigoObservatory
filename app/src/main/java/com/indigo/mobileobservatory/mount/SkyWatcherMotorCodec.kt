@@ -1,6 +1,11 @@
 package com.indigo.mobileobservatory.mount
 
-import java.util.Locale
+import com.indigo.mobileobservatory.domain.callObservatoryDomain
+import com.indigo.mobileobservatory.domain.observatoryBoolean
+import com.indigo.mobileobservatory.domain.observatoryBytes
+import com.indigo.mobileobservatory.domain.observatoryString
+import com.indigo.mobileobservatory.domain.toObservatoryJson
+import org.json.JSONObject
 
 internal enum class SkyWatcherAxis(val id: Int) {
     RA(1),
@@ -35,60 +40,83 @@ internal object SkyWatcherMotorCodec {
     const val STATUS_REVERSE_MASK = 0x200L
     const val STATUS_HIGH_SPEED_MASK = 0x400L
 
-    fun command(cmd: Char, axis: SkyWatcherAxis, data: Long? = null, digits: Int = 6): ByteArray {
-        val payload = if (data == null) "" else intToHex(data, digits)
-        return ":$cmd${axis.id}$payload\r".toByteArray(Charsets.US_ASCII)
-    }
+    fun command(cmd: Char, axis: SkyWatcherAxis, data: Long? = null, digits: Int = 6): ByteArray =
+        callObservatoryDomain(
+            "skyWatcher.command",
+            JSONObject()
+                .put("command", cmd.toString())
+                .put("axis", axis.id)
+                .apply {
+                    if (data != null) {
+                        put("data", data)
+                        put("digits", digits)
+                    }
+                }
+        ).observatoryBytes()
 
-    fun command(cmd: Char, axis: SkyWatcherAxis, mode: Char, directionDigit: Char): ByteArray {
-        return ":$cmd${axis.id}$mode$directionDigit\r".toByteArray(Charsets.US_ASCII)
-    }
+    fun command(cmd: Char, axis: SkyWatcherAxis, mode: Char, directionDigit: Char): ByteArray =
+        callObservatoryDomain(
+            "skyWatcher.axisCommand",
+            JSONObject()
+                .put("command", cmd.toString())
+                .put("axis", axis.id)
+                .put("mode", mode.toString())
+                .put("directionDigit", directionDigit.toString())
+        ).observatoryBytes()
 
-    fun instantStop(axis: SkyWatcherAxis): ByteArray = command('L', axis)
+    fun instantStop(axis: SkyWatcherAxis): ByteArray =
+        callObservatoryDomain(
+            "skyWatcher.instantStop",
+            JSONObject().put("axis", axis.id)
+        ).observatoryBytes()
 
-    fun parseReply(raw: ByteArray): String {
-        val text = raw.toString(Charsets.US_ASCII).trimEnd('\r', '\n', '\u0000')
-        require(text.isNotEmpty()) { "Empty Sky-Watcher motor response." }
-        when (text.first()) {
-            '=' -> return text.substring(1)
-            '!' -> {
-                val code = runCatching { hexToInt(text.substring(1)).toInt() }.getOrDefault(-1)
-                val error = SkyWatcherMotorError.fromCode(code)
-                error(error?.label ?: "Sky-Watcher motor error $text")
-            }
-            else -> error("Unexpected Sky-Watcher motor response: $text")
-        }
-    }
+    fun parseReply(raw: ByteArray): String =
+        requireNotNull(
+            callObservatoryDomain(
+                "skyWatcher.parseReply",
+                JSONObject().put("raw", raw.toObservatoryJson())
+            ).observatoryString()
+        )
 
-    fun isMotorReply(raw: ByteArray): Boolean {
-        val text = raw.toString(Charsets.US_ASCII).trimStart()
-        return text.startsWith("=") || text.startsWith("!")
-    }
+    fun isMotorReply(raw: ByteArray): Boolean =
+        callObservatoryDomain(
+            "skyWatcher.isMotorReply",
+            JSONObject().put("raw", raw.toObservatoryJson())
+        ).observatoryBoolean() == true
 
-    fun intToHex(data: Long, digits: Int): String {
-        require(digits in listOf(0, 1, 2, 4, 6)) { "Unsupported SynScan hex width $digits." }
-        if (digits == 0) return ""
-        val hex = data.toString(16).uppercase(Locale.US).padStart(digits, '0')
-        return hex.chunked(2).asReversed().joinToString("")
-    }
+    fun intToHex(data: Long, digits: Int): String =
+        requireNotNull(
+            callObservatoryDomain(
+                "skyWatcher.intToHex",
+                JSONObject()
+                    .put("data", data)
+                    .put("digits", digits)
+            ).observatoryString()
+        )
 
-    fun hexToInt(data: String): Long {
-        val cleaned = data.trim()
-        if (cleaned.isEmpty()) return 0L
-        if (cleaned.length == 3) return cleaned.toLong(16)
-        require(cleaned.length <= 6) { "SynScan value too long: $cleaned" }
-        val hex = if (cleaned.length % 2 == 0) {
-            cleaned.chunked(2).asReversed().joinToString("")
-        } else {
-            cleaned
-        }
-        return hex.toLong(16)
-    }
+    fun hexToInt(data: String): Long =
+        requireNotNull(
+            (callObservatoryDomain(
+                "skyWatcher.hexToInt",
+                JSONObject().put("data", data)
+            ) as? Number)?.toLong()
+        )
 
-    fun isAxisActive(status: Long): Boolean = (status and STATUS_ACTIVE_MASK.toLong()) != 0L
+    fun isAxisActive(status: Long): Boolean =
+        callObservatoryDomain(
+            "skyWatcher.isAxisActive",
+            JSONObject().put("status", status)
+        ).observatoryBoolean() == true
+
     fun isLowSpeedContinuous(status: Long): Boolean =
-        status and (STATUS_SPEED_MODE_MASK or STATUS_HIGH_SPEED_MASK) == STATUS_SPEED_MODE_MASK
+        callObservatoryDomain(
+            "skyWatcher.isLowSpeedContinuous",
+            JSONObject().put("status", status)
+        ).observatoryBoolean() == true
 
     fun needsInitialize(status: Long): Boolean =
-        status == 0L || status == STATUS_NOT_INITIALIZED.toLong()
+        callObservatoryDomain(
+            "skyWatcher.needsInitialize",
+            JSONObject().put("status", status)
+        ).observatoryBoolean() == true
 }

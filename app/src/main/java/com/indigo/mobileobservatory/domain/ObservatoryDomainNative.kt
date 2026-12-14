@@ -1,0 +1,132 @@
+package com.indigo.mobileobservatory.domain
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+internal object ObservatoryDomainNative {
+    val available: Boolean = try {
+        System.loadLibrary("observatory_domain_jni")
+        true
+    } catch (_: UnsatisfiedLinkError) {
+        false
+    }
+
+    @JvmStatic
+    external fun execute(operation: String, inputJson: String): String
+
+    @JvmStatic
+    external fun extractStars(
+        pixels: FloatArray,
+        width: Int,
+        height: Int,
+        maxStars: Int,
+        gridCellPx: Int,
+        sigmaK: Float,
+        fovWidthDeg: Double,
+        fovHeightDeg: Double
+    ): String
+
+    @JvmStatic
+    external fun frameToFloatPixels(
+        data: ByteArray,
+        pixelCount: Int,
+        bytesPerPixel: Int,
+        mono8: Boolean
+    ): FloatArray
+}
+
+internal fun callObservatoryDomain(operation: String, input: JSONObject): Any? {
+    check(ObservatoryDomainNative.available) {
+        "Observatory domain Rust library is unavailable"
+    }
+    val response = try {
+        JSONObject(ObservatoryDomainNative.execute(operation, input.toString()))
+    } catch (failure: LinkageError) {
+        throw IllegalStateException("Observatory domain Rust library is unavailable", failure)
+    }
+    if (!response.optBoolean("ok", false)) {
+        throw IllegalArgumentException(response.optString("error", "Observatory domain call failed"))
+    }
+    return response.opt("value").takeUnless { it == JSONObject.NULL }
+}
+
+internal fun callObservatoryDomainStarExtraction(
+    pixels: FloatArray,
+    width: Int,
+    height: Int,
+    maxStars: Int,
+    gridCellPx: Int,
+    sigmaK: Float,
+    fovWidthDeg: Double?,
+    fovHeightDeg: Double?
+): JSONObject {
+    check(ObservatoryDomainNative.available) {
+        "Observatory domain Rust library is unavailable"
+    }
+    val response = try {
+        JSONObject(
+            ObservatoryDomainNative.extractStars(
+                pixels,
+                width,
+                height,
+                maxStars,
+                gridCellPx,
+                sigmaK,
+                fovWidthDeg ?: Double.NaN,
+                fovHeightDeg ?: Double.NaN
+            )
+        )
+    } catch (failure: LinkageError) {
+        throw IllegalStateException("Observatory domain Rust library is unavailable", failure)
+    }
+    if (!response.optBoolean("ok", false)) {
+        throw IllegalArgumentException(
+            response.optString("error", "Observatory star extraction failed")
+        )
+    }
+    return requireNotNull(response.optJSONObject("value"))
+}
+
+internal fun callObservatoryDomainFrameToFloatPixels(
+    data: ByteArray,
+    pixelCount: Int,
+    bytesPerPixel: Int,
+    mono8: Boolean
+): FloatArray {
+    check(ObservatoryDomainNative.available) {
+        "Observatory domain Rust library is unavailable"
+    }
+    return try {
+        ObservatoryDomainNative.frameToFloatPixels(data, pixelCount, bytesPerPixel, mono8)
+    } catch (failure: LinkageError) {
+        throw IllegalStateException("Observatory domain Rust library is unavailable", failure)
+    }
+}
+
+internal fun ByteArray.toObservatoryJson(): JSONArray = JSONArray().also { array ->
+    forEach { array.put(it.toInt() and 0xFF) }
+}
+
+internal fun Any?.observatoryBytes(): ByteArray {
+    val array = this as? JSONArray
+        ?: error("Observatory domain expected a byte array response")
+    return ByteArray(array.length()) { index ->
+        require(array.getInt(index) in 0..0xFF)
+        array.getInt(index).toByte()
+    }
+}
+
+internal fun Any?.observatoryObject(): JSONObject? =
+    this as? JSONObject
+
+internal fun Any?.observatoryString(): String? =
+    takeUnless { it == null || it == JSONObject.NULL } as? String
+
+internal fun Any?.observatoryInt(): Int? =
+    (takeUnless { it == null || it == JSONObject.NULL } as? Number)?.toInt()
+
+internal fun Any?.observatoryDouble(): Double? =
+    (takeUnless { it == null || it == JSONObject.NULL } as? Number)?.toDouble()
+
+internal fun Any?.observatoryBoolean(): Boolean? =
+    takeUnless { it == null || it == JSONObject.NULL } as? Boolean
