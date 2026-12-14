@@ -42,7 +42,7 @@ class LinearPixelDecoderTest {
             val image = LinearPixelDecoder.decode(frame(PixelFormat.valueOf("BAYER_${pattern}16"), values, 6, 6),
                 PixelTraits(roiX = ox, roiY = oy, bayerPatternAtOutput = false))
             for (i in 0 until 36) for (c in 0..2) assertEquals(rgb[c] / 65535f, image.pixels[3 * i + c], 1e-6f)
-            val binned = LinearPixelDecoder.bin(image, 2)
+            val binned = LinearBinningOracle.bin(image, 2)
             for (i in 0 until 9) for (c in 0..2) assertEquals(rgb[c] / 65535f, binned.pixels[3 * i + c], 1e-6f)
         }
     }

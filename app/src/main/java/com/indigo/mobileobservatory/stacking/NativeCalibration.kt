@@ -22,9 +22,9 @@ internal object NativeCalibration {
         subtraction: ByteBuffer?,
         flat: ByteBuffer?,
         cancelCheck: () -> Unit
-    ): Boolean {
-        if (!loaded) return false
-        when (NativeCalibrationBridge.apply(
+    ) {
+        check(loaded) { "native_calibration_unavailable" }
+        val status = NativeCalibrationBridge.apply(
             src,
             dst,
             width,
@@ -38,10 +38,10 @@ internal object NativeCalibration {
                 cancelCheck()
                 false
             }
-        )) {
-            0 -> return true
-            // Invalid parameters, unsupported direct buffers and aliased arrays use the Kotlin path.
-            -1 -> return false
+        )
+        when (status) {
+            0 -> Unit
+            -1 -> error("native_calibration")
             -2 -> throw IllegalArgumentException("calibration_nonfinite_light")
             -3 -> throw CancellationException("Calibration discarded")
             -4 -> throw IllegalArgumentException("calibration_nonfinite_output")

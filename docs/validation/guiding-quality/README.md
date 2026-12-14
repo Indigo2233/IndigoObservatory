@@ -20,11 +20,12 @@ PHD2 固定参考：`70e9fd178b3122b6553646c60f462cb09335dcc5`。
 位置。明确停止、重新选星、重新启动及相机设置变更按既有生命周期清理相关状态。
 PHD2 的推算盲导、完整 DistanceChecker 恢复和跨停止/暂停的 GP 保留条件继续单列。
 
-`scripts/Generate-Phd2MassReference.py` 从 Git 对象提取完整、未修改的 MassChecker
-类，替换毫秒时钟后编译 C++，生成 1,786 组参考。覆盖阈值边界、云层下降与恢复、
-高水位以下的突增、手动/自动曝光切换、缺帧、45 秒边界及高频环形历史。
-Kotlin 拒绝结果一致，四项数值限制在 1e-10 容差内一致。资源与源码哈希在
-`app/src/test/resources/guide/phd2-mass-reference.json`。
+历史 Python 生成器从固定 Git 对象提取完整、未修改的 MassChecker 类，替换毫秒时钟
+后编译 C++，生成 1,786 组参考。覆盖阈值边界、云层下降与恢复、高水位以下的突增、
+手动/自动曝光切换、缺帧、45 秒边界及高频环形历史。Kotlin 与 Rust 迁移后的拒绝结果
+继续使用冻结 fixture 校验，四项数值限制在 1e-10 容差内一致。生成器已从当前文件树
+移除，可从清理前提交 `de6c4f59879fa58e2b646e96b1551eae55441e68` 取回；资源与
+源码哈希保存在 `app/src/test/resources/guide/phd2-mass-reference.json`。
 
 回归同时覆盖拒绝帧后 Hysteresis 历史、真实原生 PPEC 模型保留，以及实拍 IMX585
 图像减为三分之一亮度时拒绝修正、保持主星锚点、恢复清晰图像后重新测量。

@@ -312,49 +312,9 @@ object LinearPixelDecoder {
     private fun debayer(src: FloatArray, w: Int, h: Int, redX: Int, redY: Int,
                         cancelCheck: () -> Unit, destination: FloatArray? = null): LinearImage {
         require(w >= 2 && h >= 2) { "A Bayer image needs at least 2 x 2 pixels" }
-        fun color(x: Int, y: Int): Int = when {
-            (x and 1) == redX && (y and 1) == redY -> 0
-            (x and 1) != redX && (y and 1) != redY -> 2
-            else -> 1
-        }
         val out = destination ?: FloatArray(w * h * 3)
         require(out.size == w * h * 3) { "Invalid demosaic destination" }
-        if (NativeDemosaic.bilinear(src, w, h, redX, redY, out, cancelCheck))
-            return LinearImage(w, h, 3, out)
-        for (y in 0 until h) for (x in 0 until w) {
-            if (x == 0) cancelCheck()
-            val own = color(x, y)
-            for (c in 0..2) {
-                if (c == own) { out[(y * w + x) * 3 + c] = src[y * w + x]; continue }
-                var sum = 0f
-                var n = 0
-                for (dy in -1..1) for (dx in -1..1) {
-                    val xx = x + dx; val yy = y + dy
-                    if (xx in 0 until w && yy in 0 until h && color(xx, yy) == c) {
-                        sum += src[yy * w + xx]; n++
-                    }
-                }
-                out[(y * w + x) * 3 + c] = sum / n.coerceAtLeast(1)
-            }
-        }
+        NativeDemosaic.bilinear(src, w, h, redX, redY, out, cancelCheck)
         return LinearImage(w, h, 3, out)
-    }
-
-    /** Optional precision-preserving software bin, applied AFTER demosaic. */
-    fun bin(image: LinearImage, factor: Int): LinearImage {
-        require(factor >= 1)
-        if (factor == 1) return image
-        val w = image.width / factor; val h = image.height / factor
-        require(w > 0 && h > 0)
-        val out = FloatArray(w * h * image.channels)
-        val area = factor.toDouble() * factor
-        for (y in 0 until h) for (x in 0 until w) for (c in 0 until image.channels) {
-            var sum = 0.0
-            for (dy in 0 until factor) for (dx in 0 until factor) {
-                sum += image.pixels[((y * factor + dy) * image.width + x * factor + dx) * image.channels + c]
-            }
-            out[(y * w + x) * image.channels + c] = (sum / area).toFloat()
-        }
-        return LinearImage(w, h, image.channels, out)
     }
 }

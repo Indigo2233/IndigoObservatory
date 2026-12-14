@@ -64,17 +64,15 @@ data class OfflineRegionPlan(
     }
     internal fun deepSkyMemory() = OfflineDeepSkyMemory.estimate(width, height, channels, reusableInput = true,
         decoderWorkingBytes = overheadBytes - calibrationBytes, retainedCalibrationBytes = calibrationBytes)
-    @Suppress("UNUSED_PARAMETER")
-    internal fun workingSet(planetNative: Boolean = NativePlanetaryAccumulator.available,
-                            deepSkyNative: Boolean = NativeStackAccumulator.available): StackWorkingSet {
+    internal fun workingSet(): StackWorkingSet {
         if (width < 12 || height < 12 || width.toLong() * height > LinearImage.MAX_PIXELS)
             return StackWorkingSet(Long.MAX_VALUE)
         val phases = OfflineDeepSkyMemory.estimate(width, height, channels, true,
-            overheadBytes - calibrationBytes, calibrationBytes, true)
+            overheadBytes - calibrationBytes, calibrationBytes)
         // Both products have one linear Float result and exact per-pixel coverage.
         val rendering = StackWorkingSet(maxOf(phases.previewBytes, phases.exportBytes), phases.renderingTotalBytes)
         val stack = if (target == StackTarget.PLANETARY)
-            PlanetaryStacker.stackMemory(width, height, channels, true, true, true).plus(overheadBytes)
+            PlanetaryStacker.stackMemory(width, height, channels, true, true).plus(overheadBytes)
         else StackWorkingSet(phases.stackingBytes, phases.stackingTotalBytes)
         return stack.peak(rendering)
     }

@@ -63,10 +63,7 @@ internal class NativePlanetaryAccumulator private constructor(
 }
 
 internal object NativePlanetaryWarpBuilder {
-    /**
-     * Returns null when native support is unavailable, otherwise the folded-mesh state.
-     * [points] stores x, y, relative dx, relative dy, correlation^4 and support radius.
-     */
+    /** Returns whether the Rust-built displacement mesh folds. */
     fun buildWarp(
         width: Int,
         height: Int,
@@ -75,8 +72,10 @@ internal object NativePlanetaryWarpBuilder {
         dx: FloatArray,
         dy: FloatArray,
         cancelled: StackCancelCheck
-    ): Boolean? {
-        if (!NativePlanetaryLibraries.loaded) return null
+    ): Boolean {
+        check(NativePlanetaryLibraries.loaded) {
+            "native_planetary_stack_unavailable"
+        }
         val points = DoubleArray(alignment.local.size * 6)
         alignment.local.forEachIndexed { index, local ->
             val offset = index * 6
@@ -93,8 +92,9 @@ internal object NativePlanetaryWarpBuilder {
         )) {
             0 -> false
             1 -> true
+            -1 -> error("native_planetary_warp")
             -3 -> throw CancellationException("Planetary stack discarded")
-            else -> null
+            else -> error("native_planetary_warp")
         }
     }
 }

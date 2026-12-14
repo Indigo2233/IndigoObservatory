@@ -1041,12 +1041,16 @@ rejection counts therefore cannot validate the variance state.
 
 ### Sum first, divide for display
 
-`scripts/stacking/fp16_accumulation_probe.py` isolates this question from
-registration and sigma rejection. For each of four scenes it sends identical
+The historical independent FP16 accumulation probe isolated this question from
+registration and sigma rejection. For each of four scenes it sent identical
 FP32 samples to FP32/FP16 running means and sums, using an FP64 mean of those
-same samples as reference. There are 1024 independent pixels and 4096 frames,
-with seed 585. Arithmetic remains FP32 and the candidate accumulator is rounded
-to its storage type after every update; the final division is FP32.
+same samples as reference. There were 1024 independent pixels and 4096 frames,
+with seed 585. Arithmetic remained FP32 and the candidate accumulator was
+rounded to its storage type after every update; the final division was FP32.
+The probe and summarizer were removed from the current tree as pre-Rust
+diagnostic code. Their pre-cleanup versions are available at revision
+`de6c4f59879fa58e2b646e96b1551eae55441e68` and in
+`out/legacy-reference/pre-cleanup-de6c4f5.zip` on the maintainer machine.
 
 For background 1000.25 and noise sigma 8, mean absolute error against the
 reference, in the same 16-bit code units, is:
@@ -1131,16 +1135,13 @@ Run with JDK 21 or newer and an existing Gradle Kotlin compiler cache:
 .\scripts\Measure-StackFp16.ps1 -JavaHome 'C:/Program Files/Java/jdk-21' -Frames 4096 -Scenarios dark -OutputDirectory build/diagnostics/fp16-precision/long-run
 .\scripts\Measure-StackFp16.ps1 -JavaHome 'C:/Program Files/Java/jdk-21' -Frames 1024 -Scenarios 'bright,low_noise,calibrated,midtones,raw12' -OutputDirectory build/diagnostics/fp16-precision/contexts
 .\scripts\Measure-StackFp16.ps1 -JavaHome 'C:/Program Files/Java/jdk-21' -Frames 1024 -Scenarios 'gradient,drifting_sky' -OutputDirectory build/diagnostics/fp16-precision/gradient
-python scripts/stacking/summarize_fp16.py build/diagnostics/fp16-precision
-python scripts/stacking/fp16_accumulation_probe.py build/diagnostics/fp16-precision
 ```
 
-NumPy is required for the independent accumulation probe; matplotlib optionally
-produces the comparison figure. Local artifacts are beneath
+Local artifacts are beneath
 `build/diagnostics/fp16-precision`: `summary.json`, `combined.csv`,
 `mean-versus-sum.json`/`.csv`, `precision-comparison.svg`/`.png`, and each run's
-`control.json`, source snapshot, precision CSV and faint-star CSV. The independent
-probe archives its script, runtime versions, source hash and exact-value controls.
+`control.json`, source snapshot, precision CSV and faint-star CSV. The archived
+historical probe records its runtime versions, source hash and exact-value controls.
 No APK or Android version change accompanies this assessment.
 
 ## Display highlights, white balance and polar colour preview (2026-10-31)

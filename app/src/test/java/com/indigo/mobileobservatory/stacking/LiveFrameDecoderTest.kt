@@ -69,7 +69,7 @@ class LiveFrameDecoderTest {
                         try {
                             val actual = decoder.decode(input, base.copy(softwareBin = bin, demosaicAlgorithm = algorithm),
                                 calibration, CalibrationCapture())
-                            val expected = LinearPixelDecoder.bin(full, bin)
+                            val expected = LinearBinningOracle.bin(full, bin)
                             assertEquals(expected.width, actual.width)
                             assertEquals(expected.height, actual.height)
                             assertArrayEquals("$format outputCfa=$outputCfa $algorithm bin=$bin",
@@ -88,7 +88,7 @@ class LiveFrameDecoderTest {
             val traits = PixelTraits(byteOrder = ByteOrder.BIG_ENDIAN, alignment = SampleAlignment.LEFT,
                 validBits = 12, channelOrder = ChannelOrder.BGR)
             val key = key(input, 2, DemosaicAlgorithm.DDFAPD, traits)
-            val expected = LinearPixelDecoder.bin(LinearPixelDecoder.decode(input, traits), 2)
+            val expected = LinearBinningOracle.bin(LinearPixelDecoder.decode(input, traits), 2)
             val decoder = LiveFrameDecoder()
             try {
                 assertArrayEquals(expected.pixels,

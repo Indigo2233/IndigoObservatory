@@ -23,6 +23,97 @@ class DemosaicCoordinatorInstrumentedTest {
     private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
     private val app get() = instrumentation.targetContext.applicationContext as Application
 
+    @Test fun fullFrameAndTiledRegionDecodeMatchAcrossEveryBayerAlgorithm() {
+        val folder = File(app.cacheDir, "demosaic-region-${System.nanoTime()}").apply { mkdirs() }
+        val file = recording(folder, PixelFormat.BAYER_RG16)
+        try {
+            SERReader(file).use { reader ->
+                reader.sampleAlignment = SampleAlignment.RIGHT
+                check(reader.open())
+                val geometry = CalibrationGeometry.from(reader.header!!.width, reader.header!!.height,
+                    reader.sensorFormat, reader.sensorTraits)
+                val plan = OfflineRegionPlan(128, 96, PixelFormat.BAYER_RG16,
+                    PixelRoi(0, 0, 128, 96), DemosaicAlgorithm.BILINEAR, StackTarget.PLANETARY)
+                for (algorithm in DemosaicAlgorithm.values()) {
+                    val expected = checkNotNull(reader.readLinearFrame(0, algorithm = algorithm))
+                    val workspace = SerRegionDecoder.Workspace()
+                    try {
+                        val actual = SerRegionDecoder.read(reader, 0,
+                            plan.copy(algorithm = algorithm), CalibrationSelection(), geometry,
+                            CalibrationCapture(), workspace) {}
+                        for (y in 0 until 96) for (x in 0 until 128) for (channel in 0..2) {
+                            val index = (y * 128 + x) * 3 + channel
+                            assertEquals("$algorithm ($x,$y,$channel)",
+                                expected.pixels[index], actual.pixels[index], 1e-7f)
+                        }
+                    } finally {
+                        workspace.release()
+                    }
+                }
+            }
+        } finally {
+            folder.deleteRecursively()
+        }
+    }
+
+    @Test fun oneFramePlanetaryStackPreservesTheDecodedBilinearImage() {
+        val folder = File(app.cacheDir, "demosaic-one-frame-${System.nanoTime()}").apply { mkdirs() }
+        val file = recording(folder, PixelFormat.BAYER_RG16)
+        try {
+            val expected = SERReader(file).use { reader ->
+                reader.sampleAlignment = SampleAlignment.RIGHT
+                check(reader.open())
+                checkNotNull(reader.readLinearFrame(0, algorithm = DemosaicAlgorithm.BILINEAR))
+            }
+            RecordingSource(file).use { source ->
+                val stacker = PlanetaryStacker()
+                val analysis = stacker.analyze(source, PlanetaryOptions(
+                    roi = PixelRoi(4, 4, 120, 88),
+                    localAlignment = true,
+                    maxGlobalShift = 8,
+                    maxLocalShift = 3
+                ), folder)
+                val result = analysis.use {
+                    stacker.stack(source, it, PlanetarySelection(count = 1))
+                }
+                for (y in 4 until 92) for (x in 4 until 124) for (channel in 0..2) {
+                    val index = (y * 128 + x) * 3 + channel
+                    assertEquals("($x,$y,$channel)",
+                        expected.pixels[index], result.image.pixels[index], 1e-7f)
+                }
+            }
+        } finally {
+            folder.deleteRecursively()
+        }
+    }
+
+    @Test fun oneFramePlanetaryStackPreservesTheBufferedRegionDecode() {
+        val folder = File(app.cacheDir, "demosaic-buffered-one-frame-${System.nanoTime()}").apply { mkdirs() }
+        val file = recording(folder, PixelFormat.BAYER_RG16)
+        try {
+            RegionRecordingSource(file, DemosaicAlgorithm.BILINEAR).use { source ->
+                val expected = source.readFrame(0)
+                val stacker = PlanetaryStacker()
+                val analysis = stacker.analyze(source, PlanetaryOptions(
+                    roi = PixelRoi(4, 4, 120, 88),
+                    localAlignment = true,
+                    maxGlobalShift = 8,
+                    maxLocalShift = 3
+                ), folder)
+                val result = analysis.use {
+                    stacker.stack(source, it, PlanetarySelection(count = 1))
+                }
+                for (y in 4 until 92) for (x in 4 until 124) for (channel in 0..2) {
+                    val index = (y * 128 + x) * 3 + channel
+                    assertEquals("($x,$y,$channel)",
+                        expected.pixels[index], result.image.pixels[index], 1e-7f)
+                }
+            }
+        } finally {
+            folder.deleteRecursively()
+        }
+    }
+
     @Test fun everyBayerAlgorithmIsFixedThroughAnalysisStackAndFitsAndChangingItInvalidatesAnalysis() = runBlocking {
         workspace { c, folder, exports ->
             assertEquals(DemosaicAlgorithm.DDFAPD, c.demosaicAlgorithm.value)
@@ -35,6 +126,10 @@ class DemosaicCoordinatorInstrumentedTest {
                 assertFalse(c.hasResult(StackMode.PLANETARY))
                 assertEquals(0L, c.task.value.qualityFrames)
                 if (c.task.value.source == null && !c.hasPlanetaryWork()) main { c.open(StackMode.PLANETARY); c.loadFile(file) }
+                await {
+                    !c.hasPlanetaryWork() &&
+                        c.task.value.source?.decodingIdentity?.contains("|debayer:${algorithm.name}|") == true
+                }
                 awaitPhase(c, StackTaskPhase.READY)
                 assertTrue(c.task.value.source!!.isBayer)
                 // A completed old analysis must not remain usable after decoder selection.
@@ -56,16 +151,22 @@ class DemosaicCoordinatorInstrumentedTest {
                 val metadata = StackFitsReader.readMetadata(fits)
                 assertEquals(algorithm.name, metadata["demosaicAlgorithm"])
                 assertEquals(algorithm.name, JSONObject(batch.single { it.extension == "json" }.readText()).getString("demosaicAlgorithm"))
-                assertEquals(LinearPixelDecoder.demosaicExtraBytes(128, 96, PixelFormat.BAYER_RG16, algorithm),
-                    metadata.getValue("demosaicScratchBytes").toLong())
+                val regionPlan = OfflineRegionPlan(128, 96, PixelFormat.BAYER_RG16,
+                    PixelRoi(4, 4, 120, 88), algorithm, StackTarget.PLANETARY)
+                assertEquals(regionPlan.demosaicScratchBytes.toString(),
+                    metadata.getValue("demosaicScratchBytes"))
                 val expected = SERReader(file).use { reader ->
                     reader.sampleAlignment = SampleAlignment.RIGHT; check(reader.open())
                     reader.readLinearFrame(0, algorithm = algorithm)!!
                 }
                 val actual = StackFitsReader.read(fits)
-                for (y in 4 until 92) for (x in 4 until 124) for (channel in 0..2) {
-                    val index = (y * 128 + x) * 3 + channel
-                    assertEquals("$algorithm ($x,$y,$channel)", expected.pixels[index], actual.pixels[index], 0.00001f)
+                assertEquals(120, actual.width)
+                assertEquals(88, actual.height)
+                for (y in 0 until 88) for (x in 0 until 120) for (channel in 0..2) {
+                    val expectedIndex = ((y + 4) * 128 + x + 4) * 3 + channel
+                    val actualIndex = (y * 120 + x) * 3 + channel
+                    assertEquals("$algorithm (${x + 4},${y + 4},$channel)",
+                        expected.pixels[expectedIndex], actual.pixels[actualIndex], 0.00001f)
                 }
             }
             assertArrayEquals(original, hash(file))
@@ -92,7 +193,7 @@ class DemosaicCoordinatorInstrumentedTest {
         }
     }
 
-    @Test fun liveDecoderChangeRequiresResetIncludingPauseAndScratchIsBudgetedBeforeStart() = runBlocking {
+    @Test fun liveDecoderChangeRequiresResetIncludingPause() = runBlocking {
         workspace { c, _, _ ->
             val key = StackSessionKey("demosaic-test", 128, 96, PixelFormat.BAYER_RG16, Roi(0, 0, 128, 96),
                 1, 1, 100_000.0, 10f, "L", "raw")
@@ -108,28 +209,24 @@ class DemosaicCoordinatorInstrumentedTest {
                 main { c.setDemosaicAlgorithm(other) }
                 assertEquals(algorithm, c.demosaicAlgorithm.value)
                 main { c.resetLive() }
+                await { c.live.state.value.phase == LiveStackPhase.EMPTY }
             }
-            val side = (128..2048 step 8).first { size ->
-                val basic = DeepSkyStacker.estimateWorkingBytes(size, size, 3)
-                basic <= c.memoryBudgetBytes && basic + LinearPixelDecoder.demosaicExtraBytes(size, size, key.format,
-                    DemosaicAlgorithm.DDFAPD) > c.memoryBudgetBytes
-            }
-            val large = key.copy(width = side, height = side, roi = Roi(0, 0, side, side))
-            main { c.setDemosaicAlgorithm(DemosaicAlgorithm.DDFAPD); c.startLive(large) }
-            assertEquals(LiveStackPhase.EMPTY, c.live.state.value.phase)
-            assertEquals("memory_budget", c.task.value.message)
-            main { c.setDemosaicAlgorithm(DemosaicAlgorithm.BILINEAR); c.startLive(large.copy(demosaicAlgorithm = DemosaicAlgorithm.BILINEAR)) }
-            assertEquals(LiveStackPhase.RUNNING, c.live.state.value.phase)
+            val ddfapdScratch = LinearPixelDecoder.demosaicExtraBytes(128, 96,
+                PixelFormat.BAYER_RG16, DemosaicAlgorithm.DDFAPD)
+            val bilinearScratch = LinearPixelDecoder.demosaicExtraBytes(128, 96,
+                PixelFormat.BAYER_RG16, DemosaicAlgorithm.BILINEAR)
+            assertTrue(ddfapdScratch > bilinearScratch)
+            assertTrue(LiveFrameDecoder.overheadBytes(key.copy(
+                demosaicAlgorithm = DemosaicAlgorithm.DDFAPD
+            )) > LiveFrameDecoder.overheadBytes(key.copy(
+                demosaicAlgorithm = DemosaicAlgorithm.BILINEAR
+            )))
         }
     }
 
-    @Test fun decoderBudgetFailureRetainsBayerSourceSoLoadAndImportCanRetryWithBilinear() = runBlocking {
+    @Test fun decoderChangeRetainsBayerSourceSoLoadAndImportCanRetryWithBilinear() = runBlocking {
+        val side = 512
         workspace { c, folder, cleanup ->
-            val side = (128..2048 step 8).first { size ->
-                val basic = PlanetaryStacker.estimatedPeakBytes(size, size, 3)
-                basic <= c.memoryBudgetBytes && basic + LinearPixelDecoder.demosaicExtraBytes(
-                    size, size, PixelFormat.BAYER_RG16, DemosaicAlgorithm.DDFAPD) > c.memoryBudgetBytes
-            }
             val file = recording(folder, PixelFormat.BAYER_RG16, side, side, 1)
             val original = hash(file)
             for (imported in listOf(false, true)) {
@@ -140,10 +237,9 @@ class DemosaicCoordinatorInstrumentedTest {
                     c.open(StackMode.PLANETARY)
                     if (imported) c.importFile(Uri.fromFile(file)) else c.loadFile(file)
                 }
-                awaitPhase(c, StackTaskPhase.FAILED)
-                assertEquals("memory_budget", c.task.value.message)
+                awaitPhase(c, StackTaskPhase.READY)
                 val retained = checkNotNull(c.task.value.source)
-                assertTrue("Bayer selector must remain available after a decoder budget failure", retained.isBayer)
+                assertTrue("Bayer selector must remain available before decoder admission", retained.isBayer)
                 assertTrue(retained.file.isFile)
                 assertEquals(side, retained.width)
                 if (imported) {
@@ -157,6 +253,8 @@ class DemosaicCoordinatorInstrumentedTest {
                 assertEquals(DemosaicAlgorithm.BILINEAR, c.demosaicAlgorithm.value)
                 assertEquals(retained.identity, c.task.value.source!!.identity)
                 assertNotNull(c.preview.value)
+                main { c.analyze(null, false) }
+                awaitPhase(c, StackTaskPhase.ANALYZED)
             }
             assertArrayEquals(original, hash(file))
         }
@@ -174,6 +272,7 @@ class DemosaicCoordinatorInstrumentedTest {
             app.getSharedPreferences("stack-calibration-selection-${library.name}", 0).edit().clear().commit()
         }
     }
+
     private fun recording(directory: File, format: PixelFormat, width: Int = 128, height: Int = 96,
                           frames: Int = 2): File {
         val channels = if (format.isRgb) 3 else 1
@@ -202,5 +301,58 @@ class DemosaicCoordinatorInstrumentedTest {
     private suspend fun awaitPhase(c: StackingCoordinator, phase: StackTaskPhase) {
         await { !c.hasPlanetaryWork() && (c.task.value.phase == phase || c.task.value.phase == StackTaskPhase.FAILED) }
         assertEquals(c.task.value.message, phase, c.task.value.phase)
+    }
+
+    private class RecordingSource(file: File) : PlanetaryFrameSource {
+        private val reader = SERReader(file).apply {
+            sampleAlignment = SampleAlignment.RIGHT
+            check(open()) { lastError.orEmpty() }
+        }
+        override val frameCount = reader.header!!.frameCount.toLong()
+        override val width = reader.header!!.width
+        override val height = reader.header!!.height
+        override val channels = 3
+        override fun readFrame(index: Long): LinearImage =
+            checkNotNull(reader.readLinearFrame(index.toInt(), algorithm = DemosaicAlgorithm.BILINEAR))
+        override fun exposureSeconds(index: Long): Double = .1
+        override fun close() = reader.close()
+    }
+
+    private class RegionRecordingSource(
+        file: File,
+        algorithm: DemosaicAlgorithm
+    ) : BufferedPlanetaryFrameSource {
+        private val reader = SERReader(file).apply {
+            sampleAlignment = SampleAlignment.RIGHT
+            check(open()) { lastError.orEmpty() }
+        }
+        private val geometry = CalibrationGeometry.from(reader.header!!.width, reader.header!!.height,
+            reader.sensorFormat, reader.sensorTraits)
+        private val plan = OfflineRegionPlan(reader.header!!.width, reader.header!!.height,
+            reader.sensorFormat, PixelRoi(0, 0, reader.header!!.width, reader.header!!.height),
+            algorithm, StackTarget.PLANETARY)
+        private val calibration = CalibrationSelection()
+        private val workspace = SerRegionDecoder.Workspace()
+        override val frameCount = reader.header!!.frameCount.toLong()
+        override val width = plan.width
+        override val height = plan.height
+        override val channels = plan.channels
+        override fun readFrame(index: Long): LinearImage = SerRegionDecoder.read(
+            reader, index.toInt(), plan, calibration, geometry, CalibrationCapture(), workspace
+        ) {}
+        override fun readFrameInto(index: Long, destination: FloatArray): LinearImage =
+            SerRegionDecoder.readInto(reader, index.toInt(), plan, calibration, geometry,
+                CalibrationCapture(), workspace, destination) {}
+        override fun readLuminanceInto(index: Long, destination: FloatArray): LinearImage =
+            SerRegionDecoder.readInto(reader, index.toInt(), plan, calibration, geometry,
+                CalibrationCapture(), workspace, destination, luminance = true) {}
+        override fun exposureSeconds(index: Long): Double = .1
+        override fun close() {
+            try {
+                reader.close()
+            } finally {
+                workspace.release()
+            }
+        }
     }
 }

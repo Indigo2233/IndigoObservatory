@@ -19,7 +19,7 @@
 
 C/C++ 共 171,008 行，其中参考代码约占 89.5%。剔除表中最后两项后，Kotlin、Rust 和 C/C++ 合计 135,950 行，Rust 约占 9.2%。Kotlin 共 121,248 行，`ui/` 占其 41.3%。这些比例只描述源码规模，运行耗时和 APK 体积需要另测。
 
-**当前 Rust 能力。** `stack_accumulator`、`planetary_stack`、`demosaic`、`calibration`、`dwt_stack`、`imaging_codec`、`phd2_guiding` 和 `solar_scan` 已接入 Android 与主机测试构建。保留深空 Welford 流式累积。切换 PWS/Drizzle 会改变科学结果，另立算法验证任务。逐项核对回退，例如 VNG、DDFAPD 仍有 Kotlin 路径，校准与深空累积应按当前实现处理。参见 [v1.1.1 验证记录](releases/v1.1.1.md) 和 [PHD2 参考源码说明](../app/src/main/cpp/phd2/README.md)。
+**当前 Rust 能力。** `stack_accumulator`、`planetary_stack`、`demosaic`、`calibration`、`dwt_stack`、`imaging_codec`、`phd2_guiding` 和 `solar_scan` 已接入 Android 与主机测试构建。保留深空 Welford 流式累积。切换 PWS/Drizzle 会改变科学结果，另立算法验证任务。2026-12-14 已删除 VNG、双线性、DDFAPD、行星 warp 和校准路径的 Kotlin 生产回退。参见 [v1.1.1 验证记录](releases/v1.1.1.md) 和 [PHD2 参考源码说明](../app/src/main/cpp/phd2/README.md)。
 
 **需要核对的版本。** `AGENTS.md` 记录 MJSol'Ex `2b047d9`，当前 Git 子模块指针、发布说明及 [AGPL 源码交付记录](../AGPL_SOURCE_DELIVERY.md) 指向 `9986a75`。两个版本包含 FITS、光谱和校正差异。保存现状并分别记录提交与补丁状态，在专项核对完成前冻结太阳重建依赖。维持 `default-features = false`、现有 JNI 职责和 APK 体积检查。
 

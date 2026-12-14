@@ -126,9 +126,8 @@ class PlanetaryStacker {
                 width.toLong() * height * (channels * 24L + 11L) + 8L * 1024 * 1024
             } else Math.multiplyExact(Math.multiplyExact(width.toLong(), height.toLong()), channels * 32L + 23L) + 2L * 1024 * 1024
 
-        @Suppress("UNUSED_PARAMETER")
         internal fun stackMemory(width: Int, height: Int, channels: Int, bounded: Boolean,
-                                reusable: Boolean, native: Boolean): StackWorkingSet {
+                                reusable: Boolean): StackWorkingSet {
             val pixels = width.toLong() * height
             val legacy = estimatedPeakBytes(width, height, channels, bounded, reusable)
             val accumulator = pixels * (8L * channels + 2L)
@@ -186,8 +185,8 @@ class PlanetaryStacker {
             require(valid > 0) { "No usable target frames; adjust ROI, exposure or focus (${reasons.entries.joinToString { "${it.key}: ${it.value}" }})" }
             return PlanetaryAnalysis(index, source.frameCount, valid, bestFrame, distribution, reasons, options,
                 source.width, source.height, source.channels,
-                stackMemory(source.width, source.height, source.channels, source.boundedDecode, buffered != null,
-                    NativePlanetaryAccumulator.available).heapBytes,
+                stackMemory(source.width, source.height, source.channels,
+                    source.boundedDecode, buffered != null).heapBytes,
                 (System.nanoTime() - start) / 1_000_000, ranks)
         } catch (error: Throwable) { index.delete(); throw error }
     }
@@ -303,8 +302,8 @@ class PlanetaryStacker {
     private fun validate(source: PlanetaryFrameSource, options: PlanetaryOptions) {
         require(source.width >= 12 && source.height >= 12 && source.channels in listOf(1, 3) && source.frameCount > 0) { "Unsupported or empty recording" }
         require(source.width.toLong() * source.height <= MAX_PIXELS) { "processing_size" }
-        val bytes = stackMemory(source.width, source.height, source.channels, source.boundedDecode,
-            source is BufferedPlanetaryFrameSource, true).heapBytes
+        val bytes = stackMemory(source.width, source.height, source.channels,
+            source.boundedDecode, source is BufferedPlanetaryFrameSource).heapBytes
         require(bytes <= options.memoryBudgetBytes) { "Stack needs about ${bytes / 1048576} MiB; choose a smaller recording ROI or free memory" }
         options.roi?.checked(source.width, source.height)
         require(options.maxAlignmentPoints in 3..256 && options.maxGlobalShift in 2..128 && options.maxLocalShift in 2..16)

@@ -7,9 +7,9 @@ Source: colour_demosaicing/bayer/demosaicing/menon2007.py
 Source SHA-256: 5621bde89d89f85962ac19afc47ad0dc63d962d7f11a3895d9a60d3aa0f8fbf2
 License: BSD-3-Clause
 
-The DdfapdDemosaicer Kotlin implementation ports this algorithm to bounded
-reusable buffers and interleaved Float32 output, adds explicit CFA phase and
-cooperative cancellation, and has no Python/NumPy/SciPy runtime dependency.
+The Rust implementation in app/src/main/rust/demosaic ports this algorithm to
+bounded reusable buffers and interleaved Float32 output, adds explicit CFA phase
+and cooperative cancellation, and has no Python/NumPy/SciPy runtime dependency.
 
 Copyright 2015 Colour Developers
 

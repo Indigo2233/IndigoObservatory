@@ -10,6 +10,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class OfflineDeepSkyBufferTest {
+    @Test fun nativeAccumulatorPayloadRemainsVisibleInMemoryMetadata() {
+        val width = 128
+        val height = 96
+        val channels = 3
+        val memory = OfflineDeepSkyMemory.estimate(width, height, channels, reusableInput = true)
+        assertEquals(width.toLong() * height * (channels * 8L + 2L), memory.accumulatorBytes)
+    }
+
     private val width = 192
     private val height = 160
 
@@ -173,10 +181,10 @@ class OfflineDeepSkyBufferTest {
         }
         val full = OfflineRegionPlan(3856, 2180, PixelFormat.BAYER_RG16, PixelRoi(0, 0, 3856, 2180),
             DemosaicAlgorithm.DDFAPD, StackTarget.DEEP_SKY)
-        assertTrue(full.workingSet(deepSkyNative = true).heapBytes < (301L shl 20))
+        assertTrue(full.workingSet().heapBytes < (301L shl 20))
         assertNull(full.issue(StackMemoryBudget.forHeap(512L shl 20)))
         assertNull(full.copy(softwareBin = 2).issue(StackMemoryBudget.forHeap(256L shl 20)))
-        assertTrue(full.copy(softwareBin = 2).workingSet(deepSkyNative = true).heapBytes < (83L shl 20))
+        assertTrue(full.copy(softwareBin = 2).workingSet().heapBytes < (83L shl 20))
         val crop = full.suggested(StackMemoryBudget.forHeap(256L shl 20))!!
         assertNull(full.copy(region = crop).issue(StackMemoryBudget.forHeap(256L shl 20)))
     }

@@ -99,10 +99,11 @@ QLR 按需计算像素，RAW 保守预筛选减少天空背景区域的重建；
 [通量历史与图像诊断](validation/guiding-quality/README.md)。
 
 1. 新增自然漂移和 RA 固定脉冲回归；修改前两个用例均失败。
-2. `scripts/Generate-Phd2FilterReference.py` 从固定上游提交提取原始 C++ `result()`
-   方法体，使用只替代容器、日志与统计接口的独立程序生成 196 个参考结果。
-   覆盖上述六种非 GP 算法、ResistSwitch 快速换向开/关、MinMove 边界和方向变化。
-   CSV 和上游文件哈希保存于 `app/src/test/resources/guide/phd2-filter-reference.*`。
+2. 历史 Python 生成器曾从固定上游提交提取原始 C++ `result()` 方法体，使用只替代容器、
+   日志与统计接口的独立程序生成 196 个参考结果。覆盖上述六种非 GP 算法、ResistSwitch
+   快速换向开/关、MinMove 边界和方向变化。生成器已从当前文件树移除，可从清理前提交
+   `de6c4f59879fa58e2b646e96b1551eae55441e68` 取回。CSV 和上游文件哈希继续保存于
+   `app/src/test/resources/guide/phd2-filter-reference.*`。
 3. `Phd2FilterReferenceTest.nativePredictiveCoreMatchesCompiledPhd2ReferenceSequence`
    通过 Rust JNI 重放原 C++ 核心生成的 620 个周期参考，逐周期按 `1e-10` 容差核对。
    PPEC 另使用可注入单调时钟回放多个周期，并验证反应死区内的预测输出。

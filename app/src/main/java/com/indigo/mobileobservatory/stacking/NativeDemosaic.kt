@@ -11,7 +11,7 @@ internal object NativeDemosaic {
         redY: Int,
         destination: FloatArray,
         cancelCheck: () -> Unit
-    ): Boolean = invoke(
+    ) = invoke(
         NativeDemosaicBridge::bilinear, src, width, height, redX, redY, destination, cancelCheck
     )
 
@@ -23,7 +23,7 @@ internal object NativeDemosaic {
         redY: Int,
         destination: FloatArray,
         cancelCheck: () -> Unit
-    ): Boolean = invoke(
+    ) = invoke(
         NativeDemosaicBridge::vng, src, width, height, redX, redY, destination, cancelCheck
     )
 
@@ -44,8 +44,8 @@ internal object NativeDemosaic {
         redY: Int,
         destination: FloatArray,
         cancelCheck: () -> Unit
-    ): Boolean {
-        if (!loaded) return false
+    ) {
+        check(loaded) { "native_demosaic_unavailable" }
         val status = operation(
             src,
             destination,
@@ -59,7 +59,8 @@ internal object NativeDemosaic {
             }
         )
         when (status) {
-            0 -> return true
+            0 -> Unit
+            -1 -> error("native_demosaic")
             -2 -> throw IllegalArgumentException("Nonfinite CFA sample")
             -3 -> throw CancellationException("Demosaic discarded")
             -4 -> throw IllegalArgumentException("Demosaic output exceeds Float range")

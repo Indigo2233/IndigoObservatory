@@ -18,8 +18,8 @@ internal data class OfflineDeepSkyMemory(
         private const val PREVIEW_BITMAP_BYTES = PREVIEW_MAX_SIDE * PREVIEW_MAX_SIDE * 4L
 
         fun estimate(width: Int, height: Int, channels: Int, reusableInput: Boolean,
-                     decoderWorkingBytes: Long = 0, retainedCalibrationBytes: Long = 0,
-                     nativeAccumulator: Boolean = NativeStackAccumulator.available): OfflineDeepSkyMemory {
+                     decoderWorkingBytes: Long = 0,
+                     retainedCalibrationBytes: Long = 0): OfflineDeepSkyMemory {
             require(width >= 0 && height >= 0 && channels in listOf(1, 3))
             require(decoderWorkingBytes >= 0 && retainedCalibrationBytes >= 0)
             val pixels = width.toLong() * height
@@ -33,15 +33,12 @@ internal data class OfflineDeepSkyMemory(
             // a compact count buffer. The input buffer is released before this copy.
             val result = planes(channels * 4L + 2L)
             val input = planes(channels * if (reusableInput) 4L else 8L)
-            // Input is released before finish. Rust drops variance before copying the result,
-            // while the Kotlin path transfers its mean and packs the existing count buffer.
+            // Input is released before finish. Rust drops variance before copying the result.
             val base = shared + decoderWorkingBytes
-            val stacking = if (nativeAccumulator) base + maxOf(input, result + planes(2))
-                else base + accumulator + maxOf(input, planes(2))
+            val stacking = base + maxOf(input, result + planes(2))
             // GetArrayElements can duplicate the input, or the final Float/UInt16 output.
-            val stackingTotal = if (nativeAccumulator) base + maxOf(
+            val stackingTotal = base + maxOf(
                 input + accumulator + planes(channels * 4L), result * 3 + planes(2))
-                else stacking
             // Worst supported recipe: luma, detail blur, contrast blur and a separable-blur
             // temporary during preparation; only three planes survive into Bitmap rendering.
             // An old preview can have a different aspect ratio, so reserve its maximum size.
@@ -53,8 +50,14 @@ internal data class OfflineDeepSkyMemory(
             val export = shared + result + StackStripeMemory.exportBytes(width, height, channels)
             val renderTotal = PREVIEW_BITMAP_BYTES + maxOf(export, preview,
                 shared + result + planes(12) + previewBitmap + previewWidth * (channels * 4L + 4))
-            return OfflineDeepSkyMemory(stacking, preview, export, if (nativeAccumulator) accumulator else 0L,
-                stackingTotal, renderTotal)
+            return OfflineDeepSkyMemory(
+                stacking,
+                preview,
+                export,
+                accumulator,
+                stackingTotal,
+                renderTotal
+            )
         }
     }
 }

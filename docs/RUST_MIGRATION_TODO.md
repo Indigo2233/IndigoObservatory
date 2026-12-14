@@ -46,6 +46,16 @@ cargo install cargo-ndk --locked
 
 校准、星点匹配、深空累积、行星累积和太阳重建的生产计算路径均以 Rust 为准。Kotlin 回退像素循环已从这些路径移除。厂商 SDK、文件句柄、生命周期、权限、UI 和 JNI 数据编排仍由 Kotlin/C++ 适配层负责。
 
+### 旧实现清理（2026-12-14）
+
+- 清理前基线为 `de6c4f59879fa58e2b646e96b1551eae55441e68`。该版本的完整源码快照保存在本机忽略目录 `out/legacy-reference/pre-cleanup-de6c4f5.zip`。
+- VNG、双线性和 DDFAPD 的 Kotlin 生产像素循环已删除。`VngDemosaicer` 与 `DdfapdDemosaicer` 只负责参数检查、工作区所有权和 JNI 调用。原生库缺失或调用失败时直接报错。
+- 行星 warp 的 Kotlin 网格折叠回退已删除。校准 JNI 的原生路径恢复为无布尔回退接口，失败时直接报错。
+- `LinearPixelDecoder.bin` 未进入生产调用链，已从主源码移到测试目录，作为区域解码测试的独立 JVM 基准。
+- DDFAPD/VNG 参考生成器、PHD2 C++ 参考生成器和 FP16 诊断计算脚本已从当前文件树移除。冻结测试 fixture、来源哈希、许可和验证结论继续保留。
+- 验证结果：全量 JVM 测试 1,970 项通过，0 失败、0 错误、0 跳过；`lintDebug` 为 0 errors、475 warnings；`demosaic` 5 项、`calibration` 7 项、`planetary_stack` 8 项、`stack_accumulator` 5 项 Rust 测试通过。
+- Android 34 x86_64 模拟器定向运行 23 项仪器测试通过，其中 `DemosaicCoordinatorInstrumentedTest` 7 项覆盖全帧与分块解码、单帧与原位缓冲叠加、三种去马赛克选择、裁剪导出和算法切换；其余 16 项覆盖校准、行星质量、内存准入与预览渲染。
+
 ## 迁移清单
 
 ### RUST-10：软件像素合并
@@ -127,7 +137,7 @@ cargo install cargo-ndk --locked
 
 - 状态：已完成（2026-11-16）。
 - 范围：`NativePlanetaryAccumulator` 和 `NativePlanetaryWarpBuilder`。Rust 生成位移 mesh，并执行每帧 mesh 插值、双线性采样、Double 累加、UInt16 覆盖计数和输出归一化。
-- Kotlin 保留帧解码、配准决策、边缘校验、进度/取消协调和原生不可用时的回退路径。
+- Kotlin 保留帧解码、配准决策、边缘校验和进度/取消协调。Rust warp 或累加器不可用时直接失败，不执行 Kotlin 回退。
 - 验收：
   - Rust identity、越界、取消、RGB、非平凡 local warp 和 NaN 像素测试通过。
   - native 输出与 Kotlin oracle 逐 Float 一致。
@@ -138,7 +148,7 @@ cargo install cargo-ndk --locked
 
 - 状态：已完成（2026-11-16）。
 - 范围：`NativeDemosaic` 的双线性与 VNG 像素循环及 `CopyBack` 输出。
-- Kotlin 保留 CFA 相位解析、非 Bayer 直通、预算计算和原生不可用时的回退实现。
+- Kotlin 保留 CFA 相位解析、非 Bayer 直通和预算计算。Rust 去马赛克不可用时直接失败，不执行 Kotlin 回退。
 - 验收：
   - Rust 常量色、全部 CFA、边缘、非有限输入和取消测试通过。
   - 官方 OpenCV 4.10 VNG fixture、仿射、旋转、16 位和极弱信号测试通过。
@@ -149,7 +159,7 @@ cargo install cargo-ndk --locked
 
 - 状态：已完成（2026-11-16）。
 - 范围：`DdfapdDemosaicer` 的方向决策、镜像边界和三个阶段 refinement。
-- 实现保留 Kotlin `Workspace` 的四块 Double scratch、方向字节面、并发占用和借出输出契约；Rust 直接写入这些连续缓冲区。
+- Kotlin `Workspace` 保留四块 Double scratch、方向字节面、并发占用和借出输出契约；Rust 直接写入这些连续缓冲区。Rust 库或符号不可用时直接失败。
 - 验收：
   - Menon 独立参考 fixture、全部 CFA、小图像/奇数尺寸/HDR 边界通过。
   - 工作区复用、缓存容量、借出输出、取消、无效样本和并发占用测试通过。
@@ -160,13 +170,13 @@ cargo install cargo-ndk --locked
 
 - 状态：已完成（2026-11-16）。
 - 范围：全画幅与区域校准的减 Bias/Dark、除 Flat、取消和数值边界检查。
-- 实现保留 Kotlin 的主帧构建归一化、元数据校验、内存预算和原生不可用时的回退。
+- Kotlin 保留主帧构建归一化、元数据校验和内存预算。校准 JNI 不可用时直接失败，不执行 Kotlin 计算回退。
 - 磁盘主帧直接使用只读映射的 BIG_ENDIAN `Float32` 数据；新建主帧在构建结束时转为 direct buffer，JNI 不复制整帧主帧。
 - 验收：
   - Rust 全画幅与带原图 row pitch 的区域计算通过。
   - Rust 输出与 Kotlin oracle 逐 Float 一致，覆盖 borrowed workspace 路径。
   - 非有限输入、非有限输出、取消、重叠行 pitch 和越界缓冲区测试通过。
-  - JNI 拒绝源/目标数组别名并回退 Kotlin；取消后的部分输出可安全复用。
+  - JNI 拒绝源/目标数组别名并明确失败；取消后的部分输出可安全复用。
   - Flat 有效性位图、主帧替换和新建 direct 主帧的 native 峰值计入内存预算。
   - `CalibrationTest`、`CalibrationStorageTest`、`CalibrationSensorInputTest` 和区域解码回归通过。
   - APK 包含 `libcalibration_jni.so`，JNI 符号已核对。

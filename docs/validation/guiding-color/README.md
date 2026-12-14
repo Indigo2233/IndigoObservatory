@@ -29,11 +29,12 @@ PHD2 在支持的 Bayer RAW 路径上执行 `QuickLRecon`，以滑动 2×2 窗�
 
 ## 数值与误差
 
-`scripts/Generate-Phd2StarReference.py` 编译原始 `QuickLRecon`、`hfr`、`Star::Find` 函数体。
-替代部分限于 wx 容器、图像分配、日志及状态容器，不导入 Android 实现。
-82 组参考包含边界尺寸、8/14/16 位、局部背景离群点、空图、热像素、平顶饱和与 64 组 CFA 位相扫描。
-Kotlin 测量核心与 C++ 的坐标、SNR、HFD 在 1e-10 容差内一致，质量在 1e-8 内一致。
-公开 Float 坐标与 SNR 使用相应的 Float 精度容差。
+历史 Python 生成器编译原始 `QuickLRecon`、`hfr`、`Star::Find` 函数体，替代部分限于
+wx 容器、图像分配、日志及状态容器。82 组冻结参考包含边界尺寸、8/14/16 位、局部背景
+离群点、空图、热像素、平顶饱和与 64 组 CFA 位相扫描。生成器已从当前文件树移除，
+可从清理前提交 `de6c4f59879fa58e2b646e96b1551eae55441e68` 取回。Kotlin 与 Rust
+测量核心继续使用这些 fixture 校验，坐标、SNR、HFD 在 1e-10 容差内一致，质量在
+1e-8 内一致。公开 Float 坐标与 SNR 使用相应的 Float 精度容差。
 
 下表为偏色模拟星像的传感器坐标误差 RMS。R/G/G/B 响应为 4/0.4/0.4/0.08，
 每个宽度扫描八个亚像素位置；输入为 RAW14、无随机噪声、无截幅。数据用于受控算法比较。

@@ -52,7 +52,7 @@ class SerRegionDecoderTest {
                         val workspace = SerRegionDecoder.Workspace()
                         val actual = try { SerRegionDecoder.read(reader, 0, plan, calibration, geometry, CalibrationCapture(), workspace) {} }
                             finally { workspace.release() }
-                        val expected = LinearPixelDecoder.bin(crop(expectedFull, region), bin)
+                        val expected = LinearBinningOracle.bin(crop(expectedFull, region), bin)
                         assertEquals(expected.width, actual.width); assertEquals(expected.height, actual.height)
                         assertArrayEquals("$format $algorithm Bin$bin $region", expected.pixels, actual.pixels, 1e-6f)
                     }
@@ -225,8 +225,8 @@ class SerRegionDecoderTest {
         assertTrue(reusable < PlanetaryStacker.estimatedPeakBytes(3856, 2180, 3, boundedDecode = true) * 3 / 5)
         val full = OfflineRegionPlan(3856, 2180, PixelFormat.BAYER_RG16, PixelRoi(0, 0, 3856, 2180), DemosaicAlgorithm.DDFAPD, StackTarget.PLANETARY)
         assertNull(full.issue(StackMemoryBudget.forHeap(1024L shl 20)))
-        assertTrue(full.workingSet(planetNative = false).heapBytes >=
-            PlanetaryStacker.stackMemory(3856, 2180, 3, true, true, true).heapBytes + full.overheadBytes)
+        assertTrue(full.workingSet().heapBytes >=
+            PlanetaryStacker.stackMemory(3856, 2180, 3, true, true).heapBytes + full.overheadBytes)
         assertNotNull(full.issue(128L shl 20))
         assertNull(full.copy(softwareBin = 4).issue(76L shl 20))
         val crop = full.copy(region = PixelRoi(500, 500, 600, 600))

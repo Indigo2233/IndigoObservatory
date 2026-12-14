@@ -249,11 +249,12 @@ class CalibrationSelection(
         subtraction: CalibrationMaster?,
         flat: CalibrationMaster?,
         cancelCheck: () -> Unit
-    ): Boolean {
+    ) {
         val subtractionBuffer = subtraction?.nativeBuffer()
         val flatBuffer = flat?.nativeBuffer()
-        if ((subtraction != null && subtractionBuffer == null) || (flat != null && flatBuffer == null)) return false
-        return NativeCalibration.apply(
+        check(subtraction == null || subtractionBuffer != null)
+        check(flat == null || flatBuffer != null)
+        NativeCalibration.apply(
             sensor.pixels,
             output,
             sensor.width,
@@ -286,9 +287,7 @@ class CalibrationSelection(
         val output = FloatArray(sensor.pixels.size)
         val startOffset = (region.top.toLong() * geometry.width + region.left) * sensor.channels
         val masterRowPitch = geometry.width.toLong() * sensor.channels
-        check(applyNative(sensor, output, startOffset, masterRowPitch, subtraction, flat, cancelCheck)) {
-            "native_calibration"
-        }
+        applyNative(sensor, output, startOffset, masterRowPitch, subtraction, flat, cancelCheck)
         return sensor.copy(pixels = output)
     }
 
@@ -321,9 +320,7 @@ class CalibrationSelection(
         try {
             val startOffset = (region.top.toLong() * geometry.width + region.left) * sensor.channels
             val masterRowPitch = geometry.width.toLong() * sensor.channels
-            check(applyNative(sensor, output, startOffset, masterRowPitch, subtraction, flat, cancelCheck)) {
-                "native_calibration"
-            }
+            applyNative(sensor, output, startOffset, masterRowPitch, subtraction, flat, cancelCheck)
             return sensor.copy(pixels = output)
         } finally {
             workspace.finish()
@@ -341,9 +338,7 @@ class CalibrationSelection(
         val output = workspace?.acquire(sensor.pixels.size) ?: FloatArray(sensor.pixels.size)
         try {
             val masterRowPitch = geometry.width.toLong() * sensor.channels
-            check(applyNative(sensor, output, 0L, masterRowPitch, subtraction, flat, cancelCheck)) {
-                "native_calibration"
-            }
+            applyNative(sensor, output, 0L, masterRowPitch, subtraction, flat, cancelCheck)
             return sensor.copy(pixels = output)
         } finally {
             workspace?.finish()

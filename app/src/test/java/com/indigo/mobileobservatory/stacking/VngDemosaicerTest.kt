@@ -16,7 +16,6 @@ class VngDemosaicerTest {
     }
 
     @Test fun fourCfaFullInteriorMatchesCommittedOfficialOpenCvFixtureAtSensorCoordinates() {
-        // Reproduce independently: python scripts/verify_vng_reference.py
         // The fixture stores full, unmodified OpenCV 4.10.0 RGB8 outputs. Its native
         // CFA channel proves the two-row displacement in the returned OpenCV image.
         val w = 33; val h = 31

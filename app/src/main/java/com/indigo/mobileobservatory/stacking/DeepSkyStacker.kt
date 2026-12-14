@@ -62,7 +62,7 @@ class DeepSkyStacker(private val config: DeepSkyConfig = DeepSkyConfig(), privat
         val materializedBytes = if (image is LinearImage) 0L
         else image.width.toLong() * image.height * image.channels * 4L
         val workingBytes = if (livePreviewOverlap) estimateWorkingBytes(image.width, image.height, image.channels,
-            livePreviewMaxSide, image.storageBytes + materializedBytes, nativeAccumulator = true)
+            livePreviewMaxSide, image.storageBytes + materializedBytes)
             else estimateOfflineWorkingBytes(image.width, image.height, image.channels, reusableOfflineInput)
         if (workingBytes > config.memoryBudgetBytes) return reject(DeepSkyRejection.MEMORY_BUDGET)
         val stackImage: LinearImage
@@ -185,15 +185,13 @@ class DeepSkyStacker(private val config: DeepSkyConfig = DeepSkyConfig(), privat
         // and simultaneous sharpening/local-contrast scratch. Calibration is added by
         // the coordinator because its masters and sensor geometry can differ after binning.
         fun estimateWorkingBytes(width: Int, height: Int, channels: Int, previewMaxSide: Int? = null,
-                                 inputStorageBytes: Long = width.toLong() * height * channels * 4,
-                                 nativeAccumulator: Boolean = true): Long {
+                                 inputStorageBytes: Long = width.toLong() * height * channels * 4): Long {
             val pixels = width.toLong() * height
             val floatingInput = pixels * channels * 4
-            val javaAccumulator = if (nativeAccumulator) 0L else pixels * (channels * 8L + 2L)
             val base = if (previewMaxSide == null) width.toLong() * height * (channels * 24L + 30L) + 8L * 1024 * 1024
                 else floatingInput +
                     StackPreviewGrid.workingBytes(width, height, channels, previewMaxSide) + 8L * 1024 * 1024
-            return Math.addExact(base - floatingInput + inputStorageBytes, javaAccumulator)
+            return Math.addExact(base - floatingInput, inputStorageBytes)
         }
         // Decoder/master storage is supplied separately by the offline coordinator. Generic
         // sources keep old/new read headroom; only the explicit buffered contract saves it.

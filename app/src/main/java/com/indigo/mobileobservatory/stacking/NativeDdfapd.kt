@@ -12,8 +12,8 @@ internal object NativeDdfapd {
         redX: Int,
         redY: Int,
         cancelCheck: () -> Unit
-    ): Boolean {
-        if (!loaded) return false
+    ) {
+        check(loaded) { "native_ddfapd_unavailable" }
         val status = NativeDdfapdBridge.demosaic(
             src,
             destination,
@@ -32,7 +32,8 @@ internal object NativeDdfapd {
             }
         )
         when (status) {
-            0 -> return true
+            0 -> Unit
+            -1 -> error("native_ddfapd")
             -2 -> throw IllegalArgumentException("Non-finite Bayer sample")
             -3 -> throw CancellationException("Demosaic discarded")
             else -> error("native_ddfapd")

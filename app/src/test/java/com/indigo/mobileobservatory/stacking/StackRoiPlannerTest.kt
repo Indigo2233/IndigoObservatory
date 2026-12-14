@@ -62,7 +62,7 @@ class StackRoiPlannerTest {
         assertNull(LiveStackAdmission.issue(key, 128L shl 20))
         val frame = FrameData(ByteArray(w * h) { 128.toByte() }, w, h, PixelFormat.MONO8, 1, 0)
         val sensor = LinearPixelDecoder.decodeSensor(frame, key.pixelTraits, maxPixels = LinearImage.MAX_PIXELS)
-        val result = LinearPixelDecoder.bin(sensor, 4)
+        val result = LinearBinningOracle.bin(sensor, 4)
         assertEquals(514, result.width); assertEquals(514, result.height)
         assertTrue(result.pixels.all { it == 128f / 255 })
     }
