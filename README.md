@@ -28,7 +28,8 @@
 
 **相机（USB）**
 
-- ToupTek、ZWO ASI、QHY 等天文相机（公开构建可用）
+- ToupTek、ZWO ASI、QHY、Player One Camera 等天文相机（公开构建可用）
+- Player One Camera 已完成 USB 单机主相机和导星相机真机验证；双 Player One 并发待验证。详见 [`docs/PLAYERONE_CAMERA_PLAN.md`](docs/PLAYERONE_CAMERA_PLAN.md)
 - 其它机型以实际发布的 APK 能力为准，不保证开源自编译即可使用
 
 **赤道仪**
