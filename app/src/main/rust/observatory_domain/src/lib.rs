@@ -6,6 +6,7 @@ mod gemini;
 mod mount_protocol;
 mod oasis;
 mod polar;
+mod sequence;
 mod skywatcher;
 mod widefield;
 mod zwo_eaf;
@@ -84,6 +85,7 @@ fn dispatch(operation: &str, input: &Value) -> Result<Value, String> {
         "skyWatcher.isAxisActive" => skywatcher::is_axis_active(input),
         "skyWatcher.isLowSpeedContinuous" => skywatcher::is_low_speed_continuous(input),
         "skyWatcher.needsInitialize" => skywatcher::needs_initialize(input),
+        "sequence.evaluate" => sequence::dispatch(input),
         _ => Err(format!("unknown observatory domain operation: {operation}")),
     }
 }

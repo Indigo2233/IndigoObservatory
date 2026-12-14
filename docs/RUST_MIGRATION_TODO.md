@@ -8,12 +8,12 @@
 
 按 [Rust 重构计划](RUST_REFACTOR_PLAN.md) 逐项验收。新增领域计算优先 Rust，存量代码先测量、回放和比较。以下条目均为计划，原有 RUST-01 至 RUST-08 的验证记录保留在下方。
 
-- [ ] **RUST-09** 固定旧实现输入输出、异常、取消和内存基线，验证比较器能检出故意引入的差异。
+- [x] **RUST-09** 固定旧实现输入输出、异常、取消和内存基线，验证比较器能检出故意引入的差异。
 - [x] **RUST-10** `SoftwareBinning` 的整帧像素合并已接入 `imaging_codec`。主机与 Android 34 x86_64 已逐字节验证 27 种格式、2×/3×/4×、大小端、别名和截断输入。arm64 构建、打包和导出符号已核对，真机运行纳入独立硬件覆盖矩阵。
 - [x] **RUST-11A/B** 科学录像样本规范化和 MP4 编码前 NV12 转换已迁移到 Rust，主路径不再执行 Kotlin 逐像素转换。
 - [x] **RUST-12A/B** 预览直方图统计和行星质量评估已迁移到 Rust，位深探测、拉伸点、采样辅助函数与调用边界保留在 Kotlin。
 - [x] **RUST-07A/B** 配件与架台协议、指向和天文计算已迁移到 `observatory_domain`，生产路径不保留 Kotlin 计算回退。
-- [ ] **RUST-07C/D** 序列条件与触发器、序列状态转移待迁移。
+- [x] **RUST-07C/D** 序列条件与触发器、序列状态转移已迁移到 Rust 决策接口。
 - [ ] **RUST-13** 评估导星测量扩展，逐项清理已通过观察期的旧生产实现。
 
 ## 工具链
@@ -203,7 +203,7 @@ cargo install cargo-ndk --locked
 
 ### RUST-07：领域状态机
 
-- 状态：07A/B 已完成（2026-12-14），07C/D 待开始。
+- 状态：07A/B/C/D 已完成（2026-12-14）。
 - 07A 目标实现：`app/src/main/rust/observatory_domain` 的 Gemini Power、Oasis HID、ZWO EAF、LX200/iOptron 与 Sky-Watcher 纯协议编解码。
 - 07B 目标实现：同一 Rust 库的视位置变换、折射、J2000/JNOW 转换、三极轴求解、宽场星点提取、三角索引、IMU 先验匹配和盲解。
 - Kotlin 保留串口、HID、USB、网络、相机、传感器时间线、协程、停止、持久化和结果呈现。原生库缺失或调用失败时直接报错，不执行 Kotlin 计算回退。
@@ -212,7 +212,23 @@ cargo install cargo-ndk --locked
   - ERFA 坐标样本保持在 1 角秒内，J2000/JNOW 往返、NINA/Astropy 三极轴样本和折射极处理通过。
   - 宽场合成场、镜像首用、双远场歧义拒绝、姿态先验、持久化/运行时索引一致性和图像上方位置角测试通过。
   - Android JNI 测试覆盖协议、坐标和星点提取边界。
-- 07C/D 继续按 [回归矩阵与切换规则](RUST_REFACTOR_PLAN.md) 验证序列条件、触发器、取消和进程恢复。
+  - 07C/D 使用 `app/src/main/rust/observatory_domain/src/sequence.rs` 的 `sequence.evaluate` 无状态决策接口。Kotlin 提交状态快照，Rust 返回节点分类、条件结果、触发器计划、错误策略、下一个子节点、中天翻转和距离判断。
+  - Kotlin 保留设备动作、曝光、协程、暂停、立即 STOP、`SequenceRuntime`、持久化、manifest、并行调度、恢复和 `ExposureDispatchLedger`。原生库缺失或调用失败时直接报错，不执行 Kotlin 策略回退。
+  - 序列定向 JVM 集 114 项通过。全量 JVM 1,998 项通过，0 失败、0 错误、0 跳过。
+  - `SequenceSessionInstrumentedTest` 在 Android 34 x86_64 `IndigoRustStage1` 模拟器通过，执行时间 21.458 秒，覆盖 120 帧持续曝光、取消、会话中断和恢复。
+  - 实体相机、USB、架台会话仍属于硬件覆盖项，不将模拟器结果标记为真机通过。
+
+### RUST-09：统一基线
+
+- 状态：完成（2026-12-14）。
+- 矩阵：[Rust 统一验证矩阵](RUST_VALIDATION_MATRIX.md)。
+- 比较器：`app/src/test/java/com/indigo/mobileobservatory/validation/RustBaselineComparator.kt`。
+- 篡改测试：`RustBaselineTamperTest` 对 RGGB8 像素、固定元数据和真实序列动作次序各执行一次故意篡改，三类差异均被检出。
+- 固定摘要：
+  - RGGB8 4×4、2×2 输出：`e9434a7aa5d1b9d00a94a0c155da539876cd90d8cf37a80440bf2fb4161b70b0`。
+  - 元数据规范化 JSON：`168814b93e3a619fa1a5a83b49c642b287050daeb1f290b94102aaaaa5cb0b8c`。
+  - 动作顺序基线：`SwitchFilter`、`TakeExposure`、`TakeExposure`。
+- 验证记录：`observatory_domain` 39 项 Rust 测试通过，`cargo fmt --check` 和 Clippy `-D warnings` 通过。全量 JVM、测试 APK、Lint 和 Debug APK 构建通过。Lint 为 0 errors、475 warnings；警告为项目既有项。
 
 ### RUST-08：PHD2 数值核心评估
 

@@ -12,15 +12,7 @@ data class SequenceSettings(
 )
 
 fun meridianFlipDue(minutesToMeridian: Double, settings: SequenceSettings): Boolean {
-    val past = -minutesToMeridian
-    val until = minutesToMeridian
-    val inPause = settings.pauseTimeBeforeMeridian > 0.0 &&
-        until > 0.0 &&
-        until <= settings.pauseTimeBeforeMeridian
-    val max = settings.maxMinutesAfterMeridian
-    val inWindow = past >= settings.minutesAfterMeridian &&
-        (max <= 0.0 || past <= max)
-    return inPause || inWindow
+    return SequenceRustPolicy.meridianFlipDue(minutesToMeridian, settings)
 }
 
 fun equatorialSeparationArcmin(
@@ -29,9 +21,10 @@ fun equatorialSeparationArcmin(
     raHours2: Double,
     decDeg2: Double
 ): Double {
-    var deltaRa = (raHours1 - raHours2) * 15.0
-    while (deltaRa > 180.0) deltaRa -= 360.0
-    while (deltaRa < -180.0) deltaRa += 360.0
-    val raArc = deltaRa * kotlin.math.cos(Math.toRadians(decDeg2))
-    return kotlin.math.hypot(raArc, decDeg1 - decDeg2) * 60.0
+    return SequenceRustPolicy.equatorialSeparationArcmin(
+        raHours1,
+        decDeg1,
+        raHours2,
+        decDeg2
+    )
 }

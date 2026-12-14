@@ -43,6 +43,130 @@ class SequenceEngineTest {
     }
 
     @Test
+    fun unknownRootConditionPausesAndCanBeSkipped() = runTest {
+        val root = sample()
+        val condition = NinaNode(
+            type = "NINA.Sequencer.Conditions.Plugin.PluginOnlyCondition, Plugin",
+            id = "root-condition",
+            fields = linkedMapOf()
+        )
+        root.fields["Conditions"] = NinaValue.Collection(
+            "",
+            null,
+            listOf(NinaValue.Obj(condition))
+        )
+        val port = RecordingPort()
+        val engine = SequenceEngine(port)
+
+        val job = launch { engine.run(root) }
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(SequencePhase.Paused, engine.state.phase)
+        assertEquals("PluginOnlyCondition", engine.state.currentClassName)
+        assertTrue(port.exposures.isEmpty())
+        engine.control.requestSkip()
+        job.join()
+        assertEquals(SequencePhase.Completed, engine.state.phase)
+        assertEquals(3, port.exposures.size)
+    }
+
+    @Test
+    fun stopDuringRootConditionPreparationDoesNotRunEndArea() = runTest {
+        val root = sample(endExposure = true)
+        val condition = NinaNode(
+            type = "NINA.Sequencer.Conditions.Plugin.PluginOnlyCondition, Plugin",
+            id = "root-condition-stop",
+            fields = linkedMapOf()
+        )
+        root.fields["Conditions"] = NinaValue.Collection(
+            "",
+            null,
+            listOf(NinaValue.Obj(condition))
+        )
+        val port = RecordingPort()
+        val engine = SequenceEngine(port)
+
+        val job = launch { engine.run(root) }
+        testScheduler.advanceUntilIdle()
+        assertEquals(SequencePhase.Paused, engine.state.phase)
+        engine.control.stop()
+        job.join()
+
+        assertEquals(SequencePhase.Stopped, engine.state.phase)
+        assertTrue(port.exposures.isEmpty())
+    }
+
+    @Test
+    fun skipToEndDuringRootConditionPreparationRunsOnlyEndArea() = runTest {
+        val root = sample(endExposure = true)
+        val condition = NinaNode(
+            type = "NINA.Sequencer.Conditions.Plugin.PluginOnlyCondition, Plugin",
+            id = "root-condition-skip-end",
+            fields = linkedMapOf()
+        )
+        val followingTimeCondition = SequenceCatalog.create("TimeCondition")
+        root.fields["Conditions"] = NinaValue.Collection(
+            "",
+            null,
+            listOf(NinaValue.Obj(condition), NinaValue.Obj(followingTimeCondition))
+        )
+        val port = RecordingPort()
+        val engine = SequenceEngine(port)
+
+        val job = launch { engine.run(root) }
+        testScheduler.advanceUntilIdle()
+        assertEquals(SequencePhase.Paused, engine.state.phase)
+        engine.control.requestSkipToEnd()
+        job.join()
+
+        assertEquals(SequencePhase.Completed, engine.state.phase)
+        assertEquals(listOf(1.0), port.exposures)
+    }
+
+    @Test
+    fun rootClockConditionReceivesADeadlineBeforeParentChecks() = runTest {
+        val root = sample()
+        val condition = SequenceCatalog.create("TimeCondition")
+        condition.fields["Hours"] = NinaValue.Num(23.0, true)
+        condition.fields["Minutes"] = NinaValue.Num(59.0, true)
+        condition.fields["Seconds"] = NinaValue.Num(0.0, true)
+        root.fields["Conditions"] = NinaValue.Collection(
+            "",
+            null,
+            listOf(NinaValue.Obj(condition))
+        )
+        val port = RecordingPort()
+        val state = SequenceEngine(port, world = ClockWorld()).run(root)
+
+        assertEquals(SequencePhase.Completed, state.phase)
+        assertEquals(3, port.exposures.size)
+    }
+
+    @Test
+    fun loopOnlyContainersDoNotSampleUnusedSkySignals() = runTest {
+        var sunSamples = 0
+        val world = object : SequenceWorld {
+            override fun sunAltitudeDeg(): Double? {
+                sunSamples += 1
+                return -20.0
+            }
+        }
+        val root = SimpleSequenceDraft(
+            title = "Loop only",
+            raHours = 1.0,
+            decDegrees = 2.0,
+            rows = listOf(SimpleExposureRow(null, 0.1, 10, 0, 1))
+        ).toNinaSequence()
+        val port = RecordingPort()
+
+        val state = SequenceEngine(port, world = world).run(root)
+
+        assertEquals(SequencePhase.Completed, state.phase)
+        assertEquals(1, port.exposures.size)
+        assertEquals(0, sunSamples)
+    }
+
+    @Test
     fun standaloneAltitudeConditionsUseTheirOwnCoordinates() = runTest {
         val desired = 10.5 to -0.5
         val world = object : SequenceWorld {
@@ -230,6 +354,29 @@ class SequenceEngineTest {
         job.join()
         assertEquals(SequencePhase.Completed, engine.state.phase)
         assertEquals(listOf(1.0), port.finishedExposures)
+    }
+
+    @Test
+    fun missingInstructionTypePausesAndCanBeSkipped() = runTest {
+        val root = emptyAdvancedSequence("Missing type")
+        val start = root.childItems().first()
+        val missing = NinaNode(type = "", id = "missing-instruction", fields = linkedMapOf())
+        val exposure = SequenceCatalog.create("TakeExposure")
+        val existing = start.fields.getValue("Items") as NinaValue.Collection
+        start.fields["Items"] = existing.copy(
+            values = existing.values + listOf(NinaValue.Obj(missing), NinaValue.Obj(exposure))
+        )
+        val port = RecordingPort()
+        val engine = SequenceEngine(port)
+
+        val job = launch { engine.run(root) }
+        testScheduler.advanceUntilIdle()
+        assertEquals(SequencePhase.Paused, engine.state.phase)
+        engine.control.requestSkip()
+        job.join()
+
+        assertEquals(SequencePhase.Completed, engine.state.phase)
+        assertEquals(listOf("TakeExposure"), port.calls)
     }
 
     @Test
@@ -432,6 +579,19 @@ class SequenceEngineTest {
     }
 
     @Test
+    fun nonFiniteAltitudeFailsTheConditionWithoutReportingMissingSiteData() = runTest {
+        val world = ClockWorld()
+        world.altitude = Double.NaN
+        world.rising = false
+        val port = RecordingPort()
+        val state = SequenceEngine(port, world = world).run(twoTargets())
+
+        assertEquals(SequencePhase.Completed, state.phase)
+        assertTrue(state.message == null)
+        assertEquals(listOf(7.0), port.exposures)
+    }
+
+    @Test
     fun `sun altitude condition skips a target once the sun is up`() = runTest {
         val world = ClockWorld()
         world.sun = 12.0
@@ -514,6 +674,33 @@ class SequenceEngineTest {
         engine.control.requestSkip()
         job.join()
         assertEquals(SequencePhase.Completed, engine.state.phase)
+    }
+
+    @Test
+    fun `missing trigger type pauses before its target runs`() = runTest {
+        val root = sample()
+        val target = root.childItems()[1].childItems().single()
+        val missing = NinaNode(
+            type = "",
+            id = "missing-trigger",
+            fields = linkedMapOf("Parent" to NinaValue.Ref(checkNotNull(target.id)))
+        )
+        target.fields["Triggers"] = NinaValue.Collection(
+            "",
+            null,
+            listOf(NinaValue.Obj(missing))
+        )
+        val port = RecordingPort()
+        val engine = SequenceEngine(port)
+
+        val job = launch { engine.run(root) }
+        testScheduler.advanceUntilIdle()
+        assertEquals(SequencePhase.Paused, engine.state.phase)
+        assertTrue(port.exposures.isEmpty())
+        engine.control.requestSkip()
+        job.join()
+        assertEquals(SequencePhase.Completed, engine.state.phase)
+        assertEquals(3, port.exposures.size)
     }
 
     @Test

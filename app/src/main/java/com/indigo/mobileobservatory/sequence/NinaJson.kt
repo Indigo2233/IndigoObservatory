@@ -90,18 +90,6 @@ fun expressionIsUnsupported(node: NinaNode, name: String): Boolean {
     return definition.toDoubleOrNull() == null
 }
 
-fun nodeHasUnsupportedExpression(node: NinaNode): Boolean {
-    node.fields.keys.filter { it.endsWith("Definition") }.forEach { key ->
-        val def = node.textField(key) ?: return@forEach
-        if (def.isNotBlank() && def.toDoubleOrNull() == null) return true
-    }
-    node.fields.keys.filter { it.endsWith("Expression") }.forEach { key ->
-        val def = (node.fields[key] as? NinaValue.Obj)?.node?.textField("Definition") ?: return@forEach
-        if (def.isNotBlank() && def.toDoubleOrNull() == null) return true
-    }
-    return false
-}
-
 fun putExpression(fields: LinkedHashMap<String, NinaValue>, name: String, value: Double, id: String? = null) {
     val integral = value % 1.0 == 0.0 && !value.isNaN() && !value.isInfinite()
     val definition = if (integral) value.toLong().toString() else value.toString()

@@ -19,13 +19,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-enum class InstructionErrorBehavior {
-    ContinueOnError,
-    SkipInstructionSetOnError,
-    AbortOnError,
-    SkipToSequenceEndInstructions
-}
-
 enum class SequencePhase {
     Idle,
     Running,
@@ -297,6 +290,7 @@ class SequenceEngine(
         val beforeEnd = areas.filter { it !== end }
         try {
             try {
+                prepareContainer(root)
                 for (area in beforeEnd) {
                     when (runNode(area)) {
                         Outcome.Continue, Outcome.SkipRest -> Unit
@@ -337,38 +331,50 @@ class SequenceEngine(
             status[node] = EntityStatus.SKIPPED
             return Outcome.Continue
         }
-        if (node.className == "ParkScope" || node.className == "UnparkScope") {
+        val decision = SequenceRustPolicy.classifyNode(node)
+        if (decision.kind == "mountUnsupported") {
             return pauseOnUnknown(node, "mount cannot park")
         }
-        if (node.className == "MessageBox") return pauseForMessage(node)
-        if (nodeHasUnsupportedExpression(node)) return pauseOnUnknown(node, "expression not supported")
-        if (isContainer(node)) {
+        if (decision.kind == "message") return pauseForMessage(node)
+        if (decision.unsupportedExpression) return pauseOnUnknown(node, "expression not supported")
+        if (decision.isContainer) {
             status[node] = EntityStatus.RUNNING
-            val outcome = if (node.className == "ParallelContainer") runParallel(node) else runContainer(node)
+            val outcome = if (decision.kind == "parallel") runParallel(node) else runContainer(node)
             if (status[node] == EntityStatus.RUNNING) status[node] = EntityStatus.FINISHED
             return outcome
         }
-        if (!isKnownInstruction(node)) return pauseOnUnknown(node)
-        return executeInstruction(node)
+        if (decision.kind != "instruction") return pauseOnUnknown(node)
+        return executeInstruction(node, decision)
     }
 
     private suspend fun prepareContainer(container: NinaNode) {
         val startedAt = world.nowMillis()
-        for (condition in container.collectionNodes("Conditions")) {
-            if (entityStatus(condition) == EntityStatus.DISABLED) continue
-            when {
-                !knownCondition(condition.className) -> pauseOnUnknown(condition)
-                nodeHasUnsupportedExpression(condition) -> pauseOnUnknown(condition, "expression not supported")
-                condition.className == "TimeCondition" -> {
-                    val deadline = nextClockTimeMillis(condition, startedAt, world.observerLatitudeDeg(),
-                        world.observerLongitudeDeg(), inheritedTarget(condition)?.first)
-                    if (deadline == null) pauseOnUnknown(condition, "Time provider unavailable")
-                    else clockDeadlines[condition] = deadline
+        try {
+            for (condition in container.collectionNodes("Conditions")) {
+                if (entityStatus(condition) == EntityStatus.DISABLED) continue
+                val decision = SequenceRustPolicy.classifyNode(condition)
+                when {
+                    !decision.knownCondition -> pauseOnUnknown(condition)
+                    decision.unsupportedExpression -> pauseOnUnknown(condition, "expression not supported")
+                    condition.className == "TimeCondition" -> {
+                        val deadline = nextClockTimeMillis(condition, startedAt, world.observerLatitudeDeg(),
+                            world.observerLongitudeDeg(), inheritedTarget(condition)?.first)
+                        if (deadline == null) pauseOnUnknown(condition, "Time provider unavailable")
+                        else clockDeadlines[condition] = deadline
+                    }
                 }
             }
+        } catch (skip: SequenceSkipToEnd) {
+            container.collectionNodes("Conditions").forEach { condition ->
+                if (entityStatus(condition) != EntityStatus.DISABLED) {
+                    status[condition] = EntityStatus.SKIPPED
+                }
+            }
+            throw skip
+        } finally {
+            iterations[container] = 0
+            containerStartedAt[container] = startedAt
         }
-        iterations[container] = 0
-        containerStartedAt[container] = startedAt
     }
 
     private suspend fun runContainer(container: NinaNode): Outcome {
@@ -377,7 +383,7 @@ class SequenceEngine(
         while (true) {
             var ran = false
             while (true) {
-                val next = container.childItems().firstOrNull { entityStatus(it) == EntityStatus.CREATED } ?: break
+                val next = nextChild(container) ?: break
                 if (!canContinue(container)) break
                 ran = true
                 fireTriggers(previous, next, TriggerMoment.Before)
@@ -390,7 +396,7 @@ class SequenceEngine(
                     Outcome.JumpToEnd, Outcome.Abort -> return outcome
                 }
                 previous = next
-                val upcoming = container.childItems().firstOrNull { entityStatus(it) == EntityStatus.CREATED }
+                val upcoming = nextChild(container)
                 fireTriggers(next, upcoming, TriggerMoment.After)
             }
             if (!ran) break
@@ -446,54 +452,71 @@ class SequenceEngine(
     }
 
     private fun canContinue(container: NinaNode): Boolean {
-        val conditions = container.collectionNodes("Conditions").filter {
-            entityStatus(it) != EntityStatus.SKIPPED && entityStatus(it) != EntityStatus.DISABLED
-        }
-        val loops = conditions.filter { it.className == "LoopCondition" }
-        val limits = conditions.filter { it.className != "LoopCondition" && knownCondition(it.className) }
-        val loopOk = if (conditions.isEmpty()) {
-            (iterations[container] ?: 0) < 1
-        } else {
-            loops.all { condition ->
-                val done = completedIterations.getOrPut(condition) { condition.intField("CompletedIterations") ?: 0 }
-                loopAllows(condition, done)
-            }
-        }
-        if (!loopOk) return false
-        val limitOk = limits.all { condition ->
-            if (condition.className == "TimeCondition") world.nowMillis() < (clockDeadlines[condition] ?: Long.MIN_VALUE)
-            else {
-                val signals = liveSignals(condition)
-                val unavailable = when (condition.className) {
-                    "AltitudeCondition", "AboveHorizonCondition" -> if (signals.altitudeDeg == null)
-                        "Target altitude unavailable. Set the observing site and target coordinates." else null
-                    "SunAltitudeCondition" -> if (signals.sunAltitudeDeg == null)
-                        "Solar altitude unavailable. Set the observing site." else null
-                    "MoonAltitudeCondition" -> if (signals.moonAltitudeDeg == null)
-                        "Lunar altitude unavailable. Set the observing site." else null
-                    else -> null
+        val chain = generateSequence(container) { parents[it] }.toList()
+        val snapshots = chain.map { current ->
+            ContainerSnapshot(
+                iterations = iterations[current] ?: 0,
+                startedAtMillis = containerStartedAt[current] ?: world.nowMillis(),
+                conditions = current.collectionNodes("Conditions").map { condition ->
+                    val conditionStatus = entityStatus(condition)
+                    val completed = if (condition.className == "LoopCondition") {
+                        completedIterations.getOrPut(condition) {
+                            condition.intField("CompletedIterations") ?: 0
+                        }
+                    } else {
+                        0
+                    }
+                    ConditionSnapshot(
+                        node = condition,
+                        status = conditionStatus.name,
+                        completedIterations = completed,
+                        signals = signalsForCondition(condition, conditionStatus),
+                        deadlineMillis = clockDeadlines[condition]
+                    )
                 }
-                if (unavailable != null) throw AltitudeUnavailable(unavailable)
-                limitAllows(condition, signals, containerStartedAt[container] ?: world.nowMillis())
-            }
+            )
         }
-        val parent = parents[container] ?: return limitOk
-        return limitOk && canContinue(parent)
+        val decision = SequenceRustPolicy.canContinue(snapshots)
+        decision.unknownCondition?.let {
+            throw IllegalStateException("Unhandled sequence condition: $it")
+        }
+        decision.unavailable?.let { throw AltitudeUnavailable(it) }
+        return decision.allows
     }
 
-    private suspend fun executeInstruction(node: NinaNode): Outcome {
+    private fun signalsForCondition(
+        condition: NinaNode,
+        conditionStatus: EntityStatus
+    ): SequenceSignals = when {
+        conditionStatus == EntityStatus.SKIPPED ||
+            conditionStatus == EntityStatus.DISABLED ||
+            condition.className == "LoopCondition" -> SequenceSignals()
+        condition.className == "TimeCondition" -> SequenceSignals(nowMillis = world.nowMillis())
+        else -> liveSignals(condition)
+    }
+
+    private fun nextChild(container: NinaNode): NinaNode? {
+        val children = container.childItems()
+        val index = SequenceRustPolicy.nextChild(children.map { entityStatus(it).name }) ?: return null
+        return children[index]
+    }
+
+    private suspend fun executeInstruction(node: NinaNode, decision: SequenceNodeDecision): Outcome {
         control.instructionStarted(node)
         try {
-            return runInstructionAttempts(node)
+            return runInstructionAttempts(node, decision)
         } finally {
             control.instructionFinished(node)
         }
     }
 
-    private suspend fun runInstructionAttempts(node: NinaNode): Outcome {
+    private suspend fun runInstructionAttempts(
+        node: NinaNode,
+        decision: SequenceNodeDecision
+    ): Outcome {
         currentNodeId = node.id
         status[node] = EntityStatus.RUNNING
-        val attempts = (node.intField("Attempts") ?: 1).coerceAtLeast(1)
+        val attempts = decision.attempts.coerceAtLeast(1)
         var attempt = 0
         while (attempt < attempts) {
             val mountStopRevision = control.mountStopRevision
@@ -557,11 +580,12 @@ class SequenceEngine(
             }
         }
         status[node] = EntityStatus.FAILED
-        return when (errorBehavior(node)) {
-            InstructionErrorBehavior.ContinueOnError -> Outcome.Continue
-            InstructionErrorBehavior.SkipInstructionSetOnError -> Outcome.SkipRest
-            InstructionErrorBehavior.AbortOnError -> Outcome.Abort
-            InstructionErrorBehavior.SkipToSequenceEndInstructions -> Outcome.JumpToEnd
+        return when (SequenceRustPolicy.errorOutcome(node)) {
+            "continue" -> Outcome.Continue
+            "skipRest" -> Outcome.SkipRest
+            "abort" -> Outcome.Abort
+            "jumpToEnd" -> Outcome.JumpToEnd
+            else -> error("Unknown Rust sequence error outcome")
         }
     }
 
@@ -611,7 +635,12 @@ class SequenceEngine(
         }
 
     private suspend fun pauseOnUnknown(node: NinaNode, message: String = "unsupported"): Outcome {
-        awaitUser(node, message, skipRequired = true)
+        try {
+            awaitUser(node, message, skipRequired = true)
+        } catch (skip: SequenceSkipToEnd) {
+            status[node] = EntityStatus.SKIPPED
+            throw skip
+        }
         status[node] = EntityStatus.SKIPPED
         publish(SequencePhase.Running)
         return Outcome.Continue
@@ -678,17 +707,39 @@ class SequenceEngine(
         val anchor = if (moment == TriggerMoment.After) previous else next
         if (anchor == null) return
         val triggers = enclosingTriggers(anchor)
-        for (trigger in triggers) {
-            if (!knownTrigger(trigger.className)) pauseOnUnknown(trigger)
-            else if (nodeHasUnsupportedExpression(trigger)) pauseOnUnknown(trigger, "expression not supported")
+        if (triggers.isEmpty()) return
+
+        fun entries(): List<SequenceTriggerEntry> = triggers.map { trigger ->
+            SequenceTriggerEntry(
+                node = trigger,
+                status = entityStatus(trigger).name,
+                lightCount = triggerMemory.lightCount(trigger),
+                meridianFired = trigger in triggerMemory.meridianFired
+            )
         }
-        val enabled = triggers.filter { entityStatus(it) != EntityStatus.SKIPPED }
-        if (enabled.isEmpty() || moment == TriggerMoment.After) return
+
+        val validation = SequenceRustPolicy.triggerPlan(
+            moment,
+            next,
+            SequenceSignals(),
+            settings,
+            entries()
+        )
+        val unsupported = validation.unknown.map { it to "unsupported" } +
+            validation.unsupportedExpression.map { it to "expression not supported" }
+        unsupported.sortedBy { it.first }.forEach { (index, message) ->
+            pauseOnUnknown(triggers[index], message)
+        }
+        if (moment == TriggerMoment.After) return
+
+        val signals by lazy(LazyThreadSafetyMode.NONE) { liveSignals(anchor) }
+        val plan = SequenceRustPolicy.triggerPlan(moment, next, signals, settings, entries())
+        if (plan.due.isEmpty()) return
         val activeDso = targetContainer(anchor) ?: currentCoroutineContext()[SequenceTriggerTarget]?.dso
         val activeCoordinates by lazy(LazyThreadSafetyMode.NONE) { validatedDsoCoordinates(activeDso) }
-        val signals by lazy(LazyThreadSafetyMode.NONE) { liveSignals(anchor) }
-        val due = enabled.filter { shouldTriggerBefore(it, next, { signals }, triggerMemory, settings) }
-        for (trigger in due) {
+        for (index in plan.due) {
+            val trigger = triggers[index]
+            if (entityStatus(trigger) == EntityStatus.SKIPPED) continue
             if (trigger.className == "MeridianFlipTrigger" || trigger.className == "CenterAfterDriftTrigger") {
                 // At a root/area boundary there may be several planned targets, but none in use yet.
                 if (activeCoordinates == null) continue
@@ -750,7 +801,7 @@ class SequenceEngine(
         while (true) {
             control.checkpoint()
             val minutes = world.minutesToMeridian(inheritedTarget(anchor)) ?: throw DeviceUnavailable("site")
-            if (-minutes >= settings.minutesAfterMeridian) return
+            if (SequenceRustPolicy.meridianWindowOpen(minutes, settings)) return
             delay(1_000)
         }
     }
@@ -771,7 +822,11 @@ class SequenceEngine(
         }
         if (solved.first !in 0.0..24.0 || solved.second !in -90.0..90.0)
             throw DeviceUnavailable("Plate solve returned invalid coordinates")
-        return equatorialSeparationArcmin(solved.first, solved.second, target.first, target.second) >= limit
+        return SequenceRustPolicy.compareOrdered(
+            equatorialSeparationArcmin(solved.first, solved.second, target.first, target.second),
+            limit,
+            4
+        )
     }
 
     private fun inheritedTarget(node: NinaNode): Pair<Double, Double>? = validatedDsoCoordinates(targetContainer(node))
@@ -813,11 +868,6 @@ class SequenceEngine(
     }
 
     private fun entityStatus(node: NinaNode): EntityStatus = status.getOrPut(node) { EntityStatus.CREATED }
-
-    private fun errorBehavior(node: NinaNode): InstructionErrorBehavior {
-        val ordinal = node.intField("ErrorBehavior") ?: return InstructionErrorBehavior.ContinueOnError
-        return InstructionErrorBehavior.entries.getOrElse(ordinal) { InstructionErrorBehavior.ContinueOnError }
-    }
 
     private fun seedDisabled(root: NinaNode) {
         fun walk(node: NinaNode) {
@@ -868,53 +918,6 @@ private fun walkValue(value: NinaValue, visit: (NinaNode) -> Unit) {
     }
 }
 
-private val containers = setOf(
-    "SequenceRootContainer",
-    "StartAreaContainer",
-    "TargetAreaContainer",
-    "EndAreaContainer",
-    "DeepSkyObjectContainer",
-    "SequentialContainer",
-    "ParallelContainer",
-    "SmartExposure",
-    "TakeManyExposures"
-)
-
-private val knownInstructions = setOf(
-    "TakeExposure",
-    "SwitchFilter",
-    "CoolCamera",
-    "WarmCamera",
-    "DewHeater",
-    "SetUSBLimit",
-    "SlewScopeToRaDec",
-    "SlewScopeToAltAz",
-    "Center",
-    "CenterAndRotate",
-    "SolveAndSync",
-    "SolveAndRotate",
-    "MoveRotatorMechanical",
-    "StartGuiding",
-    "StopGuiding",
-    "Dither",
-    "SetTracking",
-    "FindHome",
-    "OpenCover",
-    "CloseCover",
-    "ToggleLight",
-    "SetBrightness",
-    "MoveFocuserAbsolute",
-    "MoveFocuserRelative",
-    "RunAutofocus",
-    "WaitForTime",
-    "WaitForTimeSpan",
-    "WaitForAltitude",
-    "WaitUntilAboveHorizon",
-    "WaitForSunAltitude",
-    "WaitForMoonAltitude",
-    "Annotation"
-)
-
 interface SequenceWorld {
     fun nowMillis(): Long = java.lang.System.currentTimeMillis()
     fun altitudeDeg(): Double? = null
@@ -937,6 +940,4 @@ interface SequenceWorld {
     }
 }
 
-private fun isContainer(node: NinaNode): Boolean = node.className in containers
-
-private fun isKnownInstruction(node: NinaNode): Boolean = node.className in knownInstructions
+private fun isContainer(node: NinaNode): Boolean = SequenceRustPolicy.isContainer(node.className)
