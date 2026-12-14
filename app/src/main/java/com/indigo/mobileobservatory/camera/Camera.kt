@@ -111,10 +111,23 @@ data class DslrStillResult(
     val bulb: Boolean
 )
 
+sealed interface DslrExposurePhase {
+    /** Emitted at the exact monotonic millisecond (`System.nanoTime() / 1_000_000L`) the camera shutter opens. */
+    data class Integrating(val durationMs: Long, val startedAtMonotonicMs: Long) : DslrExposurePhase
+    /** Emitted as soon as shutter integration completes and SDRAM/USB readout begins. */
+    data object ReadingOut : DslrExposurePhase
+}
+
 interface CameraStillCaptureCapable {
     val stillCaptureSupported: Boolean
+    val bulbSupported: Boolean get() = false
     val supportedStillFormats: List<DslrStillFormat>
     fun captureStill(format: DslrStillFormat, outputDir: java.io.File): DslrStillResult
+    fun captureStill(
+        format: DslrStillFormat,
+        outputDir: java.io.File,
+        onPhase: (DslrExposurePhase) -> Unit
+    ): DslrStillResult = captureStill(format, outputDir)
 }
 
 interface CameraOffsetCapable {

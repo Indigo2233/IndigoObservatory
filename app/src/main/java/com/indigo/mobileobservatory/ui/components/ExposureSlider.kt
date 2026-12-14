@@ -74,7 +74,8 @@ fun ExposureSlider(
                 dragPosition = pos
             },
             onValueChangeFinished = {
-                dragPosition?.let { commit(if (it == currentPosition) null else exposureAt(it)) }
+                val inRange = exposureUs in safeMin..safeMax
+                dragPosition?.let { commit(if (inRange && it == currentPosition) null else exposureAt(it)) }
             },
             enabled = enabled,
             modifier = Modifier.fillMaxWidth().testTag("exposure_slider"),

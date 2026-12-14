@@ -8,6 +8,7 @@ object ExposureLimits {
     const val SHORT_MAX_US = 5_000_000f
     const val LONG_MIN_US = 1_000_000f
     const val STACKING_MAX_US = 300_000_000f
+    const val BULB_MAX_US = 600_000_000f
 
     val SHORT_PRESETS = listOf(
         1_000f, 10_000f, 33_333f, 100_000f, 500_000f, 1_000_000f, 5_000_000f
@@ -25,14 +26,21 @@ object ExposureLimits {
     fun uiMaxUs(cam: Camera, longExposure: Boolean): Float {
         val hwMax = cam.hwExposureMaxUs.coerceAtLeast(1f)
         return if (longExposure) {
-            if (cam.supportsSoftwareStacking) STACKING_MAX_US else hwMax
+            when {
+                cam.supportsSoftwareStacking -> STACKING_MAX_US
+                (cam as? CameraStillCaptureCapable)?.bulbSupported == true -> maxOf(hwMax, BULB_MAX_US)
+                else -> hwMax
+            }
         } else {
             minOf(hwMax, SHORT_MAX_US)
         }
     }
 
-    fun absoluteMaxUs(cam: Camera): Float =
-        if (cam.supportsSoftwareStacking) STACKING_MAX_US else cam.hwExposureMaxUs
+    fun absoluteMaxUs(cam: Camera): Float = when {
+        cam.supportsSoftwareStacking -> STACKING_MAX_US
+        (cam as? CameraStillCaptureCapable)?.bulbSupported == true -> maxOf(cam.hwExposureMaxUs, BULB_MAX_US)
+        else -> cam.hwExposureMaxUs
+    }
 
     fun presets(longExposure: Boolean, maxUs: Float): List<Float> {
         val all = if (longExposure) LONG_PRESETS else SHORT_PRESETS

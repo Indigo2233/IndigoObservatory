@@ -728,6 +728,7 @@ fun ControlPanel(
                         Switch(
                             checked = longExposureEnabled,
                             onCheckedChange = { onToggleLongExposure() },
+                            enabled = autoExposureMode == AutoExposureMode.OFF,
                             modifier = Modifier.height(24.dp)
                         )
                     }

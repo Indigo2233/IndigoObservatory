@@ -1366,4 +1366,17 @@
     <string name="autofocus_hfr_axis">HFR (px)</string>
     <string name="autofocus_plot_top">%1$.2f</string>
     <string name="autofocus_position_axis">Focuser position</string>
+    <string name="fits_header_button">FITS Header</string>
+    <string name="fits_header_title">FITS Header</string>
+    <string name="fits_header_copy">Copy Header</string>
+    <string name="fits_header_copied">FITS header copied to clipboard</string>
+    <string name="fits_header_share_file">Share .fits.hdr</string>
+    <string name="media_share_fits_header">Share FITS header (.fits.hdr)</string>
+    <string name="fits_check_camera">Instrument</string>
+    <string name="fits_check_exposure">Exposure</string>
+    <string name="fits_check_iso_gain">ISO / Gain</string>
+    <string name="fits_check_geometry">Geometry</string>
+    <string name="fits_check_pixels">Pixel Stats (0–255)</string>
+    <string name="fits_check_header_file">Header File</string>
+    <string name="fits_check_raw_file">Companion RAW</string>
 </resources>

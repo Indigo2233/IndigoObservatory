@@ -5,6 +5,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.saveable.listSaver
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
@@ -48,6 +50,8 @@ import androidx.compose.ui.window.DialogProperties
 import android.graphics.BitmapFactory
 import com.indigo.mobileobservatory.R
 import com.indigo.mobileobservatory.media.LibraryImportViewModel
+import com.indigo.mobileobservatory.media.StillFitsInspection
+import com.indigo.mobileobservatory.media.StillFitsMetadata
 import com.indigo.mobileobservatory.media.MediaImageEditSettings
 import com.indigo.mobileobservatory.media.MediaImageMemory
 import com.indigo.mobileobservatory.media.MediaImageEditing
@@ -857,9 +861,11 @@ private fun ImageViewScreen(
     var sourceBitmap by remember(fileInfo) { mutableStateOf<Bitmap?>(null) }
     var bitmap by remember(fileInfo) { mutableStateOf<Bitmap?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
-    var fitsInfo by remember { mutableStateOf("") }
+    var fitsInfo by remember(fileInfo) { mutableStateOf("") }
     var resultMetadata by remember(fileInfo) { mutableStateOf("") }
     var showMetadata by remember(fileInfo) { mutableStateOf(false) }
+    var fitsInspection by remember(fileInfo) { mutableStateOf<StillFitsInspection?>(null) }
+    var showFitsHeader by remember(fileInfo) { mutableStateOf(false) }
     var showLp750Help by remember(fileInfo) { mutableStateOf(false) }
     var indexedMedia by remember(fileInfo, recordingsDir, capturesDir) { mutableStateOf(emptyList<VideoFileInfo>()) }
     var fileToRename by remember { mutableStateOf<File?>(null) }
@@ -885,6 +891,9 @@ private fun ImageViewScreen(
     val savedSettings by editor.checkpoint.collectAsStateWithPageLifecycle()
     val dirty = editSettings != savedSettings
     val context = LocalContext.current
+    val shareFitsHdr = rememberMediaShareLauncher {
+        Toast.makeText(context, R.string.media_share_failed, Toast.LENGTH_LONG).show()
+    }
     val recipeStore = remember(context) { MediaEditRecipeStore(File(context.filesDir, "image-recipes")) }
     var recipeSaving by remember { mutableStateOf(false) }
     var linearSource by remember(fileInfo) { mutableStateOf<File?>(null) }
@@ -950,6 +959,108 @@ private fun ImageViewScreen(
                 }
             },
             confirmButton = { TextButton(onClick = { showMetadata = false }) { Text(stringResource(R.string.close)) } }
+        )
+    }
+
+    if (showFitsHeader && fitsInspection != null) {
+        val inspection = fitsInspection!!
+        val cards = inspection.cards
+        AlertDialog(
+            onDismissRequest = { showFitsHeader = false },
+            title = { Text(stringResource(R.string.fits_header_title)) },
+            text = {
+                Column(
+                    Modifier.heightIn(max = 460.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                        shape = MaterialTheme.shapes.medium
+                    ) {
+                        Column(
+                            Modifier.fillMaxWidth().padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            val instrument = listOfNotNull(
+                                cards["INSTRUME"]?.takeIf { it.isNotBlank() },
+                                cards["CAMFW"]?.takeIf { it.isNotBlank() }?.let { "($it)" }
+                            ).joinToString(" ")
+                            if (instrument.isNotBlank()) {
+                                Text("${stringResource(R.string.fits_check_camera)}: $instrument", style = MaterialTheme.typography.bodySmall)
+                            }
+                            val expVal = cards["EXPTIME"] ?: cards["EXPOSURE"]
+                            if (!expVal.isNullOrBlank()) {
+                                val exifExp = cards["EXIFEXP"]?.takeIf { it.isNotBlank() }?.let { " | EXIF $it" }.orEmpty()
+                                val reqExp = cards["REQEXP"]?.takeIf { it.isNotBlank() && it != expVal }?.let { " (req ${it}s)" }.orEmpty()
+                                Text("${stringResource(R.string.fits_check_exposure)}: ${expVal}s$exifExp$reqExp", style = MaterialTheme.typography.bodySmall)
+                            }
+                            val isoOrGain = cards["ISOSPEED"]?.takeIf { it.isNotBlank() }?.let { "ISO $it" }
+                                ?: cards["GAIN"]?.takeIf { it.isNotBlank() }?.let { "Gain $it" }
+                            if (isoOrGain != null) {
+                                Text("${stringResource(R.string.fits_check_iso_gain)}: $isoOrGain", style = MaterialTheme.typography.bodySmall)
+                            }
+                            val w = cards["NAXIS1"]; val h = cards["NAXIS2"]; val bp = cards["BITPIX"]
+                            if (!w.isNullOrBlank() && !h.isNullOrBlank()) {
+                                val planes = if ((cards["NAXIS3"]?.toIntOrNull() ?: 1) == 3) "RGB" else "Mono"
+                                Text("${stringResource(R.string.fits_check_geometry)}: ${w}×${h} · BITPIX=${bp ?: "?"} · $planes", style = MaterialTheme.typography.bodySmall)
+                            }
+                            if (cards["DATAMEAN"] != null) {
+                                Text(
+                                    "${stringResource(R.string.fits_check_pixels)}: MIN=${cards["DATAMIN"] ?: "?"} · MAX=${cards["DATAMAX"] ?: "?"} · MEAN=${cards["DATAMEAN"]} · SAT=${cards["SATPCT"] ?: "0"}%",
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                            inspection.fitsHeaderFile?.let { hdr ->
+                                Text("${stringResource(R.string.fits_check_header_file)}: ${hdr.name}", style = MaterialTheme.typography.bodySmall)
+                            }
+                            cards["RAWFILE"]?.takeIf { it.isNotBlank() }?.let { raw ->
+                                Text("${stringResource(R.string.fits_check_raw_file)}: $raw", style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                    SelectionContainer {
+                        Text(
+                            inspection.headerText,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp,
+                            modifier = Modifier.horizontalScroll(rememberScrollState())
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        cm?.setPrimaryClip(ClipData.newPlainText("FITS Header", inspection.headerText))
+                        Toast.makeText(context, R.string.fits_header_copied, Toast.LENGTH_SHORT).show()
+                    }) {
+                        Text(stringResource(R.string.fits_header_copy))
+                    }
+                    TextButton(onClick = {
+                        scope.launch {
+                            val hdr = withContext(Dispatchers.IO) {
+                                inspection.fitsHeaderFile?.takeIf { it.isFile } ?: run {
+                                    val tmp = File(context.cacheDir, "${fileInfo.file.name}.fits.hdr")
+                                    tmp.writeBytes(
+                                        StillFitsMetadata.encodeFitsHeaderBlock(
+                                            inspection.headerLines.filterNot { it.trim() == "END" }
+                                        )
+                                    )
+                                    tmp
+                                }
+                            }
+                            shareFitsHdr(listOf(hdr))
+                        }
+                    }) {
+                        Text(stringResource(R.string.fits_header_share_file))
+                    }
+                    TextButton(onClick = { showFitsHeader = false }) {
+                        Text(stringResource(R.string.close))
+                    }
+                }
+            }
         )
     }
 
@@ -1064,9 +1175,12 @@ private fun ImageViewScreen(
                             MediaImageEditSettings(gamma = 1f / FitsDisplayStretch.DISPLAY_GAMMA)
                         val decoded = MediaImageEditing.renderPreview(prepared, viewSettings) { !taskContext.isActive }
                         val metadata = StackFitsReader.readMetadata(source)
+                        val inspection = runCatching { StillFitsMetadata.inspectForViewer(source, prepared) }.getOrNull()
                         withContext(Dispatchers.Main) {
                             sourceBitmap = decoded; bitmap = decoded
-                            fitsInfo = "${prepared.originalWidth}×${prepared.originalHeight} ${sourceHeader["BITPIX"]}bit ${if (prepared.preview.channels == 3) "RGB" else "Mono"}"
+                            fitsInspection = inspection
+                            fitsInfo = inspection?.headlineSummary?.takeIf { it.isNotEmpty() }
+                                ?: "${prepared.originalWidth}×${prepared.originalHeight} ${sourceHeader["BITPIX"]}bit ${if (prepared.preview.channels == 3) "RGB" else "Mono"}"
                             colorSource = prepared.preview.channels == 3
                             resultMetadata = if (metadata.isEmpty()) "" else JSONObject(metadata).toString(2).take(20000)
                             error = null
@@ -1124,11 +1238,14 @@ private fun ImageViewScreen(
                         } ?: 0
                         if (n > 1) "  $n frames" else ""
                     } else ""
+                    val inspection = runCatching { StillFitsMetadata.inspectForViewer(source) }.getOrNull()
                     withContext(Dispatchers.Main) {
                         fitsCache = updatedCache
                         sourceBitmap = decoded.first
                         bitmap = decoded.first
-                        fitsInfo = decoded.second + extra
+                        fitsInspection = inspection
+                        val baseHeadline = inspection?.headlineSummary?.takeIf { it.isNotEmpty() } ?: decoded.second
+                        fitsInfo = baseHeadline + extra
                         colorSource = decoded.second.contains(" RGB") || decoded.second.contains("Bayer(")
                         resultMetadata = if (updatedCache.metadata.isEmpty()) "" else {
                             JSONObject(updatedCache.metadata).toString(2).take(20000)
@@ -1138,6 +1255,7 @@ private fun ImageViewScreen(
                 } else {
                     val prepared = MediaImageEditing.prepare(fileInfo.file) { !taskContext.isActive }
                     val bmp = MediaImageEditing.renderPreview(prepared, MediaImageEditSettings()) { !taskContext.isActive }
+                    val inspection = runCatching { StillFitsMetadata.inspectForViewer(fileInfo.file, prepared) }.getOrNull()
                     val sidecar = File(fileInfo.file.parentFile, "${fileInfo.file.nameWithoutExtension}.json")
                     val metadata = if (sidecar.isFile && sidecar.length() <= 16 * 1024 * 1024) {
                         runCatching { JSONObject(sidecar.readText()).toString(2).take(20000) }.getOrDefault("")
@@ -1145,6 +1263,8 @@ private fun ImageViewScreen(
                     withContext(Dispatchers.Main) {
                         sourceBitmap = bmp
                         bitmap = bmp
+                        fitsInspection = inspection
+                        fitsInfo = inspection?.headlineSummary.orEmpty()
                         colorSource = true
                         resultMetadata = metadata
                         error = null
@@ -1269,8 +1389,10 @@ private fun ImageViewScreen(
                 maxLines = 1,
                 modifier = Modifier.weight(1f)
             )
-            if (resultMetadata.isNotEmpty()) {
-                IconButton(onClick = { showMetadata = true }) {
+            if (resultMetadata.isNotEmpty() || fitsInspection != null) {
+                IconButton(onClick = {
+                    if (fitsInspection != null) showFitsHeader = true else showMetadata = true
+                }) {
                     Icon(Icons.Default.Info, stringResource(R.string.section_info), tint = ObservatoryTheme.colors.onImage)
                 }
             }
@@ -1313,8 +1435,24 @@ private fun ImageViewScreen(
                 Text(stringResource(R.string.plate_solve), color = ObservatoryTheme.colors.onImage,
                     modifier = Modifier.semantics { contentDescription = context.getString(R.string.plate_solve) })
             }
+            if (!editing && fitsInspection != null) {
+                TextButton(
+                    onClick = { showFitsHeader = true },
+                    enabled = !exporting,
+                    modifier = Modifier.testTag("media-fits-header-button")
+                ) {
+                    Icon(Icons.Default.Description, null, tint = ObservatoryTheme.colors.onImage)
+                    Spacer(Modifier.width(6.dp))
+                    Text(stringResource(R.string.fits_header_button), color = ObservatoryTheme.colors.onImage)
+                }
+            }
             val shareSource = remember(fileInfo) { firstFitsIn(fileInfo.file) ?: fileInfo.file }
             if (shareSource.isFile) MediaImageShareButton(shareSource, bitmap, enabled = !exporting)
+            if (!editing && resultMetadata.isNotEmpty() && fitsInspection != null) {
+                TextButton(onClick = { showMetadata = true }, enabled = !exporting) {
+                    Text(stringResource(R.string.section_info), color = ObservatoryTheme.colors.onImage)
+                }
+            }
         }
         if (fitsInfo.isNotEmpty()) {
             Text(fitsInfo, color = ObservatoryTheme.colors.onImage.copy(alpha = 0.7f), fontSize = 11.sp,

@@ -1366,4 +1366,17 @@
     <string name="autofocus_hfr_axis">HFR（像素）</string>
     <string name="autofocus_plot_top">%1$.2f</string>
     <string name="autofocus_position_axis">调焦器位置</string>
+    <string name="fits_header_button">FITS 头</string>
+    <string name="fits_header_title">FITS Header</string>
+    <string name="fits_header_copy">复制 Header</string>
+    <string name="fits_header_copied">已复制标准 FITS Header</string>
+    <string name="fits_header_share_file">导出 .fits.hdr</string>
+    <string name="media_share_fits_header">分享 FITS 头文件 (.fits.hdr)</string>
+    <string name="fits_check_camera">相机仪器</string>
+    <string name="fits_check_exposure">曝光时间</string>
+    <string name="fits_check_iso_gain">感光度 / 增益</string>
+    <string name="fits_check_geometry">图像规格</string>
+    <string name="fits_check_pixels">像素统计 (0–255)</string>
+    <string name="fits_check_header_file">FITS 头文件</string>
+    <string name="fits_check_raw_file">关联 RAW 原片</string>
 </resources>

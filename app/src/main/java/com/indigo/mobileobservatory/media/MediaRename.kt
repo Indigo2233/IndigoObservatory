@@ -63,13 +63,16 @@ object MediaRename {
         val targetSolveLog = com.indigo.mobileobservatory.astrometry.SolveFailureArchive.logFor(target)
         val sourceCapture = captureSidecar(file)
         val targetCapture = captureSidecar(target)
+        val sourceFitsHdr = StillFitsMetadata.fitsHeaderSidecar(file)
+        val targetFitsHdr = StillFitsMetadata.fitsHeaderSidecar(target)
         val companions = listOf(
             sourceSidecar to targetSidecar,
             sourceSolveLog to targetSolveLog,
-            sourceCapture to targetCapture
+            sourceCapture to targetCapture,
+            sourceFitsHdr to targetFitsHdr
         ).filter { (source, target) -> source.isFile && !target.exists() }
 
-        check(!listOf(target, targetSidecar, targetSolveLog, targetCapture).any { it.exists() }) { "name_exists" }
+        check(!listOf(target, targetSidecar, targetSolveLog, targetCapture, targetFitsHdr).any { it.exists() }) { "name_exists" }
         val moved = mutableListOf<Pair<File, File>>()
         try {
             check(file.renameTo(target)) { "rename_failed" }

@@ -20,6 +20,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.indigo.mobileobservatory.R
 import com.indigo.mobileobservatory.media.SolarPngGallery
+import com.indigo.mobileobservatory.media.StillFitsMetadata
 import com.indigo.mobileobservatory.media.writeMediaSharePreview
 import com.indigo.mobileobservatory.media.writeOriginalMediaZip
 import com.indigo.mobileobservatory.ui.theme.ObservatoryTheme
@@ -38,6 +39,9 @@ internal fun MediaImageShareButton(file: File, preview: Bitmap?, enabled: Boolea
     val solarPng = remember(context, file) { SolarPngGallery.isSolarPng(context, file) }
     val solveLog = remember(file) {
         com.indigo.mobileobservatory.astrometry.SolveFailureArchive.logFor(file).takeIf { it.isFile }
+    }
+    val canShareFitsHeader = remember(file) {
+        file.isFile && file.extension.lowercase() in setOf("fit", "fits", "jpg", "jpeg", "png")
     }
     fun share(files: List<File>) {
         shareFiles(files)
@@ -93,6 +97,32 @@ internal fun MediaImageShareButton(file: File, preview: Bitmap?, enabled: Boolea
                 })
             DropdownMenuItem(text = { Text(stringResource(R.string.media_share_original)) },
                 onClick = { expanded = false; share(listOf(file)) })
+            if (canShareFitsHeader) {
+                DropdownMenuItem(text = { Text(stringResource(R.string.media_share_fits_header)) }, onClick = {
+                    expanded = false
+                    preparing = true
+                    scope.launch {
+                        try {
+                            val hdrFile = withContext(Dispatchers.IO) {
+                                StillFitsMetadata.fitsHeaderSidecar(file).takeIf { it.isFile }
+                                    ?: StillFitsMetadata.inspectForViewer(file).fitsHeaderFile
+                                    ?: run {
+                                        val tmp = File(context.cacheDir, "${file.name}.fits.hdr")
+                                        tmp.writeText(StillFitsMetadata.inspectForViewer(file).headerText, Charsets.US_ASCII)
+                                        tmp
+                                    }
+                            }
+                            share(listOf(hdrFile))
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (_: Exception) {
+                            Toast.makeText(context, R.string.media_share_failed, Toast.LENGTH_LONG).show()
+                        } finally {
+                            preparing = false
+                        }
+                    }
+                })
+            }
             if (solarPng) {
                 DropdownMenuItem(text = { Text(stringResource(R.string.media_share_original_zip)) }, onClick = {
                     expanded = false

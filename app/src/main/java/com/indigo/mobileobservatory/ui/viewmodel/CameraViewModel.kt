@@ -79,6 +79,8 @@ import com.indigo.mobileobservatory.ui.components.RecordLimitType
 import com.indigo.mobileobservatory.util.DeterministicResourceCleaner
 import com.indigo.mobileobservatory.util.FileLogger
 import com.indigo.mobileobservatory.util.ImageUtils
+import com.indigo.mobileobservatory.media.CaptureFitsContext
+import com.indigo.mobileobservatory.media.StillFitsMetadata
 import com.indigo.mobileobservatory.recording.FITSWriter
 import com.indigo.mobileobservatory.recording.FitsSequenceWriter
 import com.indigo.mobileobservatory.recording.PlanetRecordingWindow
@@ -797,6 +799,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _captureFormat = MutableStateFlow(CaptureFormat.JPG)
     val captureFormat: StateFlow<CaptureFormat> = _captureFormat.asStateFlow()
+    private val dslrStillBusy = java.util.concurrent.atomic.AtomicBoolean(false)
 
     private val _recordFormat = MutableStateFlow(RecordFormat.MP4)
     val recordFormat: StateFlow<RecordFormat> = _recordFormat.asStateFlow()
@@ -1271,6 +1274,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         _pixelFormat.value = cam.currentPixelFormat
                         _supportedPixelFormats.value = cam.supportedPixelFormats
                         _recordsLiveViewAsScience.value = cam.recordsLiveViewAsScience
+                        if (!cam.recordsLiveViewAsScience && autoExposureController.mode != AutoExposureMode.OFF) {
+                            autoExposureController.mode = AutoExposureMode.OFF
+                            autoExposureController.reset()
+                            _autoExposureMode.value = AutoExposureMode.OFF
+                        }
                         _readoutMode.value = cam.currentReadoutMode
                         (cam as? CameraNativeReadoutModeCapable)?.let { readoutCapable ->
                             _nativeReadoutModes.value = readoutCapable.supportedNativeReadoutModes
@@ -3152,7 +3160,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     cam.currentExposureUs, cam.currentGain, runEpoch, softwareBin,
                     onDisk = cam.retainLargeExposuresOnDisk && interpretedFrame.data.size > QhyCamera.MAX_RETAINED_FRAME_BYTES,
                     qhy = cam as? QhyCamera)
-                if (autoExpFrameSkip++ % 10 == 0) {
+                if (cam.recordsLiveViewAsScience && autoExpFrameSkip++ % 10 == 0) {
                     val aeMax = if (_longExposureEnabled.value) {
                         ExposureLimits.absoluteMaxUs(cam)
                     } else {
@@ -3604,9 +3612,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             check(synchronized(guideOperationLock) { !guideUsesPhysicalCamera(cam) }) {
                 app.getString(R.string.capture_camera_in_use_by_guider)
             }
-            val restart = cam.isCapturing.value
-            invalidatePreviewRun(keepPlanetFraming = true)
-            if (restart) cam.stopCapture()
+            // DSLR/mirrorless Live View (!recordsLiveViewAsScience) is a framing preview, not
+            // recorded science frames; stopping/restarting capture on every Exposure/ISO/LX edit
+            // would send EndLiveView + StartLiveView and slam the DSLR reflex mirror up and down.
+            val restart = cam.isCapturing.value && cam.recordsLiveViewAsScience
+            if (restart) {
+                invalidatePreviewRun(keepPlanetFraming = true)
+                cam.stopCapture()
+            }
             try {
                 action()
                 if (cameraManager.activeCamera === cam && cam is CameraBinningCapable && cam.binningStateVerified) {
@@ -4582,12 +4595,19 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setAutoExposureMode(mode: AutoExposureMode) {
+        val effectiveMode = if (mode != AutoExposureMode.OFF &&
+            cameraManager.activeCamera?.recordsLiveViewAsScience == false
+        ) {
+            AutoExposureMode.OFF
+        } else {
+            mode
+        }
         val previous = autoExposureController.mode
-        if (previous != mode) invalidateStackSettings()
-        autoExposureController.mode = mode
-        if (mode != AutoExposureMode.OFF) autoExposureController.reset()
-        _autoExposureMode.value = mode
-        if (mode == AutoExposureMode.OFF && previous != mode) {
+        if (previous != effectiveMode) invalidateStackSettings()
+        autoExposureController.mode = effectiveMode
+        if (effectiveMode != AutoExposureMode.OFF) autoExposureController.reset()
+        _autoExposureMode.value = effectiveMode
+        if (effectiveMode == AutoExposureMode.OFF && previous != effectiveMode) {
             cameraManager.activeCamera?.let { cam -> changeCaptureSettings(cam) {} }
         }
     }
@@ -6207,13 +6227,106 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         val cam = cameraManager.activeCamera ?: return
+        val filterName = currentFilterName()
+        val selection = _captureSelection.value // Snapshot both labels before awaiting a frame.
+        val target = selection.fileLabel
+        val still = cam as? CameraStillCaptureCapable
+        if (still != null && still.stillCaptureSupported) {
+            if (!dslrStillBusy.compareAndSet(false, true)) {
+                _statusMessage.value = "正在拍摄并生成 FITS，请稍候…"
+                return
+            }
+            val expLabel = ImageUtils.formatExposure(cam.currentExposureUs)
+            _statusMessage.value = "正在曝光 ($expLabel) 并从相机内存生成 FITS…"
+            viewModelScope.launch(Dispatchers.IO) {
+                var stagedRaster: File? = null
+                try {
+                    val capturesRoot = getApplication<Application>().getExternalFilesDir("captures")
+                    val rawDir = File(capturesRoot, "RAW").apply { mkdirs() }
+                    val fitsDir = File(capturesRoot, "FITS").apply { mkdirs() }
+                    val ts = winJuposTimestamp()
+                    val info = cam.cameraInfo
+                    val cameraShort = (info?.sensorName ?: info?.name)?.replace(" ", "")?.take(20) ?: "Camera"
+                    val filterPart = if (filterName != null) "-$filterName" else ""
+                    val stem = "$ts-$target$filterPart-$cameraShort"
+                    val dslrFormat = when {
+                        DslrStillFormat.JPEG_PLUS_RAW in still.supportedStillFormats -> DslrStillFormat.JPEG_PLUS_RAW
+                        DslrStillFormat.RAW in still.supportedStillFormats -> DslrStillFormat.RAW
+                        else -> DslrStillFormat.JPEG
+                    }
+                    val shotStartedAt = Instant.now()
+                    val result = captureStillWithProgress(still, dslrFormat, rawDir)
+
+                    var archivedRaw: File? = null
+                    result.rawFile?.takeIf { it.isFile }?.let { raw ->
+                        val ext = raw.extension.lowercase().ifBlank { "nef" }
+                        val rawName = "$stem.$ext"
+                        val rawDest = File(rawDir, rawName)
+                        if (raw.canonicalPath != rawDest.canonicalPath) {
+                            raw.copyTo(rawDest, overwrite = true)
+                            raw.delete()
+                        }
+                        saveRawFileToSharedStorage(rawDest, rawName)
+                        archivedRaw = rawDest
+                        FileLogger.i(TAG, "Archived DSLR RAW companion: $rawName (${rawDest.length()} bytes)")
+                    }
+
+                    val rasterSource = result.jpegFile?.takeIf { it.isFile }?.also { stagedRaster = it }
+                        ?: archivedRaw?.let { rawFile ->
+                            val embedded = com.indigo.mobileobservatory.camera.dslr.PtpJpeg.extract(rawFile.readBytes())
+                                ?: error("Camera RAW file did not contain decodable preview image data")
+                            File(rawDir, ".stage-$stem.jpg").also { tmp ->
+                                tmp.writeBytes(embedded)
+                                stagedRaster = tmp
+                            }
+                        }
+                        ?: error("Camera did not return image data for FITS conversion")
+
+                    val fitsFile = File(fitsDir, "$stem.fits")
+                    val focalLengthMm = prefs.getFloat("plate_focal_length_mm", 0f).takeIf { it > 0f }
+                    StillFitsMetadata.writeRasterAsStandardFits(
+                        rasterSourceFile = rasterSource,
+                        destFitsFile = fitsFile,
+                        rawExifSource = archivedRaw,
+                        context = CaptureFitsContext(
+                            requestedExposureSec = result.exposureUs / 1_000_000.0,
+                            requestedIso = result.iso,
+                            bulbMode = result.bulb,
+                            cameraName = info?.name,
+                            filterName = filterName,
+                            targetName = target,
+                            imageType = selection.imageType,
+                            focalLengthMm = focalLengthMm?.toDouble(),
+                            pixelSizeUm = info?.pixelSizeUm?.toDouble(),
+                            binning = 1,
+                            exposureStartedAt = shotStartedAt,
+                            companionRawFileName = archivedRaw?.name,
+                            sourceFormat = if (archivedRaw != null) "RAW+FITS" else "FITS"
+                        )
+                    )
+                    FileLogger.i(TAG, "Saved DSLR FITS still: ${fitsFile.name} (${fitsFile.length()} bytes)")
+                    withContext(Dispatchers.Main) {
+                        _statusMessage.value = ""
+                        showCaptureNotice(app.getString(R.string.saved_file, fitsFile.name))
+                    }
+                } catch (e: Throwable) {
+                    if (e is CancellationException) throw e
+                    Log.e(TAG, "captureFits RAW still failed", e)
+                    FileLogger.e(TAG, "captureFits RAW still failed: ${e.message}", e)
+                    withContext(Dispatchers.Main) {
+                        _statusMessage.value = app.getString(R.string.capture_error_detail, e.message.orEmpty())
+                    }
+                } finally {
+                    stagedRaster?.takeIf { it.exists() }?.delete()
+                    dslrStillBusy.set(false)
+                }
+            }
+            return
+        }
         if (!cam.recordsLiveViewAsScience || cam.currentPixelFormat == PixelFormat.RGB24) {
             _statusMessage.value = app.getString(R.string.dslr_live_view_not_science)
             return
         }
-        val filterName = currentFilterName()
-        val selection = _captureSelection.value // Snapshot both labels before awaiting a frame.
-        val target = selection.fileLabel
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val captureBin = _binning.value
@@ -6275,9 +6388,16 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
         val cam = cameraManager.activeCamera ?: return
         val filterName = currentFilterName()
-        val target = _captureSelection.value.fileLabel // Snapshot the capture task before awaiting a frame.
+        val selection = _captureSelection.value
+        val target = selection.fileLabel // Snapshot the capture task before awaiting a frame.
         val still = cam as? CameraStillCaptureCapable
         if (still != null && still.stillCaptureSupported) {
+            if (!dslrStillBusy.compareAndSet(false, true)) {
+                _statusMessage.value = "正在拍摄并从相机下载 JPG，请稍候…"
+                return
+            }
+            val expLabel = ImageUtils.formatExposure(cam.currentExposureUs)
+            _statusMessage.value = "正在曝光 ($expLabel) 并从相机内存读取 JPG，请稍候…"
             viewModelScope.launch(Dispatchers.IO) {
                 try {
                     val dir = File(
@@ -6291,7 +6411,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     val filterPart = if (filterName != null) "-$filterName" else ""
                     val fileName = "$ts-$target$filterPart-$cameraShort.jpg"
                     val dest = File(dir, fileName)
-                    val result = still.captureStill(DslrStillFormat.JPEG, dir)
+                    val shotStartedAt = Instant.now()
+                    val result = captureStillWithProgress(still, DslrStillFormat.JPEG, dir)
 
                     val jpeg = result.jpegFile ?: error("Camera did not return a JPEG")
                     if (jpeg.canonicalPath != dest.canonicalPath) {
@@ -6300,15 +6421,43 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                             jpeg.delete()
                         }
                     }
+                    val focalLengthMm = prefs.getFloat("plate_focal_length_mm", 0f).takeIf { it > 0f }
+                    runCatching {
+                        StillFitsMetadata.writeCompanionFitsHeaderForStill(
+                            imageFile = dest,
+                            context = CaptureFitsContext(
+                                requestedExposureSec = result.exposureUs / 1_000_000.0,
+                                requestedIso = result.iso,
+                                bulbMode = result.bulb,
+                                cameraName = info?.name,
+                                filterName = filterName,
+                                targetName = target,
+                                imageType = selection.imageType,
+                                focalLengthMm = focalLengthMm?.toDouble(),
+                                pixelSizeUm = info?.pixelSizeUm?.toDouble(),
+                                binning = 1,
+                                exposureStartedAt = shotStartedAt,
+                                sourceFormat = "JPEG"
+                            )
+                        )
+                    }.onFailure { err ->
+                        FileLogger.w(TAG, "Failed to write companion FITS header for $fileName: ${err.message}")
+                    }
                     saveJpegFileToGallery(dest, fileName)
+                    FileLogger.i(TAG, "Saved DSLR JPEG still + FITS header: $fileName (${dest.length()} bytes)")
                     withContext(Dispatchers.Main) {
+                        _statusMessage.value = ""
                         showCaptureNotice(app.getString(R.string.saved_file, fileName))
                     }
                 } catch (e: Throwable) {
+                    if (e is CancellationException) throw e
                     Log.e(TAG, "captureJpg still failed", e)
+                    FileLogger.e(TAG, "captureJpg still failed: ${e.message}", e)
                     withContext(Dispatchers.Main) {
                         _statusMessage.value = app.getString(R.string.capture_error_detail, e.message.orEmpty())
                     }
+                } finally {
+                    dslrStillBusy.set(false)
                 }
             }
             return
@@ -6334,6 +6483,31 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     // the picture on screen: same white balance, stretch and LP700 mapping.
                     captureFrameProcessor.inheritDisplayStateFrom(frameProcessor)
                     captureFrameProcessor.writeFullResolutionJpeg(file, frame, displayed.traits)
+                    val gainCap = cam.gainCapability
+                    val focalLengthMm = prefs.getFloat("plate_focal_length_mm", 0f).takeIf { it > 0f }
+                    runCatching {
+                        StillFitsMetadata.writeCompanionFitsHeaderForStill(
+                            imageFile = file,
+                            context = CaptureFitsContext(
+                                requestedExposureSec = displayed.exposureUs / 1_000_000.0,
+                                requestedIso = if (gainCap.kind == GainControlKind.ISO) displayed.gain.toInt() else null,
+                                requestedGain = if (gainCap.kind != GainControlKind.ISO) displayed.gain.toDouble() else null,
+                                gainDb = cam.gainDbEquivalent(displayed.gain)?.toDouble(),
+                                cameraName = info?.name,
+                                filterName = filterName,
+                                targetName = target,
+                                imageType = selection.imageType,
+                                focalLengthMm = focalLengthMm?.toDouble(),
+                                pixelSizeUm = info?.pixelSizeUm?.toDouble(),
+                                binning = _binning.value,
+                                exposureStartedAt = Instant.ofEpochMilli(displayed.arrivalMs)
+                                    .minusMillis((displayed.exposureUs / 1000f).toLong()),
+                                sourceFormat = "JPEG"
+                            )
+                        )
+                    }.onFailure { err ->
+                        FileLogger.w(TAG, "Failed to write companion FITS header for $fileName: ${err.message}")
+                    }
                     FileLogger.i(TAG, "Saved JPG ${frame.width}x${frame.height}: $fileName")
                     saveJpegFileToGallery(file, fileName)
 
@@ -6385,6 +6559,105 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             }
         } catch (e: Throwable) {
             Log.e(TAG, "Failed to save JPG to gallery: ${e.message}")
+        }
+    }
+
+    private fun saveRawFileToSharedStorage(rawFile: File, fileName: String) {
+        val app = getApplication<Application>()
+        val mime = when (rawFile.extension.lowercase()) {
+            "nef", "nrw" -> "image/x-nikon-nef"
+            "cr2", "cr3" -> "image/x-canon-cr2"
+            "arw" -> "image/x-sony-arw"
+            "dng" -> "image/x-adobe-dng"
+            "pef" -> "image/x-pentax-pef"
+            "orf" -> "image/x-olympus-orf"
+            "raf" -> "image/x-fuji-raf"
+            else -> "application/octet-stream"
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                    put(MediaStore.Downloads.MIME_TYPE, mime)
+                    put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/MobileObservatory")
+                    put(MediaStore.Downloads.IS_PENDING, 1)
+                }
+                val uri = app.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                if (uri != null) {
+                    app.contentResolver.openOutputStream(uri)?.use { os ->
+                        rawFile.inputStream().use { it.copyTo(os) }
+                    }
+                    values.clear()
+                    values.put(MediaStore.Downloads.IS_PENDING, 0)
+                    app.contentResolver.update(uri, values, null, null)
+                    Log.i(TAG, "RAW saved to downloads: $uri")
+                }
+            } else {
+                val downloadsDir = File(
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                    "MobileObservatory"
+                )
+                downloadsDir.mkdirs()
+                val destFile = File(downloadsDir, fileName)
+                rawFile.copyTo(destFile, overwrite = true)
+                MediaScannerConnection.scanFile(
+                    app, arrayOf(destFile.absolutePath), arrayOf(mime)
+                ) { path, uri -> Log.i(TAG, "RAW scanned: $path -> $uri") }
+            }
+        } catch (e: Throwable) {
+            Log.e(TAG, "Failed to mirror RAW file to shared storage: ${e.message}")
+        }
+    }
+
+    private data class StillIntegrationWindow(val durationMs: Long, val startedAtMonotonicMs: Long)
+    @Volatile private var stillIntegrationWindow: StillIntegrationWindow? = null
+    private var stillExposureTimerJob: kotlinx.coroutines.Job? = null
+
+    private suspend fun captureStillWithProgress(
+        still: CameraStillCaptureCapable,
+        format: DslrStillFormat,
+        outputDir: File
+    ): DslrStillResult {
+        stillIntegrationWindow = null
+        stillExposureTimerJob?.cancel()
+        stillExposureTimerJob = viewModelScope.launch {
+            try {
+                while (true) {
+                    val window = stillIntegrationWindow
+                    if (window != null && window.durationMs >= 500L) {
+                        val nowMono = System.nanoTime() / 1_000_000L
+                        val elapsed = (nowMono - window.startedAtMonotonicMs).coerceAtLeast(0L).toFloat()
+                        val total = window.durationMs.toFloat()
+                        val remaining = (total - elapsed).coerceAtLeast(0f)
+                        _exposureProgressFraction.value = (elapsed / total).coerceIn(0f, 1f)
+                        _exposureCountdown.value = remaining / 1000f
+                    } else {
+                        _exposureProgressFraction.value = 0f
+                        _exposureCountdown.value = 0f
+                    }
+                    kotlinx.coroutines.delay(50)
+                }
+            } catch (_: kotlinx.coroutines.CancellationException) { }
+        }
+        return try {
+            still.captureStill(format, outputDir) { phase ->
+                when (phase) {
+                    is DslrExposurePhase.Integrating -> {
+                        stillIntegrationWindow = StillIntegrationWindow(phase.durationMs, phase.startedAtMonotonicMs)
+                    }
+                    DslrExposurePhase.ReadingOut -> {
+                        stillIntegrationWindow = null
+                        _exposureProgressFraction.value = 0f
+                        _exposureCountdown.value = 0f
+                    }
+                }
+            }
+        } finally {
+            stillIntegrationWindow = null
+            stillExposureTimerJob?.cancel()
+            stillExposureTimerJob = null
+            _exposureProgressFraction.value = 0f
+            _exposureCountdown.value = 0f
         }
     }
 
@@ -6612,6 +6885,17 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         exposureTimerJob = viewModelScope.launch {
             try {
                 while (true) {
+                    val activeCam = cameraManager.activeCamera
+                    if (activeCam != null && !activeCam.recordsLiveViewAsScience) {
+                        // DSLR/mirrorless Live View is a framing stream; still exposure countdown is
+                        // driven strictly by captureStillWithProgress() while the physical shutter is open.
+                        if (stillIntegrationWindow == null) {
+                            _exposureProgressFraction.value = 0f
+                            _exposureCountdown.value = 0f
+                        }
+                        kotlinx.coroutines.delay(100)
+                        continue
+                    }
                     val expUs = _exposureUs.value
 
                     val expMs = expUs / 1000f
