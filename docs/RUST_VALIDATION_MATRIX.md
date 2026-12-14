@@ -37,6 +37,8 @@
 | RUST-11 | 录像规范化与 NV12 | SER/PSER、Mono/RGB/Bayer、Y/UV 逐字节样本 | 截断、非法布局、编码失败 | 原地压缩、复用 Y/UV、无整帧额外副本 | `RawRecordingNormalizerTest`、`Mp4YuvConverterTest`、Android JNI 测试 | 实体 MediaCodec 与厂商格式 |
 | RUST-12 | 预览直方图和行星质量 | Mono/RGB 各布局、Laplacian、分位数、黑帧 | 取消回调、空 ROI、无有效样本 | 256/1024 桶、采样工作区、ROI 隔离 | 直方图测试、`PlanetaryQualityEstimator` 测试、Android JNI 测试 | GPU 预览与真机温度压力 |
 | RUST-13 | 导星测量扩展 | PHD2 星点 fixture、质心与 HFD 参考 | 丢星、无效搜索窗口、取消 | 像素缓存上限 | `Phd2StarReferenceTest`、`GuideLocalReconstructionTest` | 仍为评估项 |
+| RUST-14A | Iris MOC3 求值 | 旧 PurismCore 42×4 Float 金样，SHA-256 `96d2329947f73e10c13d698081455088e8d56a91dc7a16b36df14fb9ada67e34` | 空模型、超长模型、参数/结构不匹配、缺库 | 模型输入上限 65,536 字节，初始化内存 2 MiB 上限 | `iris_model` Rust 测试、`IrisPuppetInstrumentedTest` | 实体手机动画内存/帧率 |
+| RUST-14B | Vulkan Bayer 预览 | 四种 CFA、两种插值、奇数尺寸、分条 halo，与 CPU 逐像素一致 | dispatch 失败、输出不一致、取消、非 Vulkan 设备降级 | 输入约 1.02 MiB、输出 1 MiB，驱动开销另计 | `VulkanBayerPreviewTest` | 骁龙/天玑真机 GPU 与功耗 |
 
 ## 篡改检测
 
@@ -51,7 +53,7 @@
 动作基线来自真实 `SequenceEngine` 执行路径。像素基线来自生产 `SoftwareBinning` JNI 路径。
 元数据基线固定结构用于验证规范化比较器，后续清单格式增加字段时必须同步更新摘要。
 
-## 当前执行记录（2026-12-14）
+## 当前执行记录（2026-12-15）
 
 | 检查 | 结果 |
 |---|---|
@@ -62,6 +64,8 @@
 | Android 34 x86_64 模拟器 | `SequenceSessionInstrumentedTest` 1 项通过，21.458 秒 |
 | Android 构建 | `assembleDebugAndroidTest`、`lintDebug`、`assembleDebug` 通过 |
 | Lint | 0 errors、475 warnings，警告均来自项目既有代码 |
+| Iris Rust JNI | 2 项 Rust 测试和 6 项 Android 动画测试通过，168 个 Float 逐位一致 |
+| Vulkan Bayer Rust JNI | 2 项 Android JNI 测试通过，覆盖全部 CFA、插值、尺寸、不一致和取消 |
 
 模拟器覆盖生产序列引擎、Rust JNI、虚拟设备、FITS/session 写入、取消和恢复。实体相机、USB、
 架台和导星型号仍未纳入本轮模拟器结果。

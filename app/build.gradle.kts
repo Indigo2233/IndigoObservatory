@@ -157,6 +157,8 @@ val rustDwtStackDirectory = file("src/main/rust/dwt_stack")
 val rustImagingCodecDirectory = file("src/main/rust/imaging_codec")
 val rustPhd2GuidingDirectory = file("src/main/rust/phd2_guiding")
 val rustObservatoryDomainDirectory = file("src/main/rust/observatory_domain")
+val rustIrisModelDirectory = file("src/main/rust/iris_model")
+val rustVulkanBayerDirectory = file("src/main/rust/vulkan_bayer")
 val rustStackJniLibsDirectory = layout.buildDirectory.dir("rustJniLibs/stack")
 val rustPlanetaryJniLibsDirectory = layout.buildDirectory.dir("rustJniLibs/planetary")
 val rustDemosaicJniLibsDirectory = layout.buildDirectory.dir("rustJniLibs/demosaic")
@@ -167,6 +169,8 @@ val rustDwtStackJniLibsDirectory = layout.buildDirectory.dir("rustJniLibs/dwt_st
 val rustImagingCodecJniLibsDirectory = layout.buildDirectory.dir("rustJniLibs/imaging_codec")
 val rustPhd2GuidingJniLibsDirectory = layout.buildDirectory.dir("rustJniLibs/phd2_guiding")
 val rustObservatoryDomainJniLibsDirectory = layout.buildDirectory.dir("rustJniLibs/observatory_domain")
+val rustIrisModelJniLibsDirectory = layout.buildDirectory.dir("rustJniLibs/iris_model")
+val rustVulkanBayerJniLibsDirectory = layout.buildDirectory.dir("rustJniLibs/vulkan_bayer")
 val rustTargets = if (emulatorTest) listOf("x86", "x86_64") else listOf("arm64-v8a")
 val rustAndroidTargetDirectory = layout.buildDirectory.dir("rust-target/android")
 val rustHostTargetDirectory = layout.buildDirectory.dir("rust-target/host")
@@ -446,6 +450,69 @@ val buildRustObservatoryDomain by tasks.registering(Exec::class) {
     )
 }
 
+val buildRustIrisModel by tasks.registering(Exec::class) {
+    group = "build"
+    description = "Builds the pure Rust Iris MOC3 evaluator."
+    workingDir(rustIrisModelDirectory)
+    inputs.files(
+        fileTree(rustIrisModelDirectory) {
+            exclude("target/**")
+        },
+        fileTree(file("src/main/assets/iris")) {
+            include("iris.model3.json", "iris.moc3")
+        }
+    )
+    inputs.property("rustTargets", rustTargets)
+    outputs.dir(rustIrisModelJniLibsDirectory)
+    environment("CARGO_TARGET_DIR", rustAndroidTargetDirectory.get().asFile.absolutePath)
+    environment("CARGO_BUILD_JOBS", "1")
+    commandLine(
+        buildList {
+            add("cargo")
+            add("ndk")
+            rustTargets.forEach {
+                add("-t")
+                add(it)
+            }
+            add("-o")
+            add(rustIrisModelJniLibsDirectory.get().asFile.absolutePath)
+            add("build")
+            add("--release")
+            add("--locked")
+        }
+    )
+}
+
+val buildRustVulkanBayer by tasks.registering(Exec::class) {
+    group = "build"
+    description = "Builds the pure Rust Vulkan Bayer preview backend."
+    workingDir(rustVulkanBayerDirectory)
+    inputs.files(
+        fileTree(rustVulkanBayerDirectory) {
+            exclude("target/**")
+        }
+    )
+    inputs.property("rustTargets", rustTargets)
+    outputs.dir(rustVulkanBayerJniLibsDirectory)
+    environment("CARGO_TARGET_DIR", rustAndroidTargetDirectory.get().asFile.absolutePath)
+    environment("CARGO_BUILD_JOBS", "1")
+    commandLine(
+        buildList {
+            add("cargo")
+            add("ndk")
+            rustTargets.forEach {
+                add("-t")
+                add(it)
+            }
+            add("-o")
+            add(rustVulkanBayerJniLibsDirectory.get().asFile.absolutePath)
+            add("build")
+            add("--release")
+            add("--locked")
+        }
+    )
+}
+
 val buildRustPhd2Guiding by tasks.registering(Exec::class) {
     group = "build"
     description = "Builds the Rust PHD2 Gaussian-process and Z-filter core."
@@ -710,6 +777,8 @@ val buildRustNativeLibraries by tasks.registering {
         buildRustDwtStack,
         buildRustImagingCodec,
         buildRustObservatoryDomain,
+        buildRustIrisModel,
+        buildRustVulkanBayer,
         buildRustPhd2Guiding,
         verifyRustSolarScanPackaging
     )
@@ -721,7 +790,9 @@ buildRustCalibration.configure { mustRunAfter(buildRustDemosaic) }
 buildRustDwtStack.configure { mustRunAfter(buildRustCalibration) }
 buildRustImagingCodec.configure { mustRunAfter(buildRustDwtStack) }
 buildRustObservatoryDomain.configure { mustRunAfter(buildRustImagingCodec) }
-buildRustPhd2Guiding.configure { mustRunAfter(buildRustObservatoryDomain) }
+buildRustIrisModel.configure { mustRunAfter(buildRustObservatoryDomain) }
+buildRustVulkanBayer.configure { mustRunAfter(buildRustIrisModel) }
+buildRustPhd2Guiding.configure { mustRunAfter(buildRustVulkanBayer) }
 buildRustSolarScanCargo.configure { mustRunAfter(buildRustCalibration) }
 
 tasks.matching { it.name == "preBuild" || it.name.endsWith("JniLibFolders") }.configureEach {
@@ -942,6 +1013,8 @@ android {
             jniLibs.srcDir(rustDwtStackJniLibsDirectory)
             jniLibs.srcDir(rustImagingCodecJniLibsDirectory)
             jniLibs.srcDir(rustObservatoryDomainJniLibsDirectory)
+            jniLibs.srcDir(rustIrisModelJniLibsDirectory)
+            jniLibs.srcDir(rustVulkanBayerJniLibsDirectory)
             jniLibs.srcDir(rustPhd2GuidingJniLibsDirectory)
             jniLibs.srcDir(rustSolarScanJniLibsDirectory)
             if (stellariumNonCommercial) {

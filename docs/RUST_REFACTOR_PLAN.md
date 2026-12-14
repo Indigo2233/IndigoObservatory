@@ -22,7 +22,7 @@
 Kotlin 共 121,248 行，`ui/` 占其 41.3%。这些比例只描述源码规模，运行耗时和
 APK 体积需要另测。
 
-**当前 Rust 能力。** `stack_accumulator`、`planetary_stack`、`demosaic`、`calibration`、`dwt_stack`、`imaging_codec`、`phd2_guiding` 和 `solar_scan` 已接入 Android 与主机测试构建。保留深空 Welford 流式累积。切换 PWS/Drizzle 会改变科学结果，另立算法验证任务。2026-12-14 已删除 VNG、双线性、DDFAPD、行星 warp 和校准路径的 Kotlin 生产回退。参见 [v1.1.1 验证记录](releases/v1.1.1.md) 和 [PHD2 外部参考仓库](PHD2_EXTERNAL_REFERENCE.md)。
+**当前 Rust 能力。** `stack_accumulator`、`planetary_stack`、`demosaic`、`calibration`、`dwt_stack`、`imaging_codec`、`phd2_guiding`、`solar_scan`、`iris_model` 和 `vulkan_bayer` 已接入 Android 与主机测试构建。保留深空 Welford 流式累积。切换 PWS/Drizzle 会改变科学结果，另立算法验证任务。2026-12-14 已删除 VNG、双线性、DDFAPD、行星 warp 和校准路径的 Kotlin 生产回退。参见 [v1.1.1 验证记录](releases/v1.1.1.md) 和 [PHD2 外部参考仓库](PHD2_EXTERNAL_REFERENCE.md)。
 
 **需要核对的版本。** `AGENTS.md` 记录 MJSol'Ex `2b047d9`，当前 Git 子模块指针、发布说明及 [AGPL 源码交付记录](../AGPL_SOURCE_DELIVERY.md) 指向 `9986a75`。两个版本包含 FITS、光谱和校正差异。保存现状并分别记录提交与补丁状态，在专项核对完成前冻结太阳重建依赖。维持 `default-features = false`、现有 JNI 职责和 APK 体积检查。
 
@@ -42,7 +42,7 @@ APK 体积需要另测。
 |---|---|---|
 | Rust 计算模块 | 新增的整帧变换、科学计算、可批处理的匹配与统计、独立协议编解码、确定性决策 | 输入显式包含单位、布局、时刻和状态。返回数据或待执行动作。可脱离 Android 测试 |
 | Kotlin 适配与业务流程 | Compose、ViewModel、协程、权限、Camera2、MediaCodec、文件事务、服务、设备连接和停止 | 继续持有任务、时钟、会话、缓冲池和指令执行权。相机、架台、配件各自独立 |
-| C/C++ 原生适配 | 厂商 SDK、USB 文件描述符、回调、ABI 兼容、Vulkan 资源、Iris 模型 | 新增 C/C++ 限于确有原生接口约束的适配，代码评审需标明 SDK、资源归属和测试设备 |
+| C/C++ 原生适配 | 厂商 SDK、USB 文件描述符、回调、ABI 兼容 | 新增 C/C++ 限于确有原生接口约束的适配，代码评审需标明 SDK、资源归属和测试设备 |
 
 - 对新增领域功能，设计时先写 Rust 接口和对应测试。需要逐字段跨 JNI、只有一次简单判断或强依赖 Android 状态时，保留 Kotlin，并在评审中说明原因。
 - 对存量代码，先测量调用频率、耗时、内存、复制次数和异常路径。优先选择有实测开销、跨路径重复或明确维护风险且能回放的单元。缺少性能数据时先采样，收益不足时保留原实现。
@@ -74,8 +74,10 @@ APK 体积需要另测。
 | 5 | RUST-07B 指向与天文计算 | 先处理 `CoordinateTransform` 相关批量坐标计算，再评估 `WideFieldStarExtractor`、`WideFieldSolver`、`PolarAlignmentCalculator`。保留相机、传感器时间线与校准有效性检查 | 高。坐标约定、候选排序、歧义拒绝、到位判定全部通过。先离线回放，再做独立夜间验证 | 12–20 |
 | 6 | RUST-07C/D 序列 | C 提取 `SequencePolicy` 的条件和触发器决策。D 在虚拟硬件下逐项验证 `SequenceEngine` 的状态转移。`SequenceRuntime`、服务、协程、持久化和设备执行保留 Kotlin | 很高。恢复时零重复曝光，取消后零新增动作。虚拟硬件、进程恢复、手机和真实设备按层验收 | 15–25 |
 | 7 | RUST-13 导星扩展与清理 | 依据前几批结果评估 `GuideStarAnalysis`、`Phd2StarMeasurement` 的测量部分。逐项清理已过观察期的旧生产实现 | 很高。保留脉冲输出、停止与丢星处置。先回放，再实机闭环。无对应设备时保留旧路径 | 另估 |
+| 8 | RUST-14A Iris MOC3 | 用纯 Rust `mocari` 替代 PurismCore C/JNI，保留 42 帧 UV 金样 | 168 个 Float 逐位一致，Android 动画测试通过 | 完成 |
+| 9 | RUST-14B Vulkan Bayer | 用 Rust `ash` 替代 C++ 主机层，保留 GLSL compute shader | 全部 CFA、插值、尺寸、对齐、取消和降级一致 | 完成 |
 
-截至 2026-12-14，RUST-09 与 RUST-07C/D 已完成。统一证据和剩余硬件覆盖见
+截至 2026-12-15，RUST-09、RUST-07C/D、RUST-14A 与 RUST-14B 已完成。统一证据和剩余硬件覆盖见
 [Rust 统一验证矩阵](RUST_VALIDATION_MATRIX.md)及[迁移清单](RUST_MIGRATION_TODO.md)。
 
 **依赖与停止条件。** 第 0 批为共同前置。第 2、3 批复用第 1 批的帧接口与验证设施。第 4、5 批可在试点通过后按设备和数据可用性调序。第 6 批涉及设备的动作需先完成相应协议和指向回放。某项在原始测量、差异比对或真机验证阶段未通过时，隔离该项，继续其他独立单元。禁止把算法优化、参数调整、界面重做和语言迁移放进同一次切换。
@@ -83,7 +85,7 @@ APK 体积需要另测。
 ### C/C++ 的处置
 
 1. 保留 `qhyccd_jni.cpp`、`qhy_usb_transfers.cpp`、`toupcam_jni.cpp` 和 `usb_helper_jni.cpp` 的资源管理。QHY 传输取消与释放互斥、ToupTek 回调线程、USB 文件描述符归属均依赖具体 SDK。以后只有发现可分离的计算且能回放，才提取为 Rust 函数。先用 `scripts/tests/qhy_usb_transfers_test.cpp` 和 `UsbFdOwnershipInstrumentedTest` 固定行为。
-2. 保留 Vulkan Bayer 着色器和资源管理。用 `VulkanBayerPreviewTest` 核对输出与降级行为。Iris 的 C 源文件依赖 `PurismCoreBundle.h` 与 JNI，`rust-anything analyze` 对该目录报告 2 处解析错误，`<jni.h>` 适配未知，无可直接迁移单元。Kotlin 与 C++ 的候选来自源码和调用链核对，按项目自己的 JNI 和测试方式验证。
+2. Vulkan Bayer 主机层已迁入 Rust `ash` 实现，保留原有 GLSL 计算着色器源码和预编译 SPIR-V。Iris 已改用纯 Rust `mocari` 求值 MOC3，并以旧 PurismCore 的 168 个 Float 输出作为逐位金样。两条 JNI 路径继续使用原库名，Kotlin 调用边界不变。
 3. 冻结 ZWO 的 `libusb-1.0.so` 和 7,042,880 字节官方 `libASICamera2.so`。核对 ZWO、QHY、Player One 的 `libusb-1.0.so`、`libusb1.0.so`、`libusb-1.0-po.so` 各自 SONAME 与依赖指向，禁止用 `pickFirsts` 覆盖冲突。保持 JNI 包名与既有导出。详见 [原生库说明](../app/src/main/jniLibs/README.md)。
 
 ## 4. 首个试点的工作单
@@ -210,7 +212,7 @@ cargo test --locked --manifest-path $manifest
 .\Build.ps1 -NonCommercial
 ```
 
-- [Android CI](../.github/workflows/android-ci.yml) 已对 8 个 crate 做格式、Clippy 与测试。新增 crate 时同步更新主机库、Android 库、CI 和打包检查。Rust 固定 1.95.0，NDK 25.1.8937393，CI 使用 cargo-ndk 4.1.2。
+- [Android CI](../.github/workflows/android-ci.yml) 已对当前 Rust crate 做格式、Clippy 与测试。新增 crate 时同步更新主机库、Android 库、CI 和打包检查。Rust 固定 1.95.0，NDK 25.1.8937393，CI 使用 cargo-ndk 4.1.2。
 - `assembleDebugAndroidTest` 仅编译测试。用 [模拟器流程](EMULATOR_SEQUENCE_TEST.md) 验证 x86/x86_64，按 [设备流程](BUILD_AND_DEVICE_TEST.md) 验证 arm64-v8a 的真实加载和任务。模拟器通过后仍要实测相机与设备。性能构建关闭序列，序列验收使用启用该功能的构建。常规调试构建保持 `versionCode` 不变。
 - 主机测试记录见 `app/build/test-results/testDebugUnitTest/`。每批在 `out/` 下按提交和设备隔离详细日志，入库只记录可复核的结论与可分发样本。将审查结果与以下记录一并写回 [迁移清单](RUST_MIGRATION_TODO.md)。
 

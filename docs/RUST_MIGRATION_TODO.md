@@ -14,6 +14,8 @@
 - [x] **RUST-12A/B** 预览直方图统计和行星质量评估已迁移到 Rust，位深探测、拉伸点、采样辅助函数与调用边界保留在 Kotlin。
 - [x] **RUST-07A/B** 配件与架台协议、指向和天文计算已迁移到 `observatory_domain`，生产路径不保留 Kotlin 计算回退。
 - [x] **RUST-07C/D** 序列条件与触发器、序列状态转移已迁移到 Rust 决策接口。
+- [x] **RUST-14A** Iris 的 MOC3 求值已从 PurismCore C/JNI 迁入纯 Rust `mocari` JNI。
+- [x] **RUST-14B** Vulkan Bayer 主机层已从 C++ 迁入 Rust `ash`，GLSL compute shader 保持不变。
 - [ ] **RUST-13** 评估导星测量扩展，逐项清理已通过观察期的旧生产实现。
 
 ## 工具链
@@ -247,6 +249,16 @@ cargo install cargo-ndk --locked
 - Compose UI、`Activity`、`ViewModel`、生命周期和权限。
 - USB、蓝牙、Camera2、MediaCodec、ContentResolver、MediaStore、WebView。
 - 厂商 SDK 的 JAR/AAR 和必须保留的 C/C++ 二进制。
+
+## RUST-14A/B：Iris 与 Vulkan Bayer 原生层
+
+- 状态：完成（2026-12-15）。
+- **RUST-14A**：新增 `app/src/main/rust/iris_model`，使用纯 Rust `mocari 0.4.3` 解析固定 `iris.moc3`、设置 `ParamIrisFrame`、更新 mesh 并提取 42 个纹理矩形。删除 `iris_jni.c`、`PurismCoreBundle.h` 和对应 CMake target，Kotlin `IrisModelFrames` 的原 JNI 签名保持不变。
+- **RUST-14B**：新增 `app/src/main/rust/vulkan_bayer`，使用 Rust `ash 0.38.0` 管理 Vulkan 实例、设备、内存、描述符、命令缓冲、fence、取消和 JNI。删除 `vulkan_bayer.cpp` 和 CMake target，保留原 GLSL shader 源码及预编译 SPIR-V。Kotlin `VulkanBayerNative` 的原 JNI 签名保持不变。
+- Iris 金样：旧 PurismCore 对全部 42 帧输出 168 个 Float，golden SHA-256 为 `96d2329947f73e10c13d698081455088e8d56a91dc7a16b36df14fb9ada67e34`。Rust 输出逐值比较通过，包含 y 方向最后一个 ULP 的运算顺序复现。
+- Android 34 x86_64：`VulkanBayerPreviewTest` 2 项和 `IrisPuppetInstrumentedTest` 6 项通过，共 8 项。
+- arm64 APK 中 `libiris_model.so` 为 716,816 字节，`libvulkan_bayer.so` 为 438,128 字节。两个库均导出原 JNI 符号，Iris 依赖 `libdl`、`libm`、`libc`，Vulkan 库依赖 `libdl`、`libc` 并在运行时加载系统 Vulkan loader。
+- `mocari 0.4.3` 使用 MIT 许可，`ash 0.38.0` 使用 MIT 或 Apache-2.0 双许可。Iris NOTICE 已改为 Mocari，PurismCore 许可文件已从当前文件树移除。
 
 ## 审查与推送
 
