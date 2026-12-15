@@ -1,5 +1,7 @@
 package com.indigo.mobileobservatory.stacking
 
+import com.indigo.mobileobservatory.recording.ImagingCancelCheck
+import com.indigo.mobileobservatory.recording.ImagingCodecNative
 import java.util.concurrent.CancellationException
 import kotlin.math.*
 
@@ -261,19 +263,49 @@ data class ProcessedStack(val image: LinearImage, override val parameters: Stack
 object StackPostProcessor {
     fun process(linear: LinearImage, parameters: StackProcessingParameters, cancelled: () -> Boolean = { false }): ProcessedStack {
         val start = System.nanoTime()
-        val prepared = prepare(linear,parameters,cancelled=cancelled)
+        validateParameters(parameters)
+        if (cancelled()) throw CancellationException("Processing cancelled")
         if (parameters.preset == ProcessingPreset.RAW)
-            return ProcessedStack(linear,parameters,null,prepared.whiteBalanceGains,(System.nanoTime()-start)/1_000_000)
+            return ProcessedStack(linear,parameters,null,listOf(1.0,1.0,1.0),(System.nanoTime()-start)/1_000_000)
+        check(ImagingCodecNative.available) { "Rust imaging codec is unavailable" }
+        val source = displaySource(linear, parameters, null, cancelled)
+        val background = source.model
         val output = FloatArray(linear.pixels.size)
-        for (y in 0 until linear.height) {
-            if (cancelled()) throw CancellationException("Postprocessing cancelled")
-            for (x in 0 until linear.width) {
-                val p = y*linear.width+x
-                prepared.writePixel(p,output,p*linear.channels)
-            }
-        }
+        val appliedBackground = background?.takeIf { it.applied }
+        val gains = ImagingCodecNative.stackProcessFull(
+            linear.pixels,
+            output,
+            linear.width,
+            linear.height,
+            linear.channels,
+            doubleArrayOf(
+                parameters.blackPoint,
+                parameters.whitePoint,
+                parameters.midtone,
+                parameters.curve,
+                parameters.brightness,
+                parameters.localContrast,
+                parameters.highlightCompression,
+                parameters.sharpening,
+                parameters.redBalance,
+                parameters.blueBalance,
+                parameters.saturation
+            ),
+            intArrayOf(
+                parameters.preset.ordinal,
+                parameters.displayVersion,
+                if (parameters.autoWhiteBalance) 1 else 0,
+                if (parameters.stretchEnabled) 1 else 0,
+                if (parameters.whiteBalanceEnabled) 1 else 0,
+                if (parameters.saturationEnabled) 1 else 0
+            ),
+            appliedBackground?.coefficients?.flatten()?.toDoubleArray() ?: DoubleArray(0),
+            appliedBackground?.channelAnchors?.toDoubleArray() ?: DoubleArray(0),
+            appliedBackground?.strength ?: 0.0,
+            ImagingCancelCheck { cancelled() }
+        )
         return ProcessedStack(LinearImage(linear.width,linear.height,linear.channels,output),parameters,
-            prepared.background,prepared.whiteBalanceGains,(System.nanoTime()-start)/1_000_000)
+            background,gains.toList(),(System.nanoTime()-start)/1_000_000)
     }
 
     /** Prepare reusable tone mapping without an output image. Only enabled spatial filters
@@ -289,11 +321,7 @@ object StackPostProcessor {
     private fun prepareInternal(linear: LinearSamples, parameters: StackProcessingParameters,
                                 backgroundCache: BackgroundModelCache?, striped: Boolean, cancelled: () -> Boolean): PreparedStack {
         val start = System.nanoTime()
-        require(parameters.whitePoint > parameters.blackPoint && parameters.whitePoint.isFinite() && parameters.blackPoint.isFinite())
-        require(parameters.midtone in .01.. .99 && parameters.curve in 0.0..200.0 && parameters.brightness in .05..8.0)
-        require(parameters.sharpening in 0.0..2.0 && parameters.localContrast in 0.0..1.0 && parameters.highlightCompression in 0.0..1.0)
-        require(parameters.redBalance in .25..4.0 && parameters.blueBalance in .25..4.0 && parameters.saturation in 0.0..2.0)
-        require(parameters.displayVersion in 1..3) { "Unsupported display processing version" }
+        validateParameters(parameters)
         if (cancelled()) throw CancellationException("Processing cancelled")
         if (parameters.preset == ProcessingPreset.RAW) return PreparedStack(BackgroundPixels(linear,null),parameters,
             null,doubleArrayOf(1.0,1.0,1.0),null,null,null,0.0,start)
@@ -325,6 +353,14 @@ object StackPostProcessor {
         return PreparedStack(source,parameters,bg,gains,luma,detailBlur,contrastBlur,noise,start,multiscale,strip)
     }
 
+    private fun validateParameters(parameters: StackProcessingParameters) {
+        require(parameters.whitePoint > parameters.blackPoint && parameters.whitePoint.isFinite() && parameters.blackPoint.isFinite())
+        require(parameters.midtone in .01.. .99 && parameters.curve in 0.0..200.0 && parameters.brightness in .05..8.0)
+        require(parameters.sharpening in 0.0..2.0 && parameters.localContrast in 0.0..1.0 && parameters.highlightCompression in 0.0..1.0)
+        require(parameters.redBalance in .25..4.0 && parameters.blueBalance in .25..4.0 && parameters.saturation in 0.0..2.0)
+        require(parameters.displayVersion in 1..3) { "Unsupported display processing version" }
+    }
+
     /** Bounded low-resolution background plus midscale structure. The full-resolution image is
      * only sampled on this grid, so live rendering cost does not scale with sensor resolution. */
     private fun buildMultiscale(
@@ -334,8 +370,8 @@ object StackPostProcessor {
     ): StackMultiscaleModel? {
         val image = source.image
         val longest = max(image.width, image.height)
-        val width = max(24, image.width * 320 / longest)
-        val height = max(24, image.height * 320 / longest)
+        val width = max(24, (image.width.toLong() * 320 / longest).toInt())
+        val height = max(24, (image.height.toLong() * 320 / longest).toInt())
         val count = width * height
         val luminance = FloatArray(count)
         val valid = BooleanArray(count)

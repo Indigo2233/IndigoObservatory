@@ -3,6 +3,7 @@ package com.indigo.mobileobservatory.stacking
 import org.junit.Assert.*
 import org.junit.Test
 import java.util.Random
+import java.util.concurrent.CancellationException
 import kotlin.math.*
 
 class StackPostProcessorTest {
@@ -100,5 +101,16 @@ class StackPostProcessorTest {
             assertEquals(result.image.pixels[p*3+1],result.image.pixels[p*3+2],1e-5f)
         }
         assertTrue(result.image.pixels.all { it in 0f..1f })
+    }
+
+    @Test fun rawStillValidatesParametersAndHonorsCancellation() {
+        val image=LinearImage(4,1,1,floatArrayOf(.1f,.2f,.3f,.4f))
+        val raw=StackProcessingParameters.preset(ProcessingPreset.RAW)
+        assertThrows(IllegalArgumentException::class.java) {
+            StackPostProcessor.process(image,raw.copy(displayVersion=4))
+        }
+        assertThrows(CancellationException::class.java) {
+            StackPostProcessor.process(image,raw) { true }
+        }
     }
 }

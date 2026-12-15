@@ -41,6 +41,7 @@
 | RUST-14B | Vulkan Bayer 预览 | 四种 CFA、两种插值、奇数尺寸、分条 halo，与 CPU 逐像素一致 | dispatch 失败、输出不一致、取消、非 Vulkan 设备降级 | 输入约 1.02 MiB、输出 1 MiB，驱动开销另计 | `VulkanBayerPreviewTest` | 骁龙/天玑真机 GPU 与功耗 |
 | RUST-15A | FITS、LP700 与 8 位 Bayer | 独立 Kotlin oracle、真实弱 CFA、四种 CFA、两种插值、奇数尺寸、显示窗口和 LP700 recipe | 截断 FITS、非法头、取消、映射失败、输出别名 | 预览最多 1600 边、LP700 原位处理 | `imaging_codec`、FITS/LP700 JVM 测试、Android 成像输入测试 | 大尺寸真实 FITS 内存与设备耗时 |
 | RUST-15B | ASTAP Gray 与 Sum2 | 真实弱 CFA 固定 SHA-256、8/16 位输入、16/32 位输出和 FITS 块补齐 | 截断输入、奇数尺寸、非法 BITPIX/BSCALE、取消 | 逐行流式处理，不保存整帧转换副本 | `AstapGrayInputTest`、`AstapSum2InputTest`、Android 成像输入测试 | 真实 ASTAP 进程耗时与低存储空间 |
+| RUST-16A1 | 叠加显示整帧处理 | 旧 Kotlin Float 位金样、固定背景摘要、Android Rust/Kotlin 标量 oracle、三次性能校验和 | JNI 数组别名、非法 preset/参数、阶段取消 | 整帧输入/输出各一份；滤镜平面按参数分配 | `StackPostProcessorTest`、`StackPreparedProcessingTest`、`StackDisplayRustInstrumentedTest`、`imaging_codec` 单元测试 | 16 MP arm64 峰值和真机耗时 |
 
 ## 篡改检测
 
@@ -72,6 +73,11 @@
 | `imaging_codec` Rust | 38 项测试通过，覆盖 FITS、Bayer 8、LP700、显示窗口和 ASTAP 输入 |
 | RUST-15A/B 全量 JVM | 2,000 项通过，0 失败、0 错误、0 跳过 |
 | RUST-15A/B Android | Android 14 x86_64 模拟器 6 项通过，覆盖 FITS 映射、SER 预览、Vulkan CPU 等价和 ASTAP 取消清理 |
+| RUST-16A1 定向 JVM | 10 个测试类共 50 项通过，固定 Float 位金样、背景元数据、取消和预览误差限值一致 |
+| RUST-16A1 Rust | `imaging_codec` 44 项通过，新增整帧显示、Java NaN/负零排序、非有限白平衡/锐化、无效参数和取消测试 |
+| RUST-16A1 Android | Android 14 x86_64 模拟器 6 项通过，覆盖 mono/RGB、背景坐标、Rust/Kotlin 标量逐 Float 等价、别名拒绝和取消 |
+| RUST-16A1 JVM 回归 | 隔离构建 1,983 项通过，0 失败、0 错误、0 跳过；排除 5 个并行未完成的行星测试文件，目标 10 个测试类 50 项已单独通过 |
+| RUST-16A1 性能 | 隔离背景拟合后的 6 轮正反向桌面 JVM 内核对比：默认 p50 -7.37%，锐化加局部对比 p50 -0.48%、p95 -5.12%；校验和全部一致 |
 
 模拟器覆盖生产序列引擎、Rust JNI、虚拟设备、FITS/session 写入、取消和恢复。实体相机、USB、
 架台和导星型号仍未纳入本轮模拟器结果。

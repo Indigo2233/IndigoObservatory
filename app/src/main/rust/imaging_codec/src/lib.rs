@@ -11,11 +11,12 @@ mod lp700;
 mod mp4_yuv;
 mod preview_histogram;
 mod recording;
+mod stack_display;
 
 use jni::JNIEnv;
 use jni::objects::{
-    JByteArray, JByteBuffer, JClass, JFloatArray, JIntArray, JObject, JObjectArray, JString,
-    ReleaseMode,
+    JByteArray, JByteBuffer, JClass, JDoubleArray, JFloatArray, JIntArray, JObject, JObjectArray,
+    JString, ReleaseMode,
 };
 use jni::sys::{jboolean, jint, jlong, jsize};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -490,6 +491,44 @@ fn read_floats(env: &JNIEnv<'_>, values: &JFloatArray<'_>) -> Result<Vec<f32>, S
             .map_err(|error| error.to_string())?;
     }
     Ok(result)
+}
+
+fn read_doubles(env: &JNIEnv<'_>, values: &JDoubleArray<'_>) -> Result<Vec<f64>, String> {
+    if values.is_null() {
+        return Ok(Vec::new());
+    }
+    let length = env
+        .get_array_length(values)
+        .map_err(|error| error.to_string())?;
+    let mut result = vec![0.0_f64; length.max(0) as usize];
+    if !result.is_empty() {
+        env.get_double_array_region(values, 0, &mut result)
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(result)
+}
+
+fn return_doubles(
+    env: &mut JNIEnv<'_>,
+    result: Result<Vec<f64>, String>,
+) -> jni::sys::jdoubleArray {
+    let values = match result {
+        Ok(values) => values,
+        Err(message) => {
+            throw_processing_error(env, &message);
+            return std::ptr::null_mut();
+        }
+    };
+    match env.new_double_array(values.len() as jsize) {
+        Ok(array) => {
+            if env.set_double_array_region(&array, 0, &values).is_err() {
+                std::ptr::null_mut()
+            } else {
+                array.into_raw()
+            }
+        }
+        Err(_) => std::ptr::null_mut(),
+    }
 }
 
 fn recipe_from_values(values: &[f32]) -> Result<Option<lp700::ArgbRecipe>, String> {
@@ -1369,6 +1408,121 @@ pub extern "system" fn Java_com_indigo_mobileobservatory_recording_ImagingCodecN
     if let Err(message) = result {
         throw_astap_error(&mut env, &message);
     }
+}
+
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_com_indigo_mobileobservatory_recording_ImagingCodecNative_stackProcessFull(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    source: JFloatArray<'_>,
+    output: JFloatArray<'_>,
+    width: jint,
+    height: jint,
+    channels: jint,
+    parameters: JDoubleArray<'_>,
+    flags: JIntArray<'_>,
+    background_coefficients: JDoubleArray<'_>,
+    background_anchors: JDoubleArray<'_>,
+    background_strength: jni::sys::jdouble,
+    cancelled: JObject<'_>,
+) -> jni::sys::jdoubleArray {
+    if source.is_null() || output.is_null() || cancelled.is_null() {
+        let _ = env.throw_new(
+            "java/lang/IllegalArgumentException",
+            "Stack source or output is unavailable",
+        );
+        return std::ptr::null_mut();
+    }
+    if !matches!(env.is_same_object(&source, &output), Ok(false)) {
+        let _ = env.throw_new(
+            "java/lang/IllegalArgumentException",
+            "Stack source and output must be distinct arrays",
+        );
+        return std::ptr::null_mut();
+    }
+    let result = catch_unwind(AssertUnwindSafe(|| -> Result<Vec<f64>, String> {
+        let width = usize::try_from(width).map_err(|_| "Invalid stack image width".to_string())?;
+        let height =
+            usize::try_from(height).map_err(|_| "Invalid stack image height".to_string())?;
+        let channels =
+            usize::try_from(channels).map_err(|_| "Invalid stack channel count".to_string())?;
+        let values = read_doubles(&env, &parameters)?;
+        let flags = read_ints(&env, &flags)?;
+        if values.len() != 11 || flags.len() != 6 {
+            return Err("Invalid stack processing parameters".into());
+        }
+        let parameters = stack_display::Parameters {
+            preset: u32::try_from(flags[0])
+                .map_err(|_| "Invalid stack processing preset".to_string())?,
+            black_point: values[0],
+            white_point: values[1],
+            midtone: values[2],
+            curve: values[3],
+            brightness: values[4],
+            local_contrast: values[5],
+            highlight_compression: values[6],
+            sharpening: values[7],
+            auto_white_balance: flags[2] != 0,
+            red_balance: values[8],
+            blue_balance: values[9],
+            saturation: values[10],
+            stretch_enabled: flags[3] != 0,
+            white_balance_enabled: flags[4] != 0,
+            saturation_enabled: flags[5] != 0,
+            display_version: u32::try_from(flags[1])
+                .map_err(|_| "Invalid stack display version".to_string())?,
+        };
+        let coefficient_values = read_doubles(&env, &background_coefficients)?;
+        let anchors = read_doubles(&env, &background_anchors)?;
+        if !coefficient_values.len().is_multiple_of(6) {
+            return Err("Invalid background coefficient payload".into());
+        }
+        let mut coefficients = Vec::with_capacity(coefficient_values.len() / 6);
+        for values in coefficient_values.chunks_exact(6) {
+            coefficients.push([
+                values[0], values[1], values[2], values[3], values[4], values[5],
+            ]);
+        }
+        let background = stack_display::BackgroundCorrection {
+            coefficients,
+            anchors,
+            strength: background_strength,
+        };
+        let cancel_class = env
+            .get_object_class(&cancelled)
+            .map_err(|error| error.to_string())?;
+        let cancel_method = env
+            .get_method_id(&cancel_class, "isCancelled", "()Z")
+            .map_err(|error| error.to_string())?;
+        let native_env = env.get_native_interface();
+        let cancelled_raw = cancelled.as_raw();
+        let method_raw = cancel_method.into_raw();
+        let mut is_cancelled = || java_cancel_check(native_env, cancelled_raw, method_raw);
+        // SAFETY: Source and output are live, distinct arrays. The source is read-only and the
+        // output uses CopyBack.
+        let source_values = unsafe { env.get_array_elements(&source, ReleaseMode::NoCopyBack) }
+            .map_err(|error| error.to_string())?;
+        // SAFETY: The output is a live distinct primitive array and is released with CopyBack.
+        let mut output_values = unsafe { env.get_array_elements(&output, ReleaseMode::CopyBack) }
+            .map_err(|error| error.to_string())?;
+        let gains = stack_display::process(
+            &source_values,
+            &mut output_values,
+            width,
+            height,
+            channels,
+            parameters,
+            &background,
+            &mut is_cancelled,
+        )?;
+        Ok(gains.to_vec())
+    }))
+    .unwrap_or_else(|_| Err("Stack processing panicked".into()));
+    if env.exception_check().unwrap_or(true) {
+        return std::ptr::null_mut();
+    }
+    return_doubles(&mut env, result)
 }
 
 #[cfg(test)]

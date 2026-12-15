@@ -118,6 +118,20 @@ internal object ImagingCodecNative {
         cancelled: ImagingCancelCheck
     )
 
+    external fun stackProcessFull(
+        source: FloatArray,
+        output: FloatArray,
+        width: Int,
+        height: Int,
+        channels: Int,
+        parameters: DoubleArray,
+        flags: IntArray,
+        backgroundCoefficients: DoubleArray,
+        backgroundAnchors: DoubleArray,
+        backgroundStrength: Double,
+        cancelled: ImagingCancelCheck
+    ): DoubleArray
+
     external fun serHeader(
         pser: Boolean,
         colorId: Int,

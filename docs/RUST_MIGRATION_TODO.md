@@ -270,6 +270,23 @@ cargo install cargo-ndk --locked
 - 金样：`BayerDemosaicTest` 新增独立 Kotlin oracle，覆盖四种 CFA 和两种插值。`FitsIntegerPreviewTest` 使用独立窗口、去马赛克和色调实现。`Lp700PreviewRecipeTest` 使用独立完整图像 oracle，并继续验证缩略图复用 recipe。ASTAP 真实弱 CFA 文件继续核对固定 SHA-256。
 - 验证：`imaging_codec` 38 项 Rust 测试通过。定向 JVM 7 个测试类共 34 项通过。全量 JVM 2,000 项通过，0 失败、0 错误、0 跳过。Android 14 x86_64 模拟器 6 项定向 instrumentation 通过，覆盖 DirectByteBuffer FITS、LP700、ASTAP 部分写入取消、SER 预览和 Vulkan CPU 等价。
 
+## RUST-16A1：叠加显示整帧处理
+
+- 状态：完成（2026-12-15）。
+- 范围：`StackPostProcessor.process` 的整帧背景修正、自动白平衡、滤镜、多尺度显示映射、色调曲线、高光压缩和色域限制迁入 `app/src/main/rust/imaging_codec/src/stack_display.rs`。JNI 入口为 `stackProcessFull`。
+- Kotlin 保留 RAW 直通、背景模型拟合、`PreparedStack` 的流式预览 `prepare`/`writeRow`/`writePreviewRow`、Bitmap/PNG/FITS 输出编排和任务取消接线。Rust 库或符号缺失时直接报错，不执行 Kotlin 整帧回退。
+- 正确性：`StackPreparedProcessingTest` 继续按 Float 原始位比较旧 Kotlin 金样，10 个固定像素/背景摘要未修改即通过。Android x86_64 另外逐 Float 比较 Rust 整帧输出与保留的 Kotlin 标量 `PreparedStack` 路径，覆盖 RGB、自动白平衡、锐化和局部对比。
+- 边界：JNI 拒绝源/目标数组别名；取消不发布整帧结果；Rust 测试覆盖无效 preset、取消、Java 的 NaN/负零排序语义和确定性。
+- 验证：`imaging_codec` 44 项 Rust 测试、Clippy 和 doc-tests 通过；目标 10 个 JVM 测试类 50 项通过；隔离构建其余 JVM 回归 1,983 项通过；Android 14 x86_64 模拟器 6 项通过。
+- 性能：`scripts/benchmark_stacking/PostProcessingPerformance.kt` 使用 1024×768 RGB、固定种子 `20261215`、warmup 8、测量 24、`-Xms512m -Xmx512m -XX:+UseG1GC -XX:ActiveProcessorCount=2`。在同一 JVM 内通过隔离类加载器交替运行旧 Kotlin 与 Rust，正向、反向合计 6 轮，全部校验和一致。无背景模型用例用于隔离本轮迁移的显示内核，排除仍由 Kotlin 执行的背景拟合成本。
+
+| 用例 | Kotlin 平均 p50 | Rust 平均 p50 | 变化 | Kotlin 平均 p95 | Rust 平均 p95 | 变化 |
+|---|---:|---:|---:|---:|---:|---:|
+| 默认显示内核 | 226.45 ms | 209.75 ms | -7.37% | 281.39 ms | 242.12 ms | -13.96% |
+| 锐化 + 局部对比内核 | 362.82 ms | 361.08 ms | -0.48% | 418.97 ms | 397.53 ms | -5.12% |
+
+按单次平均耗时计算，默认内核由 232.66 ms 变为 214.36 ms，下降 7.86%；锐化加局部对比内核由 367.19 ms 变为 363.50 ms，下降 1.01%。优化包括省略 brightness 为 1.0 时的逐像素幂运算、预计算多尺度归一化坐标，以及按行更新纵向模糊窗口。启用背景模型时仍包含 Kotlin 共有的背景拟合耗时，端到端结果受宿主负载影响较大，因此不作为 Rust 内核收益结论。上述数据只证明宿主 JVM/JNI 软件性能，不标记为 Android 真机性能。
+
 ## 审查与推送
 
 每个迁移项完成后：
