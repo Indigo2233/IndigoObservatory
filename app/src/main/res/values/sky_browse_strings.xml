@@ -8,9 +8,14 @@
     <string name="sky_controls_auto_hide">Auto-hide enabled</string>
     <string name="sky_simulated_landscape">Simulated landscape</string>
     <string name="sky_set_location">Set location</string>
+    <string name="sky_layers_location">Set a location to use the atmosphere, horizon grid and meridian</string>
+    <string name="sky_pointing_section">Pointing</string>
+    <string name="sky_framing_section">Optics and framing</string>
+    <string name="sky_imagery_section">Sky imagery</string>
+    <string name="sky_environment_section">Sky and ground</string>
     <string name="sky_phone_follow">Compass / gyroscope follow</string>
-    <string name="sky_phone_follow_hint">Estimated phone browsing direction. It does not verify telescope pointing. Drag to pause.</string>
-    <string name="sky_phone_follow_magnetic">Estimated magnetic-north browsing; location is not set. It does not verify telescope pointing. Drag to pause.</string>
+    <string name="sky_phone_follow_hint">Phone estimate only. Telescope pointing is unverified. Drag to pause.</string>
+    <string name="sky_phone_follow_magnetic">No location. Using magnetic north. Telescope pointing is unverified. Drag to pause.</string>
     <string name="sky_phone_follow_unavailable">This phone has no compass / gyroscope orientation sensor.</string>
     <string name="sky_phone_follow_failed">Could not start the orientation sensor. Turn follow off and retry.</string>
     <string name="sky_phone_follow_waiting">Waiting for phone orientation. Telescope pointing is unchanged.</string>

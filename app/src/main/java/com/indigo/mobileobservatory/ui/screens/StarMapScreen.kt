@@ -1889,6 +1889,8 @@ fun StarMapScreen(
                 constellationLabels = constellationLabels,
                 constellationBounds = constellationBounds,
                 starHints = starHints,
+                hasObserverSite = resolvedObserverSite != null,
+                onSetObserverSite = onObserverSiteSettings,
                 atmosphereVisible = atmosphereVisible,
                 landscapeVisible = landscapeVisible,
                 onlineDssEnabled = onlineDssEnabled,
@@ -2667,7 +2669,7 @@ internal fun StarMapMountDirectionButton(
         contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
         tonalElevation = 1.dp,
         modifier = Modifier
-            .size(44.dp)
+            .size(48.dp)
             .semantics { this.contentDescription = contentDescription; if (!enabled) disabled() }
             .pointerInput(enabled, direction) {
                 detectTapGestures(

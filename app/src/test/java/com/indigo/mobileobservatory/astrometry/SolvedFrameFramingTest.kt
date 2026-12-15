@@ -20,7 +20,7 @@ class SolvedFrameFramingTest {
         arcsecPerPixel = 3.6, imageWcs = wcs)
 
     @Test fun offCenterReferencePixelDoesNotCenterTheFrameOnCrval() {
-        val framing = requireNotNull(SolvedFrameFraming.fromCurrentFrame(solved, FitsSolveHints(), "Camera"))
+        val framing = requireNotNull(SolvedFrameFraming.fromSolveResult(solved, FitsSolveHints(), "Camera"))
         val expected = wcs.direction(ImagePoint(399.5, 199.5))
         assertEquals(expected.raDeg / 15, framing.anchor.raHours, 1e-9)
         assertEquals(expected.decDeg, framing.anchor.decDegrees, 1e-9)
@@ -33,7 +33,7 @@ class SolvedFrameFramingTest {
 
     @Test fun applyingOpticsUsesCapturedRoiAndEffectivePixelSizeAndReusesTheCamera() {
         val hints = FitsSolveHints(pixelSizeUm = 3.76, binning = 2, instrumentName = "Capture camera")
-        val framing = requireNotNull(SolvedFrameFraming.fromCurrentFrame(solved, hints, "Connected camera"))
+        val framing = requireNotNull(SolvedFrameFraming.fromSolveResult(solved, hints, "Connected camera"))
         val configuration = PointingOpticsConfiguration.load(MapOpticsPrefs()).copy(
             confirmedTrains = setOf(OpticsTrainId.PRIMARY, OpticsTrainId.SECONDARY))
         val updated = requireNotNull(framing.updatedPrimaryOptics(configuration))
@@ -53,7 +53,7 @@ class SolvedFrameFramingTest {
     }
 
     @Test fun measuredFrameCanUseItsOwnSizeWhileTheTargetKeepsItsPlannedSize() {
-        val framing = requireNotNull(SolvedFrameFraming.fromCurrentFrame(solved, FitsSolveHints(), "Camera"))
+        val framing = requireNotNull(SolvedFrameFraming.fromSolveResult(solved, FitsSolveHints(), "Camera"))
         val plan = framing.field.copy(rectWidthDeg = 2.0, rectHeightDeg = 1.0)
         val scripts = StarMapFovOverlay.scripts(true, plan, "Measured", "Target", false,
             currentAnchor = framing.anchor, currentComputation = framing.field)
@@ -63,5 +63,20 @@ class SolvedFrameFramingTest {
             currentAnchor = framing.anchor, currentComputation = framing.field, showCurrentWhenOverlayHidden = true)
         assertTrue(hidden[0].contains("setCurrentRectFovOverlay"))
         assertTrue(hidden[1].contains("clearTargetFovOverlay"))
+    }
+
+    @Test fun importedSolveUsesReportedFieldWhenWcsGeometryIsUnavailable() {
+        val framing = requireNotNull(SolvedFrameFraming.fromSolveResult(
+            solved.copy(imageWcs = null, fovWidthDeg = 1.25, fovHeightDeg = 0.75, rotationDeg = 17.5),
+            FitsSolveHints(width = 1000, height = 600, pixelSizeUm = 3.76, instrumentName = "Imported camera"),
+            "photo"
+        ))
+        assertEquals(8.0, framing.anchor.raHours, 1e-9)
+        assertEquals(20.0, framing.anchor.decDegrees, 1e-9)
+        assertEquals(1.25, requireNotNull(framing.field.rectWidthDeg), 1e-9)
+        assertEquals(0.75, requireNotNull(framing.field.rectHeightDeg), 1e-9)
+        assertEquals(17.5, framing.positionAngleDeg, 1e-9)
+        assertEquals("Imported camera", framing.cameraName)
+        assertEquals(1000, requireNotNull(framing.sensor).widthPx)
     }
 }

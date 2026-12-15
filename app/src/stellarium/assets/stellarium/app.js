@@ -16,6 +16,7 @@
     let pendingMountCoordinates = null;
     let pendingPointingCoordinates = null;
     let pendingAtmosphereVisible = false;
+    let defaultStarScale;
     // Android passes the saved choice with the document URL so a disabled backdrop
     // does not flash on while WASM initializes, before the native Ready callback.
     let pendingLandscapeVisible = new URL(window.location.href).searchParams.get("landscape") !== "0";
@@ -127,9 +128,7 @@
 
     function applyObserver(observer) {
         if (!observer) {
-            if (stel && stel.core) {
-                if (stel.core.atmosphere) stel.core.atmosphere.visible = false;
-            }
+            applyAtmosphereVisibility(pendingAtmosphereVisible);
             applyLandscapeVisibility();
             applySkyAppearance();
             stopInvalidPointingFollow();
@@ -194,7 +193,15 @@
 
     function applyAtmosphereVisibility(visible) {
         if (!stel) return;
-        stel.core.atmosphere.visible = Boolean(visible && pendingObserver);
+        const core = stel.core;
+        const showAtmosphere = Boolean(visible && pendingObserver);
+        core.atmosphere.visible = showAtmosphere;
+        // The sky glow brightens the background and faint stars together. Give
+        // star points more contrast on the dark chart without lifting the sky,
+        // DSS imagery or labels. Always start from the engine's original scale.
+        if (Number.isFinite(defaultStarScale)) {
+            core.star_linear_scale = showAtmosphere ? defaultStarScale : defaultStarScale * 1.25;
+        }
     }
 
     function applyLandscapeVisibility() {
@@ -1193,7 +1200,7 @@
         onReady: function (engine) {
             stel = engine;
             try {
-                engine.core.atmosphere.visible = false;
+                defaultStarScale = engine.core.star_linear_scale;
                 installTouchRecovery(engine);
                 if (window.IndigoSkyTap) window.IndigoSkyTap.install(canvas, publishCanvasTap);
                 addDataSources(engine);
@@ -1201,7 +1208,6 @@
                 applyPointingCoordinates();
                 applyTime(pendingTimeMillis);
                 applyMountCoordinates(pendingMountCoordinates);
-                applyAtmosphereVisibility(pendingAtmosphereVisible);
                 applySkyAppearance();
                 applyOnlineSurveyEnabled(pendingOnlineSurveyEnabled);
                 applyFovDegrees(pendingFovDegrees, 0);

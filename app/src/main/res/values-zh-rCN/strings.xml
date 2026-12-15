@@ -386,8 +386,7 @@
     <string name="star_map_constellation_bounds">星座边界</string>
     <string name="star_map_star_labels">恒星标签</string>
     <string name="star_map_sky_section_grids">网格和线条</string>
-    <string name="star_map_sky_section_constellations">星座</string>
-    <string name="star_map_sky_section_display">显示</string>
+    <string name="star_map_sky_section_constellations">星座与标注</string>
     <string name="star_map_time_title">星图时间</string>
     <string name="star_map_time_label">本地日期和时间</string>
     <string name="star_map_time_hint">请输入设备时区的 yyyy-MM-dd HH:mm。</string>

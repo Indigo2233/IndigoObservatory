@@ -82,7 +82,7 @@ class ObservatoryNavigationTest {
 
     @Test fun solvedFramingReturnsToTheSolvePageAndKeepsThePriorSkyTask() {
         val sky = ObservatoryNavigation().select(STAR_MAP).open(TARGETS)
-        val solve = sky.select(CAPTURE).open(PLATE_SOLVE, "/frame.fits", "current-frame")
+        val solve = sky.select(CAPTURE).open(PLATE_SOLVE, "/frame.fits")
         val framing = solve.viewSolvedFraming()
         assertEquals(STAR_MAP, framing.workspace)
         assertEquals(SOLVED_FRAMING, framing.current)

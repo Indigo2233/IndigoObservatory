@@ -18,6 +18,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -204,7 +205,11 @@ fun PlateSolveScreen(
         val fallbackPixel = inputPixel
         val fallbackHeight = catalogHeight
         val currentFrame = autoSolve && file == initialFile
-        val cameraLabel = cameraInfo?.name?.takeIf(String::isNotBlank) ?: context.getString(R.string.solved_framing_camera)
+        val cameraLabel = if (currentFrame) {
+            cameraInfo?.name?.takeIf(String::isNotBlank) ?: context.getString(R.string.solved_framing_camera)
+        } else {
+            file.nameWithoutExtension
+        }
         prefs.edit().apply {
             focal?.let { putFloat("plate_focal_length_mm", it) }
             pixel?.let { putFloat("plate_pixel_size_um", it) }
@@ -241,8 +246,8 @@ fun PlateSolveScreen(
                             hints.binning
                         )
                     ).also { solvedResult ->
-                        if (currentFrame && onViewFraming != null && selectedPath == file.absolutePath) {
-                            solvedFraming = SolvedFrameFraming.fromCurrentFrame(solvedResult, hints, cameraLabel)
+                        if (selectedPath == file.absolutePath) {
+                            solvedFraming = SolvedFrameFraming.fromSolveResult(solvedResult, hints, cameraLabel)
                         }
                     }
                 } else {
@@ -426,17 +431,14 @@ fun PlateSolveScreen(
             }
 
             result?.let { solveResult ->
-                ResultCard(solveResult, showLog, onToggleLog = { showLog = !showLog })
-            }
-        }
-        val framing = solvedFraming
-        if (framing != null && !solving && onViewFraming != null) {
-            Button(
-                onClick = { onViewFraming(framing) },
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
-                    .testTag("plate-solve-view-framing")
-            ) {
-                Text(stringResource(R.string.solved_framing_view))
+                ResultCard(
+                    result = solveResult,
+                    showLog = showLog,
+                    onToggleLog = { showLog = !showLog },
+                    onOpenStarMap = solvedFraming?.takeIf { solveResult.success }?.let { framing ->
+                        onViewFraming?.let { open -> { open(framing) } }
+                    }
+                )
             }
         }
     }
@@ -518,7 +520,12 @@ private fun DatabaseCard(
 }
 
 @Composable
-private fun ResultCard(result: PlateSolveResult, showLog: Boolean, onToggleLog: () -> Unit) {
+private fun ResultCard(
+    result: PlateSolveResult,
+    showLog: Boolean,
+    onToggleLog: () -> Unit,
+    onOpenStarMap: (() -> Unit)? = null
+) {
     val color = if (result.success) Color(0xFF2E7D32) else MaterialTheme.colorScheme.error
     Surface(shape = MaterialTheme.shapes.medium, tonalElevation = 1.dp) {
         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -537,6 +544,16 @@ private fun ResultCard(result: PlateSolveResult, showLog: Boolean, onToggleLog: 
                 }
                 ResultLine("Rotation", "${fmt(result.rotationDeg)} deg")
                 result.wcsHeaderPath?.let { ResultLine("WCS", it) }
+                onOpenStarMap?.let { open ->
+                    Button(
+                        onClick = open,
+                        modifier = Modifier.fillMaxWidth().testTag("plate-solve-view-framing")
+                    ) {
+                        Icon(Icons.Default.Star, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(R.string.solved_framing_view))
+                    }
+                }
             }
             TextButton(onClick = onToggleLog, enabled = result.log.isNotBlank()) {
                 Text(stringResource(if (showLog) R.string.hide_log else R.string.show_log))

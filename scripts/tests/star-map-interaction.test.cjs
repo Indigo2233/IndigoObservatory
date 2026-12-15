@@ -131,7 +131,8 @@ function integrationFixture({beforeReady = () => {}, observer = true, landscape 
     const star = {getInfo: () => [ra, 0.2, 1], designations: () => ['NAME Vega']};
     const engine = {
         D2R: Math.PI / 180, R2D: 180 / Math.PI,
-        core: {atmosphere: {}, stars: {...source}, skycultures: source, dsos: source, landscapes: source,
+        core: {atmosphere: {}, star_linear_scale: 0.8, exposure_scale: 2,
+            stars: {...source}, skycultures: source, dsos: source, landscapes: source,
             milkyway: source, minor_planets: source, planets: source, comets: source,
             lines: {azimuthal: {}, meridian: {}}, observer: {yaw: 0, pitch: 0}, fov: 1},
         getObj: () => star, pointAndLock() {}, lookAt(value) { looks++; looksAt.push(value); },
@@ -291,6 +292,31 @@ test('an unset location allows simulated landscape but cannot advertise a local 
     f.window.MercStarMap.setObserver(31, 121, f.now);
     f.window.MercStarMap.setFollowMount(true);
     assert.equal(f.looks, 1);
+});
+
+test('atmosphere follows the site and toggle, restoring star contrast without accumulating gain', () => {
+    const f = integrationFixture({observer: false, beforeReady: api => api.setAtmosphereVisible(true)});
+    const map = f.window.MercStarMap;
+    const core = f.engine.core;
+    function check(visible) {
+        assert.equal(core.atmosphere.visible, visible);
+        assert.equal(core.star_linear_scale, visible ? 0.8 : 1);
+        assert.equal(core.exposure_scale, 2);
+    }
+    check(false);
+    map.setObserver(31, 121, f.now);
+    check(true);
+    for (let i = 0; i < 2; i++) {
+        map.setAtmosphereVisible(false);
+        map.setObserver(31, 121, f.now + 60000);
+        check(false);
+        map.setAtmosphereVisible(true);
+        check(true);
+    }
+    map.clearObserver();
+    check(false);
+    map.setObserver(31, 121, f.now);
+    check(true);
 });
 
 test('simulated landscape preference survives initialization, site loss and observer/time refresh', () => {

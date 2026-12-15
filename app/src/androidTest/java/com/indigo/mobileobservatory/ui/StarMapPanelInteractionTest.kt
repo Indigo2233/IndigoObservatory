@@ -38,6 +38,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.unit.dp
+import com.indigo.mobileobservatory.astro.ObserverSite
 import com.indigo.mobileobservatory.mount.MountMotionState
 import com.indigo.mobileobservatory.mount.MountMotionType
 import com.indigo.mobileobservatory.mount.PrecisionGotoProgress
@@ -383,6 +384,43 @@ class StarMapPanelInteractionTest {
         compose.onNodeWithText(library).assertIsDisplayed()
         compose.mainClock.advanceTimeBy(3_000)
         compose.onNodeWithText(library).assertDoesNotExist()
+    }
+
+    @Test fun atmosphereNeedsALocationAndSendsTheCheckedStateToTheChart() {
+        val site = mutableStateOf<ObserverSite?>(null)
+        val location = ObserverSite(31.0, 121.0)
+        compose.setContent {
+            MobileObservatoryTheme {
+                StarMapScreen(
+                    mountCoordinates = null, mountSite = null, observerSite = site.value,
+                    onObserverSiteSettings = { site.value = location },
+                    mountConnected = false, mountBusy = false, onGoto = {}, onBack = {}
+                )
+            }
+        }
+        waitForEngine()
+        val web = compose.runOnIdle { StarMapWebViewProbe(compose.activity.window.decorView) }
+        web.evaluate("""
+            const setAtmosphere = window.MercStarMap.setAtmosphereVisible;
+            window.MercStarMap.setAtmosphereVisible = function (value) {
+                window.requestedAtmosphere = value;
+                return setAtmosphere(value);
+            };
+        """.trimIndent())
+        compose.onNodeWithContentDescription(context.getString(R.string.star_map_sky_panel)).performClick()
+        val atmosphere = compose.onNodeWithTag("sky-atmosphere")
+        atmosphere.assertIsDisplayed().assertIsNotEnabled().assertIsOff()
+        compose.onNodeWithText(context.getString(R.string.sky_layers_location)).performScrollTo().performClick()
+        atmosphere.performScrollTo().assertIsEnabled().assertIsOff().performClick()
+        atmosphere.assertIsOn()
+        compose.waitUntil(5_000) { web.evaluate("window.requestedAtmosphere") == "true" }
+        compose.runOnIdle { site.value = null }
+        atmosphere.assertIsNotEnabled().assertIsOff()
+        compose.runOnIdle { site.value = location }
+        atmosphere.assertIsEnabled().assertIsOn().performClick()
+        atmosphere.assertIsOff()
+        compose.waitUntil(5_000) { web.evaluate("window.requestedAtmosphere") == "false" }
+        compose.onNodeWithTag("sky-landscape").assertIsOn()
     }
 
     @Test fun landscapeToggleIsNamedPersistedAndPanelCanCloseOnShortLargeFontScreen() {

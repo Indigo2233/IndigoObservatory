@@ -234,6 +234,16 @@ PHD2 自动选星前的整帧 `Median3` 未移植，该步骤只用于消除热�
 
 ---
 
+## 星图：图像解析结果跳转
+
+图像解析成功后，结果卡提供「转到星图」。按钮使用解算产生的中心、矩形视场宽高和位置角打开星图，并临时缩放到实测框外缘。结果包含 WCS 中心投影时使用完整 WCS footprint，缺失几何时使用解析结果中的 FOV、RA、Dec 和旋转角。该临时框只用于查看本次结果，不得改写主镜、传感器、焦距或持久化视场偏好。返回键回到发起解析的页面，并保留原解析结果。
+
+**代码：** `PlateSolveScreen.kt`、`SolvedFrameFraming.kt`、`ObservatoryShell.kt`、`StarMapScreen.kt`
+
+**回归：** `SolvedFrameFramingTest`、`ObservatoryNavigationTest`、`ObservingUiWiringTest`
+
+---
+
 ## 赤道仪：全局 STOP 与手动方向键
 
 同一时刻只允许一种运动（`MountMotionRunner`）。GOTO、回零、定距 RA 期间显示全局 STOP。

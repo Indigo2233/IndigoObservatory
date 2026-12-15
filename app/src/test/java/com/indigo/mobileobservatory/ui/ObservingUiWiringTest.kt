@@ -270,6 +270,9 @@ class ObservingUiWiringTest {
         assertTrue(screen.contains("PlateSolveOptics.astapFovDeg"))
         assertTrue(screen.contains("measuredFocalLengthMm"))
         assertTrue(screen.contains("solved_focal_length_mm"))
+        assertTrue(screen.contains("onViewFraming"))
+        assertTrue(screen.contains("plate-solve-view-framing"))
+        assertTrue(screen.contains("SolvedFrameFraming.fromSolveResult"))
         assertTrue(!screen.contains("estimated_field_height_deg"))
         val optics = read(
             "src/main/java/com/indigo/mobileobservatory/ui/screens/SolveOpticsFields.kt"

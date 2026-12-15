@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="solved_framing_view">在星图查看构图</string>
+    <string name="solved_framing_view">转到星图</string>
     <string name="solved_framing_frame">本次曝光实测框</string>
     <string name="solved_framing_camera">拍摄相机</string>
     <string name="solved_framing_field">%1$.2f° × %2$.2f° · 位置角 %3$.1f°</string>

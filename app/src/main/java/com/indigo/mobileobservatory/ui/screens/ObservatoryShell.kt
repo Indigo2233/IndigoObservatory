@@ -629,7 +629,7 @@ private fun ObservatoryContent(
             recordingsDir = vm.getRecordingsDir(),
             capturesDir = vm.getCapturesDir(),
             excludeFile = vm.getActiveRecordingFile(),
-            onViewFraming = onViewFraming.takeIf { navigation.pages.lastOrNull()?.category == "current-frame" },
+            onViewFraming = onViewFraming,
             onBack = back
         )
         ObservatoryDestination.POLAR_ALIGNMENT -> {

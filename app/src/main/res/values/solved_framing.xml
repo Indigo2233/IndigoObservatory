@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="solved_framing_view">View framing in star map</string>
+    <string name="solved_framing_view">Open in star map</string>
     <string name="solved_framing_frame">Solved exposure</string>
     <string name="solved_framing_camera">Capture camera</string>
     <string name="solved_framing_field">%1$.2f° × %2$.2f° · position angle %3$.1f°</string>

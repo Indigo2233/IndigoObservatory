@@ -376,7 +376,7 @@
     <string name="star_map_renderer_crashed">Star map renderer crashed. Tap reload to recover.</string>
     <string name="star_map_settings">Star map settings</string>
     <string name="star_map_observing_panel">Observing tools</string>
-    <string name="star_map_sky_panel">Sky drawing</string>
+    <string name="star_map_sky_panel">Sky layers</string>
     <string name="star_map_equatorial_grid">RA / Dec grid</string>
     <string name="star_map_azimuthal_grid">Horizon grid</string>
     <string name="star_map_meridian">Meridian</string>
@@ -386,8 +386,7 @@
     <string name="star_map_constellation_bounds">Constellation bounds</string>
     <string name="star_map_star_labels">Star labels</string>
     <string name="star_map_sky_section_grids">Grids and lines</string>
-    <string name="star_map_sky_section_constellations">Constellations</string>
-    <string name="star_map_sky_section_display">Display</string>
+    <string name="star_map_sky_section_constellations">Constellations and labels</string>
     <string name="star_map_time_title">Star map time</string>
     <string name="star_map_time_label">Local date and time</string>
     <string name="star_map_time_hint">Enter yyyy-MM-dd HH:mm in the device time zone.</string>
