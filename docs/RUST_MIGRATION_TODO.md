@@ -19,6 +19,7 @@
 - [x] **RUST-15A** FITS 整数预览、LP700 映射和 8 位 Bayer CPU 路径已迁入 `imaging_codec`。
 - [x] **RUST-15B** ASTAP Gray 与 Sum2 求解输入转换已迁入 `imaging_codec`。
 - [x] **RUST-13** 导星帧重建、候选检测、多星匹配、质量监控、滤波、校准和纠偏决策已迁入 `phd2_guiding`。Kotlin 生产路径只保留 JNI 数据映射、相机采集、协程、设备脉冲、STOP、持久化和界面。
+- [x] **RUST-17** 行星配准、亮度转换、多层参考帧、逐点选帧和加权累加已迁入 `planetary_stack`。Kotlin 保留帧读取、质量索引、内存准入、进度、取消和结果导出。
 
 ## 工具链
 
@@ -302,6 +303,14 @@ cargo install cargo-ndk --locked
 | 锐化 + 局部对比内核 | 362.82 ms | 361.08 ms | -0.48% | 418.97 ms | 397.53 ms | -5.12% |
 
 按单次平均耗时计算，默认内核由 232.66 ms 变为 214.36 ms，下降 7.86%；锐化加局部对比内核由 367.19 ms 变为 363.50 ms，下降 1.01%。优化包括省略 brightness 为 1.0 时的逐像素幂运算、预计算多尺度归一化坐标，以及按行更新纵向模糊窗口。启用背景模型时仍包含 Kotlin 共有的背景拟合耗时，端到端结果受宿主负载影响较大，因此不作为 Rust 内核收益结论。上述数据只证明宿主 JVM/JNI 软件性能，不标记为 Android 真机性能。
+
+## RUST-17：行星配准、多层参考与逐点选帧
+
+- 状态：完成（2026-12-16）。
+- 范围：`planetary_stack` 新增 RGB 亮度转换、全局与多点 NCC 配准、局部位移提示、边缘残差、多层参考帧累积、逐点 top-K 选帧、加权贡献 mesh 和权重分母累加。`LivePlanetaryEngine` 的亮度准备和参考生命周期直接使用 Rust。
+- Kotlin 边界：保留 SER/内存帧读取、质量索引文件、JVM/系统内存准入、进度回调、取消、参考候选排序、逐点贡献并集和最终结果导出。像素配准与权重计算不保留生产 Kotlin 回退。
+- 正确性：Rust crate 15 项测试通过，覆盖 identity、非平凡 warp、参考累积、取消、加权分母、采样覆盖阈值、top-K 排序和点选择。行星定向 JVM 7 个测试类共 49 项通过，校验和保持一致。新增 Android instrumentation 覆盖 packaged registration、reference、weighted accumulator、point selector 和取消。
+- 性能：`scripts/benchmark_planetary/Run-Benchmark.ps1` 以 `ca76e1d` 为 Kotlin 基线、Release Rust DLL、JDK 21、2 个活动处理器，使用 3 个独立 JVM，每个 JVM 预热后测量 7 次。`512×384`、8 帧总 p50 由 725.34 ms 降至 639.11 ms，下降 11.9%，叠加 p50 下降 16.8%，p95 下降 16.4%。`1024×768`、6 帧总 p50 由 1370.37 ms 降至 1298.43 ms，下降 5.3%，叠加 p50 下降 17.0%，p95 下降 10.6%。所有输出校验和一致。原始结果见 [planetary-rust-performance.json](testing/planetary-rust-performance.json)。
 
 ## 审查与推送
 

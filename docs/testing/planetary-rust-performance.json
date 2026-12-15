@@ -1,0 +1,62 @@
+{
+  "capturedAt": "2026-12-16T01:21:02+08:00",
+  "baselineRevision": "ca76e1d",
+  "host": {
+    "os": "Windows",
+    "java": "21",
+    "activeProcessors": 2,
+    "nativeProfile": "release"
+  },
+  "method": {
+    "independentJvmRuns": 3,
+    "measurementsPerJvm": 7,
+    "fullSizeWarmupsPerJvm": 2,
+    "checksum": "identical within each case; 0.160440003 across all runs"
+  },
+  "cases": [
+    {
+      "width": 512,
+      "height": 384,
+      "frames": 8,
+      "baseline": {
+        "analyzeP50Ms": 211.1867,
+        "analyzeP95Ms": 227.0109,
+        "stackP50Ms": 516.1576,
+        "stackP95Ms": 543.6434,
+        "totalP50Ms": 725.3430
+      },
+      "current": {
+        "analyzeP50Ms": 204.3034,
+        "analyzeP95Ms": 224.8305,
+        "stackP50Ms": 429.3393,
+        "stackP95Ms": 454.7068,
+        "totalP50Ms": 639.1098
+      }
+    },
+    {
+      "width": 1024,
+      "height": 768,
+      "frames": 6,
+      "baseline": {
+        "analyzeP50Ms": 557.2179,
+        "analyzeP95Ms": 595.4762,
+        "stackP50Ms": 800.2484,
+        "stackP95Ms": 818.5404,
+        "totalP50Ms": 1370.3671
+      },
+      "current": {
+        "analyzeP50Ms": 618.4171,
+        "analyzeP95Ms": 658.9792,
+        "stackP50Ms": 664.4984,
+        "stackP95Ms": 732.0724,
+        "totalP50Ms": 1298.4284
+      }
+    }
+  ],
+  "sourceSha256": {
+    "NativePlanetaryStack.kt": "2D44E16B8D5FFD2961BD81CE3A4D1FA8B43364D5EB911F4673E23644D8B207EE",
+    "PlanetaryRegistration.kt": "ED04F97BF1F617D6969903A9F0119035972F1046B88CF207E5853209C1C19276",
+    "PlanetaryStacker.kt": "52BE14AA39AE2C6E608E31D9D71621FDF90A00BC2191DB71F30D5B69DD69FD03",
+    "Benchmark.kt": "846E02AB6AA2E554A68B4CCFBED08B0DEE4764ADDBCA36917651EE4FE9B2C6F1"
+  }
+}

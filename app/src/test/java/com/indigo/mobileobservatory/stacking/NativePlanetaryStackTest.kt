@@ -47,6 +47,74 @@ class NativePlanetaryStackTest {
     }
 
     @Test
+    fun nativeReferenceAveragesAlignedFramesAndHonorsCancellation() {
+        val base = LinearImage(4, 3, 1, FloatArray(12) { it.toFloat() })
+        val reference = requireNotNull(NativePlanetaryReference.create(base))
+        reference.use {
+            val warp = PlanetaryWarp(4, 3, alignment)
+            reference.accumulate(base, warp, StackCancelCheck { false })
+            val output = FloatArray(12)
+            reference.finish(output, StackCancelCheck { false })
+            assertArrayEquals(base.pixels, output, 0f)
+        }
+
+        val cancelled = requireNotNull(NativePlanetaryReference.create(base))
+        cancelled.use {
+            val warp = PlanetaryWarp(4, 3, alignment)
+            assertThrows(CancellationException::class.java) {
+                cancelled.accumulate(base, warp, StackCancelCheck { true })
+            }
+        }
+    }
+
+    @Test
+    fun nativeWeightedAccumulatorUsesFractionalDenominatorsAndFrameCountCoverage() {
+        val frame = LinearImage(4, 3, 1, FloatArray(12) { it.toFloat() })
+        val weights = FloatArray(12) { if (it % 3 == 0) 1f else .5f }
+        NativePlanetaryAccumulator.createWeighted(4, 3, 1)!!.use { accumulator ->
+            val warp = PlanetaryWarp(4, 3, alignment)
+            accumulator.accumulateWeighted(frame, warp, weights, StackCancelCheck { false })
+            val output = FloatArray(12)
+            val coverage = accumulator.finish(output, StackCancelCheck { false })
+            assertArrayEquals(frame.pixels, output, 0f)
+            assertEquals(List(12) { 1 }, coverage.toFloatArray().map { it.toInt() })
+        }
+    }
+
+    @Test
+    fun nativePointSelectorKeepsRankedTopKPerPoint() {
+        val points = listOf(PlanetaryAlignmentPoint(16.0, 16.0, 8))
+        val selector = requireNotNull(NativePlanetaryPointSelector.create(32, 32, 2, points))
+        selector.use {
+            val frame = LinearImage(32, 32, 1, FloatArray(32 * 32) { index ->
+                val x = index % 32
+                val y = index / 32
+                (.1 + .2 * ((x * 17 + y * 13) % 29) / 29.0).toFloat()
+            })
+            selector.add(frame.pixels, 10, 1, PlanetaryShift(0.0, 0.0, 1.0), StackCancelCheck { false })
+            selector.add(frame.pixels, 11, 3, PlanetaryShift(0.0, 0.0, 1.0), StackCancelCheck { false })
+            selector.add(frame.pixels, 12, 2, PlanetaryShift(0.0, 0.0, 1.0), StackCancelCheck { false })
+            assertArrayEquals(longArrayOf(11, 12), selector.selectedFrames())
+            assertArrayEquals(intArrayOf(0), selector.pointsFor(11))
+            assertArrayEquals(intArrayOf(0), selector.pointsFor(12))
+            assertArrayEquals(intArrayOf(), selector.pointsFor(10))
+        }
+    }
+
+    @Test
+    fun nativeRegistrationCreationMapsCancellationToThePublicContract() {
+        val image = LinearImage(32, 24, 1, FloatArray(32 * 24) { it.toFloat() })
+        assertThrows(CancellationException::class.java) {
+            PlanetaryRegistration(
+                image,
+                PixelRoi(0, 0, image.width, image.height),
+                PlanetaryOptions(maxAlignmentPoints = 8),
+                checkCancelled = { throw CancellationException("test") }
+            )
+        }
+    }
+
+    @Test
     fun nativeRgbAccumulationMatchesKotlinOracleWithNonFiniteSamples() {
         val width = 32
         val height = 24

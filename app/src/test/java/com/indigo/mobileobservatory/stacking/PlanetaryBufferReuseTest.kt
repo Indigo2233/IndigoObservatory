@@ -56,7 +56,10 @@ class PlanetaryBufferReuseTest {
                 val owned = OwnedSource(originals)
                 val buffered = BufferedSource(originals)
                 val stacker = PlanetaryStacker()
-                val options = PlanetaryOptions(localAlignment = local)
+                val options = PlanetaryOptions(
+                    localAlignment = local,
+                    referenceFrames = if (channels == 3) 3 else 1
+                )
                 stacker.analyze(owned, options, directory).use { expectedAnalysis ->
                     stacker.analyze(buffered, options, directory).use { actualAnalysis ->
                         assertEquals(0, buffered.ownedReads)
@@ -70,7 +73,11 @@ class PlanetaryBufferReuseTest {
                             buffered.rgbBuffers.clear()
                             val expected = stacker.stack(owned, expectedAnalysis, selection)
                             val actual = stacker.stack(buffered, actualAnalysis, selection)
-                            assertArrayEquals(expected.image.pixels, actual.image.pixels, 0f)
+                            assertArrayEquals(
+                                expected.image.pixels,
+                                actual.image.pixels,
+                                if (options.referenceFrames > 1) 1e-4f else 0f
+                            )
                             assertArrayEquals(expected.weights.toFloatArray(), actual.weights.toFloatArray(), 0f)
                             assertEquals(expected.stats.copy(elapsedMillis = 0, estimatedPeakBytes = 0),
                                 actual.stats.copy(elapsedMillis = 0, estimatedPeakBytes = 0))

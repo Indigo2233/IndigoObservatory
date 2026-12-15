@@ -17,6 +17,14 @@ class PlanetaryStackerTest {
     private val height = 128
     private val roi get() = PixelRoi(0, 0, width, height)
 
+    @Test fun perPointContributionUnionCannotExceedAccumulatorCoverage() {
+        val stacker = PlanetaryStacker()
+        stacker.checkPlanetaryContributionCount(PlanetaryStacker.MAX_SELECTED_FRAMES.toInt())
+        assertThrows(IllegalArgumentException::class.java) {
+            stacker.checkPlanetaryContributionCount(PlanetaryStacker.MAX_SELECTED_FRAMES.toInt() + 1)
+        }
+    }
+
     /** Continuous ground truth (no implementation sampler used to generate subpixel translations). */
     private fun planet(x: Double, y: Double): Float {
         val radius = hypot((x - 79.5) / 1.1, y - 63.5)
@@ -229,6 +237,89 @@ class PlanetaryStackerTest {
         } finally { directory.deleteRecursively() }
     }
 
+    @Test fun multiFrameReferenceUsesQualityCandidatesAndRetainsSingleReferenceFallback() {
+        val directory = Files.createTempDirectory("planetary-reference-").toFile()
+        try {
+            val frames = listOf(frame(), frame(.4, -.3), frame(-.6, .2), frame(.8, .5))
+            val stacker = PlanetaryStacker()
+            Source(frames).use { source ->
+                stacker.analyze(source, PlanetaryOptions(
+                    localAlignment = false,
+                    referenceFrames = 3,
+                    maxGlobalShift = 12
+                ), directory).use { analysis ->
+                    assertEquals(3, analysis.referenceCandidates.size)
+                    assertEquals(analysis.referenceFrame, analysis.referenceCandidates.first())
+                    val result = stacker.stack(source, analysis, PlanetarySelection(count = 1))
+                    assertTrue(result.stats.referenceFramesUsed >= 2)
+                    assertTrue(result.image.pixels.all { it.isFinite() })
+                }
+            }
+            Source(frames).use { source ->
+                stacker.analyze(source, PlanetaryOptions(localAlignment = false), directory).use { analysis ->
+                    val result = stacker.stack(source, analysis, PlanetarySelection(count = 1))
+                    assertEquals(1L, result.stats.referenceFramesUsed)
+                }
+            }
+        } finally { directory.deleteRecursively() }
+    }
+
+    @Test fun perPointSelectionBuildsDeterministicWeightedContributionSet() {
+        val directory = Files.createTempDirectory("planetary-point-selection-").toFile()
+        try {
+            val frames = listOf(
+                frame(),
+                blur(frame(.4, -.2, true), 1),
+                blur(frame(-.6, .3, true), 2),
+                blur(frame(.8, .5, true), 3)
+            )
+            Source(frames).use { source ->
+                PlanetaryStacker().let { stacker ->
+                    stacker.analyze(source, PlanetaryOptions(
+                        localAlignment = true,
+                        alignmentPatchSize = 16,
+                        maxAlignmentPoints = 32,
+                        maxGlobalShift = 12,
+                        perPointSelection = true
+                    ), directory).use { analysis ->
+                        val first = stacker.stack(source, analysis, PlanetarySelection(count = 2))
+                        val second = stacker.stack(source, analysis, PlanetarySelection(count = 2))
+                        assertEquals(first.stats.pointSelectedFrames, second.stats.pointSelectedFrames)
+                        assertTrue(first.stats.pointSelectedFrames in 2..4)
+                        assertArrayEquals(first.image.pixels, second.image.pixels, 0f)
+                        assertArrayEquals(first.weights.toFloatArray(), second.weights.toFloatArray(), 0f)
+                    }
+                }
+            }
+        } finally { directory.deleteRecursively() }
+    }
+
+    @Test fun perPointSelectionRejectsCandidateIndexBeyondHeapBudget() {
+        val directory = Files.createTempDirectory("planetary-point-budget-").toFile()
+        try {
+            val frames = List(4) { index -> frame(index * .25, index * -.15, index != 0) }
+            Source(frames).use { source ->
+                val base = PlanetaryStacker.stackMemory(
+                    width, height, 1, bounded = false, reusable = false, weighted = true
+                ).heapBytes
+                val options = PlanetaryOptions(
+                    localAlignment = true,
+                    alignmentPatchSize = 16,
+                    maxAlignmentPoints = 32,
+                    maxGlobalShift = 12,
+                    perPointSelection = true,
+                    memoryBudgetBytes = base + 1024
+                )
+                PlanetaryStacker().analyze(source, options, directory).use { analysis ->
+                    val error = assertThrows(IllegalArgumentException::class.java) {
+                        PlanetaryStacker().stack(source, analysis, PlanetarySelection(count = 4))
+                    }
+                    assertTrue(error.message.orEmpty().contains("Per-point selection"))
+                }
+            }
+        } finally { directory.deleteRecursively() }
+    }
+
     @Test fun invalidTranslatedEdgesDoNotDarkenTheAverage() {
         val directory = Files.createTempDirectory("planetary-edges-").toFile()
         try {
@@ -268,6 +359,53 @@ class PlanetaryStackerTest {
             fail("Budget violation expected")
         } catch (error: IllegalArgumentException) { assertTrue(error.message!!.contains("smaller")) }
         assertEquals(0, source.reads)
+    }
+
+    @Test fun heapBudgetDoesNotChargeTheNativeAccumulator() {
+        val directory = Files.createTempDirectory("planetary-heap-budget-").toFile()
+        try {
+            val memory = PlanetaryStacker.stackMemory(
+                width, height, 1, bounded = false, reusable = false
+            )
+            assertTrue(memory.totalBytes > memory.heapBytes)
+            Source(listOf(frame())).use { source ->
+                PlanetaryStacker().analyze(
+                    source,
+                    PlanetaryOptions(memoryBudgetBytes = memory.heapBytes),
+                    directory
+                ).close()
+            }
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test fun perPointSelectionChecksAbsoluteSystemBudgetBeforeIndexing() {
+        val directory = Files.createTempDirectory("planetary-system-budget-").toFile()
+        try {
+            val frames = List(4) { index -> frame(index * .25, index * -.15, index != 0) }
+            Source(frames).use { source ->
+                PlanetaryStacker().analyze(source, PlanetaryOptions(
+                    localAlignment = true,
+                    alignmentPatchSize = 16,
+                    maxAlignmentPoints = 32,
+                    maxGlobalShift = 12,
+                    perPointSelection = true
+                ), directory).use { analysis ->
+                    val error = assertThrows(IllegalArgumentException::class.java) {
+                        PlanetaryStacker().stack(
+                            source,
+                            analysis,
+                            PlanetarySelection(count = 4),
+                            systemMemoryBudgetBytes = 1
+                        )
+                    }
+                    assertEquals("memory_budget", error.message.orEmpty())
+                }
+            }
+        } finally {
+            directory.deleteRecursively()
+        }
     }
 
     @Test fun grosslyDifferentTargetIsRejectedByRegistration() {

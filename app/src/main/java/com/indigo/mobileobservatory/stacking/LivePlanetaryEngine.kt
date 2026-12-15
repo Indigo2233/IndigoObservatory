@@ -102,7 +102,14 @@ class LivePlanetaryEngine(
                     // Decode outputs can be borrowed workspace. Retain one private candidate
                     // and overwrite its pixels rather than holding camera/decoder ownership.
                     val candidate = bootstrapBest ?: LinearImage(image.width, image.height, 1, FloatArray(image.pixelCount))
-                    PlanetarySampling.fillPlane(image, candidate.pixels, ::checkCancelled)
+                    NativePlanetaryLuminance.fill(
+                        image,
+                        candidate.pixels,
+                        StackCancelCheck {
+                            checkCancelled()
+                            false
+                        }
+                    )
                     bootstrapBest = candidate
                     bootstrapBestQuality = quality.score
                     bootstrapBestFrame = received
@@ -113,9 +120,16 @@ class LivePlanetaryEngine(
                 checkCancelled()
                 val selected = checkNotNull(bootstrapBest)
                 registration = PlanetaryRegistration.fromLuminance(selected, channels, roi, options, ::checkCancelled)
-                requireAdditionalSystemMemory(NativePlanetaryAccumulator.accumulatorBytes(width, height, channels))
-                native = checkNotNull(NativePlanetaryAccumulator.create(width, height, channels)) {
-                    "native_planetary_stack_create"
+                native = try {
+                    requireAdditionalSystemMemory(
+                        NativePlanetaryAccumulator.accumulatorBytes(width, height, channels)
+                    )
+                    checkNotNull(NativePlanetaryAccumulator.create(width, height, channels)) {
+                        "native_planetary_stack_create"
+                    }
+                } catch (error: Throwable) {
+                    registration.close()
+                    throw error
                 }
                 sourcePlane = FloatArray(image.pixelCount)
                 reference = registration
@@ -174,6 +188,7 @@ class LivePlanetaryEngine(
     override fun close() = discard()
 
     private fun discard() {
+        reference?.close()
         native?.close()
         native = null
         reference = null

@@ -28,6 +28,14 @@ import java.util.concurrent.Executors
 enum class StackMode { LIVE, PLANETARY }
 enum class StackTaskPhase { EMPTY, READING, READY, REFERENCE_SELECTION, ANALYZING, ANALYZED, REGISTERING, STACKING, PROCESSING, EXPORTING, COMPLETE, CANCELLED, FAILED }
 
+internal fun planetaryEngineSystemBudget(
+    systemBudgetIncludingCalibration: Long,
+    retainedCalibrationBytes: Long,
+    decoderAuxiliaryBytes: Long
+): Long = (
+    systemBudgetIncludingCalibration - retainedCalibrationBytes - decoderAuxiliaryBytes
+).coerceAtLeast(0L)
+
 data class StackSourceInfo(val file: File, val width: Int, val height: Int, val channels: Int,
     val bits: Int, val frames: Long, val identity: String, val isBayer: Boolean = false,
     val headerColorId: Int = 0, val effectiveLayout: String = "MONO",
@@ -794,13 +802,31 @@ class StackingCoordinator(
             check(source.info.decodingIdentity == analysisIdentity) { "source_changed" }
             check(source.calibration === analysisCalibration) { "calibration_changed_analyze_again" }
             check(source.algorithm == analysisDemosaic) { "demosaic_changed_analyze_again" }
-            val result = engine.stack(source, quality, selection, control())
+            val decoderAuxiliaryBytes = source.processingOverheadBytes - source.calibration.heapBytes
+            val engineSystemBudgetBytes = planetaryEngineSystemBudget(
+                systemBudget(source.calibration.heapBytes, refresh = true),
+                source.calibration.heapBytes,
+                decoderAuxiliaryBytes
+            )
+            val result = engine.stack(
+                source,
+                quality,
+                selection,
+                control(),
+                systemMemoryBudgetBytes = engineSystemBudgetBytes
+            )
             ensureActive()
             check(sourceIdentity(file, fitsMembers(file, looseFitsFiles)) == source.info.identity) { "source_changed" }
-            val stats = result.stats.copy(estimatedPeakBytes = source.plan.workingBytes)
+            val stats = result.stats.copy(
+                estimatedPeakBytes = maxOf(source.plan.workingBytes, result.stats.estimatedPeakBytes)
+            )
+            val estimatedTotalBytes = maxOf(
+                source.plan.workingSet().totalBytes,
+                Math.addExact(result.stats.estimatedPeakBytes, source.processingOverheadBytes)
+            )
             val meta = linkedMapOf(
                 "kind" to "planetary", "workflow" to "offline", "target" to "planetary",
-                "estimatedTotalBytes" to source.plan.workingSet().totalBytes.toString(),
+                "estimatedTotalBytes" to estimatedTotalBytes.toString(),
                 "source" to file.name, "sourceIdentity" to source.info.identity,
                 "decodingIdentity" to source.info.decodingIdentity,
                 "cfaInterpretation" to source.interpretation.name,
@@ -813,7 +839,11 @@ class StackingCoordinator(
                 "demosaicScratchBytes" to source.demosaicScratchBytes.toString(),
                 "qualitySelection" to JSONObject().apply { put("percent", selection.percent); put("count", selection.count ?: JSONObject.NULL) }.toString(),
                 "registration" to JSONObject().apply {
-                    put("referenceFrame", stats.referenceFrame); put("alignmentPoints", stats.alignmentPoints)
+                    put("referenceFrame", stats.referenceFrame); put("referenceFramesUsed", stats.referenceFramesUsed)
+                    put("referenceFramesRequested", quality.options.referenceFrames)
+                    put("alignmentPoints", stats.alignmentPoints)
+                    put("pointSelectedFrames", stats.pointSelectedFrames)
+                    put("perPointSelection", quality.options.perPointSelection)
                     put("modeCounts", JSONObject(stats.modeCounts.mapKeys { it.key.name }))
                     put("rejections", JSONObject(stats.rejectionCounts.mapKeys { it.key.name }))
                     put("meanCorrelation", stats.meanCorrelation); put("selectedFrames", stats.selectedFrames)

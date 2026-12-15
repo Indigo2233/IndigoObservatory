@@ -24,4 +24,15 @@ class StackMemoryBudgetTest {
             }
         }
     }
+
+    @Test fun planetaryEngineBudgetExcludesRetainedCalibrationAndDecoderScratch() {
+        val physical = 256L shl 20
+        val calibration = 64L shl 20
+        val decoder = 32L shl 20
+        assertEquals(
+            physical - decoder,
+            planetaryEngineSystemBudget(physical + calibration, calibration, decoder)
+        )
+        assertEquals(0L, planetaryEngineSystemBudget(5, 4, 2))
+    }
 }

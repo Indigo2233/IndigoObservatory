@@ -30,7 +30,7 @@ APK 体积需要另测。
 
 | 范围 | 在 Windows 主机上执行的检查 | 结果 |
 |---|---|---|
-| 当前应用 | `./gradlew.bat :app:testDebugUnitTest`，汇总 Gradle XML | 1,960 项通过，0 失败，0 跳过。含软件合并 5 项、Bayer 合并 2 项 |
+| 当前应用 | `./gradlew.bat :app:testDebugUnitTest`，汇总 Gradle XML | 2,016 项通过，0 失败，0 跳过。含行星配准、Lint 和 Android JNI 定向验证 |
 | 8 个 Rust crate | 各自执行 `cargo test --offline --locked --manifest-path <Cargo.toml>` | 81 项通过，0 失败，0 忽略。深空 5、行星 4、去马赛克 5、校准 7、DWT 23、编解码 8、导星 20、太阳 9 |
 | MJSol'Ex | 对 `9986a75` 逐一执行 6 份 `mjsolex-*.patch` 的 `git apply --reverse --check` | 全部通过，保留当前子模块与补丁状态 |
 
@@ -78,8 +78,9 @@ APK 体积需要另测。
 | 9 | RUST-14B Vulkan Bayer | 用 Rust `ash` 替代 C++ 主机层，保留 GLSL compute shader | 全部 CFA、插值、尺寸、对齐、取消和降级一致 | 完成 |
 | 10 | RUST-15A FITS 显示 | FITS 整数预览、LP700 和 8 位 Bayer CPU 路径迁入 `imaging_codec` | 独立像素 oracle、取消、映射与 Android JNI 通过 | 完成 |
 | 11 | RUST-15B ASTAP 输入 | Gray 与 Sum2 求解输入转换迁入 `imaging_codec` | 真实弱 CFA 固定摘要、端序、取消和文件事务通过 | 完成 |
+| 12 | RUST-17 行星高精度叠加 | 配准、亮度、多层参考、逐点选帧和加权累加迁入 `planetary_stack` | 定向 JVM/Rust/Android JNI 通过；固定合成场校验和一致，512×384 总 p50 下降 11.9%，1024×768 叠加 p95 下降 10.6% | 完成 |
 
-截至 2026-12-15，RUST-09、RUST-07C/D、RUST-13、RUST-14A/B 与 RUST-15A/B 已完成。统一证据和剩余硬件覆盖见
+截至 2026-12-16，RUST-09、RUST-07C/D、RUST-13、RUST-14A/B、RUST-15A/B 与 RUST-17 已完成。统一证据和剩余硬件覆盖见
 [Rust 统一验证矩阵](RUST_VALIDATION_MATRIX.md)及[迁移清单](RUST_MIGRATION_TODO.md)。
 
 **依赖与停止条件。** 第 0 批为共同前置。第 2、3 批复用第 1 批的帧接口与验证设施。第 4、5 批可在试点通过后按设备和数据可用性调序。第 6 批涉及设备的动作需先完成相应协议和指向回放。某项在原始测量、差异比对或真机验证阶段未通过时，隔离该项，继续其他独立单元。禁止把算法优化、参数调整、界面重做和语言迁移放进同一次切换。

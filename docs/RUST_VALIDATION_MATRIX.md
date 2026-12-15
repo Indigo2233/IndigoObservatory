@@ -25,6 +25,7 @@
 |---|---|---|---|---|---|---|
 | RUST-01 | 深空累加器 | 双线性采样、sigma 拒绝、M2、覆盖计数 | `-3` 取消、越界、非有限输入 | M2/coverage 上限、`releaseM2`、`release` | `DeepSkyAlgorithmsTest`、`StackMemoryBudgetTest`、crate 单元测试 | arm64 真机长会话 |
 | RUST-02 | 行星 warp 与累加 | identity、RGB、非平凡 mesh、Kotlin Float oracle | 取消、越界、NaN | 工作区复用、Double 累加、UInt16 coverage | `PlanetarySearchRegressionTest`、`PlanetaryPipelineIntegrationTest` | 大画幅真机峰值 |
+| RUST-17 | 行星配准、多层参考与逐点选帧 | Rust/Kotlin 合成场、identity 与非平凡 shift、C++ 可选 SER 金样、加权累加与点选排序 | 参考失败、局部匹配失败、折叠 mesh、边缘不一致、取消 | native handle 显式关闭、参考累积器覆盖、逐点 top-K 和有效帧并集预算 | `NativePlanetaryStackTest`、`PlanetaryStackerTest`、`PlanetaryBufferReuseTest`、`PlanetaryCppRustParityTest`、`PlanetaryRegistrationInstrumentedTest` | 真实大画幅 SER、arm64 峰值与长序列 |
 | RUST-03/04 | 双线性/VNG/DDFAPD | OpenCV 4.10 VNG、Menon DDFAPD、全部 CFA | 非有限值、奇数尺寸、无效 CFA、取消 | 四块 Double scratch、方向面、借出输出 | `VngDemosaicerTest`、`DdfapdReferenceTest`、Android demosaic 仪器测试 | arm64 相机端到端 |
 | RUST-05A | BIAS/DARK/FLAT | 全画幅、区域、原图 row pitch、Kotlin Float oracle | JNI 别名、截断、非有限输出、取消后复用 | direct buffer、flat occupancy、内存预算 | `CalibrationTest`、`CalibrationStorageTest`、`StackMemoryBudgetTest` | 实体相机全尺寸校准 |
 | RUST-05B | 星点检测与配准 | DWT 22 项测试、相似变换、PWS/Drizzle 数值 | 空场、退化匹配、取消 | 可复用工作区、帧缓冲边界 | DWT Rust 测试、`DeepSkyAlgorithmsTest` | Drizzle 后端生产流式和 arm64 峰值 |
@@ -84,6 +85,10 @@
 | RUST-13 全量构建 | 当前工作树 JVM 2,013 项通过；Debug APK、Android Test APK、Lint 构建通过；Lint 0 errors、493 warnings |
 | RUST-13 审查 | CodexReview `cr-20261215-223952-4bc80a` 第二轮无 findings |
 | RUST-13 性能 | 桌面 Release DLL：12 星匹配约 2.47 倍，MassChecker 约 7.80 倍；小 RMS/单轴滤波调用受 JNI 编组限制，生产纠偏已合并调用边界 |
+| RUST-17 Rust/JVM | `planetary_stack` 15 项 Rust 测试通过；目标 7 个 JVM 测试类 49 项通过，0 失败、0 跳过 |
+| RUST-17 Android | Android 14 x86_64 `IndigoRustStage1` 上 `PlanetaryRegistrationInstrumentedTest` 与 `PlanetaryQualityInstrumentedTest` 共 4 项通过 |
+| RUST-17 性能 | 512×384 RGB 8 帧总 p50 下降 11.9%，叠加 p95 下降 16.4%；1024×768 RGB 6 帧总 p50 下降 5.3%，叠加 p95 下降 10.6%；校验和一致 |
+| RUST-17 全量构建 | 当前工作树 JVM 2,016 项通过；Debug APK、Android Test APK 和 Lint 通过；Lint 0 errors、493 warnings |
 
 模拟器覆盖生产序列引擎、Rust JNI、虚拟设备、FITS/session 写入、取消和恢复。实体相机、USB、
 架台和导星型号仍未纳入本轮模拟器结果。
