@@ -46,12 +46,29 @@ class Phd2StarReferenceTest {
     @Test fun reconstructionAndStarFindMatchAllOriginalCppReferenceSamples() {
         val fixtures = Phd2StarFixture.load()
         assertEquals(82, fixtures.size)
+        NativePhd2.load()
         for (f in fixtures) {
-            val image = GuideImage(f.frame())
+            val frame = f.frame()
+            val image = GuideImage(frame)
             for (y in 0 until f.height) for (x in 0 until f.width)
                 assertEquals("${f.name} pixel($x,$y)", f.luminance[y * f.width + x], image.value(x, y))
             if (f.width < 25 || f.height < 25) continue
             val measurement = Phd2StarMeasurement.find(image, f.baseX, f.baseY, f.search, f.maximum)
+            val native = NativePhd2.starFind(
+                frame.data,
+                frame.width,
+                frame.height,
+                frame.pixelFormat.bytesPerPixel,
+                frame.pixelFormat.nativeBits,
+                frame.pixelFormat.isBayer,
+                0,
+                f.baseX,
+                f.baseY,
+                f.search,
+                f.maximum,
+                1.5,
+                20.0
+            )
             assertEquals(f.name, f.result, measurement.result.ordinal)
             assertEquals("${f.name} X", f.x, measurement.x, 1e-10)
             assertEquals("${f.name} Y", f.y, measurement.y, 1e-10)
@@ -59,6 +76,13 @@ class Phd2StarReferenceTest {
             assertEquals("${f.name} SNR", f.snr, measurement.snr, 1e-10)
             assertEquals("${f.name} HFD", f.hfd, measurement.hfd, 1e-10)
             assertEquals("${f.name} peak", f.peak, measurement.peak)
+            assertEquals("${f.name} native result", f.result, native[7].toInt())
+            assertEquals("${f.name} native X", f.x, native[0], 1e-10)
+            assertEquals("${f.name} native Y", f.y, native[1], 1e-10)
+            assertEquals("${f.name} native mass", f.mass, native[2], 1e-8)
+            assertEquals("${f.name} native SNR", f.snr, native[3], 1e-10)
+            assertEquals("${f.name} native HFD", f.hfd, native[4], 1e-10)
+            assertEquals("${f.name} native peak", f.peak, native[5].toInt())
         }
     }
 

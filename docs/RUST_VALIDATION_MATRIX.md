@@ -36,7 +36,7 @@
 | RUST-10 | 软件像素合并 | 27 种格式、2/3/4 倍、大小端、Kotlin oracle、语料摘要 | 别名、截断、溢出、缺库 | 复用池、所有权、源数组不变 | `SoftwareBinningTest`、`SoftwareBayerBinningTest`、Android JNI 测试 | arm64 真机大画幅 |
 | RUST-11 | 录像规范化与 NV12 | SER/PSER、Mono/RGB/Bayer、Y/UV 逐字节样本 | 截断、非法布局、编码失败 | 原地压缩、复用 Y/UV、无整帧额外副本 | `RawRecordingNormalizerTest`、`Mp4YuvConverterTest`、Android JNI 测试 | 实体 MediaCodec 与厂商格式 |
 | RUST-12 | 预览直方图和行星质量 | Mono/RGB 各布局、Laplacian、分位数、黑帧 | 取消回调、空 ROI、无有效样本 | 256/1024 桶、采样工作区、ROI 隔离 | 直方图测试、`PlanetaryQualityEstimator` 测试、Android JNI 测试 | GPU 预览与真机温度压力 |
-| RUST-13 | 导星测量扩展 | PHD2 星点 fixture、质心与 HFD 参考 | 丢星、无效搜索窗口、取消 | 像素缓存上限 | `Phd2StarReferenceTest`、`GuideLocalReconstructionTest` | 仍为评估项 |
+| RUST-13 | 导星测量、滤波与校准 | 82 组 PHD2 单星 fixture、196 行滤波、620 周期 PPEC、超过 1,500 行 MassChecker、完整检测 Float 位摘要 `f3d1303b5b3d772b21fd0524f7ed2269c8304614f474cd685c77203d0a181178` | 丢星、质量变化、匹配丢失、退化矩阵、校准取消、回差确认失败、无效搜索窗口 | 有状态句柄按使用延迟创建并显式关闭、校准句柄 `finally` 释放、局部 Bayer patch 上限 | `Phd2FilterReferenceTest`、`Phd2MassReferenceTest`、`Phd2StarReferenceTest`、`GuideFitsReplayTest`、`GuideSafetyTest`、`GuideBacklashClearingTest`、`Phd2NativeInstrumentedTest` | 真实导星夜、实体相机与架台闭环 |
 | RUST-14A | Iris MOC3 求值 | 旧 PurismCore 42×4 Float 金样，SHA-256 `96d2329947f73e10c13d698081455088e8d56a91dc7a16b36df14fb9ada67e34` | 空模型、超长模型、参数/结构不匹配、缺库 | 模型输入上限 65,536 字节，初始化内存 2 MiB 上限 | `iris_model` Rust 测试、`IrisPuppetInstrumentedTest` | 实体手机动画内存/帧率 |
 | RUST-14B | Vulkan Bayer 预览 | 四种 CFA、两种插值、奇数尺寸、分条 halo，与 CPU 逐像素一致 | dispatch 失败、输出不一致、取消、非 Vulkan 设备降级 | 输入约 1.02 MiB、输出 1 MiB，驱动开销另计 | `VulkanBayerPreviewTest` | 骁龙/天玑真机 GPU 与功耗 |
 | RUST-15A | FITS、LP700 与 8 位 Bayer | 独立 Kotlin oracle、真实弱 CFA、四种 CFA、两种插值、奇数尺寸、显示窗口和 LP700 recipe | 截断 FITS、非法头、取消、映射失败、输出别名 | 预览最多 1600 边、LP700 原位处理 | `imaging_codec`、FITS/LP700 JVM 测试、Android 成像输入测试 | 大尺寸真实 FITS 内存与设备耗时 |
@@ -78,6 +78,12 @@
 | RUST-16A1 Android | Android 14 x86_64 模拟器 6 项通过，覆盖 mono/RGB、背景坐标、Rust/Kotlin 标量逐 Float 等价、别名拒绝和取消 |
 | RUST-16A1 JVM 回归 | 隔离构建 1,983 项通过，0 失败、0 错误、0 跳过；排除 5 个并行未完成的行星测试文件，目标 10 个测试类 50 项已单独通过 |
 | RUST-16A1 性能 | 隔离背景拟合后的 6 轮正反向桌面 JVM 内核对比：默认 p50 -7.37%，锐化加局部对比 p50 -0.48%、p95 -5.12%；校验和全部一致 |
+| RUST-13 JVM | 导星包 130 项通过，覆盖检测、匹配、质量、滤波、校准状态机、取消和闭环 |
+| RUST-13 Rust | `phd2_guiding` 20 项通过，`cargo fmt` 与 Clippy `-D warnings` 通过 |
+| RUST-13 Android | Android 14 x86_64 `IndigoRustStage1` 上 `Phd2NativeInstrumentedTest` 5 项通过，覆盖 Mono/Bayer 检测、PPEC、Z-filter、匹配、RMS、质量历史、回差、校准状态机和诊断 Profile |
+| RUST-13 全量构建 | 当前工作树 JVM 2,013 项通过；Debug APK、Android Test APK、Lint 构建通过；Lint 0 errors、493 warnings |
+| RUST-13 审查 | CodexReview `cr-20261215-223952-4bc80a` 第二轮无 findings |
+| RUST-13 性能 | 桌面 Release DLL：12 星匹配约 2.47 倍，MassChecker 约 7.80 倍；小 RMS/单轴滤波调用受 JNI 编组限制，生产纠偏已合并调用边界 |
 
 模拟器覆盖生产序列引擎、Rust JNI、虚拟设备、FITS/session 写入、取消和恢复。实体相机、USB、
 架台和导星型号仍未纳入本轮模拟器结果。

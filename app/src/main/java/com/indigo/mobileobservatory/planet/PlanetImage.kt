@@ -1,13 +1,14 @@
-package com.indigo.mobileobservatory.guide
+package com.indigo.mobileobservatory.planet
 
 import com.indigo.mobileobservatory.camera.FrameData
 import com.indigo.mobileobservatory.camera.PixelFormat
 
-/** PHD2 QuickLRecon's unsigned, sliding 2x2 mean. The image dimensions remain unchanged.
- * Only requested pixels are reconstructed. Local photometry reuses a bounded patch.
- * Craig Stark (2006–2010), BSD; distributed in assets/THIRD_PARTY_PHD2.txt. */
-internal class GuideImage(private val frame: FrameData, private val littleEndian: Boolean = true,
-                          private val bgr: Boolean = false) {
+/** Reconstructs the local luminance support used by planetary tracking. */
+internal class PlanetImage(
+    private val frame: FrameData,
+    private val littleEndian: Boolean = true,
+    private val bgr: Boolean = false
+) {
     val width = frame.width
     val height = frame.height
     val bayer = frame.pixelFormat.isBayer
@@ -22,7 +23,6 @@ internal class GuideImage(private val frame: FrameData, private val littleEndian
     private var patchHeight = 0
     internal val cachedPixels get() = patch.size
 
-    /** Keep image coordinates and edge rules intact while caching only a star's search/sky area. */
     fun beginMeasurement(baseX: Int, baseY: Int, search: Int) {
         patchWidth = 0
         if (!bayer) return
@@ -31,7 +31,6 @@ internal class GuideImage(private val frame: FrameData, private val littleEndian
         patchY = maxOf(baseY - radius, 0)
         val columns = minOf(baseX + radius, width - 1) - patchX + 1
         val rows = minOf(baseY + radius, height - 1) - patchY + 1
-        // Unusually large searches can use direct reads without growing the cache indefinitely.
         val area = columns.toLong() * rows
         if (columns <= 0 || rows <= 0 || area > 4096) return
         if (patch.size < area) patch = IntArray(area.toInt())
@@ -41,7 +40,7 @@ internal class GuideImage(private val frame: FrameData, private val littleEndian
     }
 
     fun value(x: Int, y: Int): Int {
-        if (!bayer) return GuidePixelAccess.raw(frame, x, y, littleEndian, bgr)
+        if (!bayer) return PlanetPixelAccess.raw(frame, x, y, littleEndian, bgr)
         val localX = x - patchX
         val localY = y - patchY
         if (localX !in 0 until patchWidth || localY !in 0 until patchHeight) return reconstruct(x, y)
@@ -64,53 +63,10 @@ internal class GuideImage(private val frame: FrameData, private val littleEndian
     }
 
     private fun scalar(offset: Int): Int = if (stride == 1) data[offset].toInt() and 255 else
-        GuidePixelAccess.u16(data, offset, littleEndian)
+        PlanetPixelAccess.u16(data, offset, littleEndian)
 }
 
-/** Conservative RAW prefilter for full 2x2 QLR windows. If the average exceeds threshold,
- * at least one sample exceeds its phase background plus the same background-relative excess.
- * Only two RAW signal rows are retained; candidate positions still use exact QLR peak checks. */
-internal class GuideCandidateMask(private val frame: FrameData, phaseMeans: DoubleArray, threshold: Double) {
-    private val phaseLevels = IntArray(4) { kotlin.math.floor(phaseMeans[it]).toInt() }
-    // Sum(limits) = 4 * floor(threshold) + remainder, where remainder is in 0..3.
-    // Thus four samples at/below their limits cannot produce an above-threshold QLR pixel.
-    private val phaseAverage = Math.floorDiv(phaseLevels.sum(), 4)
-    private val limits = IntArray(4) { phaseLevels[it] + kotlin.math.floor(threshold).toInt() - phaseAverage }
-    private var top = BooleanArray(frame.width)
-    private var bottom = BooleanArray(frame.width)
-    private var row = -2
-
-    fun prepareRow(y: Int) {
-        if (row == y - 1) {
-            val old = top
-            top = bottom
-            bottom = old
-        } else fill(top, y)
-        fill(bottom, y + 1)
-        row = y
-    }
-
-    fun mayContainSignal(x: Int): Boolean = top[x] || top[x + 1] || bottom[x] || bottom[x + 1]
-
-    private fun fill(flags: BooleanArray, y: Int) {
-        val phaseRow = (y and 1) * 2
-        val data = frame.data
-        val offset = y * frame.width
-        if (frame.pixelFormat.bytesPerPixel == 1) {
-            for (x in flags.indices) flags[x] = (data[offset + x].toInt() and 255) > limits[phaseRow + (x and 1)]
-        } else {
-            var byteOffset = offset * 2
-            for (x in flags.indices) {
-                val value = (data[byteOffset].toInt() and 255) or ((data[byteOffset + 1].toInt() and 255) shl 8)
-                flags[x] = value > limits[phaseRow + (x and 1)]
-                byteOffset += 2
-            }
-        }
-    }
-}
-
-/** Raw samples stay available for clipping checks and unsmoothed PSF diagnostics. */
-internal object GuidePixelAccess {
+internal object PlanetPixelAccess {
     fun raw(frame: FrameData, x: Int, y: Int, littleEndian: Boolean = true, bgr: Boolean = false): Int {
         val index = y * frame.width + x
         return when (frame.pixelFormat) {
@@ -140,11 +96,20 @@ internal object GuidePixelAccess {
     fun peak(frame: FrameData, x: Int, y: Int): Int {
         val index = (y * frame.width + x) * frame.pixelFormat.bytesPerPixel
         return when (frame.pixelFormat) {
-            PixelFormat.RGB24 -> maxOf(frame.data[index].toInt() and 255, frame.data[index + 1].toInt() and 255, frame.data[index + 2].toInt() and 255)
-            PixelFormat.RGB48 -> maxOf(u16(frame.data, index), u16(frame.data, index + 2), u16(frame.data, index + 4))
+            PixelFormat.RGB24 -> maxOf(
+                frame.data[index].toInt() and 255,
+                frame.data[index + 1].toInt() and 255,
+                frame.data[index + 2].toInt() and 255
+            )
+            PixelFormat.RGB48 -> maxOf(
+                u16(frame.data, index),
+                u16(frame.data, index + 2),
+                u16(frame.data, index + 4)
+            )
             else -> raw(frame, x, y)
         }
     }
+
     internal fun u16(data: ByteArray, index: Int, littleEndian: Boolean = true): Int {
         val a = data[index].toInt() and 255
         val b = data[index + 1].toInt() and 255

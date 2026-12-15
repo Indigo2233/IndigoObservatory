@@ -31,7 +31,7 @@ APK 体积需要另测。
 | 范围 | 在 Windows 主机上执行的检查 | 结果 |
 |---|---|---|
 | 当前应用 | `./gradlew.bat :app:testDebugUnitTest`，汇总 Gradle XML | 1,960 项通过，0 失败，0 跳过。含软件合并 5 项、Bayer 合并 2 项 |
-| 8 个 Rust crate | 各自执行 `cargo test --offline --locked --manifest-path <Cargo.toml>` | 67 项通过，0 失败，0 忽略。深空 5、行星 4、去马赛克 5、校准 7、DWT 23、编解码 8、导星 6、太阳 9 |
+| 8 个 Rust crate | 各自执行 `cargo test --offline --locked --manifest-path <Cargo.toml>` | 81 项通过，0 失败，0 忽略。深空 5、行星 4、去马赛克 5、校准 7、DWT 23、编解码 8、导星 20、太阳 9 |
 | MJSol'Ex | 对 `9986a75` 逐一执行 6 份 `mjsolex-*.patch` 的 `git apply --reverse --check` | 全部通过，保留当前子模块与补丁状态 |
 
 这些结果仅建立现有实现的主机基线。本文引用的 52 个测试类中，38 个包含在本次 JVM 回归内，另 14 个为 Android 设备测试，本次未运行。新旧差异比对、真机性能、硬件及现场验证仍待实施。
@@ -73,13 +73,13 @@ APK 体积需要另测。
 | 4 | RUST-07A 配件与架台协议 | 先做 `GeminiPowerProtocol.parseStatusDetailed`，再逐个评估 `OasisHidProtocol`、`ZwoEafProtocol`、`MountProtocolCodec`、`SkyWatcherMotorCodec`。先解码，编码仅离线比对 | 高。保留串口、HID、网络、写入、重试和 STOP 路径。读回、错误类型与报文逐项一致，有对应实机再启用 | 8–15 |
 | 5 | RUST-07B 指向与天文计算 | 先处理 `CoordinateTransform` 相关批量坐标计算，再评估 `WideFieldStarExtractor`、`WideFieldSolver`、`PolarAlignmentCalculator`。保留相机、传感器时间线与校准有效性检查 | 高。坐标约定、候选排序、歧义拒绝、到位判定全部通过。先离线回放，再做独立夜间验证 | 12–20 |
 | 6 | RUST-07C/D 序列 | C 提取 `SequencePolicy` 的条件和触发器决策。D 在虚拟硬件下逐项验证 `SequenceEngine` 的状态转移。`SequenceRuntime`、服务、协程、持久化和设备执行保留 Kotlin | 很高。恢复时零重复曝光，取消后零新增动作。虚拟硬件、进程恢复、手机和真实设备按层验收 | 15–25 |
-| 7 | RUST-13 导星扩展与清理 | 依据前几批结果评估 `GuideStarAnalysis`、`Phd2StarMeasurement` 的测量部分。逐项清理已过观察期的旧生产实现 | 很高。保留脉冲输出、停止与丢星处置。先回放，再实机闭环。无对应设备时保留旧路径 | 另估 |
+| 7 | RUST-13 导星扩展与清理 | 帧重建、检测、匹配、质量、滤波、诊断星图和校准状态机迁入 `phd2_guiding`。Kotlin 保留设备、协程、STOP、持久化和界面 | 完成。82 组单星 fixture、滤波/PPEC/MassChecker 金样、校准取消与闭环测试通过；真实设备覆盖单列 | 完成 |
 | 8 | RUST-14A Iris MOC3 | 用纯 Rust `mocari` 替代 PurismCore C/JNI，保留 42 帧 UV 金样 | 168 个 Float 逐位一致，Android 动画测试通过 | 完成 |
 | 9 | RUST-14B Vulkan Bayer | 用 Rust `ash` 替代 C++ 主机层，保留 GLSL compute shader | 全部 CFA、插值、尺寸、对齐、取消和降级一致 | 完成 |
 | 10 | RUST-15A FITS 显示 | FITS 整数预览、LP700 和 8 位 Bayer CPU 路径迁入 `imaging_codec` | 独立像素 oracle、取消、映射与 Android JNI 通过 | 完成 |
 | 11 | RUST-15B ASTAP 输入 | Gray 与 Sum2 求解输入转换迁入 `imaging_codec` | 真实弱 CFA 固定摘要、端序、取消和文件事务通过 | 完成 |
 
-截至 2026-12-15，RUST-09、RUST-07C/D、RUST-14A/B 与 RUST-15A/B 已完成。统一证据和剩余硬件覆盖见
+截至 2026-12-15，RUST-09、RUST-07C/D、RUST-13、RUST-14A/B 与 RUST-15A/B 已完成。统一证据和剩余硬件覆盖见
 [Rust 统一验证矩阵](RUST_VALIDATION_MATRIX.md)及[迁移清单](RUST_MIGRATION_TODO.md)。
 
 **依赖与停止条件。** 第 0 批为共同前置。第 2、3 批复用第 1 批的帧接口与验证设施。第 4、5 批可在试点通过后按设备和数据可用性调序。第 6 批涉及设备的动作需先完成相应协议和指向回放。某项在原始测量、差异比对或真机验证阶段未通过时，隔离该项，继续其他独立单元。禁止把算法优化、参数调整、界面重做和语言迁移放进同一次切换。

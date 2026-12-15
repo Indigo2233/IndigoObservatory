@@ -18,7 +18,7 @@
 - [x] **RUST-14B** Vulkan Bayer 主机层已从 C++ 迁入 Rust `ash`，GLSL compute shader 保持不变。
 - [x] **RUST-15A** FITS 整数预览、LP700 映射和 8 位 Bayer CPU 路径已迁入 `imaging_codec`。
 - [x] **RUST-15B** ASTAP Gray 与 Sum2 求解输入转换已迁入 `imaging_codec`。
-- [ ] **RUST-13** 评估导星测量扩展，逐项清理已通过观察期的旧生产实现。
+- [x] **RUST-13** 导星帧重建、候选检测、多星匹配、质量监控、滤波、校准和纠偏决策已迁入 `phd2_guiding`。Kotlin 生产路径只保留 JNI 数据映射、相机采集、协程、设备脉冲、STOP、持久化和界面。
 
 ## 工具链
 
@@ -245,6 +245,22 @@ cargo install cargo-ndk --locked
   - `Phd2FilterReferenceTest` 和 `GuideFitsReplayTest` 通过。
   - 通过 Rust JNI 重放原 C++ 核心生成的 620 个预测周期，输出按 `1e-10` 容差逐周期一致。
   - 协方差信号方差、显式趋势布局、数据正则化、8192 点历史窗口、Hamming/4096 点 FFT 周期估计、全量推断和 Z-filter 路径已按原 C++ 实现对齐。
+
+### RUST-13：导星扩展与 Kotlin 清理
+
+- 状态：完成（2026-12-15）。
+- 范围：QLR 2×2 帧重建、PHD2 单星测量、完整多星检测、星点匹配、质量筛选、自动选星、校准矩阵投影、RMS、dither 收敛、MassChecker、Hysteresis/LowPass/LowPass2/ResistSwitch/Z-filter/PPEC、DEC 回差、诊断星图 Profile 和完整校准状态机均位于 `app/src/main/rust/phd2_guiding`。
+- Kotlin 边界：`GuideModule`、`GuideBacklashCompensation`、`Phd2MassChecker` 和 `Phd2GuideFilter` 只持有原生句柄并映射参数。`GuideCalibrator` 保留 `suspend` 脉冲和测量循环，所有拟合、返回值、回差确认、建议项和下一动作由 Rust 状态机产生。生产代码不执行导星数值回退。
+- 正确性：
+  - 82 组 PHD2 单星 fixture 的 X、Y、mass、SNR、HFD、peak 和 result 与冻结 Kotlin oracle 逐项一致。
+  - 完整检测的 Float 原始位 SHA-256 保持 `f3d1303b5b3d772b21fd0524f7ed2269c8304614f474cd685c77203d0a181178`。
+  - 196 行滤波、620 周期 PPEC 和超过 1,500 行 MassChecker 参考数据通过。
+  - `com.indigo.mobileobservatory.guide.*` JVM 套件 130 项通过，覆盖校准脉冲次序、取消、丢星、回差、实时闭环和公开接口回归。
+  - 当前工作树全量 JVM 2,013 项通过，0 失败、0 错误、0 跳过；Debug APK、Android Test APK 和 Lint 构建通过，Lint 为 0 errors、493 warnings。
+  - `phd2_guiding` 20 项 Rust 测试、格式检查和 Clippy `-D warnings` 通过。
+  - Android 14 x86_64 `IndigoRustStage1` 上 `Phd2NativeInstrumentedTest` 5 项通过。
+  - CodexReview `cr-20261215-223952-4bc80a` 第二轮复核无 findings；第一轮两处性能/进度问题已修复并用测试覆盖。
+- 性能：Windows 主机 JVM、Release Rust DLL、固定输入和 15 轮 p50。12 星平移匹配由 5.3741 ms/500 次降至 2.1734 ms，提升约 2.47 倍；MassChecker 由 809.73 ms/1,000 次降至 103.80 ms，提升约 7.80 倍。128 点 RMS 和单轴滤波的独立 JNI 调用被编组开销支配，分别约为 Kotlin 的 0.37 倍和 0.19 倍；生产纠偏把双轴滤波、投影、方向和回差合并在一次 JNI 调用中。该数据只证明主机内核，不标记为 Android 真机性能。
 
 ## 暂不迁移
 

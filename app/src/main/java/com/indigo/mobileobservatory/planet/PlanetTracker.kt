@@ -3,7 +3,6 @@ package com.indigo.mobileobservatory.planet
 import com.indigo.mobileobservatory.camera.FrameData
 import com.indigo.mobileobservatory.camera.PixelFormat
 import com.indigo.mobileobservatory.camera.Roi
-import com.indigo.mobileobservatory.guide.GuideImage
 import com.indigo.mobileobservatory.stacking.ChannelOrder
 import com.indigo.mobileobservatory.stacking.PixelTraits
 import java.nio.ByteOrder
@@ -60,7 +59,7 @@ class PlanetTracker {
         lastTimestamp = frame.timestamp
         // Sky and signal are compared in the same native unsigned units. A uniform
         // left/right bit shift scales both, while byte order and RGB order affect the samples.
-        val image = GuideImage(frame, traits?.byteOrder != ByteOrder.BIG_ENDIAN,
+        val image = PlanetImage(frame, traits?.byteOrder != ByteOrder.BIG_ENDIAN,
             traits?.channelOrder == ChannelOrder.BGR)
         val full = Roi(0, 0, frameWidth, frameHeight)
         val prior = previous
@@ -97,7 +96,7 @@ class PlanetTracker {
         return Roi(left, top, right - left, bottom - top)
     }
 
-    private fun detect(image: GuideImage, area: Roi): PlanetObservation? {
+    private fun detect(image: PlanetImage, area: Roi): PlanetObservation? {
         val step = samplingStep(area)
         val coarse = component(image, area, step, null, allowSeed = step > 1) ?: return null
         if (step == 1) return coarse.target
@@ -114,7 +113,7 @@ class PlanetTracker {
 
     /** Measure the centroid of the connected, illuminated silhouette. Background subtraction and
      * equal weights limit interference from moons, Saturn's bright globe, and individual hot pixels. */
-    private fun component(image: GuideImage, area: Roi, step: Int, initialThreshold: Int?, allowSeed: Boolean = false): Detection? {
+    private fun component(image: PlanetImage, area: Roi, step: Int, initialThreshold: Int?, allowSeed: Boolean = false): Detection? {
         // Sample both end pixels, including when the dimensions are not multiples of the stride.
         val columns = (area.width - 2) / step + 2
         val rows = (area.height - 2) / step + 2

@@ -74,7 +74,7 @@ internal suspend fun withPlanetTrackingMount(
             }
             return actual.still
         }
-        operation(PlanetTrackingMount { direction, duration ->
+        val trackingMount = PlanetTrackingMount { direction, duration ->
             require(duration in 20..5000)
             check(idle()) { "Mount is moving." }
             try {
@@ -93,7 +93,12 @@ internal suspend fun withPlanetTrackingMount(
                 true
             }
             check(settled == true) { "Mount did not settle after the pulse." }
-        })
+        }
+        try {
+            operation(trackingMount)
+        } finally {
+            trackingMount.close()
+        }
     } finally {
         if (rateCommandAttempted && restoreRate && sameConnection()) withContext(NonCancellable) {
             val current = read()
@@ -165,4 +170,6 @@ internal class PlanetTrackingMount(private val pulseAndSettle: suspend (MountDir
         pulseAndSettle(direction, ms)
         return true
     }
+
+    fun close() = guide.close()
 }

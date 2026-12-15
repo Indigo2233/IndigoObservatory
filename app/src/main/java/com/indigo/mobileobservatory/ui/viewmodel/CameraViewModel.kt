@@ -1512,6 +1512,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         _virtualObservation.value?.close()
         resourceCleaner.close()
         frameProcessor.vulkanBayerPreview = false
+        guideModule.close()
+        guideDecBacklash.close()
         super.onCleared()
     }
 

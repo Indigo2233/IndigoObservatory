@@ -12,7 +12,7 @@ import org.junit.Test
 
 class GuideBacklashClearingTest {
     private data class Pulse(val direction: MountDirection, val ms: Int)
-    private data class Run(val clearingTravel: Float, val firstNorthStepMs: Int,
+    private data class Run(val clearingTravel: Float, val firstNorthStepMs: Int, val firstNorthY: Float,
         val clearPulses: List<Pulse>, val result: GuideCalibrationResult)
 
     private suspend fun simulate(initialMs: Int, northSlackMs: Int = 0, northRate: Float = .006f): Run {
@@ -23,6 +23,7 @@ class GuideBacklashClearingTest {
         var clearingStartY: Float? = null
         var clearingTravel = 0f
         var firstNorthStepMs = 0
+        var firstNorthY = 0f
         val calibrator = GuideCalibrator(GuideCalibrationConfig(7, 15f, initialMs), pulse = { direction, ms ->
             pulses += Pulse(direction, ms)
             when (direction) {
@@ -41,16 +42,20 @@ class GuideBacklashClearingTest {
                 clearingTravel = y - requireNotNull(clearingStartY)
                 clearingPulses += pulses.last()
             }
-            if (it.phase == GuideCalibrationPhase.NORTH && it.step == 1) firstNorthStepMs = pulses.last().ms
+            if (it.phase == GuideCalibrationPhase.NORTH && it.step == 1) {
+                firstNorthStepMs = pulses.last().ms
+                firstNorthY = it.yPx
+            }
         })
         val result = calibrator.run()
-        return Run(clearingTravel, firstNorthStepMs, clearingPulses, result)
+        return Run(clearingTravel, firstNorthStepMs, firstNorthY, clearingPulses, result)
     }
 
     @Test fun defaultClearingUsesOnlyASmallPartOfTheCalibrationTravel() = runTest {
         val run = simulate(1200)
         assertTrue("Clearing moved ${run.clearingTravel} px for a 15 px calibration", run.clearingTravel <= 5f)
         assertTrue(run.clearPulses.all { it.ms <= 500 })
+        assertTrue(run.firstNorthY >= run.clearingTravel + 7.19f)
         assertEquals(.006f, run.result.calibration.northYPerMs, .0001f)
     }
 
@@ -59,6 +64,7 @@ class GuideBacklashClearingTest {
         assertTrue("Clearing moved ${run.clearingTravel} px", run.clearingTravel <= 5f)
         assertTrue(run.clearPulses.all { it.ms <= 500 })
         assertEquals("Formal measurement uses the fixed fallback pulse", 5000, run.firstNorthStepMs)
+        assertTrue(run.firstNorthY >= run.clearingTravel + 29.99f)
         assertEquals(.006f, run.result.calibration.northYPerMs, .0001f)
     }
 
