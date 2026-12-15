@@ -1,15 +1,15 @@
 package com.indigo.mobileobservatory.util
 
+import com.indigo.mobileobservatory.recording.ImagingCancelCheck
+import com.indigo.mobileobservatory.recording.ImagingCodecNative
+
 /**
  * Display-only color mapping for data captured through a 700 nm infrared long-pass filter.
- * Algorithm author: 奎木娘HIP5447. Source: https://space.bilibili.com/455218677
+ * Pixel loops and background statistics execute in the Rust imaging codec.
  */
 object Lp700PreviewMapping {
     data class BackgroundBalance(val gains: FloatArray, val high: Int, val fadeEnd: Int)
     data class ArgbRecipe(val gains: FloatArray, val background: BackgroundBalance)
-    private const val MAX_GAIN = 4.0f
-    private const val MIN_GAIN = 0.25f
-    private const val SAMPLE_COUNT = 10_000
 
     fun matrix(r: Float, g: Float, b: Float): FloatArray = floatArrayOf(
         (-0.3649013871 * r - 0.7934794639 * g + 2.7793761244 * b).toFloat(),
@@ -21,9 +21,9 @@ object Lp700PreviewMapping {
         val converted = matrix(r, g, b)
         val target = converted[1].coerceAtLeast(0.001f)
         return floatArrayOf(
-            (target / converted[0].coerceAtLeast(0.001f)).coerceIn(MIN_GAIN, MAX_GAIN),
-            1.0f,
-            (target / converted[2].coerceAtLeast(0.001f)).coerceIn(MIN_GAIN, MAX_GAIN)
+            (target / converted[0].coerceAtLeast(0.001f)).coerceIn(0.25f, 4f),
+            1f,
+            (target / converted[2].coerceAtLeast(0.001f)).coerceIn(0.25f, 4f)
         )
     }
 
@@ -34,64 +34,35 @@ object Lp700PreviewMapping {
         recipe: ArgbRecipe? = null,
         cancellationCheck: () -> Unit = {}
     ): ArgbRecipe {
-        if (pixels.isEmpty()) return recipe ?: ArgbRecipe(floatArrayOf(1f, 1f, 1f), BackgroundBalance(floatArrayOf(1f, 1f, 1f), 0, 32))
-        val effectiveGains = recipe?.gains ?: gains ?: averageArgbGains(pixels)
-        for (index in pixels.indices) {
-            if (index % 16_384 == 0) cancellationCheck()
-            val pixel = pixels[index]
-            pixels[index] = argb(
-                ((pixel ushr 16) and 0xFF) / 255f,
-                ((pixel ushr 8) and 0xFF) / 255f,
-                (pixel and 0xFF) / 255f,
-                effectiveGains[0],
-                effectiveGains[1],
-                effectiveGains[2]
-            )
-        }
-        val background = applyBackgroundWhiteBalance(pixels, recipe?.background)
-        return ArgbRecipe(effectiveGains, background)
+        check(ImagingCodecNative.available) { "Rust imaging codec is unavailable" }
+        val values = ImagingCodecNative.lp700ApplyToArgb(
+            pixels,
+            gains,
+            recipe?.toNativeValues(),
+            ImagingCancelCheck {
+                cancellationCheck()
+                false
+            }
+        )
+        return recipeFromValues(values)
     }
 
-    /** Maps interleaved linear RGB while retaining floating-point precision for later display work. */
+    /** Maps interleaved linear RGB while retaining floating-point precision. */
     fun mapLinearRgb(
         source: FloatArray,
         width: Int,
         cancellationCheck: () -> Unit = {}
     ): FloatArray {
+        check(ImagingCodecNative.available) { "Rust imaging codec is unavailable" }
         require(source.size % 3 == 0) { "LP700 linear RGB input must be interleaved" }
-        if (source.isEmpty()) return FloatArray(0)
-        val pixelCount = source.size / 3
-        val step = (pixelCount / SAMPLE_COUNT).coerceAtLeast(1)
-        var red = 0.0
-        var green = 0.0
-        var blue = 0.0
-        var count = 0
-        for (index in 0 until pixelCount step step) {
-            red += source[index * 3]
-            green += source[index * 3 + 1]
-            blue += source[index * 3 + 2]
-            count++
-        }
-        val gains = whiteBalanceGains(
-            (red / count).toFloat(),
-            (green / count).toFloat(),
-            (blue / count).toFloat()
+        return ImagingCodecNative.lp700MapLinearRgb(
+            source,
+            width,
+            ImagingCancelCheck {
+                cancellationCheck()
+                false
+            }
         )
-        val mapped = FloatArray(source.size)
-        for (index in 0 until pixelCount) {
-            if (width > 0 && index % width == 0) cancellationCheck()
-            val offset = index * 3
-            val sourceRed = source[offset]
-            val sourceGreen = source[offset + 1]
-            val sourceBlue = source[offset + 2]
-            mapped[offset] = ((-0.3649013871f * sourceRed - 0.7934794639f * sourceGreen + 2.7793761244f * sourceBlue) * gains[0])
-                .coerceIn(0f, 1f)
-            mapped[offset + 1] = ((0.0713524433f * sourceRed + 1.0864368006f * sourceGreen - 0.2364007716f * sourceBlue) * gains[1])
-                .coerceIn(0f, 1f)
-            mapped[offset + 2] = ((3.1869189013f * sourceRed - 1.5490042912f * sourceGreen - 1.6877848393f * sourceBlue) * gains[2])
-                .coerceIn(0f, 1f)
-        }
-        return mapped
     }
 
     internal fun to8Bit(r: Float, g: Float, b: Float): IntArray {
@@ -123,90 +94,45 @@ object Lp700PreviewMapping {
         return floatArrayOf(gain(r), gain(g), gain(b))
     }
 
-    private fun backgroundBalance(pixels: IntArray): BackgroundBalance {
-        if (pixels.isEmpty()) return BackgroundBalance(floatArrayOf(1f, 1f, 1f), 0, 32)
-        val histogram = IntArray(256)
-        for (pixel in pixels) {
-            val red = (pixel ushr 16) and 0xFF
-            val green = (pixel ushr 8) and 0xFF
-            val blue = pixel and 0xFF
-            histogram[(red * 299 + green * 587 + blue * 114) / 1000]++
-        }
-
-        fun percentile(fraction: Double): Int {
-            val target = (pixels.size * fraction).toInt().coerceIn(0, pixels.size - 1)
-            var cumulative = 0
-            for (index in histogram.indices) {
-                cumulative += histogram[index]
-                if (cumulative > target) return index
-            }
-            return histogram.lastIndex
-        }
-
-        val low = percentile(0.10)
-        val high = percentile(0.60).coerceAtLeast(low)
-        val fadeEnd = (high + 32).coerceAtMost(255)
-        var red = 0.0
-        var green = 0.0
-        var blue = 0.0
-        var count = 0
-        for (pixel in pixels) {
-            val pixelRed = (pixel ushr 16) and 0xFF
-            val pixelGreen = (pixel ushr 8) and 0xFF
-            val pixelBlue = pixel and 0xFF
-            val luma = (pixelRed * 299 + pixelGreen * 587 + pixelBlue * 114) / 1000
-            if (luma in low..high) {
-                red += pixelRed / 255.0
-                green += pixelGreen / 255.0
-                blue += pixelBlue / 255.0
-                count++
-            }
-        }
-        if (count == 0) return BackgroundBalance(floatArrayOf(1f, 1f, 1f), high, fadeEnd)
-
-        val gains = backgroundWhiteBalanceGains(
-            (red / count).toFloat(),
-            (green / count).toFloat(),
-            (blue / count).toFloat()
+    internal fun applyBackgroundWhiteBalance(
+        pixels: IntArray,
+        recipe: BackgroundBalance? = null
+    ): BackgroundBalance {
+        check(ImagingCodecNative.available) { "Rust imaging codec is unavailable" }
+        val values = ImagingCodecNative.lp700ApplyBackgroundWhiteBalance(
+            pixels,
+            recipe?.let {
+                floatArrayOf(it.gains[0], it.gains[1], it.gains[2], it.high.toFloat(), it.fadeEnd.toFloat())
+            },
+            ImagingCancelCheck { false }
         )
-        return BackgroundBalance(gains, high, fadeEnd)
+        return BackgroundBalance(
+            floatArrayOf(values[0], values[1], values[2]),
+            values[3].toInt(),
+            values[4].toInt()
+        )
     }
 
-    internal fun applyBackgroundWhiteBalance(pixels: IntArray, recipe: BackgroundBalance? = null): BackgroundBalance {
-        val balance = recipe ?: backgroundBalance(pixels)
-        val gains = balance.gains; val high = balance.high; val fadeEnd = balance.fadeEnd
-        for (index in pixels.indices) {
-            val pixel = pixels[index]
-            val sourceRed = (pixel ushr 16) and 0xFF
-            val sourceGreen = (pixel ushr 8) and 0xFF
-            val sourceBlue = pixel and 0xFF
-            val luma = (sourceRed * 299 + sourceGreen * 587 + sourceBlue * 114) / 1000
-            val weight = when {
-                luma <= high -> 1f
-                luma >= fadeEnd -> 0f
-                else -> (fadeEnd - luma).toFloat() / (fadeEnd - high).coerceAtLeast(1)
-            }
-            val mappedRed = (sourceRed * (1f + (gains[0] - 1f) * weight)).toInt().coerceIn(0, 255)
-            val mappedGreen = (sourceGreen * (1f + (gains[1] - 1f) * weight)).toInt().coerceIn(0, 255)
-            val mappedBlue = (sourceBlue * (1f + (gains[2] - 1f) * weight)).toInt().coerceIn(0, 255)
-            pixels[index] = (0xFF shl 24) or (mappedRed shl 16) or (mappedGreen shl 8) or mappedBlue
-        }
-        return balance
-    }
+    private fun ArgbRecipe.toNativeValues(): FloatArray = floatArrayOf(
+        gains[0],
+        gains[1],
+        gains[2],
+        background.gains[0],
+        background.gains[1],
+        background.gains[2],
+        background.high.toFloat(),
+        background.fadeEnd.toFloat()
+    )
 
-    private fun averageArgbGains(pixels: IntArray): FloatArray {
-        val step = (pixels.size / SAMPLE_COUNT).coerceAtLeast(1)
-        var red = 0f
-        var green = 0f
-        var blue = 0f
-        var count = 0
-        for (index in pixels.indices step step) {
-            val pixel = pixels[index]
-            red += ((pixel ushr 16) and 0xFF) / 255f
-            green += ((pixel ushr 8) and 0xFF) / 255f
-            blue += (pixel and 0xFF) / 255f
-            count++
-        }
-        return whiteBalanceGains(red / count, green / count, blue / count)
+    private fun recipeFromValues(values: FloatArray): ArgbRecipe {
+        require(values.size == 8) { "Invalid native LP700 recipe" }
+        return ArgbRecipe(
+            floatArrayOf(values[0], values[1], values[2]),
+            BackgroundBalance(
+                floatArrayOf(values[3], values[4], values[5]),
+                values[6].toInt(),
+                values[7].toInt()
+            )
+        )
     }
 }

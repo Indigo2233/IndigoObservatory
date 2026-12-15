@@ -7,6 +7,7 @@ import com.indigo.mobileobservatory.util.FitsHeaderParser
 import java.io.File
 import java.nio.file.Files
 import kotlinx.coroutines.CancellationException
+import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -98,8 +99,9 @@ class AstapGrayInputTest {
         withInput(ByteArray(8 * 6 * 2), 8, 6, PixelFormat.BAYER_RG16) { source ->
             val output = Files.createTempFile("astap-gray-cancel", ".fits").toFile().apply { delete() }
             try {
+                val calls = AtomicInteger()
                 requireNotNull(AstapGrayInput.inspect(source)).write(output) {
-                    throw CancellationException("stop")
+                    if (calls.incrementAndGet() >= 3) throw CancellationException("stop")
                 }
                 fail("Expected cancellation")
             } catch (_: CancellationException) {

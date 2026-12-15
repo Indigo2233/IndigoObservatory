@@ -39,6 +39,8 @@
 | RUST-13 | 导星测量扩展 | PHD2 星点 fixture、质心与 HFD 参考 | 丢星、无效搜索窗口、取消 | 像素缓存上限 | `Phd2StarReferenceTest`、`GuideLocalReconstructionTest` | 仍为评估项 |
 | RUST-14A | Iris MOC3 求值 | 旧 PurismCore 42×4 Float 金样，SHA-256 `96d2329947f73e10c13d698081455088e8d56a91dc7a16b36df14fb9ada67e34` | 空模型、超长模型、参数/结构不匹配、缺库 | 模型输入上限 65,536 字节，初始化内存 2 MiB 上限 | `iris_model` Rust 测试、`IrisPuppetInstrumentedTest` | 实体手机动画内存/帧率 |
 | RUST-14B | Vulkan Bayer 预览 | 四种 CFA、两种插值、奇数尺寸、分条 halo，与 CPU 逐像素一致 | dispatch 失败、输出不一致、取消、非 Vulkan 设备降级 | 输入约 1.02 MiB、输出 1 MiB，驱动开销另计 | `VulkanBayerPreviewTest` | 骁龙/天玑真机 GPU 与功耗 |
+| RUST-15A | FITS、LP700 与 8 位 Bayer | 独立 Kotlin oracle、真实弱 CFA、四种 CFA、两种插值、奇数尺寸、显示窗口和 LP700 recipe | 截断 FITS、非法头、取消、映射失败、输出别名 | 预览最多 1600 边、LP700 原位处理 | `imaging_codec`、FITS/LP700 JVM 测试、Android 成像输入测试 | 大尺寸真实 FITS 内存与设备耗时 |
+| RUST-15B | ASTAP Gray 与 Sum2 | 真实弱 CFA 固定 SHA-256、8/16 位输入、16/32 位输出和 FITS 块补齐 | 截断输入、奇数尺寸、非法 BITPIX/BSCALE、取消 | 逐行流式处理，不保存整帧转换副本 | `AstapGrayInputTest`、`AstapSum2InputTest`、Android 成像输入测试 | 真实 ASTAP 进程耗时与低存储空间 |
 
 ## 篡改检测
 
@@ -66,6 +68,10 @@
 | Lint | 0 errors、475 warnings，警告均来自项目既有代码 |
 | Iris Rust JNI | 2 项 Rust 测试和 6 项 Android 动画测试通过，168 个 Float 逐位一致 |
 | Vulkan Bayer Rust JNI | 2 项 Android JNI 测试通过，覆盖全部 CFA、插值、尺寸、不一致和取消 |
+| RUST-15A/B 定向 JVM | 7 个测试类共 34 项通过，0 失败、0 跳过，含真实弱 CFA 固定摘要 |
+| `imaging_codec` Rust | 38 项测试通过，覆盖 FITS、Bayer 8、LP700、显示窗口和 ASTAP 输入 |
+| RUST-15A/B 全量 JVM | 2,000 项通过，0 失败、0 错误、0 跳过 |
+| RUST-15A/B Android | Android 14 x86_64 模拟器 6 项通过，覆盖 FITS 映射、SER 预览、Vulkan CPU 等价和 ASTAP 取消清理 |
 
 模拟器覆盖生产序列引擎、Rust JNI、虚拟设备、FITS/session 写入、取消和恢复。实体相机、USB、
 架台和导星型号仍未纳入本轮模拟器结果。

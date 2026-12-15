@@ -3,6 +3,8 @@ package com.indigo.mobileobservatory.util
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertArrayEquals
+import kotlin.math.abs
 import org.junit.Test
 
 class BayerDemosaicTest {
@@ -52,5 +54,93 @@ class BayerDemosaicTest {
 
         assertSame(output, result)
         assertTrue(output.all { it == 0xFF808080.toInt() })
+    }
+
+    @Test
+    fun `native output matches independent scalar oracle for odd dimensions`() {
+        val width = 7
+        val height = 5
+        val raw = IntArray(width * height) { index ->
+            (index * 73 + (index / width) * 19 + (index % width) * 31) and 255
+        }
+        for (pattern in listOf("RGGB", "GRBG", "GBRG", "BGGR")) {
+            for (mode in BayerDemosaic.Mode.entries) {
+                assertArrayEquals(
+                    "$pattern $mode",
+                    oracle(raw, width, height, pattern, mode),
+                    BayerDemosaic.demosaic8(raw, width, height, pattern, mode)
+                )
+            }
+        }
+    }
+
+    private fun oracle(raw: IntArray, width: Int, height: Int, pattern: String, mode: BayerDemosaic.Mode): IntArray {
+        val output = IntArray(width * height)
+        val redX: Int
+        val redY: Int
+        when (pattern) {
+            "RGGB" -> { redX = 0; redY = 0 }
+            "GRBG" -> { redX = 1; redY = 0 }
+            "GBRG" -> { redX = 0; redY = 1 }
+            else -> { redX = 1; redY = 1 }
+        }
+        fun reflected(value: Int, size: Int): Int {
+            if (size <= 1) return 0
+            return when {
+                value < 0 -> -value
+                value >= size -> 2 * size - 2 - value
+                else -> value
+            }.coerceIn(0, size - 1)
+        }
+        fun at(x: Int, y: Int) = raw[reflected(y, height) * width + reflected(x, width)]
+        fun avg2(a: Int, b: Int) = (a + b) / 2
+        fun avg4(a: Int, b: Int, c: Int, d: Int) = (a + b + c + d) / 4
+        fun directional(a: Int, b: Int, c: Int, d: Int): Int {
+            val first = abs(a - b)
+            val second = abs(c - d)
+            return when {
+                first < second -> avg2(a, b)
+                second < first -> avg2(c, d)
+                else -> avg4(a, b, c, d)
+            }
+        }
+        fun pair(a: Int, b: Int, c: Int, d: Int) = if (mode == BayerDemosaic.Mode.BILINEAR) avg4(a, b, c, d) else directional(a, b, c, d)
+        for (y in 0 until height) for (x in 0 until width) {
+            val center = at(x, y)
+            val isRed = x % 2 == redX && y % 2 == redY
+            val isBlue = x % 2 != redX && y % 2 != redY
+            val northwest = at(x - 1, y - 1)
+            val northeast = at(x + 1, y - 1)
+            val southwest = at(x - 1, y + 1)
+            val southeast = at(x + 1, y + 1)
+            val diagonal = if (mode == BayerDemosaic.Mode.BILINEAR) {
+                avg4(northwest, northeast, southwest, southeast)
+            } else {
+                directional(northwest, southeast, northeast, southwest)
+            }
+            val cross = pair(at(x - 1, y), at(x + 1, y), at(x, y - 1), at(x, y + 1))
+            val red: Int
+            val green: Int
+            val blue: Int
+            when {
+                isRed -> { red = center; green = cross; blue = diagonal }
+                isBlue -> { red = diagonal; green = cross; blue = center }
+                else -> {
+                    green = center
+                    if (x % 2 != redX) {
+                        red = avg2(at(x - 1, y), at(x + 1, y))
+                        blue = avg2(at(x, y - 1), at(x, y + 1))
+                    } else {
+                        red = avg2(at(x, y - 1), at(x, y + 1))
+                        blue = avg2(at(x - 1, y), at(x + 1, y))
+                    }
+                }
+            }
+            output[y * width + x] = (0xFF shl 24) or
+                (red.coerceIn(0, 255) shl 16) or
+                (green.coerceIn(0, 255) shl 8) or
+                blue.coerceIn(0, 255)
+        }
+        return output
     }
 }

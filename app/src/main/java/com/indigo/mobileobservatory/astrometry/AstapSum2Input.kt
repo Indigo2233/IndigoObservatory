@@ -2,10 +2,10 @@ package com.indigo.mobileobservatory.astrometry
 
 import com.indigo.mobileobservatory.util.FitsHeader
 import com.indigo.mobileobservatory.util.FitsHeaderParser
+import com.indigo.mobileobservatory.recording.ImagingCancelCheck
+import com.indigo.mobileobservatory.recording.ImagingCodecNative
 import java.io.BufferedOutputStream
-import java.io.DataOutputStream
 import java.io.File
-import java.io.RandomAccessFile
 import kotlin.math.pow
 
 /** Lossless 2x2 sums: byte inputs use UInt16; UInt16 inputs use Int32 to retain the full sum. */
@@ -44,28 +44,24 @@ internal class AstapSum2Input private constructor(val source: File, val header: 
         cards += fitsCard("SOLVEBIN", "2")
         require(target.createNewFile()) { "Solver input already exists" }
         try {
-            RandomAccessFile(source, "r").use { input ->
-                input.seek(header.dataOffset)
-                DataOutputStream(BufferedOutputStream(target.outputStream(), 65536)).use { output ->
-                    val text = (cards + "END".padEnd(80)).joinToString("")
-                    output.write(text.padEnd(((text.length + 2879) / 2880) * 2880).toByteArray(Charsets.US_ASCII))
-                    val first = ByteArray(width * sourceBytesPerPixel)
-                    val second = ByteArray(width * sourceBytesPerPixel)
-                    fun value(row: ByteArray, x: Int): Int = if (sourceBytesPerPixel == 1) row[x].toInt() and 255
-                        else (((row[x * 2].toInt() and 255) shl 8) or
-                            (row[x * 2 + 1].toInt() and 255)).toShort().toInt() + 32768
-                    repeat(height / 2) {
-                        check(); input.readFully(first); input.readFully(second)
-                        for (x in 0 until width step 2) {
-                            val sum = value(first, x) + value(first, x + 1) + value(second, x) + value(second, x + 1)
-                            if (outputBitpix == 32) output.writeInt(sum) else output.writeShort(sum - 32768)
-                        }
-                    }
-                    val bytes = width.toLong() * height / 4 * (outputBitpix / 8)
-                    output.write(ByteArray(((2880 - bytes % 2880) % 2880).toInt()))
-                }
+            check(ImagingCodecNative.available) { "Rust imaging codec is unavailable" }
+            BufferedOutputStream(target.outputStream(), 65536).use { output ->
+                val text = (cards + "END".padEnd(80)).joinToString("")
+                output.write(text.padEnd(((text.length + 2879) / 2880) * 2880).toByteArray(Charsets.US_ASCII))
             }
-            check()
+            ImagingCodecNative.astapSum2WritePixels(
+                source.absolutePath,
+                target.absolutePath,
+                header.dataOffset,
+                width,
+                height,
+                sourceBytesPerPixel,
+                outputBitpix,
+                ImagingCancelCheck {
+                    check()
+                    false
+                }
+            )
         } catch (failure: Throwable) { target.delete(); throw failure }
     }
 

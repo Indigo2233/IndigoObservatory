@@ -12,6 +12,7 @@ import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.io.RandomAccessFile
 import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.zip.GZIPInputStream
 
 class AstapSum2InputTest {
@@ -116,7 +117,10 @@ class AstapSum2InputTest {
         val input = source(4, 4, ByteArray(16))
         val before = sha(input); val output = File(temp.root, "cancelled.fits")
         try {
-            requireNotNull(AstapSum2Input.inspect(input)).write(output) { throw CancellationException("stop") }
+            val calls = AtomicInteger()
+            requireNotNull(AstapSum2Input.inspect(input)).write(output) {
+                if (calls.incrementAndGet() >= 2) throw CancellationException("stop")
+            }
             fail("Expected cancellation")
         } catch (_: CancellationException) { }
         assertFalse(output.exists()); assertEquals(before, sha(input))

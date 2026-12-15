@@ -2,11 +2,12 @@ package com.indigo.mobileobservatory.astrometry
 
 import com.indigo.mobileobservatory.util.FitsHeader
 import com.indigo.mobileobservatory.util.FitsHeaderParser
+import com.indigo.mobileobservatory.recording.ImagingCancelCheck
+import com.indigo.mobileobservatory.recording.ImagingCodecNative
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.OutputStream
-import java.io.RandomAccessFile
 
 /** Direct bilinear CFA-to-luminance conversion for ASTAP. Only three source rows are retained. */
 internal class AstapGrayInput private constructor(
@@ -46,10 +47,31 @@ internal class AstapGrayInput private constructor(
         check()
         require(target.createNewFile()) { "Solver input already exists" }
         try {
+            check(ImagingCodecNative.available) { "Rust imaging codec is unavailable" }
             BufferedOutputStream(FileOutputStream(target), 65536).use { output ->
                 writeHeader(output)
-                writePixels(output, check)
             }
+            val patternCode = when (bayerPattern) {
+                "RGGB" -> 0
+                "GRBG" -> 1
+                "GBRG" -> 2
+                "BGGR" -> 3
+                else -> error("Unsupported Bayer pattern: $bayerPattern")
+            }
+            ImagingCodecNative.astapGrayWritePixels(
+                source.absolutePath,
+                target.absolutePath,
+                header.dataOffset,
+                width,
+                height,
+                bytesPerPixel,
+                bZero,
+                patternCode,
+                ImagingCancelCheck {
+                    check()
+                    false
+                }
+            )
         } catch (failure: Throwable) {
             target.delete()
             throw failure
@@ -90,105 +112,6 @@ internal class AstapGrayInput private constructor(
         val text = (cards + "END".padEnd(80)).joinToString("")
         output.write(text.padEnd(((text.length + 2879) / 2880) * 2880).toByteArray(Charsets.US_ASCII))
     }
-
-    private fun writePixels(output: OutputStream, check: () -> Unit) {
-        val paddedWidth = width + 2
-        var previous = IntArray(paddedWidth)
-        var current = IntArray(paddedWidth)
-        var next = IntArray(paddedWidth)
-        val sourceRow = ByteArray(Math.multiplyExact(width, bytesPerPixel))
-        val outputRow = ByteArray(Math.multiplyExact(width, 2))
-        RandomAccessFile(source, "r").use { input ->
-            input.seek(header.dataOffset)
-            readRow(input, current, sourceRow)
-            if (height > 1) {
-                readRow(input, next, sourceRow)
-                current.copyInto(previous)
-            } else {
-                current.copyInto(next)
-                current.copyInto(previous)
-            }
-            repeat(height) { y ->
-                check()
-                writeGrayRow(outputRow, previous, current, next, y)
-                output.write(outputRow)
-                if (y < height - 1) {
-                    val oldPrevious = previous
-                    previous = current
-                    current = next
-                    next = oldPrevious
-                    if (y + 2 < height) readRow(input, next, sourceRow) else current.copyInto(next)
-                }
-            }
-            val bytes = width.toLong() * height * 2
-            output.write(ByteArray(((2880 - bytes % 2880) % 2880).toInt()))
-        }
-    }
-
-    private fun readRow(input: RandomAccessFile, target: IntArray, bytes: ByteArray) {
-        input.readFully(bytes)
-        if (bytesPerPixel == 1) {
-            for (x in 0 until width) {
-                target[x + 1] = ((bytes[x].toInt() and 255) + bZero).toInt().coerceIn(0, 65535)
-            }
-        } else {
-            for (x in 0 until width) {
-                val physical = ((bytes[x * 2].toInt() and 255) shl 8) or
-                    (bytes[x * 2 + 1].toInt() and 255)
-                val signed = physical.toShort().toInt()
-                target[x + 1] = (signed + bZero).toInt().coerceIn(0, 65535)
-            }
-        }
-        target[0] = target[2]
-        target[width + 1] = target[width - 1]
-    }
-
-    private fun writeGrayRow(output: ByteArray, previous: IntArray, current: IntArray, next: IntArray, y: Int) {
-        val redX = if (bayerPattern == "RGGB" || bayerPattern == "GBRG") 0 else 1
-        val redY = if (bayerPattern == "RGGB" || bayerPattern == "GRBG") 0 else 1
-        for (x in 0 until width) {
-            val p = x + 1
-            val raw = current[p]
-            val red: Int
-            val green: Int
-            val blue: Int
-            val isRed = (x and 1) == redX && (y and 1) == redY
-            val isBlue = (x and 1) != redX && (y and 1) != redY
-            when {
-                isRed -> {
-                    red = raw
-                    green = cross(previous, current, next, p)
-                    blue = diagonal(previous, next, p)
-                }
-                isBlue -> {
-                    red = diagonal(previous, next, p)
-                    green = cross(previous, current, next, p)
-                    blue = raw
-                }
-                else -> {
-                    green = raw
-                    if ((x and 1) != redX) {
-                        red = (current[p - 1] + current[p + 1] + 1) / 2
-                        blue = (previous[p] + next[p] + 1) / 2
-                    } else {
-                        red = (previous[p] + next[p] + 1) / 2
-                        blue = (current[p - 1] + current[p + 1] + 1) / 2
-                    }
-                }
-            }
-            val luminance = (((77 * red + 150 * green + 29 * blue + 128) shr 8) *
-                if (bytesPerPixel == 1) 257 else 1).coerceIn(0, 65535)
-            val signed = luminance - 32768
-            output[x * 2] = (signed ushr 8).toByte()
-            output[x * 2 + 1] = signed.toByte()
-        }
-    }
-
-    private fun cross(previous: IntArray, current: IntArray, next: IntArray, p: Int): Int =
-        (current[p - 1] + current[p + 1] + previous[p] + next[p] + 2) / 4
-
-    private fun diagonal(previous: IntArray, next: IntArray, p: Int): Int =
-        (previous[p - 1] + previous[p + 1] + next[p - 1] + next[p + 1] + 2) / 4
 
     private fun fitsCard(key: String, value: String): String =
         (key.padEnd(8) + "= " + if (value.startsWith("'")) value else value.padStart(20)).padEnd(80).take(80)

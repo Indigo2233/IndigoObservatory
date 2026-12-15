@@ -16,6 +16,8 @@
 - [x] **RUST-07C/D** 序列条件与触发器、序列状态转移已迁移到 Rust 决策接口。
 - [x] **RUST-14A** Iris 的 MOC3 求值已从 PurismCore C/JNI 迁入纯 Rust `mocari` JNI。
 - [x] **RUST-14B** Vulkan Bayer 主机层已从 C++ 迁入 Rust `ash`，GLSL compute shader 保持不变。
+- [x] **RUST-15A** FITS 整数预览、LP700 映射和 8 位 Bayer CPU 路径已迁入 `imaging_codec`。
+- [x] **RUST-15B** ASTAP Gray 与 Sum2 求解输入转换已迁入 `imaging_codec`。
 - [ ] **RUST-13** 评估导星测量扩展，逐项清理已通过观察期的旧生产实现。
 
 ## 工具链
@@ -259,6 +261,14 @@ cargo install cargo-ndk --locked
 - Android 34 x86_64：`VulkanBayerPreviewTest` 2 项和 `IrisPuppetInstrumentedTest` 6 项通过，共 8 项。
 - arm64 APK 中 `libiris_model.so` 为 716,816 字节，`libvulkan_bayer.so` 为 438,128 字节。两个库均导出原 JNI 符号，Iris 依赖 `libdl`、`libm`、`libc`，Vulkan 库依赖 `libdl`、`libc` 并在运行时加载系统 Vulkan loader。
 - `mocari 0.4.3` 使用 MIT 许可，`ash 0.38.0` 使用 MIT 或 Apache-2.0 双许可。Iris NOTICE 已改为 Mocari，PurismCore 许可文件已从当前文件树移除。
+
+## RUST-15A/B：FITS 显示与 ASTAP 输入
+
+- 状态：完成（2026-12-15）。
+- **RUST-15A**：`imaging_codec` 新增 FITS 整数样本读取、相位保持降采样、显示窗口、8 位 Bayer 双线性/方向插值、LP700 色彩矩阵、背景平衡和显示色调曲线。`FitsIntegerPreviewDecoder` 只保留文件头解析和只读映射，`FitsIntegerPreview` 通过 JNI 渲染。`BayerDemosaic`、`FitsDisplayStretch` 和 `Lp700PreviewMapping` 的生产像素循环已删除。
+- **RUST-15B**：`AstapGrayInput` 与 `AstapSum2Input` 只保留 FITS 头、临时文件、取消和事务。CFA 转灰度、2×2 无损求和、端序转换、FITS 数据区补齐和取消检查由 Rust 流式处理，不创建整帧 Kotlin 临时副本。
+- 金样：`BayerDemosaicTest` 新增独立 Kotlin oracle，覆盖四种 CFA 和两种插值。`FitsIntegerPreviewTest` 使用独立窗口、去马赛克和色调实现。`Lp700PreviewRecipeTest` 使用独立完整图像 oracle，并继续验证缩略图复用 recipe。ASTAP 真实弱 CFA 文件继续核对固定 SHA-256。
+- 验证：`imaging_codec` 38 项 Rust 测试通过。定向 JVM 7 个测试类共 34 项通过。全量 JVM 2,000 项通过，0 失败、0 错误、0 跳过。Android 14 x86_64 模拟器 6 项定向 instrumentation 通过，覆盖 DirectByteBuffer FITS、LP700、ASTAP 部分写入取消、SER 预览和 Vulkan CPU 等价。
 
 ## 审查与推送
 
