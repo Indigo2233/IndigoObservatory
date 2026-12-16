@@ -220,6 +220,16 @@ class OfflineDeepSkyBufferTest {
         assertNull(full.copy(region = crop).issue(StackMemoryBudget.forHeap(256L shl 20)))
     }
 
+    @Test fun streamingExportReservesDirectBackgroundAndFilterPlanes() {
+        val width = 1024
+        val height = 768
+        val channels = 3
+        val memory = OfflineDeepSkyMemory.estimate(width, height, channels, reusableInput = true)
+        val expectedNative = width.toLong() * height * (channels * 4L + 16L)
+        assertEquals(expectedNative, memory.exportNativeBytes)
+        assertTrue(memory.renderingTotalBytes >= memory.exportBytes + memory.exportNativeBytes)
+    }
+
     @Test fun admissionAndProgressUseTheSameFullPipelinePeakBeforeAnyRead() {
         val originals = frames(1)
         val source = BufferedSource(originals)

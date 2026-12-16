@@ -74,7 +74,7 @@ internal object FitsCalibrationInput {
             CalibrationCoordinator.sourceIdentity(file, checkCancelled).also { identity.update(it.toByteArray()) }
         }
         val source = "fits-sha256:" + identity.digest().joinToString("") { "%02x".format(it) }
-        val master = CalibrationBuilder.build(type, geometry, firstCapture, files.size.toLong(), { index ->
+        val master = CalibrationBuilder.buildSamples(type, geometry, firstCapture, files.size.toLong(), { index ->
             val file = files[index.toInt()]
             RandomAccessFile(file, "r").use { input ->
                 val frame = FitsHeaderParser.read(input)
@@ -88,7 +88,8 @@ internal object FitsCalibrationInput {
                 require(mismatched.isEmpty() && missing == unknown && unknownCaptureFields(type, settings) == unknown) {
                     "calibration_settings_mismatch: ${type.name} ${mismatched.joinToString()}"
                 }
-                reader.readTile(input, frame.dataOffset, region, null, samples, relativeFlat = preparedFlat)
+                reader.readTileSamples(input, frame.dataOffset, region, null, samples,
+                    relativeFlat = preparedFlat)
             }
         }, name = name, sourceIdentity = source, bias = if (preparedFlat) null else bias, memoryBudgetBytes = budget,
             cancelCheck = checkCancelled, progress = progress, reusableFitsInput = true, preparedFlat = preparedFlat)

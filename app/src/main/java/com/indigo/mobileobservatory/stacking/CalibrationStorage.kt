@@ -108,8 +108,7 @@ class CalibrationLibrary(private val directory: File) {
             val input = DataInputStream(hashing)
             val descriptor = readHeader(input, source.length())
             require(descriptor.id == id) { "calibration_id_mismatch" }
-            require(descriptor.geometry.width.toLong() * descriptor.geometry.height <= LinearImage.MAX_PIXELS &&
-                descriptor.geometry.sampleCount * 4L <= maxBytes) { "memory_budget" }
+            require(descriptor.geometry.sampleCount * 4L <= maxBytes) { "memory_budget" }
             cancelCheck()
             val bytes = ByteArray(64 * 1024)
             var index = 0

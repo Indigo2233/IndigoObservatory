@@ -383,13 +383,31 @@ object CalibrationBuilder {
               bias: CalibrationMaster? = null,
               memoryBudgetBytes: Long = 256L * 1024 * 1024,
               cancelCheck: () -> Unit = {}, progress: (Long, Long) -> Unit = { _, _ -> },
-              reusableFitsInput: Boolean = false, preparedFlat: Boolean = false): CalibrationMaster {
+              reusableFitsInput: Boolean = false, preparedFlat: Boolean = false): CalibrationMaster =
+        buildSamples(type, geometry, capture, frameCount, readFrame = { index ->
+            readFrame(index).also { geometry.check(it) }.pixels
+        }, name, sourceIdentity, bias, memoryBudgetBytes, cancelCheck, progress,
+            reusableFitsInput, preparedFlat, enforceLinearImageLimit = true)
+
+    /** FITS masters can exceed the general LinearImage pixel cap while their explicit byte budget
+     * remains satisfied. The reader supplies one reusable sensor plane at a time. */
+    internal fun buildSamples(type: CalibrationType, geometry: CalibrationGeometry,
+                              capture: CalibrationCapture, frameCount: Long,
+                              readFrame: (Long) -> FloatArray, name: String = "",
+                              sourceIdentity: String = "", bias: CalibrationMaster? = null,
+                              memoryBudgetBytes: Long = 256L * 1024 * 1024,
+                              cancelCheck: () -> Unit = {},
+                              progress: (Long, Long) -> Unit = { _, _ -> },
+                              reusableFitsInput: Boolean = false,
+                              preparedFlat: Boolean = false,
+                              enforceLinearImageLimit: Boolean = false): CalibrationMaster {
         val buildBytes = if (reusableFitsInput) {
             // One reusable Float frame, the mean (handed to the library) and the FITS reader's byte row.
             val sampleBytes = if (type == CalibrationType.FLAT) 11L else 8L
             geometry.sampleCount * sampleBytes + geometry.width * 4L + 4L * 1024 * 1024
         } else estimatedBuildBytes(geometry, bias != null, type == CalibrationType.FLAT)
-        require(geometry.width.toLong() * geometry.height <= LinearImage.MAX_PIXELS &&
+        require((!enforceLinearImageLimit ||
+            geometry.width.toLong() * geometry.height <= LinearImage.MAX_PIXELS) &&
             buildBytes <= memoryBudgetBytes) { "memory_budget" }
         require(frameCount in 1..10_000_000L) { "calibration_frame_count" }
         require(type != CalibrationType.FLAT || frameCount <= 65_535L) { "calibration_frame_count" }
@@ -401,12 +419,12 @@ object CalibrationBuilder {
         val flatSamples = if (type == CalibrationType.FLAT) ShortArray(geometry.sampleCount) else null
         for (frame in 0 until frameCount) {
             cancelCheck()
-            val image = readFrame(frame)
-            geometry.check(image)
+            val pixels = readFrame(frame)
+            require(pixels.size == geometry.sampleCount) { "calibration_geometry_mismatch" }
             val divisor = (frame + 1).toDouble()
             cancelCheck()
             val clipped = NativeCalibration.accumulateMean(
-                output, image.pixels, divisor, flatSamples, preparedFlat, cancelCheck
+                output, pixels, divisor, flatSamples, preparedFlat, cancelCheck
             )
             require(clipped.toDouble() <= geometry.sampleCount * MAX_FLAT_CLIPPED_FRACTION) {
                 "calibration_clipped_flat"

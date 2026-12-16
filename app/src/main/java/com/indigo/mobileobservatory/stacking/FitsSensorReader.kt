@@ -24,6 +24,13 @@ internal class FitsSensorReader(val layout: Layout, private val checkCancelled: 
 
     fun readTile(input: RandomAccessFile, offset: Long, region: PixelRoi, band: PixelRoi?, sensor: FloatArray,
                  relativeFlat: Boolean = false): LinearImage {
+        readTileSamples(input, offset, region, band, sensor, relativeFlat)
+        return LinearImage(region.width, region.height, layout.planes, sensor)
+    }
+
+    /** Fills one reusable sensor plane without applying the general LinearImage pixel cap. */
+    fun readTileSamples(input: RandomAccessFile, offset: Long, region: PixelRoi, band: PixelRoi?,
+                        sensor: FloatArray, relativeFlat: Boolean = false): FloatArray {
         require(relativeFlat || layout.bitpix != -32 || !layout.floatAdu || layout.validBits in 1..32) { "stack_fits_float_scale" }
         val length = region.width * layout.bytes
         if (band == null && row.size != length) row = ByteArray(length)
@@ -54,7 +61,7 @@ internal class FitsSensorReader(val layout: Layout, private val checkCancelled: 
                 sensor[(y * region.width + x) * layout.planes + plane] = value
             }
         }
-        return LinearImage(region.width, region.height, layout.planes, sensor)
+        return sensor
     }
 
     data class Layout(

@@ -75,10 +75,15 @@ fun main(args: Array<String>) {
     val variant = args.getOrElse(0) { "current" }
     val output = File(args.getOrElse(1) { "build/performance/post-processing-$variant.json" })
     val image = syntheticImage()
-    val normal = StackProcessingParameters.preset(ProcessingPreset.NATURAL)
+    val normal = StackProcessingParameters.preset(ProcessingPreset.NATURAL).copy(
+        displayVersion = 1,
+        autoWhiteBalance = false
+    )
     val filtered = StackProcessingParameters.preset(ProcessingPreset.INTENSE).copy(
         sharpening = .3,
-        localContrast = .15
+        localContrast = .15,
+        displayVersion = 1,
+        autoWhiteBalance = false
     )
     val normalNoBackground = normal.copy(background = BackgroundParameters(enabled = false))
     val filteredNoBackground = filtered.copy(background = BackgroundParameters(enabled = false))
@@ -111,12 +116,16 @@ fun main(args: Array<String>) {
         measure {
             val parameters = normal.copy(brightness = .8 + frame++ % 5 * .1)
             val prepared = StackPostProcessor.prepare(image, parameters, cache)
-            var checksum = 0.0
-            for (y in 0 until HEIGHT) {
-                prepared.writePreviewRow(y, row)
-                checksum += row[(y % WIDTH) * 3]
+            try {
+                var checksum = 0.0
+                for (y in 0 until HEIGHT) {
+                    prepared.writePreviewRow(y, row)
+                    checksum += row[(y % WIDTH) * 3]
+                }
+                checksum
+            } finally {
+                (prepared as? AutoCloseable)?.close()
             }
-            checksum
         }
     }
     cases["auto_stretch"] = measure {

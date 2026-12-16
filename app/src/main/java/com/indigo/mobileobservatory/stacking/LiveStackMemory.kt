@@ -60,8 +60,12 @@ internal object LiveStackMemory {
         val retained = if (planet) pixels * 8L + mesh else 0L
         val exportImage = if (planet) 0L else pixels * (channels * 4L + 4L)
         val export = StackWorkingSet(retained + exportImage + preview + calibrationBytes + HEADROOM)
-            .plus(StackStripeMemory.exportBytes(plan.width, plan.height, channels),
-                bitmaps + nativeState + if (!planet) pixels * (channels * 4L + 2L) else 0L)
+            .plus(StackStripeMemory.exportHeapBytes(plan.width, plan.height, channels),
+                bitmaps + nativeState + StackStripeMemory.exportNativeBytes(
+                    plan.width,
+                    plan.height,
+                    channels
+                ) + if (!planet) pixels * (channels * 4L + 2L) else 0L)
         return stacking.peak(export)
     }
 

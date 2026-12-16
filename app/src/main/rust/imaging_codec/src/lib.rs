@@ -3,6 +3,7 @@
 #![allow(unsafe_code)]
 
 mod astap_input;
+mod background;
 mod bayer8;
 mod binning;
 mod display;
@@ -529,6 +530,91 @@ fn return_doubles(
         }
         Err(_) => std::ptr::null_mut(),
     }
+}
+
+fn stack_parameters(values: &[f64], flags: &[i32]) -> Result<stack_display::Parameters, String> {
+    if values.len() != 11 || flags.len() != 6 {
+        return Err("Invalid stack processing parameters".into());
+    }
+    Ok(stack_display::Parameters {
+        preset: u32::try_from(flags[0])
+            .map_err(|_| "Invalid stack processing preset".to_string())?,
+        black_point: values[0],
+        white_point: values[1],
+        midtone: values[2],
+        curve: values[3],
+        brightness: values[4],
+        local_contrast: values[5],
+        highlight_compression: values[6],
+        sharpening: values[7],
+        auto_white_balance: flags[2] != 0,
+        red_balance: values[8],
+        blue_balance: values[9],
+        saturation: values[10],
+        stretch_enabled: flags[3] != 0,
+        white_balance_enabled: flags[4] != 0,
+        saturation_enabled: flags[5] != 0,
+        display_version: u32::try_from(flags[1])
+            .map_err(|_| "Invalid stack display version".to_string())?,
+    })
+}
+
+fn stack_background(
+    coefficients: &[f64],
+    anchors: &[f64],
+    strength: f64,
+) -> Result<stack_display::BackgroundCorrection, String> {
+    if !coefficients.len().is_multiple_of(6) {
+        return Err("Invalid background coefficient payload".into());
+    }
+    let mut values = Vec::with_capacity(coefficients.len() / 6);
+    for coefficient in coefficients.chunks_exact(6) {
+        values.push([
+            coefficient[0],
+            coefficient[1],
+            coefficient[2],
+            coefficient[3],
+            coefficient[4],
+            coefficient[5],
+        ]);
+    }
+    Ok(stack_display::BackgroundCorrection {
+        coefficients: values,
+        anchors: anchors.to_vec(),
+        strength,
+    })
+}
+
+fn prepared_mut(handle: jlong) -> Option<&'static mut stack_display::Prepared> {
+    if handle == 0 {
+        return None;
+    }
+    // SAFETY: Kotlin serializes calls for one handle and only the owner releases it.
+    unsafe { (handle as *mut stack_display::Prepared).as_mut() }
+}
+
+fn prepared_ref(handle: jlong) -> Option<&'static stack_display::Prepared> {
+    if handle == 0 {
+        return None;
+    }
+    // SAFETY: The pointer remains live for the synchronized JNI call.
+    unsafe { (handle as *const stack_display::Prepared).as_ref() }
+}
+
+fn auto_stretch_mut(handle: jlong) -> Option<&'static mut stack_display::AutoStretch> {
+    if handle == 0 {
+        return None;
+    }
+    // SAFETY: Kotlin serializes calls for one handle and only the owner releases it.
+    unsafe { (handle as *mut stack_display::AutoStretch).as_mut() }
+}
+
+fn auto_stretch_ref(handle: jlong) -> Option<&'static stack_display::AutoStretch> {
+    if handle == 0 {
+        return None;
+    }
+    // SAFETY: The pointer remains live for the synchronized JNI call.
+    unsafe { (handle as *const stack_display::AutoStretch).as_ref() }
 }
 
 fn recipe_from_values(values: &[f32]) -> Result<Option<lp700::ArgbRecipe>, String> {
@@ -1523,6 +1609,771 @@ pub extern "system" fn Java_com_indigo_mobileobservatory_recording_ImagingCodecN
         return std::ptr::null_mut();
     }
     return_doubles(&mut env, result)
+}
+
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_com_indigo_mobileobservatory_recording_ImagingCodecNative_backgroundEstimate(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    source: JFloatArray<'_>,
+    width: jint,
+    height: jint,
+    channels: jint,
+    parameters: JDoubleArray<'_>,
+    masks: JDoubleArray<'_>,
+    points: JDoubleArray<'_>,
+    stars: JDoubleArray<'_>,
+    cancelled: JObject<'_>,
+) -> jni::sys::jdoubleArray {
+    let result = catch_unwind(AssertUnwindSafe(|| -> Result<Vec<f64>, String> {
+        if source.is_null() || cancelled.is_null() {
+            return Err("Background source or cancellation callback is unavailable".into());
+        }
+        let width =
+            usize::try_from(width).map_err(|_| "Invalid background image width".to_string())?;
+        let height =
+            usize::try_from(height).map_err(|_| "Invalid background image height".to_string())?;
+        let channels = usize::try_from(channels)
+            .map_err(|_| "Invalid background channel count".to_string())?;
+        let expected = width
+            .checked_mul(height)
+            .and_then(|value| value.checked_mul(channels))
+            .ok_or_else(|| "Background image is too large".to_string())?;
+        let available = env
+            .get_array_length(&source)
+            .map_err(|error| error.to_string())?
+            .max(0) as usize;
+        if available < expected {
+            return Err("Background source array is too short".into());
+        }
+        let parameter_values = read_doubles(&env, &parameters)?;
+        if parameter_values.len() != 5 {
+            return Err("Invalid background parameter payload".into());
+        }
+        let masks = read_doubles(&env, &masks)?;
+        let points = read_doubles(&env, &points)?;
+        let stars = read_doubles(&env, &stars)?;
+        let cancel_class = env
+            .get_object_class(&cancelled)
+            .map_err(|error| error.to_string())?;
+        let cancel_method = env
+            .get_method_id(&cancel_class, "isCancelled", "()Z")
+            .map_err(|error| error.to_string())?;
+        let native_env = env.get_native_interface();
+        let cancelled_raw = cancelled.as_raw();
+        let method_raw = cancel_method.into_raw();
+        let mut is_cancelled = || java_cancel_check(native_env, cancelled_raw, method_raw);
+        // SAFETY: The source array is live for this call and only read.
+        let source_values = unsafe { env.get_array_elements(&source, ReleaseMode::NoCopyBack) }
+            .map_err(|error| error.to_string())?;
+        let parameters = background::Parameters {
+            enabled: parameter_values[3] != 0.0,
+            strength: parameter_values[0],
+            grid_size: parameter_values[1] as i32,
+            manual: parameter_values[4] != 0.0,
+            sample_radius: parameter_values[2],
+        };
+        let estimate = background::estimate(
+            &source_values[..expected],
+            width,
+            height,
+            channels,
+            parameters,
+            &masks,
+            &points,
+            &stars,
+            &mut is_cancelled,
+        )?;
+        Ok(background::encode(&estimate))
+    }))
+    .unwrap_or_else(|_| Err("Background estimate panicked".into()));
+    if env.exception_check().unwrap_or(true) {
+        return std::ptr::null_mut();
+    }
+    return_doubles(&mut env, result)
+}
+
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_com_indigo_mobileobservatory_recording_ImagingCodecNative_backgroundEstimateDirect(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    source: JByteBuffer<'_>,
+    width: jint,
+    height: jint,
+    channels: jint,
+    parameters: JDoubleArray<'_>,
+    masks: JDoubleArray<'_>,
+    points: JDoubleArray<'_>,
+    stars: JDoubleArray<'_>,
+    cancelled: JObject<'_>,
+) -> jni::sys::jdoubleArray {
+    let result = catch_unwind(AssertUnwindSafe(|| -> Result<Vec<f64>, String> {
+        if source.is_null() || cancelled.is_null() {
+            return Err("Background source or cancellation callback is unavailable".into());
+        }
+        let width =
+            usize::try_from(width).map_err(|_| "Invalid background image width".to_string())?;
+        let height =
+            usize::try_from(height).map_err(|_| "Invalid background image height".to_string())?;
+        let channels = usize::try_from(channels)
+            .map_err(|_| "Invalid background channel count".to_string())?;
+        let expected = width
+            .checked_mul(height)
+            .and_then(|value| value.checked_mul(channels))
+            .ok_or_else(|| "Background image is too large".to_string())?;
+        let required_bytes = expected
+            .checked_mul(std::mem::size_of::<f32>())
+            .ok_or_else(|| "Background image byte size overflow".to_string())?;
+        let capacity = env
+            .get_direct_buffer_capacity(&source)
+            .map_err(|error| error.to_string())?;
+        if capacity < required_bytes {
+            return Err("Background direct buffer is too short".into());
+        }
+        let address = env
+            .get_direct_buffer_address(&source)
+            .map_err(|error| error.to_string())?;
+        if address.is_null() || !(address as usize).is_multiple_of(std::mem::align_of::<f32>()) {
+            return Err("Background direct-buffer address is invalid".into());
+        }
+        let parameter_values = read_doubles(&env, &parameters)?;
+        if parameter_values.len() != 5 {
+            return Err("Invalid background parameter payload".into());
+        }
+        let masks = read_doubles(&env, &masks)?;
+        let points = read_doubles(&env, &points)?;
+        let stars = read_doubles(&env, &stars)?;
+        let cancel_class = env
+            .get_object_class(&cancelled)
+            .map_err(|error| error.to_string())?;
+        let cancel_method = env
+            .get_method_id(&cancel_class, "isCancelled", "()Z")
+            .map_err(|error| error.to_string())?;
+        let native_env = env.get_native_interface();
+        let cancelled_raw = cancelled.as_raw();
+        let method_raw = cancel_method.into_raw();
+        let mut is_cancelled = || java_cancel_check(native_env, cancelled_raw, method_raw);
+        // SAFETY: The direct buffer is live for this call, is naturally aligned for f32,
+        // and has at least `required_bytes` accessible bytes.
+        let source_values = unsafe { std::slice::from_raw_parts(address as *const f32, expected) };
+        let parameters = background::Parameters {
+            enabled: parameter_values[3] != 0.0,
+            strength: parameter_values[0],
+            grid_size: parameter_values[1] as i32,
+            manual: parameter_values[4] != 0.0,
+            sample_radius: parameter_values[2],
+        };
+        let estimate = background::estimate(
+            source_values,
+            width,
+            height,
+            channels,
+            parameters,
+            &masks,
+            &points,
+            &stars,
+            &mut is_cancelled,
+        )?;
+        Ok(background::encode(&estimate))
+    }))
+    .unwrap_or_else(|_| Err("Background estimate panicked".into()));
+    if env.exception_check().unwrap_or(true) {
+        return std::ptr::null_mut();
+    }
+    return_doubles(&mut env, result)
+}
+
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_com_indigo_mobileobservatory_recording_ImagingCodecNative_backgroundApply(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    source: JFloatArray<'_>,
+    output: JFloatArray<'_>,
+    width: jint,
+    height: jint,
+    channels: jint,
+    coefficients: JDoubleArray<'_>,
+    anchors: JDoubleArray<'_>,
+    strength: jni::sys::jdouble,
+    cancelled: JObject<'_>,
+) -> jboolean {
+    if source.is_null() || output.is_null() || cancelled.is_null() {
+        return 0;
+    }
+    if !matches!(env.is_same_object(&source, &output), Ok(false)) {
+        let _ = env.throw_new(
+            "java/lang/IllegalArgumentException",
+            "Background source and output must be distinct arrays",
+        );
+        return 0;
+    }
+    let result = catch_unwind(AssertUnwindSafe(|| -> Result<(), String> {
+        let width =
+            usize::try_from(width).map_err(|_| "Invalid background image width".to_string())?;
+        let height =
+            usize::try_from(height).map_err(|_| "Invalid background image height".to_string())?;
+        let channels = usize::try_from(channels)
+            .map_err(|_| "Invalid background channel count".to_string())?;
+        let expected = width
+            .checked_mul(height)
+            .and_then(|value| value.checked_mul(channels))
+            .ok_or_else(|| "Background image is too large".to_string())?;
+        let source_length = env
+            .get_array_length(&source)
+            .map_err(|error| error.to_string())?
+            .max(0) as usize;
+        let output_length = env
+            .get_array_length(&output)
+            .map_err(|error| error.to_string())?
+            .max(0) as usize;
+        if source_length < expected || output_length < expected {
+            return Err("Background buffers are too short".into());
+        }
+        let coefficients = background::decode_coefficients(&read_doubles(&env, &coefficients)?)?;
+        let anchors = read_doubles(&env, &anchors)?;
+        let cancel_class = env
+            .get_object_class(&cancelled)
+            .map_err(|error| error.to_string())?;
+        let cancel_method = env
+            .get_method_id(&cancel_class, "isCancelled", "()Z")
+            .map_err(|error| error.to_string())?;
+        let native_env = env.get_native_interface();
+        let cancelled_raw = cancelled.as_raw();
+        let method_raw = cancel_method.into_raw();
+        let mut is_cancelled = || java_cancel_check(native_env, cancelled_raw, method_raw);
+        // SAFETY: The arrays are live, distinct and capacity-checked; the source is read-only.
+        let source_values = unsafe { env.get_array_elements(&source, ReleaseMode::NoCopyBack) }
+            .map_err(|error| error.to_string())?;
+        // SAFETY: The output is released with CopyBack after complete native work.
+        let mut output_values = unsafe { env.get_array_elements(&output, ReleaseMode::CopyBack) }
+            .map_err(|error| error.to_string())?;
+        background::apply(
+            &source_values[..expected],
+            &mut output_values[..expected],
+            width,
+            height,
+            channels,
+            &coefficients,
+            &anchors,
+            strength,
+            &mut is_cancelled,
+        )
+    }))
+    .unwrap_or_else(|_| Err("Background correction panicked".into()));
+    if env.exception_check().unwrap_or(true) {
+        return 0;
+    }
+    match result {
+        Ok(()) => 1,
+        Err(message) => {
+            throw_processing_error(&mut env, &message);
+            0
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_com_indigo_mobileobservatory_recording_ImagingCodecNative_stackPrepareCreate(
+    env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    width: jint,
+    height: jint,
+    channels: jint,
+    parameters: JDoubleArray<'_>,
+    flags: JIntArray<'_>,
+    background_coefficients: JDoubleArray<'_>,
+    background_anchors: JDoubleArray<'_>,
+    background_strength: jni::sys::jdouble,
+) -> jlong {
+    let result = catch_unwind(AssertUnwindSafe(
+        || -> Result<stack_display::Prepared, String> {
+            let width =
+                usize::try_from(width).map_err(|_| "Invalid stack image width".to_string())?;
+            let height =
+                usize::try_from(height).map_err(|_| "Invalid stack image height".to_string())?;
+            let channels =
+                usize::try_from(channels).map_err(|_| "Invalid stack channel count".to_string())?;
+            let parameters =
+                stack_parameters(&read_doubles(&env, &parameters)?, &read_ints(&env, &flags)?)?;
+            let background = stack_background(
+                &read_doubles(&env, &background_coefficients)?,
+                &read_doubles(&env, &background_anchors)?,
+                background_strength,
+            )?;
+            stack_display::Prepared::new(width, height, channels, parameters, background)
+        },
+    ))
+    .unwrap_or_else(|_| Err("Prepared stack creation panicked".into()));
+    match result {
+        Ok(prepared) => Box::into_raw(Box::new(prepared)) as jlong,
+        Err(_) => 0,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_indigo_mobileobservatory_recording_ImagingCodecNative_stackPrepareCollectRows(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    rows: JFloatArray<'_>,
+    first_row: jint,
+    row_count: jint,
+    cancelled: JObject<'_>,
+) -> jboolean {
+    prepared_row_call(
+        &mut env, handle, rows, first_row, row_count, cancelled, false,
+    )
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_indigo_mobileobservatory_recording_ImagingCodecNative_stackPrepareLuminanceRows(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    rows: JFloatArray<'_>,
+    first_row: jint,
+    row_count: jint,
+    cancelled: JObject<'_>,
+) -> jboolean {
+    prepared_row_call(
+        &mut env, handle, rows, first_row, row_count, cancelled, true,
+    )
+}
+
+fn prepared_row_call(
+    env: &mut JNIEnv<'_>,
+    handle: jlong,
+    rows: JFloatArray<'_>,
+    first_row: jint,
+    row_count: jint,
+    cancelled: JObject<'_>,
+    luminance: bool,
+) -> jboolean {
+    if rows.is_null() || cancelled.is_null() {
+        return 0;
+    }
+    let Ok(first_row) = usize::try_from(first_row) else {
+        return 0;
+    };
+    let Ok(row_count) = usize::try_from(row_count) else {
+        return 0;
+    };
+    let Some(prepared) = prepared_ref(handle) else {
+        return 0;
+    };
+    let expected = match prepared
+        .width()
+        .checked_mul(prepared.channels())
+        .and_then(|row| row.checked_mul(row_count))
+    {
+        Some(value) => value,
+        None => return 0,
+    };
+    let available = match env.get_array_length(&rows) {
+        Ok(value) => value.max(0) as usize,
+        Err(_) => return 0,
+    };
+    if available < expected {
+        return 0;
+    }
+    let values = match unsafe { env.get_array_elements(&rows, ReleaseMode::NoCopyBack) } {
+        Ok(values) => values,
+        Err(_) => return 0,
+    };
+    let cancel_class = match env.get_object_class(&cancelled) {
+        Ok(class) => class,
+        Err(_) => return 0,
+    };
+    let cancel_method = match env.get_method_id(&cancel_class, "isCancelled", "()Z") {
+        Ok(method) => method,
+        Err(_) => return 0,
+    };
+    let native_env = env.get_native_interface();
+    let cancelled_raw = cancelled.as_raw();
+    let method_raw = cancel_method.into_raw();
+    let mut is_cancelled = || java_cancel_check(native_env, cancelled_raw, method_raw);
+    let result = prepared_mut(handle).map(|prepared| {
+        if luminance {
+            prepared.prepare_luminance_rows(
+                &values[..expected],
+                first_row,
+                row_count,
+                &mut is_cancelled,
+            )
+        } else {
+            prepared.collect_rows(&values[..expected], first_row, row_count, &mut is_cancelled)
+        }
+    });
+    match result {
+        Some(Ok(())) => 1,
+        Some(Err(error)) => {
+            throw_processing_error(env, &error.to_string());
+            0
+        }
+        None => {
+            throw_processing_error(env, "Prepared stack handle is closed");
+            0
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_indigo_mobileobservatory_recording_ImagingCodecNative_stackPrepareFinishStatistics(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    cancelled: JObject<'_>,
+) -> jni::sys::jdoubleArray {
+    if cancelled.is_null() {
+        return std::ptr::null_mut();
+    }
+    let cancel_class = match env.get_object_class(&cancelled) {
+        Ok(class) => class,
+        Err(_) => return std::ptr::null_mut(),
+    };
+    let cancel_method = match env.get_method_id(&cancel_class, "isCancelled", "()Z") {
+        Ok(method) => method,
+        Err(_) => return std::ptr::null_mut(),
+    };
+    let native_env = env.get_native_interface();
+    let cancelled_raw = cancelled.as_raw();
+    let method_raw = cancel_method.into_raw();
+    let mut is_cancelled = || java_cancel_check(native_env, cancelled_raw, method_raw);
+    let result = prepared_mut(handle)
+        .ok_or_else(|| "Prepared stack handle is closed".to_string())
+        .and_then(|prepared| prepared.finish_statistics(&mut is_cancelled))
+        .map(|gains| gains.to_vec());
+    return_doubles(&mut env, result)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_indigo_mobileobservatory_recording_ImagingCodecNative_stackPrepareFinishFilters(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    cancelled: JObject<'_>,
+) -> jboolean {
+    if cancelled.is_null() {
+        return 0;
+    }
+    let cancel_class = match env.get_object_class(&cancelled) {
+        Ok(class) => class,
+        Err(_) => return 0,
+    };
+    let cancel_method = match env.get_method_id(&cancel_class, "isCancelled", "()Z") {
+        Ok(method) => method,
+        Err(_) => return 0,
+    };
+    let native_env = env.get_native_interface();
+    let cancelled_raw = cancelled.as_raw();
+    let method_raw = cancel_method.into_raw();
+    let mut is_cancelled = || java_cancel_check(native_env, cancelled_raw, method_raw);
+    match prepared_mut(handle).map(|prepared| prepared.finish_filters(&mut is_cancelled)) {
+        Some(Ok(())) => 1,
+        Some(Err(error)) => {
+            throw_processing_error(&mut env, &error.to_string());
+            0
+        }
+        None => {
+            throw_processing_error(&mut env, "Prepared stack handle is closed");
+            0
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_com_indigo_mobileobservatory_recording_ImagingCodecNative_stackPreparedWriteRow(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    source_row: JFloatArray<'_>,
+    y: jint,
+    x_step: jint,
+    preview: jboolean,
+    output: JFloatArray<'_>,
+    cancelled: JObject<'_>,
+) -> jboolean {
+    if source_row.is_null() || output.is_null() || cancelled.is_null() {
+        return 0;
+    }
+    if !matches!(env.is_same_object(&source_row, &output), Ok(false)) {
+        return 0;
+    }
+    let Ok(y) = usize::try_from(y) else {
+        return 0;
+    };
+    let Ok(x_step) = usize::try_from(x_step) else {
+        return 0;
+    };
+    let Some(prepared) = prepared_ref(handle) else {
+        return 0;
+    };
+    let source_length = prepared.width() * prepared.channels();
+    let output_length = prepared.width().div_ceil(x_step) * prepared.channels();
+    let source_available = match env.get_array_length(&source_row) {
+        Ok(value) => value.max(0) as usize,
+        Err(_) => return 0,
+    };
+    let output_available = match env.get_array_length(&output) {
+        Ok(value) => value.max(0) as usize,
+        Err(_) => return 0,
+    };
+    if source_available < source_length || output_available < output_length {
+        return 0;
+    }
+    let cancel_class = match env.get_object_class(&cancelled) {
+        Ok(class) => class,
+        Err(_) => return 0,
+    };
+    let cancel_method = match env.get_method_id(&cancel_class, "isCancelled", "()Z") {
+        Ok(method) => method,
+        Err(_) => return 0,
+    };
+    let native_env = env.get_native_interface();
+    let cancelled_raw = cancelled.as_raw();
+    let method_raw = cancel_method.into_raw();
+    let mut is_cancelled = || java_cancel_check(native_env, cancelled_raw, method_raw);
+    let source = match unsafe { env.get_array_elements(&source_row, ReleaseMode::NoCopyBack) } {
+        Ok(values) => values,
+        Err(_) => return 0,
+    };
+    let mut destination = match unsafe { env.get_array_elements(&output, ReleaseMode::CopyBack) } {
+        Ok(values) => values,
+        Err(_) => return 0,
+    };
+    match prepared_mut(handle).map(|prepared| {
+        prepared.write_row(
+            &source[..source_length],
+            y,
+            x_step,
+            preview != 0,
+            &mut destination[..output_length],
+            &mut is_cancelled,
+        )
+    }) {
+        Some(Ok(())) => 1,
+        Some(Err(error)) => {
+            throw_processing_error(&mut env, &error.to_string());
+            0
+        }
+        None => {
+            throw_processing_error(&mut env, "Prepared stack handle is closed");
+            0
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_indigo_mobileobservatory_recording_ImagingCodecNative_stackPreparedMetadata(
+    env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+) -> jni::sys::jlongArray {
+    let Some(prepared) = prepared_ref(handle) else {
+        return std::ptr::null_mut();
+    };
+    let values = [
+        prepared.working_plane_count() as jlong,
+        if prepared.noise_estimated() { 1 } else { 0 },
+        if prepared.preview_tone_lut_allocated() {
+            1
+        } else {
+            0
+        },
+        prepared.multiscale_grid_size().min(jlong::MAX as usize) as jlong,
+        prepared.retained_bytes().min(jlong::MAX as usize) as jlong,
+    ];
+    match env.new_long_array(values.len() as jsize) {
+        Ok(array) => {
+            if env.set_long_array_region(&array, 0, &values).is_err() {
+                std::ptr::null_mut()
+            } else {
+                array.into_raw()
+            }
+        }
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_indigo_mobileobservatory_recording_ImagingCodecNative_stackPreparedRelease(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+) {
+    let Ok(pointer) = usize::try_from(handle) else {
+        return;
+    };
+    if pointer != 0 {
+        // SAFETY: The handle came from `Box::into_raw` and is consumed once.
+        unsafe {
+            drop(Box::from_raw(pointer as *mut stack_display::Prepared));
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_com_indigo_mobileobservatory_recording_ImagingCodecNative_stackAutoStretchCreate(
+    env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    width: jint,
+    height: jint,
+    channels: jint,
+    parameters: JDoubleArray<'_>,
+    flags: JIntArray<'_>,
+    background_coefficients: JDoubleArray<'_>,
+    background_anchors: JDoubleArray<'_>,
+    background_strength: jni::sys::jdouble,
+) -> jlong {
+    let result = catch_unwind(AssertUnwindSafe(
+        || -> Result<stack_display::AutoStretch, String> {
+            let width =
+                usize::try_from(width).map_err(|_| "Invalid auto-stretch width".to_string())?;
+            let height =
+                usize::try_from(height).map_err(|_| "Invalid auto-stretch height".to_string())?;
+            let channels = usize::try_from(channels)
+                .map_err(|_| "Invalid auto-stretch channel count".to_string())?;
+            let parameters =
+                stack_parameters(&read_doubles(&env, &parameters)?, &read_ints(&env, &flags)?)?;
+            let background = stack_background(
+                &read_doubles(&env, &background_coefficients)?,
+                &read_doubles(&env, &background_anchors)?,
+                background_strength,
+            )?;
+            stack_display::AutoStretch::new(width, height, channels, parameters, background)
+        },
+    ))
+    .unwrap_or_else(|_| Err("Auto-stretch creation panicked".into()));
+    match result {
+        Ok(auto_stretch) => Box::into_raw(Box::new(auto_stretch)) as jlong,
+        Err(_) => 0,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_indigo_mobileobservatory_recording_ImagingCodecNative_stackAutoStretchCollectRows(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    rows: JFloatArray<'_>,
+    first_row: jint,
+    row_count: jint,
+    cancelled: JObject<'_>,
+) -> jboolean {
+    if rows.is_null() || cancelled.is_null() {
+        return 0;
+    }
+    let Ok(first_row) = usize::try_from(first_row) else {
+        return 0;
+    };
+    let Ok(row_count) = usize::try_from(row_count) else {
+        return 0;
+    };
+    let Some(auto_stretch) = auto_stretch_ref(handle) else {
+        return 0;
+    };
+    let expected = match auto_stretch
+        .width()
+        .checked_mul(auto_stretch.channels())
+        .and_then(|row| row.checked_mul(row_count))
+    {
+        Some(value) => value,
+        None => return 0,
+    };
+    let available = match env.get_array_length(&rows) {
+        Ok(value) => value.max(0) as usize,
+        Err(_) => return 0,
+    };
+    if available < expected {
+        return 0;
+    }
+    let values = match unsafe { env.get_array_elements(&rows, ReleaseMode::NoCopyBack) } {
+        Ok(values) => values,
+        Err(_) => return 0,
+    };
+    let cancel_class = match env.get_object_class(&cancelled) {
+        Ok(class) => class,
+        Err(_) => return 0,
+    };
+    let cancel_method = match env.get_method_id(&cancel_class, "isCancelled", "()Z") {
+        Ok(method) => method,
+        Err(_) => return 0,
+    };
+    let native_env = env.get_native_interface();
+    let cancelled_raw = cancelled.as_raw();
+    let method_raw = cancel_method.into_raw();
+    let mut is_cancelled = || java_cancel_check(native_env, cancelled_raw, method_raw);
+    match auto_stretch_mut(handle).map(|auto_stretch| {
+        auto_stretch.collect_rows(&values[..expected], first_row, row_count, &mut is_cancelled)
+    }) {
+        Some(Ok(())) => 1,
+        Some(Err(error)) => {
+            throw_processing_error(&mut env, &error.to_string());
+            0
+        }
+        None => {
+            throw_processing_error(&mut env, "Auto-stretch handle is closed");
+            0
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_indigo_mobileobservatory_recording_ImagingCodecNative_stackAutoStretchFinishStats(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+) -> jni::sys::jdoubleArray {
+    let result = auto_stretch_mut(handle)
+        .ok_or_else(|| "Auto-stretch handle is closed".to_string())
+        .map(|auto_stretch| auto_stretch.finish_stats().to_vec());
+    return_doubles(&mut env, result)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_indigo_mobileobservatory_recording_ImagingCodecNative_stackAutoStretchEstimate(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+    raw_samples: JFloatArray<'_>,
+    indices: JIntArray<'_>,
+    coverage: JIntArray<'_>,
+) -> jni::sys::jdoubleArray {
+    let result = catch_unwind(AssertUnwindSafe(|| -> Result<Vec<f64>, String> {
+        let samples = read_floats(&env, &raw_samples)?;
+        let indices = read_ints(&env, &indices)?;
+        let coverage = read_ints(&env, &coverage)?;
+        let auto_stretch =
+            auto_stretch_ref(handle).ok_or_else(|| "Auto-stretch handle is closed".to_string())?;
+        Ok(auto_stretch
+            .estimate_from_samples(&samples, &indices, &coverage)?
+            .unwrap_or_default())
+    }))
+    .unwrap_or_else(|_| Err("Auto-stretch estimate panicked".into()));
+    return_doubles(&mut env, result)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_indigo_mobileobservatory_recording_ImagingCodecNative_stackAutoStretchRelease(
+    _env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    handle: jlong,
+) {
+    let Ok(pointer) = usize::try_from(handle) else {
+        return;
+    };
+    if pointer != 0 {
+        // SAFETY: The handle came from `Box::into_raw` and is consumed once.
+        unsafe {
+            drop(Box::from_raw(pointer as *mut stack_display::AutoStretch));
+        }
+    }
 }
 
 #[cfg(test)]

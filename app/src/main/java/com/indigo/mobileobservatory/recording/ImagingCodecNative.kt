@@ -132,6 +132,122 @@ internal object ImagingCodecNative {
         cancelled: ImagingCancelCheck
     ): DoubleArray
 
+    external fun backgroundEstimate(
+        source: FloatArray,
+        width: Int,
+        height: Int,
+        channels: Int,
+        parameters: DoubleArray,
+        masks: DoubleArray,
+        points: DoubleArray,
+        stars: DoubleArray,
+        cancelled: ImagingCancelCheck
+    ): DoubleArray?
+
+    external fun backgroundEstimateDirect(
+        source: java.nio.ByteBuffer,
+        width: Int,
+        height: Int,
+        channels: Int,
+        parameters: DoubleArray,
+        masks: DoubleArray,
+        points: DoubleArray,
+        stars: DoubleArray,
+        cancelled: ImagingCancelCheck
+    ): DoubleArray?
+
+    external fun backgroundApply(
+        source: FloatArray,
+        output: FloatArray,
+        width: Int,
+        height: Int,
+        channels: Int,
+        coefficients: DoubleArray,
+        anchors: DoubleArray,
+        strength: Double,
+        cancelled: ImagingCancelCheck
+    ): Boolean
+
+    external fun stackPrepareCreate(
+        width: Int,
+        height: Int,
+        channels: Int,
+        parameters: DoubleArray,
+        flags: IntArray,
+        backgroundCoefficients: DoubleArray,
+        backgroundAnchors: DoubleArray,
+        backgroundStrength: Double
+    ): Long
+
+    external fun stackPrepareCollectRows(
+        handle: Long,
+        rows: FloatArray,
+        firstRow: Int,
+        rowCount: Int,
+        cancelled: ImagingCancelCheck
+    ): Boolean
+
+    external fun stackPrepareFinishStatistics(
+        handle: Long,
+        cancelled: ImagingCancelCheck
+    ): DoubleArray?
+
+    external fun stackPrepareLuminanceRows(
+        handle: Long,
+        rows: FloatArray,
+        firstRow: Int,
+        rowCount: Int,
+        cancelled: ImagingCancelCheck
+    ): Boolean
+
+    external fun stackPrepareFinishFilters(
+        handle: Long,
+        cancelled: ImagingCancelCheck
+    ): Boolean
+
+    external fun stackPreparedWriteRow(
+        handle: Long,
+        sourceRow: FloatArray,
+        y: Int,
+        xStep: Int,
+        preview: Boolean,
+        output: FloatArray,
+        cancelled: ImagingCancelCheck
+    ): Boolean
+
+    external fun stackPreparedMetadata(handle: Long): LongArray
+    external fun stackPreparedRelease(handle: Long)
+
+    external fun stackAutoStretchCreate(
+        width: Int,
+        height: Int,
+        channels: Int,
+        parameters: DoubleArray,
+        flags: IntArray,
+        backgroundCoefficients: DoubleArray,
+        backgroundAnchors: DoubleArray,
+        backgroundStrength: Double
+    ): Long
+
+    external fun stackAutoStretchCollectRows(
+        handle: Long,
+        rows: FloatArray,
+        firstRow: Int,
+        rowCount: Int,
+        cancelled: ImagingCancelCheck
+    ): Boolean
+
+    external fun stackAutoStretchFinishStats(handle: Long): DoubleArray?
+
+    external fun stackAutoStretchEstimate(
+        handle: Long,
+        rawSamples: FloatArray,
+        indices: IntArray,
+        coverage: IntArray
+    ): DoubleArray?
+
+    external fun stackAutoStretchRelease(handle: Long)
+
     external fun serHeader(
         pser: Boolean,
         colorId: Int,

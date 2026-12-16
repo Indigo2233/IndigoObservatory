@@ -7,6 +7,7 @@ internal data class OfflineDeepSkyMemory(
     val previewBytes: Long,
     val exportBytes: Long,
     val accumulatorBytes: Long = 0,
+    val exportNativeBytes: Long = 0,
     val stackingTotalBytes: Long = stackingBytes,
     val renderingTotalBytes: Long = maxOf(previewBytes, exportBytes)
 ) {
@@ -52,14 +53,16 @@ internal data class OfflineDeepSkyMemory(
             val previewHeight = (height + step - 1) / step
             val previewBitmap = previewWidth * previewHeight * 4
             val preview = shared + result + planes(16) + previewWidth * (channels * 4L + 4)
-            val export = shared + result + StackStripeMemory.exportBytes(width, height, channels)
-            val renderTotal = PREVIEW_BITMAP_BYTES + maxOf(export, preview,
+            val export = shared + result + StackStripeMemory.exportHeapBytes(width, height, channels)
+            val exportNative = StackStripeMemory.exportNativeBytes(width, height, channels)
+            val renderTotal = PREVIEW_BITMAP_BYTES + maxOf(export + exportNative, preview,
                 shared + result + planes(12) + previewBitmap + previewWidth * (channels * 4L + 4))
             return OfflineDeepSkyMemory(
                 stacking,
                 preview,
                 export,
                 accumulator,
+                exportNative,
                 stackingTotal,
                 renderTotal
             )

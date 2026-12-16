@@ -45,9 +45,10 @@ class StackPreparedProcessingTest {
             "0c880edbb1be8a967aaad5323003cdfdee0429500b7106ec8118f183d16d11b1",
             "33f6099a22ea9109f4ec069467322141a42aae7fa43e94f3ddaff962f34b1d8d")
         val none = "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b"
-        val mono = "64451627344f81198fa6f319c98a35cd60f0a0229e15f74cc72dccc1ac97bd90"
         val rgb = "8a43328cf75c946193e43f5a5fc1028752ef127b4d49c5312fcba2aabe09c093"
-        val models = listOf(none,mono,mono,"cfc945e9cb1f1d351bccd1461ba8b05fbce8c4e7cc278482fa46adec0f660075",none,
+        val models = listOf(none,"681ea67070499501fedb1d2b5171bc41f8a8d50e22f278b68e5a533cb89542d8",
+            "681ea67070499501fedb1d2b5171bc41f8a8d50e22f278b68e5a533cb89542d8",
+            "3c78a14cd327d2a68de86e658be6c2c5f412a149b3cc63a9abe0c83ad352e4a5",none,
             none,rgb,rgb,"696519dd204bbf8bbb57dc05136681b7d5df4ccebdbaef4e7d6b8d74202168bc",none)
         var case = 0
         for (channels in listOf(1,3)) for (p in recipes()) {
@@ -129,6 +130,17 @@ class StackPreparedProcessingTest {
         assertEquals(exact[0].toRawBits(),preview[0].toRawBits())
         assertEquals(exact[2].toRawBits(),preview[2].toRawBits())
         for (index in exact.indices) assertTrue(abs(exact[index]-preview[index]) <= 1f/255f)
+    }
+
+    @Test fun nativeRowCancellationPreservesCancellationExceptionMapping() {
+        val source = image(1)
+        var cancelled = false
+        StackPostProcessor.prepare(source, StackProcessingParameters(), cancelled = { cancelled }).use { prepared ->
+            cancelled = true
+            assertThrows(CancellationException::class.java) {
+                prepared.writeRow(0, FloatArray(source.width))
+            }
+        }
     }
 
     @Test fun cacheFitsOnceAcrossToneChangesButInvalidatesOnIdentityAndBackgroundParameters() {

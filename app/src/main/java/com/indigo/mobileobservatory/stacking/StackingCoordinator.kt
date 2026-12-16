@@ -1016,38 +1016,39 @@ class StackingCoordinator(
                         }
                     }
                 }
-                val processed = StackPostProcessor.prepareExport(image, effective, backgroundModelCache) { !isActive }
-                val root = app.getExternalFilesDir("captures") ?: error("storage_unavailable")
-                val fitsDir = File(root, "FITS").also { check(it.isDirectory || it.mkdirs()) }
-                val pngDir = File(root, "JPG").also { check(it.isDirectory || it.mkdirs()) }
-                val expectedBytes = image.pixelCount.toLong() * image.channels * 6L + 16L * 1024 * 1024
-                check(root.usableSpace >= expectedBytes) { "storage_full" }
-                val stem = "stack-${productMetadata["workflow"] ?: mode.name.lowercase()}-${productMetadata["target"] ?: "planetary"}-${System.currentTimeMillis()}-${UUID.randomUUID().toString().take(8)}-${effective.preset.name.lowercase()}"
-                val fits = File(fitsDir, "$stem-linear.fits")
-                val png = File(pngDir, "$stem.png")
-                val recipe = File(pngDir, "$stem.json")
-                val metadata = productMetadata + mapOf(
-                    "schema" to "indigo-stack-1", "linearFits" to fits.name, "processedPng" to png.name, "processedPngBits" to "16",
-                    "processing" to StackResultMetadata.processing(processed).toString(),
-                    "comparisonRecipes" to JSONObject(allRecipes + (effective.preset.name to StackResultMetadata.parameters(effective))).toString(),
-                    "width" to image.width.toString(), "height" to image.height.toString(),
-                    "channels" to image.channels.toString(), "pixelScale" to "normalized_linear_0_to_1",
-                    "weightMin" to weights.minimum.toString(),
-                    "weightMax" to weights.maximum.toString(),
-                    "weightEncoding" to weights.encoding
-                )
-                // Publish the linear source last, after the display image and recipe are complete.
-                StackExportTransaction(listOf(recipe, png, fits)).use { output ->
-                    StackFitsWriter.write(output.temporary(fits), image, metadata) { ensureActive() }
-                    _task.update { it.copy(completed = 1, total = 3) }
-                    StackPngExport.write(output.temporary(png), processed) { ensureActive() }
-                    _task.update { it.copy(completed = 2, total = 3) }
-                    java.io.FileOutputStream(output.temporary(recipe)).use { stream ->
-                        stream.write(JSONObject(metadata).toString(2).toByteArray(Charsets.UTF_8)); stream.fd.sync()
+                StackPostProcessor.prepareExport(image, effective, backgroundModelCache) { !isActive }.use { processed ->
+                    val root = app.getExternalFilesDir("captures") ?: error("storage_unavailable")
+                    val fitsDir = File(root, "FITS").also { check(it.isDirectory || it.mkdirs()) }
+                    val pngDir = File(root, "JPG").also { check(it.isDirectory || it.mkdirs()) }
+                    val expectedBytes = image.pixelCount.toLong() * image.channels * 6L + 16L * 1024 * 1024
+                    check(root.usableSpace >= expectedBytes) { "storage_full" }
+                    val stem = "stack-${productMetadata["workflow"] ?: mode.name.lowercase()}-${productMetadata["target"] ?: "planetary"}-${System.currentTimeMillis()}-${UUID.randomUUID().toString().take(8)}-${effective.preset.name.lowercase()}"
+                    val fits = File(fitsDir, "$stem-linear.fits")
+                    val png = File(pngDir, "$stem.png")
+                    val recipe = File(pngDir, "$stem.json")
+                    val metadata = productMetadata + mapOf(
+                        "schema" to "indigo-stack-1", "linearFits" to fits.name, "processedPng" to png.name, "processedPngBits" to "16",
+                        "processing" to StackResultMetadata.processing(processed).toString(),
+                        "comparisonRecipes" to JSONObject(allRecipes + (effective.preset.name to StackResultMetadata.parameters(effective))).toString(),
+                        "width" to image.width.toString(), "height" to image.height.toString(),
+                        "channels" to image.channels.toString(), "pixelScale" to "normalized_linear_0_to_1",
+                        "weightMin" to weights.minimum.toString(),
+                        "weightMax" to weights.maximum.toString(),
+                        "weightEncoding" to weights.encoding
+                    )
+                    // Publish the linear source last, after the display image and recipe are complete.
+                    StackExportTransaction(listOf(recipe, png, fits)).use { output ->
+                        StackFitsWriter.write(output.temporary(fits), image, metadata) { ensureActive() }
+                        _task.update { it.copy(completed = 1, total = 3) }
+                        StackPngExport.write(output.temporary(png), processed) { ensureActive() }
+                        _task.update { it.copy(completed = 2, total = 3) }
+                        java.io.FileOutputStream(output.temporary(recipe)).use { stream ->
+                            stream.write(JSONObject(metadata).toString(2).toByteArray(Charsets.UTF_8)); stream.fd.sync()
+                        }
+                        output.commit { ensureActive() }
+                        _task.update { it.copy(phase = StackTaskPhase.COMPLETE, completed = 3, total = 3,
+                            exportedFiles = listOf(fits, png, recipe).map(File::getAbsolutePath), message = "export_success") }
                     }
-                    output.commit { ensureActive() }
-                    _task.update { it.copy(phase = StackTaskPhase.COMPLETE, completed = 3, total = 3,
-                        exportedFiles = listOf(fits, png, recipe).map(File::getAbsolutePath), message = "export_success") }
                 }
             }
             if (mode == StackMode.LIVE) live.withExportSnapshot(capturedLiveGeneration) {
@@ -1148,16 +1149,19 @@ class StackingCoordinator(
                     }
                     estimated ?: p
                 }
-                val result = StackPostProcessor.prepare(snapshot.image, effective, backgroundModelCache) { !isActive || serial != renderSerial }
-                ensureActive()
-                val bitmap = StackBitmap.create(result, OfflineDeepSkyMemory.PREVIEW_MAX_SIDE) { ensureActive() }
-                synchronized(stateLock) {
-                    if (!closed && foreground && serial == renderSerial && activeMode == mode &&
-                        (mode != StackMode.LIVE || liveEpoch == liveGeneration())) {
-                        _preview.value = bitmap
-                        if (mode == StackMode.LIVE) _livePreview.value = bitmap else planetaryPreview = bitmap
-                        _backgroundWarning.value = result.background?.takeIf { !it.applied }?.reason.orEmpty()
-                    } else bitmap.recycle()
+                StackPostProcessor.prepare(snapshot.image, effective, backgroundModelCache) {
+                    !isActive || serial != renderSerial
+                }.use { result ->
+                    ensureActive()
+                    val bitmap = StackBitmap.create(result, OfflineDeepSkyMemory.PREVIEW_MAX_SIDE) { ensureActive() }
+                    synchronized(stateLock) {
+                        if (!closed && foreground && serial == renderSerial && activeMode == mode &&
+                            (mode != StackMode.LIVE || liveEpoch == liveGeneration())) {
+                            _preview.value = bitmap
+                            if (mode == StackMode.LIVE) _livePreview.value = bitmap else planetaryPreview = bitmap
+                            _backgroundWarning.value = result.background?.takeIf { !it.applied }?.reason.orEmpty()
+                        } else bitmap.recycle()
+                    }
                 }
             } catch (_: CancellationException) {
             } catch (error: Exception) {
