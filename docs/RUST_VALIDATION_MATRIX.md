@@ -64,7 +64,7 @@
 | `observatory_domain` Rust | 39 项通过，0 失败、0 跳过 |
 | Rust 静态检查 | `cargo fmt --check` 与 Clippy `-D warnings` 通过 |
 | 序列定向 JVM | 114 项通过，包含全部 `sequence` 测试和 3 项篡改反例 |
-| 全量 JVM | 1,998 项通过，0 失败、0 错误、0 跳过 |
+| 全量 JVM | 2,022 项通过，0 失败、0 错误、0 跳过 |
 | Android 34 x86_64 模拟器 | `SequenceSessionInstrumentedTest` 1 项通过，21.458 秒 |
 | QHY268M 全分辨率深空 | `6252×4176`、4/4 帧、`dwt_pws_shift_add_sigma`；最终 12 项组合仪器测试 219.747 秒，heap 上限 576 MiB、准入预算约 461 MiB、Java 峰值约 352 MiB、native 峰值约 458 MiB |
 | Android 构建 | `assembleDebugAndroidTest`、`lintDebug`、`assembleDebug` 通过 |
