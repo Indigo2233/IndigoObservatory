@@ -907,7 +907,7 @@ class StackingCoordinator(
             val memory = source.plan.deepSkyMemory()
             val meta = linkedMapOf(
                 "kind" to "offline_deep_sky", "workflow" to "offline", "target" to "deep_sky",
-                "algorithm" to "rigid_star_ransac_online_welford_sigma",
+                "algorithm" to stats.stack.accumulatorBackend,
                 "source" to file.name, "sourceIdentity" to source.info.identity,
                 "decodingIdentity" to source.info.decodingIdentity,
                 "cfaInterpretation" to source.interpretation.name,

@@ -135,7 +135,9 @@ object StarRegistration {
         workspace: Workspace,
         cancelled: () -> Boolean = { false }
     ): StarField {
-        val input = if (image is LinearImage) image else detectionPreview(image, cancelled)
+        val needsPreview = image.pixelCount > DETECTION_PREVIEW_PIXELS ||
+            max(image.width, image.height) > DETECTION_PREVIEW_MAX_SIDE
+        val input = if (image is LinearImage && !needsPreview) image else detectionPreview(image, cancelled)
         val previewed = input !== image && (input.width != image.width || input.height != image.height)
         val coordinateScaleX = image.width.toDouble() / input.width
         val coordinateScaleY = image.height.toDouble() / input.height

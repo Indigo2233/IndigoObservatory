@@ -278,8 +278,10 @@ impl DrizzleAccumulator {
         self.frame_numerator.fill(0.0);
         self.frame_denominator.fill(0.0);
         let projector = DropProjector::new(self.plan, self.config, transform, None)?;
-        projector.scatter(
-            frame,
+        projector.scatter_plane(
+            frame.pixels(),
+            frame.width(),
+            frame.height(),
             OutputTile {
                 x: 0,
                 y: 0,
@@ -288,7 +290,8 @@ impl DrizzleAccumulator {
             },
             &mut self.frame_numerator,
             &mut self.frame_denominator,
-        );
+            || false,
+        )?;
         for (index, (&area, &region)) in
             self.frame_denominator.iter().zip(region_scores).enumerate()
         {
@@ -331,14 +334,14 @@ impl DrizzleAccumulator {
 }
 
 #[derive(Clone, Copy)]
-struct OutputTile {
-    x: usize,
-    y: usize,
-    width: usize,
-    height: usize,
+pub(crate) struct OutputTile {
+    pub(crate) x: usize,
+    pub(crate) y: usize,
+    pub(crate) width: usize,
+    pub(crate) height: usize,
 }
 
-struct DropProjector {
+pub(crate) struct DropProjector {
     mapping: SimilarityTransform,
     inverse: SimilarityTransform,
     half_drop: f64,
@@ -349,7 +352,7 @@ struct DropProjector {
 }
 
 impl DropProjector {
-    fn new(
+    pub(crate) fn new(
         plan: SimilarityCanvasPlan,
         config: DrizzleConfig,
         transform: SimilarityTransform,
@@ -388,13 +391,33 @@ impl DropProjector {
         })
     }
 
-    fn scatter(
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn scatter_plane(
         &self,
-        frame: &Frame,
+        pixels: &[f32],
+        frame_width: usize,
+        frame_height: usize,
         tile: OutputTile,
         numerator: &mut [f64],
         coverage: &mut [f64],
-    ) {
+        mut cancelled: impl FnMut() -> bool,
+    ) -> BackendResult<()> {
+        if frame_width == 0 || frame_height == 0 {
+            return Err(BackendError::InvalidDimensions {
+                width: frame_width,
+                height: frame_height,
+            });
+        }
+        if pixels.len() != frame_width.saturating_mul(frame_height) {
+            return Err(BackendError::BufferLengthMismatch {
+                name: "drizzle source plane",
+                expected: frame_width.saturating_mul(frame_height),
+                actual: pixels.len(),
+            });
+        }
+        if cancelled() {
+            return Err(BackendError::Message("drizzle cancelled".into()));
+        }
         let mut x_min = f64::INFINITY;
         let mut x_max = f64::NEG_INFINITY;
         let mut y_min = f64::INFINITY;
@@ -411,10 +434,10 @@ impl DropProjector {
             let pad_y = half_y + self.half_drop + self.correction_bounds[1];
             let rx = self.inverse.scale * (cos.abs() * pad_x + sin.abs() * pad_y);
             let ry = self.inverse.scale * (sin.abs() * pad_x + cos.abs() * pad_y);
-            let (left, right) = ((cx - rx).max(0.0), (cx + rx).min(frame.width() as f64));
-            let (top, bottom) = ((cy - ry).max(0.0), (cy + ry).min(frame.height() as f64));
+            let (left, right) = ((cx - rx).max(0.0), (cx + rx).min(frame_width as f64));
+            let (top, bottom) = ((cy - ry).max(0.0), (cy + ry).min(frame_height as f64));
             if left > right || top > bottom {
-                return;
+                return Ok(());
             }
             // Bound variation from the correction at the center of the conservative
             // source footprint. This avoids scanning the full displacement margin
@@ -444,20 +467,23 @@ impl DropProjector {
             }
         }
         let source_x =
-            (x_min - 0.5).floor() as usize..((x_max + 0.5).ceil() as usize).min(frame.width());
+            (x_min - 0.5).floor() as usize..((x_max + 0.5).ceil() as usize).min(frame_width);
         let source_y =
-            (y_min - 0.5).floor() as usize..((y_max + 0.5).ceil() as usize).min(frame.height());
+            (y_min - 0.5).floor() as usize..((y_max + 0.5).ceil() as usize).min(frame_height);
         let (sin, cos) = self.mapping.theta.sin_cos();
         let a = self.mapping.scale * cos;
         let b = self.mapping.scale * sin;
         let offset_x = self.mapping.tx - tile.x as f64 + (a - b) * 0.5;
         let offset_y = self.mapping.ty - tile.y as f64 + (a + b) * 0.5;
         for y in source_y {
+            if y % 64 == 0 && cancelled() {
+                return Err(BackendError::Message("drizzle cancelled".into()));
+            }
             let correction = self
                 .correction
                 .map(|field| field.output_row(y as f64 + 0.5, self.output_scale));
             for x in source_x.clone() {
-                let value = f64::from(frame.pixels()[y * frame.width() + x]);
+                let value = f64::from(pixels[y * frame_width + x]);
                 if !value.is_finite() {
                     continue;
                 }
@@ -487,6 +513,7 @@ impl DropProjector {
                 }
             }
         }
+        Ok(())
     }
 }
 
@@ -535,7 +562,15 @@ pub(crate) fn stack_sharp_reference(
             for (index, (frame, projector)) in projectors.iter().enumerate() {
                 numerator[..size].fill(0.0);
                 coverage[..size].fill(0.0);
-                projector.scatter(frame, tile, &mut numerator, &mut coverage);
+                projector.scatter_plane(
+                    frame.pixels(),
+                    frame.width(),
+                    frame.height(),
+                    tile,
+                    &mut numerator,
+                    &mut coverage,
+                    || false,
+                )?;
                 for pixel in 0..size {
                     samples[pixel * n + index] = if coverage[pixel] > MIN_FRAME_COVERAGE {
                         (numerator[pixel] / coverage[pixel]) as f32
@@ -564,4 +599,4 @@ pub fn validate_drizzle_frames(frames: &[Frame]) -> BackendResult<ImageShape> {
     Ok(shape)
 }
 
-const MIN_FRAME_COVERAGE: f64 = 1.0e-6;
+pub(crate) const MIN_FRAME_COVERAGE: f64 = 1.0e-6;

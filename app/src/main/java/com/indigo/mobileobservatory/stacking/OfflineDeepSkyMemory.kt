@@ -19,16 +19,18 @@ internal data class OfflineDeepSkyMemory(
 
         fun estimate(width: Int, height: Int, channels: Int, reusableInput: Boolean,
                      decoderWorkingBytes: Long = 0,
-                     retainedCalibrationBytes: Long = 0): OfflineDeepSkyMemory {
+                     retainedCalibrationBytes: Long = 0,
+                     backend: DeepSkyAccumulatorBackend =
+                         DeepSkyAccumulatorBackend.PWS_SHIFT_ADD): OfflineDeepSkyMemory {
             require(width >= 0 && height >= 0 && channels in listOf(1, 3))
             require(decoderWorkingBytes >= 0 && retainedCalibrationBytes >= 0)
             val pixels = width.toLong() * height
             fun planes(bytesPerPixel: Long) = Math.multiplyExact(pixels, bytesPerPixel)
             val shared = Math.addExact(retainedCalibrationBytes, HEADROOM)
-            // The input frame remains a Java allocation. Mean and M2 live in native Float32
-            // storage while coverage uses UInt16. The Java renderer also needs bounded output;
-            // native storage is reported separately from Java heap admission.
-            val accumulator = planes(channels * 8L + 2L)
+            // The input frame and final result remain Java allocations. The Rust accumulator,
+            // including its weight, variance and coverage planes, is charged to native/system
+            // memory instead of the JVM heap.
+            val accumulator = backend.accumulatorBytes(width, height, channels)
             // Finalization copies the native mean and UInt16 coverage into one Java image plus
             // a compact count buffer. The input buffer is released before this copy.
             val result = planes(channels * 4L + 2L)
@@ -37,8 +39,11 @@ internal data class OfflineDeepSkyMemory(
             val base = shared + decoderWorkingBytes
             val stacking = base + maxOf(input, result + planes(2))
             // GetArrayElements can duplicate the input, or the final Float/UInt16 output.
+            // Drizzle also repacks one channel plane before each projection.
+            val resamplingScratch = if (backend == DeepSkyAccumulatorBackend.DRIZZLE)
+                planes(channels * 4L) else 0L
             val stackingTotal = base + maxOf(
-                input + accumulator + planes(channels * 4L), result * 3 + planes(2))
+                input + accumulator + resamplingScratch, result * 3 + planes(2))
             // Worst supported recipe: luma, detail blur, contrast blur and a separable-blur
             // temporary during preparation; only three planes survive into Bitmap rendering.
             // An old preview can have a different aspect ratio, so reserve its maximum size.

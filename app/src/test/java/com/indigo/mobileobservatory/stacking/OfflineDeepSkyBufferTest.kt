@@ -14,8 +14,38 @@ class OfflineDeepSkyBufferTest {
         val width = 128
         val height = 96
         val channels = 3
-        val memory = OfflineDeepSkyMemory.estimate(width, height, channels, reusableInput = true)
-        assertEquals(width.toLong() * height * (channels * 8L + 2L), memory.accumulatorBytes)
+        val shiftAdd = OfflineDeepSkyMemory.estimate(width, height, channels, reusableInput = true)
+        assertEquals(DeepSkyAccumulatorBackend.PWS_SHIFT_ADD.accumulatorBytes(
+            width, height, channels), shiftAdd.accumulatorBytes)
+        val drizzle = OfflineDeepSkyMemory.estimate(width, height, channels, reusableInput = true,
+            backend = DeepSkyAccumulatorBackend.DRIZZLE)
+        assertEquals(NativeDrizzleStackAccumulator.accumulatorBytes(width, height, channels),
+            drizzle.accumulatorBytes)
+        assertTrue(shiftAdd.accumulatorBytes < drizzle.accumulatorBytes)
+    }
+
+    @Test fun fullQhy268SizedDeepSkyPlanUsesHeapAndNativeBudgetsIndependently() {
+        val sourceWidth = 6252
+        val sourceHeight = 4176
+        for (format in listOf(PixelFormat.MONO16, PixelFormat.BAYER_RG16)) {
+            val plan = OfflineRegionPlan(
+                sourceWidth,
+                sourceHeight,
+                format,
+                PixelRoi(0, 0, sourceWidth, sourceHeight),
+                DemosaicAlgorithm.DDFAPD,
+                StackTarget.DEEP_SKY
+            )
+            val working = plan.workingSet()
+            assertEquals("offline_memory_budget",
+                plan.issue(working.heapBytes - 1, working.totalBytes))
+            assertEquals("offline_memory_budget",
+                plan.issue(working.heapBytes, working.totalBytes - 1))
+            assertNull(plan.issue(working.heapBytes, working.totalBytes))
+            assertTrue("heap=${working.heapBytes} total=${working.totalBytes}",
+                working.heapBytes < (768L shl 20))
+            assertTrue(working.totalBytes < (2L shl 30))
+        }
     }
 
     private val width = 192
@@ -78,7 +108,7 @@ class OfflineDeepSkyBufferTest {
             val owned = OfflineDeepSkyStacker().stack(Source(originals))
             val referenceField = StarRegistration.detect(originals[actual.stats.referenceFrame.toInt()])
             val copying = DeepSkyStacker().apply {
-                primeReference(referenceField, width, height, channels)
+                primeReference(referenceField, originals[actual.stats.referenceFrame.toInt()])
             }
             val expectedProgress = originals.mapIndexed { index, image ->
                 comparable(copying.add(image, source.exposureSeconds(index.toLong())).stats)
@@ -94,7 +124,8 @@ class OfflineDeepSkyBufferTest {
             assertTrue(actual.stats.referenceQuality!!.registrationSuccess > .5)
             assertEquals(1L, actual.stats.unknownExposureFrames)
             assertEquals(mapOf(DeepSkyRejection.TOO_FEW_STARS to 1L), actual.stats.rejectionCounts)
-            assertEquals(originals.size * 2, source.reads)
+            assertEquals(originals.size +
+                OfflineDeepSkyStacker.referenceIndices(originals.size.toLong()).size + 1, source.reads)
             assertEquals(0, source.ownedReads)
             assertEquals(1, source.buffers.size)
             assertNotSame(source.buffers.single(), actual.image.pixels)

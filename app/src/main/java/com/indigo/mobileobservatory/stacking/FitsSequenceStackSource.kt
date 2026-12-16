@@ -68,7 +68,9 @@ internal class FitsSequenceStackSource(
     private var lastExposure = 0.0
 
     override fun readFrame(index: Long): LinearImage {
-        require(width >= 12 && height >= 12 && width.toLong() * height <= LinearImage.MAX_PIXELS) { "processing_size" }
+        require(width >= 12 && height >= 12 && StackArrayLimits.fits(width, height, channels)) {
+            "processing_size"
+        }
         return readFrameInto(index, FloatArray(width * height * channels))
     }
     override fun readFrameInto(index: Long, destination: FloatArray) = decode(index, destination, false)
@@ -79,7 +81,7 @@ internal class FitsSequenceStackSource(
     private fun decode(index: Long, destination: FloatArray, luminance: Boolean): LinearImage {
         require(index in 0 until frameCount)
         val count = if (luminance) 1 else channels
-        require(width >= 12 && height >= 12 && width.toLong() * height <= LinearImage.MAX_PIXELS &&
+        require(width >= 12 && height >= 12 && StackArrayLimits.fits(width, height, count) &&
             destination.size.toLong() == width.toLong() * height * count) { "processing_size" }
         checkCancelled()
         RandomAccessFile(frames[index.toInt()], "r").use { input ->

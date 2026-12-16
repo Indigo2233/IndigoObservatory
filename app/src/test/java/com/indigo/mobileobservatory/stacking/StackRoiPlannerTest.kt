@@ -67,11 +67,12 @@ class StackRoiPlannerTest {
         assertTrue(result.pixels.all { it == 128f / 255 })
     }
 
-    @Test fun imageAndRawQueueCeilingsRemainEvenWhenGivenAnUnrealisticByteBudget() {
+    @Test fun jvmArrayCeilingsRemainAfterRemovingTheFixedPixelCap() {
         val c = context()
-        assertEquals("processing_size", LiveStackAdmission.issue(c.key.copy(width = 5000, height = 5000), Long.MAX_VALUE))
+        assertNull(LiveStackAdmission.issue(c.key.copy(width = 5000, height = 5000), Long.MAX_VALUE))
         assertNull(LiveStackAdmission.issue(c.key.copy(width = 3000, height = 3000, format = PixelFormat.RGB48), Long.MAX_VALUE))
-        assertEquals("processing_size", LiveStackAdmission.issue(c.key.copy(width = 5000, height = 5000, format = PixelFormat.RGB48), Long.MAX_VALUE))
+        assertEquals("processing_size",
+            LiveStackAdmission.issue(c.key.copy(width = 30_000, height = 30_000, format = PixelFormat.RGB48), Long.MAX_VALUE))
     }
 
     @Test fun masterAboveFourMpUsesExplicitByteBudgetAndStillRejectsBeforeReadingWhenTooLarge() {

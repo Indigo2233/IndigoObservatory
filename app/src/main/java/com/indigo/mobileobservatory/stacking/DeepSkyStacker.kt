@@ -3,12 +3,20 @@ package com.indigo.mobileobservatory.stacking
 import kotlin.math.*
 import java.util.concurrent.CancellationException
 
-data class DeepSkyConfig(val minimumStars: Int = 6, val maxElongation: Double = 2.2, val minimumTransparency: Double = 0.35, val sigmaThreshold: Double = 5.0, val warmupSamples: Int = 5, val memoryBudgetBytes: Long = 192L * 1024 * 1024)
+data class DeepSkyConfig(
+    val minimumStars: Int = 6,
+    val maxElongation: Double = 2.2,
+    val minimumTransparency: Double = 0.35,
+    val sigmaThreshold: Double = 5.0,
+    val warmupSamples: Int = 5,
+    val memoryBudgetBytes: Long = 192L * 1024 * 1024
+)
 enum class DeepSkyRejection { TOO_FEW_STARS, TRAILING, CLOUD, REGISTRATION, GEOMETRY, MEMORY_BUDGET, INVALID_PIXELS, FRAME_LIMIT }
 data class DeepSkyStats(
     val received: Int = 0, val accepted: Int = 0, val rejected: Int = 0, val exposureSeconds: Double = 0.0,
     val stars: Int = 0, val registrationRmsPx: Double = 0.0, val rotationDegrees: Double = 0.0,
     val rejectedPixelSamples: Long = 0, val elapsedMs: Long = 0, val estimatedWorkingBytes: Long = 0,
+    val estimatedNativeBytes: Long = 0, val accumulatorBackend: String = "pws_shift_add_sigma",
     val inputEncoding: String = "float32", val maximumInputQuantizationError: Double = 0.0
 )
 data class DeepSkyFrameResult(val accepted: Boolean, val reason: DeepSkyRejection?, val stats: DeepSkyStats)
@@ -22,10 +30,11 @@ data class DeepSkySnapshot(val image: LinearImage, val weights: PixelWeights, va
 class DeepSkyStacker(private val config: DeepSkyConfig = DeepSkyConfig(), private val livePreviewOverlap: Boolean = true,
                      private val reusableOfflineInput: Boolean = false, private val livePreviewMaxSide: Int? = null,
                      private val requireAdditionalSystemMemory: (Long) -> Unit = {}) {
+    private val accumulatorBackend = DeepSkyAccumulatorBackend.PWS_SHIFT_ADD
     private val starDetectionWorkspace = StarRegistration.Workspace()
     private var reference: StarField? = null
     private var width = 0; private var height = 0; private var channels = 0
-    private var native: NativeStackAccumulator? = null
+    private var native: NativeDeepSkyAccumulator? = null
     var stats = DeepSkyStats(); private set
 
     fun reset() {
@@ -36,14 +45,28 @@ class DeepSkyStacker(private val config: DeepSkyConfig = DeepSkyConfig(), privat
     }
 
     /** Offline preselection fixes the reference before the accumulation pass. */
-    internal fun primeReference(referenceField: StarField, imageWidth: Int, imageHeight: Int, imageChannels: Int) {
+    internal fun primeReference(referenceField: StarField, referenceImage: LinearImage) {
         check(reference == null && stats.received == 0 && stats.accepted == 0) { "reference_already_initialized" }
+        val imageWidth = referenceImage.width
+        val imageHeight = referenceImage.height
+        val imageChannels = referenceImage.channels
         require(imageWidth > 0 && imageHeight > 0 && imageChannels in listOf(1, 3))
         width = imageWidth; height = imageHeight; channels = imageChannels
-        native = checkNotNull(NativeStackAccumulator.create(width, height, channels)) {
-            "native_stack_accumulator_create"
+        native = checkNotNull(accumulatorBackend.create(
+            referenceImage,
+            NativeDrizzleStackAccumulator.metrics(referenceField)
+        )) {
+            "native_${accumulatorBackend.name.lowercase()}_accumulator_create"
         }
         reference = referenceField
+        stats = stats.copy(
+            accumulatorBackend = accumulatorBackend.algorithmId,
+            estimatedNativeBytes = accumulatorBackend.accumulatorBytes(
+                imageWidth,
+                imageHeight,
+                imageChannels
+            )
+        )
     }
 
     fun add(image: LinearSamples, exposureSeconds: Double, cancelled: () -> Boolean = { false }): DeepSkyFrameResult {
@@ -90,16 +113,28 @@ class DeepSkyStacker(private val config: DeepSkyConfig = DeepSkyConfig(), privat
         if (ref == null) {
             width = image.width; height = image.height; channels = image.channels
             requireAdditionalSystemMemory(
-                NativeStackAccumulator.accumulatorBytes(width, height, channels))
-            native = checkNotNull(NativeStackAccumulator.create(width, height, channels)) {
-                "native_stack_accumulator_create"
+                accumulatorBackend.accumulatorBytes(width, height, channels))
+            native = checkNotNull(accumulatorBackend.create(
+                stackImage,
+                NativeDrizzleStackAccumulator.metrics(field)
+            )) {
+                "native_${accumulatorBackend.name.lowercase()}_accumulator_create"
             }
             reference = field
+            stats = stats.copy(
+                accumulatorBackend = accumulatorBackend.algorithmId,
+                estimatedNativeBytes = accumulatorBackend.accumulatorBytes(
+                    width,
+                    height,
+                    channels
+                )
+            )
         }
-        val nativeAccumulator = checkNotNull(native) { "native_stack_accumulator_missing" }
+        val nativeAccumulator = checkNotNull(native) { "native_accumulator_missing" }
+        val frameMetrics = NativeDrizzleStackAccumulator.metrics(field)
         val rejectedPixels = try {
             nativeAccumulator.accumulate(stackImage, registration.transform, config,
-                field.noise, StackCancelCheck { cancelled() })
+                frameMetrics, StackCancelCheck { cancelled() })
         } catch (_: CoverageLimitException) {
             return reject(DeepSkyRejection.FRAME_LIMIT)
         } catch (_: CancellationException) {
@@ -117,7 +152,7 @@ class DeepSkyStacker(private val config: DeepSkyConfig = DeepSkyConfig(), privat
 
     fun snapshot(): DeepSkySnapshot? {
         if (stats.accepted == 0) return null
-        val finished = checkNotNull(native) { "native_stack_accumulator_missing" }.finish()
+        val finished = checkNotNull(native) { "native_accumulator_missing" }.finish()
         return DeepSkySnapshot(LinearImage(width, height, channels, finished.pixels),
             finished.coverage, stats)
     }
@@ -127,7 +162,7 @@ class DeepSkyStacker(private val config: DeepSkyConfig = DeepSkyConfig(), privat
         val grid = StackPreviewGrid(width, height, maxSide)
         val pixels = FloatArray(grid.width * grid.height * channels)
         val count = IntArray(grid.width * grid.height)
-        val nativeAccumulator = checkNotNull(native) { "native_stack_accumulator_missing" }
+        val nativeAccumulator = checkNotNull(native) { "native_accumulator_missing" }
         val rowMean = FloatArray(width * channels)
         val rowCounts = ShortArray(width)
         for (gy in 0 until grid.height) {
@@ -149,7 +184,7 @@ class DeepSkyStacker(private val config: DeepSkyConfig = DeepSkyConfig(), privat
     /** Only the serialized science worker may read this view while accumulation is held. */
     internal fun borrowedSnapshot(): DeepSkySnapshot? {
         if (stats.accepted == 0) return null
-        val finished = checkNotNull(native) { "native_stack_accumulator_missing" }.finishBorrowed()
+        val finished = checkNotNull(native) { "native_accumulator_missing" }.finishBorrowed()
         return DeepSkySnapshot(LinearImage(width, height, channels, finished.pixels),
             finished.coverage, stats)
     }
@@ -167,7 +202,7 @@ class DeepSkyStacker(private val config: DeepSkyConfig = DeepSkyConfig(), privat
     internal fun takeResult(): DeepSkySnapshot? {
         check(!livePreviewOverlap) { "Live accumulation requires an independent snapshot" }
         val result = if (stats.accepted == 0) null else {
-            val finished = checkNotNull(native) { "native_stack_accumulator_missing" }
+            val finished = checkNotNull(native) { "native_accumulator_missing" }
                 .finish(releaseVariance = true)
             DeepSkySnapshot(LinearImage(width, height, channels, finished.pixels),
                 finished.coverage, stats)
@@ -179,24 +214,29 @@ class DeepSkyStacker(private val config: DeepSkyConfig = DeepSkyConfig(), privat
     companion object {
         const val MAX_STACK_FRAMES = 65_535
         const val FRAME_LIMITATION = "At most 65,535 frames can be accepted in one stack."
-        // A slow renderer may retain snapshot A while the latest result is B and the
-        // science worker allocates C. Budget all three transient image/weight pairs,
-        // the bounded raw queue and decoder, accumulators, automatic background output,
-        // and simultaneous sharpening/local-contrast scratch. Calibration is added by
-        // the coordinator because its masters and sensor geometry can differ after binning.
+        // This estimate covers JVM-managed science buffers only. Rust accumulator storage
+        // is reported through the separate native envelope and never charged to this heap.
         fun estimateWorkingBytes(width: Int, height: Int, channels: Int, previewMaxSide: Int? = null,
                                  inputStorageBytes: Long = width.toLong() * height * channels * 4): Long {
-            val pixels = width.toLong() * height
-            val floatingInput = pixels * channels * 4
-            val base = if (previewMaxSide == null) width.toLong() * height * (channels * 24L + 30L) + 8L * 1024 * 1024
-                else floatingInput +
-                    StackPreviewGrid.workingBytes(width, height, channels, previewMaxSide) + 8L * 1024 * 1024
-            return Math.addExact(base - floatingInput, inputStorageBytes)
+            val headroom = 8L * 1024 * 1024
+            return if (previewMaxSide == null) {
+                Math.addExact(inputStorageBytes, headroom)
+            } else {
+                Math.addExact(
+                    Math.addExact(
+                        StackPreviewGrid.workingBytes(width, height, channels, previewMaxSide),
+                        inputStorageBytes
+                    ),
+                    headroom
+                )
+            }
         }
         // Decoder/master storage is supplied separately by the offline coordinator. Generic
         // sources keep old/new read headroom; only the explicit buffered contract saves it.
-        fun estimateOfflineWorkingBytes(width: Int, height: Int, channels: Int, reusableInput: Boolean = false): Long =
-            OfflineDeepSkyMemory.estimate(width, height, channels, reusableInput).stackingBytes
+        internal fun estimateOfflineWorkingBytes(width: Int, height: Int, channels: Int, reusableInput: Boolean = false,
+                                                 backend: DeepSkyAccumulatorBackend =
+                                                     DeepSkyAccumulatorBackend.PWS_SHIFT_ADD): Long =
+            OfflineDeepSkyMemory.estimate(width, height, channels, reusableInput, backend = backend).stackingBytes
         internal fun materializeLinearImage(image: LinearSamples, cancelled: () -> Boolean): LinearImage {
             val count = Math.multiplyExact(image.pixelCount, image.channels)
             val pixels = FloatArray(count)

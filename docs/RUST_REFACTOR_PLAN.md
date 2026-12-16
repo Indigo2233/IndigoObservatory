@@ -22,7 +22,7 @@
 Kotlin 共 121,248 行，`ui/` 占其 41.3%。这些比例只描述源码规模，运行耗时和
 APK 体积需要另测。
 
-**当前 Rust 能力。** `stack_accumulator`、`planetary_stack`、`demosaic`、`calibration`、`dwt_stack`、`imaging_codec`、`phd2_guiding`、`solar_scan`、`iris_model` 和 `vulkan_bayer` 已接入 Android 与主机测试构建。保留深空 Welford 流式累积。切换 PWS/Drizzle 会改变科学结果，另立算法验证任务。2026-12-14 已删除 VNG、双线性、DDFAPD、行星 warp 和校准路径的 Kotlin 生产回退。参见 [v1.1.1 验证记录](releases/v1.1.1.md) 和 [PHD2 外部参考仓库](PHD2_EXTERNAL_REFERENCE.md)。
+**当前 Rust 能力。** `planetary_stack`、`demosaic`、`calibration`、`dwt_stack`、`imaging_codec`、`phd2_guiding`、`solar_scan`、`iris_model` 和 `vulkan_bayer` 已接入 Android 与主机测试构建。手机深空流程使用 Rust PWS 加权 shift-and-add，避免 Drizzle 的每帧重投影工作平面。Drizzle 保留给行星、显式研究和数值测试。2026-12-14 已删除 VNG、双线性、DDFAPD、行星 warp 和校准路径的 Kotlin 生产回退。参见 [v1.1.1 验证记录](releases/v1.1.1.md) 和 [PHD2 外部参考仓库](PHD2_EXTERNAL_REFERENCE.md)。
 
 **需要核对的版本。** `AGENTS.md` 记录 MJSol'Ex `2b047d9`，当前 Git 子模块指针、发布说明及 [AGPL 源码交付记录](../AGPL_SOURCE_DELIVERY.md) 指向 `9986a75`。两个版本包含 FITS、光谱和校正差异。保存现状并分别记录提交与补丁状态，在专项核对完成前冻结太阳重建依赖。维持 `default-features = false`、现有 JNI 职责和 APK 体积检查。
 

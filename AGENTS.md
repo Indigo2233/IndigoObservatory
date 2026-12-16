@@ -29,6 +29,11 @@ continuity.
 - When migrating existing computation to Rust, preserve behavior with focused
   tests and parity or Android-device validation, then remove the superseded
   production implementation. Do not retain a Kotlin or C++ numerical fallback.
+- Android deep-sky production stacking uses the low-memory Rust PWS-weighted
+  shift-and-add path. Keep Drizzle for planetary, explicit research and
+  numerical-test paths. Deep-sky admission must enforce JVM heap and native or
+  system-memory budgets separately. Do not use a single pixel-count ceiling as
+  a substitute for algorithm-specific byte accounting.
 
 ## Required workspace
 

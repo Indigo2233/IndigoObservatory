@@ -190,12 +190,13 @@ cargo install cargo-ndk --locked
 
 - 状态：已完成（2026-12-13）。
 - 范围：可复用星点检测工作区、星点质心、形状统计、相似变换配准和取消。
-- 目标实现：`app/src/main/rust/dwt_stack`。该 crate 集成维护者提供的 DWT-Drizzle CPU 核心，包含三角匹配、邻帧调整、PWS 权重和 Drizzle 累积。Kotlin `StarRegistration` 仅保留 JNI 数据交换、异常转换和已有统计工具，不再包含星点配准算法。
-- 生产接入范围：星点检测、相似变换配准和当前 Rust 深空逐帧累积。DWT crate 已提供 PWS/Drizzle 后端，生产深空流程改用该后端仍需单独完成流式接口、内存预算和数值验收。
+- 目标实现：`app/src/main/rust/dwt_stack`。该 crate 集成 DWT 星点检测、三角匹配、邻帧调整、PWS 权重、低内存 shift-and-add 和 Drizzle 累积。Kotlin `StarRegistration` 仅保留 JNI 数据交换、异常转换和已有统计工具，不再包含星点配准算法。
+- 生产接入范围：手机深空流程固定使用 Rust PWS 加权 shift-and-add。Drizzle 保留给行星、显式研究和数值测试，不进入深空手机生产路径。26 MP 深空准入分别检查 JVM heap 和 native/system 字节预算。
 - 验收：
   - Rust DWT 配准 22 项单元测试通过。
   - `DeepSkyAlgorithmsTest`、`OfflineDeepSkyStackerTest` 及配准回归通过。
   - 相似变换支持 scale、旋转和平移，Rust 深空累加器已同步缩放采样。
+  - QHY268M `6252×4176` 全分辨率 4 帧在 Android 14 x86_64 模拟器通过，算法为 `dwt_pws_shift_add_sigma`，4/4 帧接受、覆盖计数 4。最终 12 项组合仪器测试耗时 219.747 秒；JVM heap 上限 576 MiB，实际准入预算约 461 MiB，采样 Java 峰值约 352 MiB，native 峰值约 458 MiB。
 
 ### RUST-06：FITS、SER、PSER 编解码
 

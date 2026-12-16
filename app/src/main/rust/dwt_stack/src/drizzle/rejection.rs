@@ -193,7 +193,15 @@ fn stack_band(
             for (column, (index, projector)) in active.iter().enumerate() {
                 numerator[..size].fill(0.0);
                 areas[..size].fill(0.0);
-                projector.scatter(&frames[*index], tile, &mut numerator, &mut areas);
+                projector.scatter_plane(
+                    frames[*index].pixels(),
+                    frames[*index].width(),
+                    frames[*index].height(),
+                    tile,
+                    &mut numerator,
+                    &mut areas,
+                    || false,
+                )?;
                 for pixel in 0..size {
                     let area = areas[pixel];
                     samples[pixel][column] = if area > MIN_FRAME_COVERAGE {

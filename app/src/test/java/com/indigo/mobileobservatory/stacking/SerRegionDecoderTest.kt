@@ -233,7 +233,9 @@ class SerRegionDecoderTest {
         assertNull(crop.issue(76L shl 20))
         val suggested = full.suggested(76L shl 20)!!
         assertNull(full.copy(region = suggested).issue(76L shl 20))
-        assertTrue(full.copy(target = StackTarget.DEEP_SKY).workingBytes <
+        val deepSky = full.copy(target = StackTarget.DEEP_SKY).workingSet()
+        assertTrue(deepSky.totalBytes > deepSky.heapBytes)
+        assertEquals(3856L * 2180 * 3 * 4 + 8L * 1024 * 1024,
             DeepSkyStacker.estimateWorkingBytes(3856, 2180, 3))
     }
 

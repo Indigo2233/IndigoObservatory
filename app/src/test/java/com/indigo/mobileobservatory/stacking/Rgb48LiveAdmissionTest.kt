@@ -72,22 +72,10 @@ class Rgb48LiveAdmissionTest {
         } finally { session.close(); runCurrent() }
     }
 
-    @Test fun thePixelCeilingAppliesBeforeCopyEvenForSmallSampleFormats() = runTest {
-        val input = key(4096, 4097, PixelFormat.MONO8)
-        assertTrue(input.width.toLong() * input.height > LinearImage.MAX_PIXELS)
-        var decodes = 0
-        val session = LiveStackSession(this, { acceptingEngine() }, { _, _ ->
-            decodes++
-            LinearImage(1, 1, 1, floatArrayOf(.1f))
-        }, {})
-        try {
-            session.start(input)
-            session.offer(FrameData(ByteArray(input.width * input.height),
-                input.width, input.height, input.format, 1, 0), input)
-            assertEquals(LiveStackPhase.FAILED, session.state.value.phase)
-            runCurrent()
-            assertEquals(0, decodes)
-        } finally { session.close(); runCurrent() }
+    @Test fun theJvmArrayCeilingAppliesBeforeCopyEvenForSmallSampleFormats() = runTest {
+        val input = key(50_000, 50_000, PixelFormat.MONO8)
+        assertFalse(StackArrayLimits.fits(input.width, input.height, 1))
+        assertEquals("processing_size", LiveStackAdmission.issue(input, Long.MAX_VALUE))
     }
 
     @Test fun largeRawPacketCanReachTheDecoderWithSoftwareBin() = runTest {

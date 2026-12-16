@@ -54,7 +54,7 @@ class UnifiedStackWorkflowInstrumentedTest {
             assertEquals("offline", metadata.getString("workflow"))
             assertEquals("deep_sky", metadata.getString("target"))
             assertEquals("3", metadata.getString("unknownExposureFrames"))
-            assertEquals("rigid_star_ransac_online_welford_sigma", metadata.getString("algorithm"))
+            assertEquals("dwt_pws_shift_add_sigma", metadata.getString("algorithm"))
             assertEquals("false", metadata.getString("calibrated"))
             val calibration = JSONObject(metadata.getString("calibration"))
             assertTrue(calibration.isNull("bias") && calibration.isNull("dark") && calibration.isNull("flat"))

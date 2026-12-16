@@ -23,12 +23,12 @@
 
 | 编号 | 模块 | 参考数据与数值证据 | 异常与取消 | 内存与资源 | 自动化入口 | 剩余覆盖 |
 |---|---|---|---|---|---|---|
-| RUST-01 | 深空累加器 | 双线性采样、sigma 拒绝、M2、覆盖计数 | `-3` 取消、越界、非有限输入 | M2/coverage 上限、`releaseM2`、`release` | `DeepSkyAlgorithmsTest`、`StackMemoryBudgetTest`、crate 单元测试 | arm64 真机长会话 |
+| RUST-01 | 深空累加器 | PWS 加权 shift-and-add、双线性采样、sigma 拒绝、M2、覆盖计数；QHY268M 全分辨率摘要 `f6e38affc3a260fc420a0c87986362bf02616dc8c871b354abbf93b7c3d09956` | `-3` 取消、越界、非有限输入、JVM heap 与 native/system 预算独立拒绝 | 26 MP 手机路径不使用 Drizzle；M2/coverage 上限、`releaseM2`、`release` | `DeepSkyAlgorithmsTest`、`StackMemoryBudgetTest`、`DeepSkyMaterialInstrumentedTest`、crate 单元测试 | arm64 真机长会话 |
 | RUST-02 | 行星 warp 与累加 | identity、RGB、非平凡 mesh、Kotlin Float oracle | 取消、越界、NaN | 工作区复用、Double 累加、UInt16 coverage | `PlanetarySearchRegressionTest`、`PlanetaryPipelineIntegrationTest` | 大画幅真机峰值 |
 | RUST-17 | 行星配准、多层参考与逐点选帧 | Rust/Kotlin 合成场、identity 与非平凡 shift、C++ 可选 SER 金样、加权累加与点选排序 | 参考失败、局部匹配失败、折叠 mesh、边缘不一致、取消 | native handle 显式关闭、参考累积器覆盖、逐点 top-K 和有效帧并集预算 | `NativePlanetaryStackTest`、`PlanetaryStackerTest`、`PlanetaryBufferReuseTest`、`PlanetaryCppRustParityTest`、`PlanetaryRegistrationInstrumentedTest` | 真实大画幅 SER、arm64 峰值与长序列 |
 | RUST-03/04 | 双线性/VNG/DDFAPD | OpenCV 4.10 VNG、Menon DDFAPD、全部 CFA | 非有限值、奇数尺寸、无效 CFA、取消 | 四块 Double scratch、方向面、借出输出 | `VngDemosaicerTest`、`DdfapdReferenceTest`、Android demosaic 仪器测试 | arm64 相机端到端 |
 | RUST-05A | BIAS/DARK/FLAT | 全画幅、区域、原图 row pitch、Kotlin Float oracle | JNI 别名、截断、非有限输出、取消后复用 | direct buffer、flat occupancy、内存预算 | `CalibrationTest`、`CalibrationStorageTest`、`StackMemoryBudgetTest` | 实体相机全尺寸校准 |
-| RUST-05B | 星点检测与配准 | DWT 22 项测试、相似变换、PWS/Drizzle 数值 | 空场、退化匹配、取消 | 可复用工作区、帧缓冲边界 | DWT Rust 测试、`DeepSkyAlgorithmsTest` | Drizzle 后端生产流式和 arm64 峰值 |
+| RUST-05B | 星点检测与配准 | DWT 29 项测试、相似变换、PWS shift-and-add 与 Drizzle 数值 | 空场、退化匹配、取消 | 可复用工作区、预览检测、帧缓冲边界 | DWT Rust 测试、`DeepSkyAlgorithmsTest` | 行星 Drizzle 路径及 arm64 峰值 |
 | RUST-06 | FITS/SER/PSER | 10/12/14 位打包、页边界、FITS 有符号样本 | 截断、畸形头、非法位深 | 区域解码、头部块边界 | `FITSWriterTest`、`SERWriterTest`、`SERPrecisionReaderTest`、`SERPreviewReaderTest` | 厂商大文件与慢存储 |
 | RUST-07A | 配件与架台协议 | Gemini、Oasis、ZWO EAF、LX200、iOptron、Sky-Watcher 捕获帧 | 空帧、粘连、畸形、超时、断连、过期响应 | 报文长度、整数范围、零写只读 | 各协议主机测试、Android JNI 测试、loopback | 各实体型号兼容矩阵 |
 | RUST-07B | 坐标、极轴与宽场解算 | ERFA、NINA、Astropy、合成星场、姿态先验 | 极区、跨零、退化场、歧义拒绝、取消 | 星点上限、三角索引容量、图像缓冲 | `CoordinateTransformTest`、`PolarErrorDeterminationTest`、`WideFieldSolverTest` | 真机相机、传感器和长时间性能 |
@@ -57,7 +57,7 @@
 动作基线来自真实 `SequenceEngine` 执行路径。像素基线来自生产 `SoftwareBinning` JNI 路径。
 元数据基线固定结构用于验证规范化比较器，后续清单格式增加字段时必须同步更新摘要。
 
-## 当前执行记录（2026-12-15）
+## 当前执行记录（2026-12-16）
 
 | 检查 | 结果 |
 |---|---|
@@ -66,6 +66,7 @@
 | 序列定向 JVM | 114 项通过，包含全部 `sequence` 测试和 3 项篡改反例 |
 | 全量 JVM | 1,998 项通过，0 失败、0 错误、0 跳过 |
 | Android 34 x86_64 模拟器 | `SequenceSessionInstrumentedTest` 1 项通过，21.458 秒 |
+| QHY268M 全分辨率深空 | `6252×4176`、4/4 帧、`dwt_pws_shift_add_sigma`；最终 12 项组合仪器测试 219.747 秒，heap 上限 576 MiB、准入预算约 461 MiB、Java 峰值约 352 MiB、native 峰值约 458 MiB |
 | Android 构建 | `assembleDebugAndroidTest`、`lintDebug`、`assembleDebug` 通过 |
 | Lint | 0 errors、475 warnings，警告均来自项目既有代码 |
 | Iris Rust JNI | 2 项 Rust 测试和 6 项 Android 动画测试通过，168 个 Float 逐位一致 |

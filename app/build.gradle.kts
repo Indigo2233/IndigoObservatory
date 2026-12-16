@@ -147,7 +147,6 @@ val irisPersonaPackSha256 = if (irisPersonaLocalEnabled) {
         .joinToString("") { (it.toInt() and 0xff).toString(16).padStart(2, '0') }
 } else ""
 
-val rustStackAccumulatorDirectory = file("src/main/rust/stack_accumulator")
 val rustPlanetaryStackDirectory = file("src/main/rust/planetary_stack")
 val rustDemosaicDirectory = file("src/main/rust/demosaic")
 val rustCalibrationDirectory = file("src/main/rust/calibration")
@@ -159,7 +158,6 @@ val rustPhd2GuidingDirectory = file("src/main/rust/phd2_guiding")
 val rustObservatoryDomainDirectory = file("src/main/rust/observatory_domain")
 val rustIrisModelDirectory = file("src/main/rust/iris_model")
 val rustVulkanBayerDirectory = file("src/main/rust/vulkan_bayer")
-val rustStackJniLibsDirectory = layout.buildDirectory.dir("rustJniLibs/stack")
 val rustPlanetaryJniLibsDirectory = layout.buildDirectory.dir("rustJniLibs/planetary")
 val rustDemosaicJniLibsDirectory = layout.buildDirectory.dir("rustJniLibs/demosaic")
 val rustCalibrationJniLibsDirectory = layout.buildDirectory.dir("rustJniLibs/calibration")
@@ -175,9 +173,6 @@ val rustTargets = if (emulatorTest) listOf("x86", "x86_64") else listOf("arm64-v
 val rustAndroidTargetDirectory = layout.buildDirectory.dir("rust-target/android")
 val rustHostTargetDirectory = layout.buildDirectory.dir("rust-target/host")
 val rustHostLibraryDirectory = rustHostTargetDirectory.map { it.dir("debug") }
-val rustStackHostLibrary = rustHostLibraryDirectory.map {
-    it.file(if (phd2WindowsHost) "stack_accumulator_jni.dll" else "libstack_accumulator_jni.so")
-}
 val rustPlanetaryHostLibrary = rustHostLibraryDirectory.map {
     it.file(if (phd2WindowsHost) "planetary_stack_jni.dll" else "libplanetary_stack_jni.so")
 }
@@ -242,35 +237,6 @@ val applyMjsolexSampledFitsPatch by tasks.registering(ApplyGitPatch::class) {
     dependsOn(applyMjsolexClaheStrengthPatch)
     repository.set(rustMjsolexDirectory)
     patchFile.set(file("../patches/mjsolex-sampled-fits.patch"))
-}
-
-val buildRustStackAccumulator by tasks.registering(Exec::class) {
-    group = "build"
-    description = "Builds the Rust deep-sky accumulator for the selected Android ABI."
-    workingDir(rustStackAccumulatorDirectory)
-    inputs.files(
-        fileTree(rustStackAccumulatorDirectory) {
-            exclude("target/**")
-        }
-    )
-    inputs.property("rustTargets", rustTargets)
-    outputs.dir(rustStackJniLibsDirectory)
-    environment("CARGO_TARGET_DIR", rustAndroidTargetDirectory.get().asFile.absolutePath)
-    environment("CARGO_BUILD_JOBS", "1")
-    commandLine(
-        buildList {
-            add("cargo")
-            add("ndk")
-            rustTargets.forEach {
-                add("-t")
-                add(it)
-            }
-            add("-o")
-            add(rustStackJniLibsDirectory.get().asFile.absolutePath)
-            add("build")
-            add("--release")
-        }
-    )
 }
 
 val buildRustPlanetaryStack by tasks.registering(Exec::class) {
@@ -597,21 +563,6 @@ val verifyRustSolarScanPackaging by tasks.registering(VerifyRustLibraryPackaging
     maxBytesPerLibrary.set(5L * 1024L * 1024L)
 }
 
-val buildRustStackAccumulatorHost by tasks.registering(Exec::class) {
-    group = "verification"
-    description = "Builds the Rust deep-sky accumulator for host JVM tests."
-    workingDir(rustStackAccumulatorDirectory)
-    inputs.files(
-        fileTree(rustStackAccumulatorDirectory) {
-            exclude("target/**")
-        }
-    )
-    outputs.file(rustStackHostLibrary)
-    environment("CARGO_TARGET_DIR", rustHostTargetDirectory.get().asFile.absolutePath)
-    environment("CARGO_BUILD_JOBS", "1")
-    commandLine("cargo", "build", "--manifest-path", file("src/main/rust/stack_accumulator/Cargo.toml").absolutePath)
-}
-
 val buildRustPlanetaryStackHost by tasks.registering(Exec::class) {
     group = "verification"
     description = "Builds the Rust planetary stack core for host JVM tests."
@@ -770,7 +721,6 @@ val buildRustNativeLibraries by tasks.registering {
     group = "build"
     description = "Builds all Rust native libraries for Android."
     dependsOn(
-        buildRustStackAccumulator,
         buildRustPlanetaryStack,
         buildRustDemosaic,
         buildRustCalibration,
@@ -784,7 +734,6 @@ val buildRustNativeLibraries by tasks.registering {
     )
 }
 
-buildRustPlanetaryStack.configure { mustRunAfter(buildRustStackAccumulator) }
 buildRustDemosaic.configure { mustRunAfter(buildRustPlanetaryStack) }
 buildRustCalibration.configure { mustRunAfter(buildRustDemosaic) }
 buildRustDwtStack.configure { mustRunAfter(buildRustCalibration) }
@@ -803,7 +752,6 @@ val buildRustHostLibraries by tasks.registering {
     group = "verification"
     description = "Builds all Rust native libraries for host JVM tests."
     dependsOn(
-        buildRustStackAccumulatorHost,
         buildRustPlanetaryStackHost,
         buildRustDemosaicHost,
         buildRustCalibrationHost,
@@ -815,7 +763,6 @@ val buildRustHostLibraries by tasks.registering {
     )
 }
 
-buildRustPlanetaryStackHost.configure { mustRunAfter(buildRustStackAccumulatorHost) }
 buildRustDemosaicHost.configure { mustRunAfter(buildRustPlanetaryStackHost) }
 buildRustCalibrationHost.configure { mustRunAfter(buildRustDemosaicHost) }
 buildRustDwtStackHost.configure { mustRunAfter(buildRustCalibrationHost) }
@@ -823,7 +770,6 @@ buildRustImagingCodecHost.configure { mustRunAfter(buildRustDwtStackHost) }
 buildRustObservatoryDomainHost.configure { mustRunAfter(buildRustImagingCodecHost) }
 buildPhd2Host.configure { mustRunAfter(buildRustObservatoryDomainHost) }
 buildRustSolarScanHost.configure { mustRunAfter(buildRustCalibrationHost) }
-buildRustStackAccumulatorHost.configure { mustRunAfter(buildRustCalibration) }
 buildRustHostLibraries.configure { mustRunAfter(buildRustNativeLibraries) }
 
 tasks.withType<Test>().configureEach {
@@ -1006,7 +952,6 @@ android {
     sourceSets {
         getByName("androidTest").assets.srcDir("src/test/resources/astrometry")
         getByName("main") {
-            jniLibs.srcDir(rustStackJniLibsDirectory)
             jniLibs.srcDir(rustPlanetaryJniLibsDirectory)
             jniLibs.srcDir(rustDemosaicJniLibsDirectory)
             jniLibs.srcDir(rustCalibrationJniLibsDirectory)

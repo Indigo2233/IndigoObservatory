@@ -151,7 +151,7 @@ class SERReader(private val file: File,
         if (index < 0 || index >= h.frameCount) return null
         // Header inspection and streaming playback support larger sensors. A caller asking
         // for a complete byte array still has the previous full-frame allocation ceiling.
-        require(h.width.toLong() * h.height <= LinearImage.MAX_PIXELS) {
+        require(h.width.toLong() * h.height <= LinearImage.UNBUDGETED_MAX_PIXELS) {
             "Full frame exceeds 16 MP raw buffer limit; use readPreviewFrame for playback"
         }
 

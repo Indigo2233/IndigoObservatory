@@ -106,7 +106,7 @@ class DeepSkyAlgorithmsTest {
         val requested = mutableListOf<Long>()
         val stack = DeepSkyStacker(requireAdditionalSystemMemory = { requested += it })
         assertTrue(stack.add(field(), 1.0).accepted)
-        assertEquals(listOf(w.toLong() * h * 10), requested)
+        assertEquals(listOf(NativeShiftAddStackAccumulator.accumulatorBytes(w, h, 1)), requested)
     }
 
     @Test fun detectionWorkspacePreservesResultsAndRecoversAfterCancellation() {

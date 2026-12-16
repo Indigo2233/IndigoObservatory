@@ -9,7 +9,7 @@ data class LinearImage(override val width: Int, override val height: Int, overri
     init {
         require(width > 0 && height > 0) { "Image dimensions must be positive" }
         require(channels == 1 || channels == 3) { "Only mono and interleaved RGB are supported" }
-        require(width.toLong() * height <= MAX_PIXELS) { "Image exceeds the 16 MP image budget" }
+        require(StackArrayLimits.fits(width, height, channels)) { "Image exceeds the JVM array limit" }
         require(width.toLong() * height * channels == pixels.size.toLong()) { "Invalid pixel buffer length" }
     }
 
@@ -39,8 +39,11 @@ data class LinearImage(override val width: Int, override val height: Int, overri
     fun deepCopy(): LinearImage = copy(pixels = pixels.copyOf())
 
     companion object {
-        const val MAX_PIXELS = 16_777_216L
-        /** Conservative standalone-reader default. Budget-admitted stacking passes MAX_PIXELS explicitly. */
+        /** Legacy compatibility ceiling. Stack admission uses explicit heap and native byte budgets. */
+        const val MAX_PIXELS = StackArrayLimits.MAX_SAMPLES
+        /** Standalone full-frame playback keeps a bounded allocation when no byte budget exists. */
+        const val UNBUDGETED_MAX_PIXELS = 16_777_216L
+        /** Conservative standalone-reader default. Budget-admitted stacking passes its own limit. */
         const val DEFAULT_STACK_PIXELS = 4_194_304L
     }
 }

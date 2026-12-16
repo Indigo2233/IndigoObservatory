@@ -9,7 +9,7 @@ internal object LiveStackMemory {
     fun planetEngineManagedBytes(width: Int, height: Int, channels: Int,
                                  previewMaxSide: Int?): Long {
         val pixels = width.toLong() * height
-        val accumulator = pixels * (channels * 8L + 2L)
+        val accumulator = NativePlanetaryAccumulator.accumulatorBytes(width, height, channels)
         if (previewMaxSide == null) {
             // Standalone admission reports Java-managed bytes; the Rust accumulator has its own envelope.
             return LivePlanetaryEngine.estimateWorkingBytes(width, height, channels) - accumulator
@@ -22,15 +22,29 @@ internal object LiveStackMemory {
 
     fun workingSet(key: StackSessionKey, calibrationBytes: Long,
                    calibrated: Boolean): StackWorkingSet {
-        if (key.softwareBin !in 1..4 || key.width / key.softwareBin < 12 || key.height / key.softwareBin < 12 ||
-            !LiveStackAdmission.outputFitsPixelLimit(key.width, key.height, key.softwareBin))
+        if (key.softwareBin !in 1..4 || key.width / key.softwareBin < 12 ||
+            key.height / key.softwareBin < 12 ||
+            !LiveStackAdmission.outputFitsArrayLimit(
+                key.width,
+                key.height,
+                key.softwareBin,
+                if (key.format.isRgb) 3 else 1
+            ))
             return StackWorkingSet(Long.MAX_VALUE)
         val plan = LiveFrameDecoder.plan(key, calibrationBytes, calibrated)
         val channels = plan.channels
         val pixels = plan.width.toLong() * plan.height
         val raw = key.width.toLong() * key.height * key.format.bytesPerPixel * MAX_IN_FLIGHT_FRAMES
         val planet = key.target == StackTarget.PLANETARY
-        val accumulator = pixels * (channels * 8L + 2L)
+        val accumulator = if (planet) {
+            NativePlanetaryAccumulator.accumulatorBytes(plan.width, plan.height, channels)
+        } else {
+            DeepSkyAccumulatorBackend.PWS_SHIFT_ADD.accumulatorBytes(
+                plan.width,
+                plan.height,
+                channels
+            )
+        }
         val input = LiveFrameDecoder.stackInputStorageBytes(key)
         val mesh = if (planet) LivePlanetaryEngine.meshBytes(plan.width, plan.height) else 0L
         // Rust maintains index/fraction tables for both axes; JNI may copy its source image and mesh.

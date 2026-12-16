@@ -92,12 +92,15 @@ scale, optical distortion or field-dependent warping. The first quality-eligible
 frame becomes the fixed reference. Inadequate stars, elongation, lost transparency
 or poor registration cause explicit rejection.
 
-`DeepSkyStacker` inverse-resamples accepted frames with bilinear interpolation.
-Only covered pixels gain weight, preventing dark borders from an inappropriate
-full-frame divisor. Online float mean/variance and a gradient-aware residual test
-reject late transients. The five-sample default warm-up cannot reject every early
-outlier; persistent hot pixels or early satellite trails are not guaranteed to
-disappear. This is bounded online rejection, not a stored-frame median. Default
+`DeepSkyStacker` uses the Rust PWS-weighted shift-and-add backend on phones.
+Accepted frames are inverse-resampled with bilinear interpolation. Only covered
+pixels gain weight, preventing dark borders from an inappropriate full-frame
+divisor. Online float mean/variance and a gradient-aware residual test reject late
+transients. The phone deep-sky path does not allocate Drizzle per-frame
+reprojection planes. Drizzle remains available to planetary and explicit research
+paths. The five-sample default warm-up cannot reject every early outlier;
+persistent hot pixels or early satellite trails are not guaranteed to disappear.
+This is bounded online rejection, not a stored-frame median. Default
 quality gates include six detected stars, elongation 2.2, transparency 0.35 and
 five-sigma online rejection. A calibration extension interface exists, but the
 delivered default is **uncalibrated**: automatic dark/bias/flat application is not

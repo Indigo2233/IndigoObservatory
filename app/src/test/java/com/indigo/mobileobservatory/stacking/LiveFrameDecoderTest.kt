@@ -32,7 +32,8 @@ class LiveFrameDecoderTest {
         val height = 4096
         val frame = FrameData(ByteArray(width * height) { 127 }, width, height, PixelFormat.MONO8, 1, 0)
         val binned = key(frame, 4, DemosaicAlgorithm.BILINEAR)
-        assertEquals("processing_size", LiveStackAdmission.issue(binned.copy(softwareBin = 1), Long.MAX_VALUE))
+        assertNull(LiveStackAdmission.issue(binned.copy(softwareBin = 1), Long.MAX_VALUE))
+        assertEquals("memory_budget", LiveStackAdmission.issue(binned.copy(softwareBin = 1), 1))
         assertNull(LiveStackAdmission.issue(binned, 128L shl 20))
         val decoder = LiveFrameDecoder()
         val output = decoder.decode(frame, binned, CalibrationSelection(), CalibrationCapture())

@@ -38,9 +38,10 @@ class LiveDeepSkyEngine(
     private fun result(snapshot: DeepSkySnapshot?, state: LiveStackState): LiveStackSnapshot? {
         snapshot ?: return null
         return LiveStackSnapshot(snapshot.image, snapshot.weights, state, mapOf(
-            "algorithm" to "rigid_star_ransac_online_welford_sigma",
+            "algorithm" to snapshot.stats.accumulatorBackend,
             "rejectedPixelSamples" to snapshot.stats.rejectedPixelSamples,
             "estimatedWorkingBytes" to snapshot.stats.estimatedWorkingBytes,
+            "estimatedNativeBytes" to snapshot.stats.estimatedNativeBytes,
             "inputEncoding" to snapshot.stats.inputEncoding,
             "maximumInputQuantizationError" to snapshot.stats.maximumInputQuantizationError,
             "rejectionLimit" to DeepSkyStacker.REJECTION_LIMITATION

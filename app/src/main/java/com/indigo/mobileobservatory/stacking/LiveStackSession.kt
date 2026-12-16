@@ -147,7 +147,7 @@ class LiveStackSession(
 ) : Closeable {
     // One RGB48 packet at the supported pixel ceiling. Admission budgets its actual layout.
     companion object {
-        const val MAX_INPUT_BYTES = LinearImage.MAX_PIXELS * 6
+        const val MAX_INPUT_BYTES = StackArrayLimits.MAX_SAMPLES
         const val CAPTURE_LIMIT_REASON = "capture_limit_reached"
     }
     private data class Packet(val frame: FrameData, val key: StackSessionKey, val generation: Long)
@@ -255,7 +255,12 @@ class LiveStackSession(
             lastFrameId = frame.frameId
             val pixels = frame.width.toLong() * frame.height
             val length = pixels * frame.bytesPerPixel
-            if (!LiveStackAdmission.outputFitsPixelLimit(frame.width, frame.height, key.softwareBin) ||
+            if (!LiveStackAdmission.outputFitsArrayLimit(
+                    frame.width,
+                    frame.height,
+                    key.softwareBin,
+                    if (key.format.isRgb) 3 else 1
+                ) ||
                 pixels > maxInputBytes / frame.bytesPerPixel || length > frame.data.size) {
                 _state.value = next.copy(phase = LiveStackPhase.FAILED, reason = "input_budget")
                 queue.clear()

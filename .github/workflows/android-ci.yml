@@ -53,7 +53,6 @@ jobs:
 
       - name: Check Rust
         run: |
-          cargo fmt --manifest-path app/src/main/rust/stack_accumulator/Cargo.toml -- --check
           cargo fmt --manifest-path app/src/main/rust/planetary_stack/Cargo.toml -- --check
           cargo fmt --manifest-path app/src/main/rust/demosaic/Cargo.toml -- --check
           cargo fmt --manifest-path app/src/main/rust/calibration/Cargo.toml -- --check
@@ -64,7 +63,6 @@ jobs:
           cargo fmt --manifest-path app/src/main/rust/iris_model/Cargo.toml -- --check
           cargo fmt --manifest-path app/src/main/rust/vulkan_bayer/Cargo.toml -- --check
           cargo fmt --manifest-path app/src/main/rust/solar_scan/Cargo.toml -- --check
-          cargo clippy --manifest-path app/src/main/rust/stack_accumulator/Cargo.toml --all-targets -- -D warnings
           cargo clippy --manifest-path app/src/main/rust/planetary_stack/Cargo.toml --all-targets -- -D warnings
           cargo clippy --manifest-path app/src/main/rust/demosaic/Cargo.toml --all-targets -- -D warnings
           cargo clippy --manifest-path app/src/main/rust/calibration/Cargo.toml --all-targets -- -D warnings
@@ -78,7 +76,6 @@ jobs:
 
       - name: Run Rust unit tests
         run: |
-          cargo test --manifest-path app/src/main/rust/stack_accumulator/Cargo.toml
           cargo test --manifest-path app/src/main/rust/planetary_stack/Cargo.toml
           cargo test --manifest-path app/src/main/rust/demosaic/Cargo.toml
           cargo test --manifest-path app/src/main/rust/calibration/Cargo.toml

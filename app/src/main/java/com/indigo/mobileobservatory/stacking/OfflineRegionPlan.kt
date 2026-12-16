@@ -65,7 +65,7 @@ data class OfflineRegionPlan(
     internal fun deepSkyMemory() = OfflineDeepSkyMemory.estimate(width, height, channels, reusableInput = true,
         decoderWorkingBytes = overheadBytes - calibrationBytes, retainedCalibrationBytes = calibrationBytes)
     internal fun workingSet(): StackWorkingSet {
-        if (width < 12 || height < 12 || width.toLong() * height > LinearImage.MAX_PIXELS)
+        if (width < 12 || height < 12 || !StackArrayLimits.fits(width, height, channels))
             return StackWorkingSet(Long.MAX_VALUE)
         val phases = OfflineDeepSkyMemory.estimate(width, height, channels, true,
             overheadBytes - calibrationBytes, calibrationBytes)
@@ -80,7 +80,7 @@ data class OfflineRegionPlan(
     val workingBytes: Long get() = workingSet().heapBytes
     fun issue(budget: Long, systemBudget: Long = Long.MAX_VALUE): String? = when {
         width < 12 || height < 12 -> "invalid_roi"
-        width.toLong() * height > LinearImage.MAX_PIXELS -> "processing_size"
+        !StackArrayLimits.fits(width, height, channels) -> "processing_size"
         !workingSet().fits(budget, systemBudget) -> "offline_memory_budget"
         else -> null
     }

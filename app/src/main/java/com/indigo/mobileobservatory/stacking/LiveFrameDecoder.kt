@@ -33,7 +33,12 @@ internal class LiveFrameDecoder {
             "bayer_hardware_bin"
         }
         val plan = plan(key, calibration.heapBytes, calibration.enabled)
-        require(LiveStackAdmission.outputFitsPixelLimit(frame.width, frame.height, key.softwareBin)) { "processing_size" }
+        require(LiveStackAdmission.outputFitsArrayLimit(
+            frame.width,
+            frame.height,
+            key.softwareBin,
+            plan.channels
+        )) { "processing_size" }
         require(frame.width.toLong() * frame.height <= LiveStackSession.MAX_INPUT_BYTES / frame.bytesPerPixel) { "input_budget" }
         require(frame.data.size.toLong() >= frame.width.toLong() * frame.height * frame.bytesPerPixel) {
             "Truncated raw image"

@@ -31,7 +31,7 @@ class OfflineDeepSkyStacker {
     ): OfflineDeepSkyResult {
         require(source.frameCount in 1..MAX_FRAMES) { "deep_sky_frame_count" }
         require(source.width > 0 && source.height > 0 && source.channels in listOf(1, 3)) { "source_geometry_changed" }
-        require(source.width.toLong() * source.height <= LinearImage.MAX_PIXELS) { "memory_budget" }
+        require(StackArrayLimits.fits(source.width, source.height, source.channels)) { "processing_size" }
         val buffered = source as? BufferedPlanetaryFrameSource
         val memory = OfflineDeepSkyMemory.estimate(source.width, source.height, source.channels, buffered != null,
             decoderWorkingBytes, retainedCalibrationBytes)
@@ -66,7 +66,7 @@ class OfflineDeepSkyStacker {
             }
             val reference = DeepSkyReferenceSelector.choose(referenceSamples, config)
                 ?: error("deep_sky_no_accepted_frames")
-            algorithm.primeReference(reference.field, source.width, source.height, source.channels)
+            algorithm.primeReference(reference.field, readFrame(reference.frame))
             val rejected = linkedMapOf<DeepSkyRejection, Long>()
             var unknown = 0L
             var index = 0L

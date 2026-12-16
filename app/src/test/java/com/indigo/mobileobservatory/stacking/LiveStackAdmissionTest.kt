@@ -26,6 +26,21 @@ class LiveStackAdmissionTest {
         assertNull(LiveStackAdmission.issue(input.copy(softwareBin = 4), budget))
     }
 
+    @Test fun qhy268mFullResolutionUsesSeparateHeapAndNativeBudgets() {
+        val input = key(width = 6252, height = 4176).copy(
+            format = PixelFormat.MONO16,
+            target = StackTarget.DEEP_SKY
+        )
+        val working = LiveStackMemory.workingSet(input, 0, false)
+        assertNull(LiveStackAdmission.issue(input, working.heapBytes, systemBudget = working.totalBytes))
+        assertEquals("memory_budget",
+            LiveStackAdmission.issue(input, working.heapBytes - 1, systemBudget = working.totalBytes))
+        assertEquals("memory_budget",
+            LiveStackAdmission.issue(input, working.heapBytes, systemBudget = working.totalBytes - 1))
+        assertTrue("heap=${working.heapBytes} total=${working.totalBytes}",
+            working.totalBytes > working.heapBytes)
+    }
+
     @Test fun adviceOnlyUsesAdvertisedHardwareBinsAndChecksTheirFullFrameBudget() {
         val bin = LiveStackAdmission.recommendHardwareBin(key(), 3536, 3536, listOf(1, 2, 3, 4), 192L shl 20)
         assertEquals(2, bin)

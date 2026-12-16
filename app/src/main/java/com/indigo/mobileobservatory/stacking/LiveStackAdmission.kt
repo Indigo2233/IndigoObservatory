@@ -2,9 +2,9 @@ package com.indigo.mobileobservatory.stacking
 
 /** Check acquisition geometry before constructing calibration metadata or allocating pixels. */
 internal object LiveStackAdmission {
-    fun outputFitsPixelLimit(width: Int, height: Int, softwareBin: Int): Boolean =
+    fun outputFitsArrayLimit(width: Int, height: Int, softwareBin: Int, channels: Int): Boolean =
         softwareBin in 1..4 && width >= softwareBin && height >= softwareBin &&
-            (width / softwareBin).toLong() * (height / softwareBin) <= LinearImage.MAX_PIXELS
+            StackArrayLimits.fits(width / softwareBin, height / softwareBin, channels)
 
     fun issue(key: StackSessionKey, budget: Long, calibrationBytes: Long = 0, calibrated: Boolean = false,
               systemBudget: Long = Long.MAX_VALUE): String? {
@@ -13,7 +13,8 @@ internal object LiveStackAdmission {
         val pixels = key.width.toLong() * key.height
         // The raw packet is copied once. Compact deep-sky output is retained while one
         // reusable Float32 frame feeds Rust registration and accumulation.
-        if (!outputFitsPixelLimit(key.width, key.height, key.softwareBin)) return "processing_size"
+        if (!outputFitsArrayLimit(key.width, key.height, key.softwareBin,
+                if (key.format.isRgb) 3 else 1)) return "processing_size"
         if (pixels > LiveStackSession.MAX_INPUT_BYTES / key.format.bytesPerPixel) return "input_budget"
         if (key.format.isBayer && key.hardwareBin % 2 == 0 && !key.pixelTraits.bayerPatternAtOutput) return "bayer_hardware_bin"
         return if (!LiveStackMemory.workingSet(key, calibrationBytes, calibrated).fits(budget, systemBudget)) "memory_budget" else null
