@@ -11,6 +11,25 @@ continuity.
 - Main source root: `app/src/main/java/com/indigo/mobileobservatory`
 - APK output: `bin/Installer/IndigoObservatory_android.apk`
 
+## Language and computation boundary
+
+- Implement all algorithms and other computational modules in Rust under
+  `app/src/main/rust`. This includes numerical processing, image processing,
+  registration, stacking, calibration, photometry, astrometry, geometry,
+  optimization, statistics and scientific decision logic.
+- Kotlin may own Android UI, lifecycle, device orchestration, coroutines,
+  persistence, services, file I/O, export orchestration and JNI bindings. Do
+  not add or retain a Kotlin implementation of production computation.
+- C++ may own vendor SDK integration, USB, ABI and JNI boundary code required
+  by platform or vendor libraries. Do not add new algorithms or duplicate
+  computation in C++.
+- Python may be used for development tools, tests, benchmarks and one-off
+  analysis outside the shipping application. Production application
+  computation must use Rust.
+- When migrating existing computation to Rust, preserve behavior with focused
+  tests and parity or Android-device validation, then remove the superseded
+  production implementation. Do not retain a Kotlin or C++ numerical fallback.
+
 ## Required workspace
 
 All work on this project must use `D:\Unity\IndigoObservatory`, on `main`.
