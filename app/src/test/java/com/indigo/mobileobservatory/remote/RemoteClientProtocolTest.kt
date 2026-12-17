@@ -23,6 +23,30 @@ class RemoteClientProtocolTest {
     }
 
     @Test
+    fun cleartextHttpIsLimitedToPrivateNetworkHosts() {
+        RemoteClientHttpSession.parseControlLink(
+            "http://10.21.26.71:37821/session?token=secret-token"
+        )
+        RemoteClientHttpSession.parseControlLink(
+            "http://127.0.0.1:37821/session?token=secret-token"
+        )
+        assertTrue(
+            runCatching {
+                RemoteClientHttpSession.parseControlLink(
+                    "http://8.8.8.8/session?token=secret-token"
+                )
+            }.isFailure
+        )
+        assertTrue(
+            runCatching {
+                RemoteClientHttpSession.parseControlLink(
+                    "https://8.8.8.8/session?token=secret-token"
+                )
+            }.isSuccess
+        )
+    }
+
+    @Test
     fun nativeClientCompletesSessionHandshakeAndReceivesState() = runBlocking {
         var observedKind: RemoteClientKind? = null
         val host = object : RemoteHostPort {

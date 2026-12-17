@@ -2,6 +2,8 @@ package com.indigo.mobileobservatory.remote
 
 import java.io.Closeable
 import java.net.HttpURLConnection
+import java.net.Inet6Address
+import java.net.InetAddress
 import java.net.URI
 import java.net.URL
 import kotlin.math.min
@@ -225,6 +227,11 @@ internal class RemoteClientHttpSession private constructor(
                 "The Host control link must use HTTP or HTTPS"
             }
             require(uri.host?.isNotBlank() == true) { "The Host control link has no host" }
+            if (uri.scheme == "http") {
+                require(isPrivateNetworkHost(uri.host)) {
+                    "Cleartext HTTP is allowed only for a private local-network host"
+                }
+            }
             require(uri.rawPath?.trimEnd('/')?.endsWith("/session") == true) {
                 "Open the Host control or viewing link, not the page root"
             }
@@ -235,6 +242,17 @@ internal class RemoteClientHttpSession private constructor(
                 .plus("client=android")
                 .joinToString("&")
             return URL("${uri.scheme}://${uri.rawAuthority}${uri.rawPath}?$query")
+        }
+
+        private fun isPrivateNetworkHost(host: String): Boolean {
+            val addresses = runCatching { InetAddress.getAllByName(host) }.getOrNull().orEmpty()
+            return addresses.isNotEmpty() && addresses.all { address ->
+                address.isAnyLocalAddress ||
+                    address.isLoopbackAddress ||
+                    address.isLinkLocalAddress ||
+                    address.isSiteLocalAddress ||
+                    address is Inet6Address && (address.address.first().toInt() and 0xfe) == 0xfc
+            }
         }
 
         private fun parseState(body: String): RemoteClientSnapshot {

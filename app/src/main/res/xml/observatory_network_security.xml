@@ -1,5 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
+    <!-- Remote observatory hosts use token-authenticated HTTP on a private LAN
+         or Android local-only hotspot. Client parsing restricts cleartext HTTP
+         to loopback, private, and link-local addresses. -->
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+
     <!-- Older system images lack the R46 public root used by JPL Horizons.
          Use the same CA as AOSP 15+ for this exact host only. -->
     <domain-config cleartextTrafficPermitted="false">
