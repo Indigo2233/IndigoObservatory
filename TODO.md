@@ -9,6 +9,7 @@
 - [x] 远程协议基础：协议版本与能力清单、独立会话 Cookie、客户端类型、30 秒单控制者租约、控制权等待状态、同源 JSON 命令校验和 10 分钟幂等命令缓存。远程协议与 HTTP 单元测试已通过；真实网络下的控制权交接与长时心跳仍待设备验收。
 - [x] 远程协议、HTTP 与原生 Client 共 12 项单元测试、Kotlin 编译、Android Lint 和完整 `Build.ps1 -NonCommercial` 已通过。发布签名、`update.json` 和公开 Release 包尚未生成。
 - [~] **P2.1 · Android App 原生 Client。** 已增加 App 内二维码扫描、手动链接回退、原生 `android` 会话握手、状态轮询、协议与控制权显示、断开及网络退避重连。远程主画面、现有工作区路由和设备命令尚未接入，暂不能标记为完整远程观测。
+- [x] Android ARM64 JNI 句柄位保持转换。修复高地址指针作为有符号 `jlong` 传入后被 `usize::try_from` 拒绝的问题，覆盖 PHD2 导星、DWT、imaging codec 和 Vulkan Bayer；PHD2 21 项 Rust 测试通过，S22 启动与远程服务不再触发 `Invalid native guide handle`。
 
 ## 行星拍摄追踪
 

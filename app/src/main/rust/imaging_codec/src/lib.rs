@@ -24,6 +24,11 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 const PACKED_SER_CANCELLED: &str = "packed SER decode cancelled";
 
+fn handle_pointer(handle: jlong) -> Option<usize> {
+    let pointer = handle as usize;
+    (pointer != 0).then_some(pointer)
+}
+
 fn ascii_bytes(text: &str) -> Vec<u8> {
     text.chars()
         .map(|character| {
@@ -2206,10 +2211,7 @@ pub extern "system" fn Java_com_indigo_mobileobservatory_recording_ImagingCodecN
     _class: JClass<'_>,
     handle: jlong,
 ) {
-    let Ok(pointer) = usize::try_from(handle) else {
-        return;
-    };
-    if pointer != 0 {
+    if let Some(pointer) = handle_pointer(handle) {
         // SAFETY: The handle came from `Box::into_raw` and is consumed once.
         unsafe {
             drop(Box::from_raw(pointer as *mut stack_display::Prepared));
@@ -2365,10 +2367,7 @@ pub extern "system" fn Java_com_indigo_mobileobservatory_recording_ImagingCodecN
     _class: JClass<'_>,
     handle: jlong,
 ) {
-    let Ok(pointer) = usize::try_from(handle) else {
-        return;
-    };
-    if pointer != 0 {
+    if let Some(pointer) = handle_pointer(handle) {
         // SAFETY: The handle came from `Box::into_raw` and is consumed once.
         unsafe {
             drop(Box::from_raw(pointer as *mut stack_display::AutoStretch));

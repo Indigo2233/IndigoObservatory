@@ -76,7 +76,7 @@ fn one_star(values: &[f32]) -> Result<Star, String> {
 }
 
 fn state<T>(handle: jlong) -> Result<&'static mut T, String> {
-    let pointer = usize::try_from(handle).map_err(|_| "Invalid native guide handle".to_string())?;
+    let pointer = handle_pointer(handle).ok_or_else(|| "Invalid native guide handle".to_string())?;
     if pointer == 0 {
         return Err("Native guide handle is closed".into());
     }
@@ -90,13 +90,32 @@ fn into_handle<T>(value: T) -> jlong {
 }
 
 fn destroy<T>(handle: jlong) {
-    let Ok(pointer) = usize::try_from(handle) else {
+    let Some(pointer) = handle_pointer(handle) else {
         return;
     };
     if pointer != 0 {
         // SAFETY: The handle came from Box::into_raw and destroy consumes it once.
         unsafe {
             drop(Box::from_raw(pointer as *mut T));
+        }
+    }
+}
+
+fn handle_pointer(handle: jlong) -> Option<usize> {
+    let pointer = handle as usize;
+    (pointer != 0).then_some(pointer)
+}
+
+#[cfg(test)]
+mod handle_tests {
+    use super::handle_pointer;
+
+    #[test]
+    fn signed_jlong_handle_preserves_pointer_bits() {
+        assert_eq!(handle_pointer(0), None);
+        if usize::BITS == 64 {
+            assert_eq!(handle_pointer(i64::MIN), Some(1_usize << 63));
+            assert_eq!(handle_pointer(-1), Some(usize::MAX));
         }
     }
 }

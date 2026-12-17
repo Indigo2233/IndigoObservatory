@@ -14,10 +14,8 @@ struct JniHandle {
 }
 
 fn checked_handle(handle: jni::sys::jlong) -> Option<*mut JniHandle> {
-    usize::try_from(handle)
-        .ok()
-        .filter(|value| *value != 0)
-        .map(|value| value as *mut JniHandle)
+    let pointer = handle as usize;
+    (pointer != 0).then_some(pointer as *mut JniHandle)
 }
 
 #[allow(unsafe_code)]

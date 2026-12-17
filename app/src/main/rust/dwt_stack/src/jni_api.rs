@@ -16,15 +16,17 @@ const DRIZZLE_INVALID: jint = -1;
 const DRIZZLE_COVERAGE_LIMIT: jint = -2;
 const DRIZZLE_CANCELLED: jint = -3;
 
+fn handle_pointer(handle: jlong) -> Option<usize> {
+    let pointer = handle as usize;
+    (pointer != 0).then_some(pointer)
+}
+
 struct AndroidDetector {
     workspace: DetectorWorkspace,
 }
 
 fn with_streaming<T>(handle: jlong, action: impl FnOnce(&mut StreamingDrizzle) -> T) -> Option<T> {
-    let pointer = usize::try_from(handle).ok()?;
-    if pointer == 0 {
-        return None;
-    }
+    let pointer = handle_pointer(handle)?;
     // SAFETY: `createDrizzle` returns an owning pointer from `Box::into_raw`.
     // Kotlin serializes calls for one handle, and `releaseDrizzle` consumes it once.
     let stack = unsafe { &mut *(pointer as *mut StreamingDrizzle) };
@@ -35,10 +37,7 @@ fn with_streaming_shared<T>(
     handle: jlong,
     action: impl FnOnce(&StreamingDrizzle) -> T,
 ) -> Option<T> {
-    let pointer = usize::try_from(handle).ok()?;
-    if pointer == 0 {
-        return None;
-    }
+    let pointer = handle_pointer(handle)?;
     // SAFETY: The pointer is live for the duration of the synchronized JNI call,
     // and this path only creates a shared reference.
     let stack = unsafe { &*(pointer as *const StreamingDrizzle) };
@@ -49,10 +48,7 @@ fn with_shift_add<T>(
     handle: jlong,
     action: impl FnOnce(&mut StreamingPwsShiftAdd) -> T,
 ) -> Option<T> {
-    let pointer = usize::try_from(handle).ok()?;
-    if pointer == 0 {
-        return None;
-    }
+    let pointer = handle_pointer(handle)?;
     // SAFETY: `createShiftAdd` returns an owning pointer from `Box::into_raw`.
     // Kotlin serializes calls for one handle, and `releaseShiftAdd` consumes it once.
     let stack = unsafe { &mut *(pointer as *mut StreamingPwsShiftAdd) };
@@ -63,10 +59,7 @@ fn with_shift_add_shared<T>(
     handle: jlong,
     action: impl FnOnce(&StreamingPwsShiftAdd) -> T,
 ) -> Option<T> {
-    let pointer = usize::try_from(handle).ok()?;
-    if pointer == 0 {
-        return None;
-    }
+    let pointer = handle_pointer(handle)?;
     // SAFETY: The pointer is live for the duration of the synchronized JNI call,
     // and this path only creates a shared reference.
     let stack = unsafe { &*(pointer as *const StreamingPwsShiftAdd) };
@@ -386,10 +379,7 @@ pub extern "system" fn Java_com_indigo_mobileobservatory_stacking_DwtDrizzleNati
     _class: JClass<'_>,
     handle: jlong,
 ) {
-    let Ok(pointer) = usize::try_from(handle) else {
-        return;
-    };
-    if pointer != 0 {
+    if let Some(pointer) = handle_pointer(handle) {
         // SAFETY: The handle came from `Box::into_raw` and is consumed exactly once.
         unsafe {
             drop(Box::from_raw(pointer as *mut StreamingDrizzle));
@@ -682,10 +672,7 @@ pub extern "system" fn Java_com_indigo_mobileobservatory_stacking_DwtShiftAddNat
     _class: JClass<'_>,
     handle: jlong,
 ) {
-    let Ok(pointer) = usize::try_from(handle) else {
-        return;
-    };
-    if pointer != 0 {
+    if let Some(pointer) = handle_pointer(handle) {
         // SAFETY: The handle came from `Box::into_raw` and is consumed exactly once.
         unsafe {
             drop(Box::from_raw(pointer as *mut StreamingPwsShiftAdd));
@@ -727,10 +714,7 @@ pub extern "system" fn Java_com_indigo_mobileobservatory_stacking_DwtShiftAddNat
 }
 
 fn with_detector<T>(handle: jlong, action: impl FnOnce(&mut AndroidDetector) -> T) -> Option<T> {
-    let pointer = usize::try_from(handle).ok()?;
-    if pointer == 0 {
-        return None;
-    }
+    let pointer = handle_pointer(handle)?;
     // SAFETY: `createDetector` returns an owning pointer from `Box::into_raw`.
     // Kotlin serializes calls for one handle, and `destroyDetector` consumes it once.
     let detector = unsafe { &mut *(pointer as *mut AndroidDetector) };
@@ -786,10 +770,7 @@ pub extern "system" fn Java_com_indigo_mobileobservatory_stacking_DwtStarRegistr
     _class: JClass<'_>,
     handle: jlong,
 ) {
-    let Ok(pointer) = usize::try_from(handle) else {
-        return;
-    };
-    if pointer != 0 {
+    if let Some(pointer) = handle_pointer(handle) {
         // SAFETY: The handle came from `Box::into_raw` and is consumed exactly once.
         unsafe {
             drop(Box::from_raw(pointer as *mut AndroidDetector));
