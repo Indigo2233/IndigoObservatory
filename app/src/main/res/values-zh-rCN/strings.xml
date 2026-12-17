@@ -1379,7 +1379,6 @@
     <string name="fits_check_header_file">FITS 头文件</string>
     <string name="fits_check_raw_file">关联 RAW 原片</string>
     <string name="remote_settings">远程观测</string>
-    <string name="remote_intro">主机息屏运行。靛空台 App 可作为原生控制端，观众可使用浏览器只读观看。</string>
     <string name="remote_start_lan">使用当前局域网启动</string>
     <string name="remote_start_hotspot">启动离线热点并运行</string>
     <string name="remote_stop">停止远程观测</string>
@@ -1391,7 +1390,6 @@
     <string name="remote_network_lan">当前局域网</string>
     <string name="remote_network_hotspot">离线热点</string>
     <string name="remote_clients">在线客户端：%1$d</string>
-    <string name="remote_addresses">主机地址：%1$s</string>
     <string name="remote_hotspot_credentials">Wi-Fi：%1$s\n密码：%2$s</string>
     <string name="remote_control_qr">控制连接</string>
     <string name="remote_view_qr">只读观看</string>
@@ -1401,8 +1399,6 @@
     <string name="remote_battery_status">电池 %1$d%% · %2$s</string>
     <string name="remote_power_external">外接供电</string>
     <string name="remote_power_battery">电池供电</string>
-    <string name="remote_thermal">系统热状态：%1$d</string>
-    <string name="remote_battery_optimized">Android 可能在主机空闲时停止服务。整夜运行前，请允许应用在后台不受限制。</string>
     <string name="remote_allow_background">允许可靠后台运行</string>
     <string name="remote_open_app_settings">打开应用设置</string>
     <string name="remote_permission_required">离线热点需要附近 Wi-Fi 设备权限。</string>
@@ -1412,10 +1408,7 @@
     <string name="remote_notification_clients">%1$d 个客户端已连接</string>
     <string name="remote_notification_thermal">主机温度较高 · %1$d 个客户端已连接</string>
     <string name="remote_client_title">连接远端 Host</string>
-    <string name="remote_client_intro">扫描 Host 显示的控制二维码，靛空台将以原生 Android Client 身份加入会话。无法扫码时仍可手动输入链接。</string>
     <string name="remote_scan_control_qr">扫描控制二维码</string>
-    <string name="remote_scan_prompt">扫描 Host 显示的控制二维码</string>
-    <string name="remote_control_link">控制连接地址</string>
     <string name="remote_control_link_optional">或粘贴控制连接地址</string>
     <string name="remote_connect">连接</string>
     <string name="remote_disconnect">断开</string>
@@ -1424,8 +1417,6 @@
     <string name="remote_client_connected">已连接 Host</string>
     <string name="remote_client_reconnecting">连接中断，正在重试</string>
     <string name="remote_client_error">连接失败</string>
-    <string name="remote_client_host">Host：%1$s</string>
-    <string name="remote_client_identity">协议 v%1$d · %2$s Client</string>
     <string name="remote_client_control">控制权：%1$s</string>
     <string name="remote_control_active">已获得</string>
     <string name="remote_control_waiting">等待当前控制端释放</string>

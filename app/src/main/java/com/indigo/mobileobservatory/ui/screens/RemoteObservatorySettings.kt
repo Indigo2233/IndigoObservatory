@@ -74,7 +74,6 @@ internal fun RemoteObservatorySettingsPage(viewModel: CameraViewModel) {
     var startHotspotAfterPermission by remember { mutableStateOf(false) }
     var nearbyPermissionDenied by remember { mutableStateOf(false) }
     var controlLink by rememberSaveable { mutableStateOf("") }
-    val scanPrompt = stringResource(R.string.remote_scan_prompt)
     var batteryOptimizationIgnored by remember {
         mutableStateOf(powerManager.isIgnoringBatteryOptimizations(context.packageName))
     }
@@ -146,27 +145,17 @@ internal fun RemoteObservatorySettingsPage(viewModel: CameraViewModel) {
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Text(stringResource(R.string.remote_settings), style = MaterialTheme.typography.titleLarge)
-        Text(
-            stringResource(R.string.remote_intro),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
                     stringResource(R.string.remote_client_title),
                     style = MaterialTheme.typography.titleMedium
                 )
-                Text(
-                    stringResource(R.string.remote_client_intro),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
                 Button(
                     onClick = {
                         scanHostQr.launch(ScanOptions()
                             .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
-                            .setPrompt(scanPrompt)
+                            .setPrompt("")
                             .setBeepEnabled(false)
                             .setOrientationLocked(false))
                     },
@@ -259,18 +248,16 @@ internal fun RemoteObservatorySettingsPage(viewModel: CameraViewModel) {
             }
         }
 
-        state.message?.takeIf(String::isNotBlank)?.let { message ->
+        state.message?.takeIf(String::isNotBlank)?.takeIf { state.phase == RemoteHostPhase.ERROR }?.let { message ->
             Text(
                 message,
-                style = MaterialTheme.typography.bodySmall,
-                color = if (state.phase == RemoteHostPhase.ERROR) MaterialTheme.colorScheme.error
-                else MaterialTheme.colorScheme.onSurfaceVariant
+                color = MaterialTheme.colorScheme.error
             )
         }
         if (nearbyPermissionDenied) {
             Text(
                 stringResource(R.string.remote_permission_required),
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.error
             )
         }
@@ -291,12 +278,6 @@ internal fun RemoteObservatorySettingsPage(viewModel: CameraViewModel) {
                     stringResource(R.string.remote_waiting_network),
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-            } else {
-                Text(
-                    stringResource(R.string.remote_addresses, state.addresses.joinToString()),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
             }
             state.controlUrl?.let { QrCodeCard(stringResource(R.string.remote_control_qr), it,
                 stringResource(R.string.remote_control_qr_desc)) }
@@ -307,10 +288,6 @@ internal fun RemoteObservatorySettingsPage(viewModel: CameraViewModel) {
         if (!batteryOptimizationIgnored) {
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        stringResource(R.string.remote_battery_optimized),
-                        style = MaterialTheme.typography.bodySmall
-                    )
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = {
                             pendingStart.value = null
@@ -347,23 +324,9 @@ private fun RemoteClientSummary(state: RemoteClientState) {
             color = if (state.phase == RemoteClientPhase.ERROR) MaterialTheme.colorScheme.error
             else MaterialTheme.colorScheme.onSurface
         )
-        state.hostAddress?.let {
-            Text(
-                stringResource(R.string.remote_client_host, it),
-                style = MaterialTheme.typography.bodySmall
-            )
-        }
         if (state.phase == RemoteClientPhase.CONNECTED ||
             state.phase == RemoteClientPhase.RECONNECTING
         ) {
-            Text(
-                stringResource(
-                    R.string.remote_client_identity,
-                    state.protocolVersion ?: 1,
-                    state.role?.name?.lowercase().orEmpty()
-                ),
-                style = MaterialTheme.typography.bodySmall
-            )
             Text(
                 stringResource(
                     R.string.remote_client_control,
@@ -372,14 +335,14 @@ private fun RemoteClientSummary(state: RemoteClientState) {
                         else R.string.remote_control_waiting
                     )
                 ),
-                style = MaterialTheme.typography.bodySmall
+                style = MaterialTheme.typography.bodyMedium
             )
             Text(
                 stringResource(
                     R.string.remote_client_camera,
                     state.cameraName ?: state.cameraState ?: stringResource(R.string.remote_camera_none)
                 ),
-                style = MaterialTheme.typography.bodySmall
+                style = MaterialTheme.typography.bodyMedium
             )
             state.sequenceTitle?.let { title ->
                 Text(
@@ -389,20 +352,18 @@ private fun RemoteClientSummary(state: RemoteClientState) {
                         state.sequenceDone,
                         state.sequencePlanned
                     ),
-                    style = MaterialTheme.typography.bodySmall
+                    style = MaterialTheme.typography.bodyMedium
                 )
             }
             Text(
                 stringResource(R.string.remote_client_clients, state.clients),
-                style = MaterialTheme.typography.bodySmall
+                style = MaterialTheme.typography.bodyMedium
             )
         }
-        state.message?.takeIf(String::isNotBlank)?.let { message ->
+        state.message?.takeIf(String::isNotBlank)?.takeIf { state.phase == RemoteClientPhase.ERROR }?.let { message ->
             Text(
                 message,
-                style = MaterialTheme.typography.bodySmall,
-                color = if (state.phase == RemoteClientPhase.ERROR) MaterialTheme.colorScheme.error
-                else MaterialTheme.colorScheme.onSurfaceVariant
+                color = MaterialTheme.colorScheme.error
             )
         }
     }
@@ -419,7 +380,6 @@ private fun RemoteRuntimeSummary(state: RemoteObservatoryState) {
                 stringResource(if (state.externalPower) R.string.remote_power_external else R.string.remote_power_battery)
             ))
         }
-        Text(stringResource(R.string.remote_thermal, state.thermalStatus))
     }
 }
 
@@ -443,8 +403,6 @@ private fun QrCodeCard(title: String, value: String, contentDescription: String)
                     modifier = Modifier.size(232.dp)
                 )
             }
-            Text(value, style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
