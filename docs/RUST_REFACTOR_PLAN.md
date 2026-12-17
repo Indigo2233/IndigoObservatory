@@ -197,7 +197,7 @@ APK 体积需要另测。
 
 ## 7. 执行与记录
 
-在 `D:\Unity\IndigoObservatory` 的 `main` 上使用 PowerShell，Gradle 命令串行执行。以下是试点的验证入口。单项失败先调查，禁止覆盖原始预期值。
+在 `E:\Unity\IndigoObservatory` 的 `main` 上使用 PowerShell，Gradle 命令串行执行。以下是试点的验证入口。单项失败先调查，禁止覆盖原始预期值。
 
 ```powershell
 # 首个试点已有的 JVM 测试。新差异测试由下方全量任务覆盖

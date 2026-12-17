@@ -37,7 +37,7 @@ continuity.
 
 ## Required workspace
 
-All work on this project must use `D:\Unity\IndigoObservatory`, on `main`.
+All work on this project must use `E:\Unity\IndigoObservatory`, on `main`.
 The maintainer explicitly requires the main project directory. Do not create or
 switch to another worktree or checkout, including Codex-managed worktrees.
 If the session starts in another checkout, use the main project for every project

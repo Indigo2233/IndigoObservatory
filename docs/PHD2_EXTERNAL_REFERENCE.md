@@ -22,8 +22,8 @@ Rust 生产实现不依赖 Eigen。
 ```powershell
 git clone https://github.com/OpenPHDGuiding/phd2.git D:\Unity\phd2-reference
 git -C D:\Unity\phd2-reference checkout --detach 70e9fd178b3122b6553646c60f462cb09335dcc5
-git -C D:\Unity\phd2-reference apply --check --ignore-whitespace D:\Unity\IndigoObservatory\patches\phd2-reference.patch
-git -C D:\Unity\phd2-reference apply --ignore-whitespace D:\Unity\IndigoObservatory\patches\phd2-reference.patch
+git -C D:\Unity\phd2-reference apply --check --ignore-whitespace E:\Unity\IndigoObservatory\patches\phd2-reference.patch
+git -C D:\Unity\phd2-reference apply --ignore-whitespace E:\Unity\IndigoObservatory\patches\phd2-reference.patch
 ```
 
 `patches/phd2-reference.patch` 只加入可注入单调时钟和严格主机编译器所需的声明。
