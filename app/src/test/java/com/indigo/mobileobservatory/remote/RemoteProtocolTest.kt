@@ -134,13 +134,19 @@ class RemoteProtocolTest {
     @Test
     fun sessionRegistryExpiresOnlySilentSessions() {
         var sequence = 0
-        val registry = RemoteSessionRegistry(idleTimeoutMs = 2_000) { "sid-${++sequence}" }
+        val registry = RemoteSessionRegistry(
+            sessionLifetimeMs = 5_000,
+            activeWindowMs = 1_000
+        ) { "sid-${++sequence}" }
         val first = registry.issue(RemoteSessionRole.CONTROL, RemoteClientKind.WEB, nowMs = 1_000)
-        registry.issue(RemoteSessionRole.VIEW, RemoteClientKind.ANDROID, nowMs = 1_500)
-        assertEquals(2, registry.activeCount(nowMs = 2_900))
-        assertEquals(first, registry.touch(first.sessionId, nowMs = 2_900))
-        assertEquals(1, registry.activeCount(nowMs = 4_000))
-        assertEquals(0, registry.activeCount(nowMs = 5_000))
+        val second = registry.issue(RemoteSessionRole.VIEW, RemoteClientKind.ANDROID, nowMs = 1_500)
+        assertEquals(2, registry.activeCount(nowMs = 2_000))
+        assertEquals(first, registry.touch(first.sessionId, nowMs = 2_100))
+        assertEquals(1, registry.activeCount(nowMs = 2_900))
+        assertEquals(second, registry.touch(second.sessionId, nowMs = 3_100))
+        assertEquals(0, registry.activeCount(nowMs = 6_001))
+        assertNull(registry.touch(first.sessionId, nowMs = 7_101))
+        assertEquals(0, registry.activeCount(nowMs = 7_101))
     }
 
     @Test

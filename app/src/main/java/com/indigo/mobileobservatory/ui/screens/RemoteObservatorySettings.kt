@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -27,12 +28,14 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,7 +43,11 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -49,9 +56,13 @@ import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 import com.indigo.mobileobservatory.R
 import com.indigo.mobileobservatory.permissions.AppSettingsNavigator
+import com.indigo.mobileobservatory.remote.RemoteClientPhase
+import com.indigo.mobileobservatory.remote.RemoteClientState
 import com.indigo.mobileobservatory.remote.RemoteHostPhase
 import com.indigo.mobileobservatory.remote.RemoteObservatoryState
 import com.indigo.mobileobservatory.ui.viewmodel.CameraViewModel
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 
 @Composable
 internal fun RemoteObservatorySettingsPage(viewModel: CameraViewModel) {
@@ -59,10 +70,19 @@ internal fun RemoteObservatorySettingsPage(viewModel: CameraViewModel) {
     val lifecycleOwner = LocalLifecycleOwner.current
     val powerManager = remember { context.getSystemService(PowerManager::class.java) }
     val state by viewModel.remoteObservatory.state.collectAsStateWithPageLifecycle()
+    val clientState by viewModel.remoteClient.state.collectAsStateWithPageLifecycle()
     var startHotspotAfterPermission by remember { mutableStateOf(false) }
     var nearbyPermissionDenied by remember { mutableStateOf(false) }
+    var controlLink by rememberSaveable { mutableStateOf("") }
+    val scanPrompt = stringResource(R.string.remote_scan_prompt)
     var batteryOptimizationIgnored by remember {
         mutableStateOf(powerManager.isIgnoringBatteryOptimizations(context.packageName))
+    }
+    val scanHostQr = rememberLauncherForActivityResult(ScanContract()) { result ->
+        result.contents?.takeIf(String::isNotBlank)?.let { link ->
+            controlLink = link
+            viewModel.remoteClient.connect(link)
+        }
     }
     val pendingStart = remember { mutableStateOf<Boolean?>(null) }
     fun refreshBatteryOptimization() {
@@ -131,6 +151,72 @@ internal fun RemoteObservatorySettingsPage(viewModel: CameraViewModel) {
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    stringResource(R.string.remote_client_title),
+                    style = MaterialTheme.typography.titleMedium
+                )
+                Text(
+                    stringResource(R.string.remote_client_intro),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Button(
+                    onClick = {
+                        scanHostQr.launch(ScanOptions()
+                            .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                            .setPrompt(scanPrompt)
+                            .setBeepEnabled(false)
+                            .setOrientationLocked(false))
+                    },
+                    enabled = clientState.phase == RemoteClientPhase.STOPPED ||
+                        clientState.phase == RemoteClientPhase.ERROR,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(stringResource(R.string.remote_scan_control_qr))
+                }
+                OutlinedTextField(
+                    value = controlLink,
+                    onValueChange = { controlLink = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = clientState.phase != RemoteClientPhase.CONNECTING &&
+                        clientState.phase != RemoteClientPhase.CONNECTED &&
+                        clientState.phase != RemoteClientPhase.RECONNECTING,
+                    label = { Text(stringResource(R.string.remote_control_link_optional)) },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Uri,
+                        imeAction = ImeAction.Go
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onGo = {
+                            if (controlLink.isNotBlank()) viewModel.remoteClient.connect(controlLink)
+                        }
+                    )
+                )
+                if (clientState.phase == RemoteClientPhase.STOPPED ||
+                    clientState.phase == RemoteClientPhase.ERROR
+                ) {
+                    Button(
+                        onClick = { viewModel.remoteClient.connect(controlLink) },
+                        enabled = controlLink.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(stringResource(R.string.remote_connect))
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = viewModel.remoteClient::disconnect,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(stringResource(R.string.remote_disconnect))
+                    }
+                }
+                RemoteClientSummary(clientState)
+            }
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             AssistChip(
                 onClick = {},
@@ -253,6 +339,76 @@ internal fun RemoteObservatorySettingsPage(viewModel: CameraViewModel) {
 }
 
 @Composable
+private fun RemoteClientSummary(state: RemoteClientState) {
+    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Text(
+            remoteClientPhaseLabel(state),
+            style = MaterialTheme.typography.labelLarge,
+            color = if (state.phase == RemoteClientPhase.ERROR) MaterialTheme.colorScheme.error
+            else MaterialTheme.colorScheme.onSurface
+        )
+        state.hostAddress?.let {
+            Text(
+                stringResource(R.string.remote_client_host, it),
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
+        if (state.phase == RemoteClientPhase.CONNECTED ||
+            state.phase == RemoteClientPhase.RECONNECTING
+        ) {
+            Text(
+                stringResource(
+                    R.string.remote_client_identity,
+                    state.protocolVersion ?: 1,
+                    state.role?.name?.lowercase().orEmpty()
+                ),
+                style = MaterialTheme.typography.bodySmall
+            )
+            Text(
+                stringResource(
+                    R.string.remote_client_control,
+                    stringResource(
+                        if (state.isController) R.string.remote_control_active
+                        else R.string.remote_control_waiting
+                    )
+                ),
+                style = MaterialTheme.typography.bodySmall
+            )
+            Text(
+                stringResource(
+                    R.string.remote_client_camera,
+                    state.cameraName ?: state.cameraState ?: stringResource(R.string.remote_camera_none)
+                ),
+                style = MaterialTheme.typography.bodySmall
+            )
+            state.sequenceTitle?.let { title ->
+                Text(
+                    stringResource(
+                        R.string.remote_client_sequence,
+                        title,
+                        state.sequenceDone,
+                        state.sequencePlanned
+                    ),
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+            Text(
+                stringResource(R.string.remote_client_clients, state.clients),
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
+        state.message?.takeIf(String::isNotBlank)?.let { message ->
+            Text(
+                message,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (state.phase == RemoteClientPhase.ERROR) MaterialTheme.colorScheme.error
+                else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
 private fun RemoteRuntimeSummary(state: RemoteObservatoryState) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(stringResource(R.string.remote_clients, state.clientCount))
@@ -320,5 +476,16 @@ private fun remotePhaseLabel(state: RemoteObservatoryState): String = stringReso
         RemoteHostPhase.RUNNING -> R.string.remote_phase_running
         RemoteHostPhase.STOPPING -> R.string.remote_phase_stopping
         RemoteHostPhase.ERROR -> R.string.remote_phase_error
+    }
+)
+
+@Composable
+private fun remoteClientPhaseLabel(state: RemoteClientState): String = stringResource(
+    when (state.phase) {
+        RemoteClientPhase.STOPPED -> R.string.remote_client_stopped
+        RemoteClientPhase.CONNECTING -> R.string.remote_client_connecting
+        RemoteClientPhase.CONNECTED -> R.string.remote_client_connected
+        RemoteClientPhase.RECONNECTING -> R.string.remote_client_reconnecting
+        RemoteClientPhase.ERROR -> R.string.remote_client_error
     }
 )

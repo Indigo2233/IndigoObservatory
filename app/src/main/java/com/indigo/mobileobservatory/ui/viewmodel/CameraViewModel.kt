@@ -85,6 +85,7 @@ import com.indigo.mobileobservatory.recording.FITSWriter
 import com.indigo.mobileobservatory.recording.FitsSequenceWriter
 import com.indigo.mobileobservatory.recording.PlanetRecordingWindow
 import com.indigo.mobileobservatory.planet.PlanetTrackingMode
+import com.indigo.mobileobservatory.remote.RemoteClientController
 import com.indigo.mobileobservatory.remote.RemoteObservatoryController
 import com.indigo.mobileobservatory.recording.Mp4Writer
 import com.indigo.mobileobservatory.recording.PSERWriter
@@ -207,6 +208,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     })
     private val remoteObservatoryDelegate = lazy { RemoteObservatoryController(application, this) }
     val remoteObservatory by remoteObservatoryDelegate
+    private val remoteClientDelegate = lazy { RemoteClientController() }
+    val remoteClient by remoteClientDelegate
     @Volatile private var stackFrameGeometry: Triple<Int, Int, PixelFormat>? = null
     private val scienceProvenance = ScienceFrameProvenance()
     private val previewEpoch = CameraPreviewEpoch()
@@ -1513,6 +1516,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     override fun onCleared() {
         if (remoteObservatoryDelegate.isInitialized()) remoteObservatoryDelegate.value.close()
+        if (remoteClientDelegate.isInitialized()) remoteClientDelegate.value.close()
         _virtualObservation.value?.close()
         resourceCleaner.close()
         frameProcessor.vulkanBayerPreview = false

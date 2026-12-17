@@ -7,7 +7,8 @@ internal const val REMOTE_PROTOCOL_VERSION = 2
 internal const val REMOTE_MINIMUM_CLIENT_PROTOCOL_VERSION = 2
 
 internal class RemoteSessionRegistry(
-    private val idleTimeoutMs: Long = 15_000L,
+    private val sessionLifetimeMs: Long = 30 * 60_000L,
+    private val activeWindowMs: Long = 15_000L,
     private val sessionIdFactory: () -> String = ::secureRemoteSessionId
 ) {
     private data class Entry(
@@ -45,7 +46,7 @@ internal class RemoteSessionRegistry(
     @Synchronized
     fun activeCount(nowMs: Long = System.currentTimeMillis()): Int {
         prune(nowMs)
-        return sessions.size
+        return sessions.values.count { nowMs - it.lastSeenMs <= activeWindowMs }
     }
 
     @Synchronized
@@ -54,7 +55,7 @@ internal class RemoteSessionRegistry(
     }
 
     private fun prune(nowMs: Long) {
-        sessions.entries.removeIf { nowMs - it.value.lastSeenMs > idleTimeoutMs }
+        sessions.entries.removeIf { nowMs - it.value.lastSeenMs > sessionLifetimeMs }
     }
 }
 

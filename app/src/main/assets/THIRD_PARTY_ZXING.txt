@@ -6,3 +6,12 @@ Copyright 2007-2024 ZXing authors.
 ZXing Core is licensed under the Apache License, Version 2.0.
 The complete Apache License 2.0 text is provided in
 THIRD_PARTY_MJSOLEX_LICENSE.txt in this asset directory.
+
+ZXing Android Embedded 4.3.0
+https://github.com/journeyapps/zxing-android-embedded
+
+Copyright 2012-2024 Journey Mobile and ZXing authors.
+
+ZXing Android Embedded is licensed under the Apache License, Version 2.0.
+The complete Apache License 2.0 text is provided in
+THIRD_PARTY_MJSOLEX_LICENSE.txt in this asset directory.

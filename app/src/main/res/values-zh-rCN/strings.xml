@@ -1379,7 +1379,7 @@
     <string name="fits_check_header_file">FITS 头文件</string>
     <string name="fits_check_raw_file">关联 RAW 原片</string>
     <string name="remote_settings">远程观测</string>
-    <string name="remote_intro">主机息屏运行。控制端和观看端使用浏览器连接，无需安装应用。</string>
+    <string name="remote_intro">主机息屏运行。靛空台 App 可作为原生控制端，观众可使用浏览器只读观看。</string>
     <string name="remote_start_lan">使用当前局域网启动</string>
     <string name="remote_start_hotspot">启动离线热点并运行</string>
     <string name="remote_stop">停止远程观测</string>
@@ -1411,4 +1411,26 @@
     <string name="remote_notification_waiting">正在等待控制客户端</string>
     <string name="remote_notification_clients">%1$d 个客户端已连接</string>
     <string name="remote_notification_thermal">主机温度较高 · %1$d 个客户端已连接</string>
+    <string name="remote_client_title">连接远端 Host</string>
+    <string name="remote_client_intro">扫描 Host 显示的控制二维码，靛空台将以原生 Android Client 身份加入会话。无法扫码时仍可手动输入链接。</string>
+    <string name="remote_scan_control_qr">扫描控制二维码</string>
+    <string name="remote_scan_prompt">扫描 Host 显示的控制二维码</string>
+    <string name="remote_control_link">控制连接地址</string>
+    <string name="remote_control_link_optional">或粘贴控制连接地址</string>
+    <string name="remote_connect">连接</string>
+    <string name="remote_disconnect">断开</string>
+    <string name="remote_client_stopped">未连接</string>
+    <string name="remote_client_connecting">正在连接</string>
+    <string name="remote_client_connected">已连接 Host</string>
+    <string name="remote_client_reconnecting">连接中断，正在重试</string>
+    <string name="remote_client_error">连接失败</string>
+    <string name="remote_client_host">Host：%1$s</string>
+    <string name="remote_client_identity">协议 v%1$d · %2$s Client</string>
+    <string name="remote_client_control">控制权：%1$s</string>
+    <string name="remote_control_active">已获得</string>
+    <string name="remote_control_waiting">等待当前控制端释放</string>
+    <string name="remote_camera_none">未连接</string>
+    <string name="remote_client_camera">主相机：%1$s</string>
+    <string name="remote_client_sequence">序列：%1$s · %2$d/%3$d</string>
+    <string name="remote_client_clients">Host 在线 Client：%1$d</string>
 </resources>
