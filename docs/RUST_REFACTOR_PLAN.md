@@ -216,7 +216,7 @@ cargo test --locked --manifest-path $manifest
 ```
 
 - [Android CI](../.github/workflows/android-ci.yml) 已对当前 Rust crate 做格式、Clippy 与测试。新增 crate 时同步更新主机库、Android 库、CI 和打包检查。Rust 固定 1.95.0，NDK 25.1.8937393，CI 使用 cargo-ndk 4.1.2。
-- `assembleDebugAndroidTest` 仅编译测试。用 [模拟器流程](EMULATOR_SEQUENCE_TEST.md) 验证 x86/x86_64，按 [设备流程](BUILD_AND_DEVICE_TEST.md) 验证 arm64-v8a 的真实加载和任务。模拟器通过后仍要实测相机与设备。性能构建关闭序列，序列验收使用启用该功能的构建。常规调试构建保持 `versionCode` 不变。
+- `assembleDebugAndroidTest` 仅编译测试。模拟器和实体设备流程统一见 [硬件测试矩阵](testing/HARDWARE_SMOKE_TESTS.md)。模拟器通过后仍要实测相机与设备。性能构建关闭序列，序列验收使用启用该功能的构建。常规调试构建保持 `versionCode` 不变。
 - 主机测试记录见 `app/build/test-results/testDebugUnitTest/`。每批在 `out/` 下按提交和设备隔离详细日志，入库只记录可复核的结论与可分发样本。将审查结果与以下记录一并写回 [迁移清单](RUST_MIGRATION_TODO.md)。
 
 | 每项验收记录 | 填写内容 |

@@ -110,7 +110,7 @@ Reference fixtures and tests remain as development-only dependencies.
 
 The following records the original demosaicing acceptance. The current APK,
 expanded tests and allocation changes are documented in
-[the correctness/performance follow-up](STACKING_REVIEW_PERFORMANCE.md).
+[the correctness/performance follow-up](archive/2026-10-regressions/STACKING_REVIEW_PERFORMANCE.md).
 
 - JVM: **658 tests**, zero failures, errors or skipped tests.
 - Android 14 API 34 x86_64 emulator: **32 stacking/media/calibration/UI tests**,

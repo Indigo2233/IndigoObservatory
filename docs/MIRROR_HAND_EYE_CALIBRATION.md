@@ -24,7 +24,7 @@
 
 镜面 burst 使用 `R_imu × X` 的虚拟光学轴，两个端点的原始像素横轴都按镜面 parity 反射。未知全局 `A_world` 在相对 warp 中消去。未知 `X`、缺曝光定时或缺姿态时只使用首张照片；不平均未对齐的镜面帧。实际物理镜头/内参/FOV 变化直接拒收。
 
-多帧物理姿态 warp 尚未做逐曝光的天球时刻重投影，因此仅保留图像解析；不把多帧结果发布成 timed optical evidence 或新锚点。推镜复核用单帧，镜面校准四组本来也分别使用单张曝光。资源与时刻边界详见 `WF_PHONE_RESOURCE_BOUNDARIES.md`。
+多帧物理姿态 warp 尚未做逐曝光的天球时刻重投影，因此仅保留图像解析；不把多帧结果发布成 timed optical evidence 或新锚点。推镜复核用单帧，镜面校准四组本来也分别使用单张曝光。资源与时刻边界详见 [`archive/2026-10-interaction/WF_PHONE_RESOURCE_BOUNDARIES.md`](archive/2026-10-interaction/WF_PHONE_RESOURCE_BOUNDARIES.md)。
 
 ## 数值证据
 

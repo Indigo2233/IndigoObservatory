@@ -1,6 +1,6 @@
 # Indigo Observatory 交互规范与优先改造计划
 
-> 2026-10-13。交互质量列为下一阶段的 **P0 产品主线**。本文件是新建/修改界面的共同约束；[观测流程设计](OBSERVING_WORKFLOW_DESIGN.md)是首批应用实例，[TODO](../TODO.md)记录实施。2026-10-14 已实施第零批基线和第一批主要路径，实际完成证据与余项见 [WF 批次验收](WF_PHASE_0_1_ACCEPTANCE.md)。
+> 2026-10-13。交互质量列为下一阶段的 **P0 产品主线**。本文件是新建/修改界面的共同约束；[观测流程设计](OBSERVING_WORKFLOW_DESIGN.md)是首批应用实例，[TODO](../TODO.md)记录实施。2026-10-14 已实施第零批基线和第一批主要路径，实际完成证据与余项见 [WF 批次验收](archive/2026-10-interaction/WF_PHASE_0_1_ACCEPTANCE.md)。
 
 ## 1. 优先级和适用范围
 

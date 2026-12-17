@@ -3,7 +3,7 @@
 > 2026-10-13 初始设计，问题核对基线：`main` / `7485d04`；该次只更新文档。后续实现与验证状态见下方账本，本文保留完整设计和验收要求。
 > 本文是 [全应用交互规范](INTERACTION_GUIDELINES.md) 的首批应用实例；交互改造已提升为下一阶段 P0 产品主线。[手机与镜筒指向方案](PHONE_PLATE_SOLVE_PLAN.md)约定坐标与标定；[TODO](../TODO.md) 的 `WF-00`–`WF-12` 跟踪实施。已有代码不等于整条流程已经验收。
 
-第零、第一批结果见 [WF 批次验收](WF_PHASE_0_1_ACCEPTANCE.md)；完整实现、复核缺口及现场证据见 [剩余批次账本](WF_REMAINING_IMPLEMENTATION.md)。四工作区、就地控制、返回/空白关闭和真实标定已接入；真机及新手验收尚未闭合。
+第零、第一批结果见 [WF 批次验收](archive/2026-10-interaction/WF_PHASE_0_1_ACCEPTANCE.md)；完整实现、复核缺口及现场证据见 [剩余批次账本](archive/2026-10-interaction/WF_REMAINING_IMPLEMENTATION.md)。四工作区、就地控制、返回/空白关闭和真实标定已接入；真机及新手验收尚未闭合。
 
 ## 1. 要解决的问题与改造前证据
 

@@ -1,6 +1,6 @@
 # 单反 / 无反相机接入方案
 
-> 状态：**M1–M3 代码已接入，真机验收未做。** 对应 `TODO.md` 事项 18。增益/ISO 通用模型已落地（见 `docs/CAMERA_NATIVE_GAIN_AND_ISO_PLAN.md`）；本方案覆盖机身协议、Live View、静帧与 UI 接入。
+> 状态：**M1–M3 代码已接入，真机验收未做。** 对应 `TODO.md` 事项 18。增益/ISO 通用模型已落地（见 [`archive/CAMERA_NATIVE_GAIN_AND_ISO_PLAN.md`](archive/CAMERA_NATIVE_GAIN_AND_ISO_PLAN.md)）；本方案覆盖机身协议、Live View、静帧与 UI 接入。
 >
 > 状态约定与 `TODO.md` 一致：`[ ]` 待办、`[~]` 进行中、`[x]` 已完成、`[-]` 暂不实施。
 >

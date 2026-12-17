@@ -68,7 +68,7 @@ or callback after cancellation.
 
 ## Measurements
 
-The [desktop comparison](testing/STACKING_PERFORMANCE_BENCHMARK.md) records
+The [desktop comparison](../../testing/STACKING_PERFORMANCE_BENCHMARK.md) records
 allocation/second, GC counters, sampled heap peak, per-frame P95 and queue drops
 for seven real-code workloads against `b081540`. Inputs are 1024 x 768; each
 version runs in a separate JDK 17/G1/512 MiB JVM. Final runs reverse execution

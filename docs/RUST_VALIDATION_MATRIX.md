@@ -104,8 +104,8 @@ cargo test --offline --locked --manifest-path app/src/main/rust/observatory_doma
 .\gradlew.bat :app:assembleDebugAndroidTest :app:lintDebug :app:assembleDebug
 ```
 
-模拟器使用 `docs/EMULATOR_SEQUENCE_TEST.md` 的构建和定向测试命令。实体设备证据继续按
-[设备流程](BUILD_AND_DEVICE_TEST.md)单独记录。
+模拟器和实体设备证据统一按 [硬件测试矩阵](testing/HARDWARE_SMOKE_TESTS.md)
+分别记录。模拟器只证明 JVM/JNI 链路，不能替代实体设备。
 
 ## 放行规则
 

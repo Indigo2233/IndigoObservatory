@@ -1,6 +1,6 @@
 # 相机可见光色彩与 SER CFA 选择
 
-2026-10-14。来自 AE676C（3536×3536）两张色卡截图的回归修复；与 [WF 第零批/第一批](WF_PHASE_0_1_ACCEPTANCE.md) 同批交付。截图不能单独证明硬件 ADC 位深或正确的 CFA 排列，修复依据是代码中的明确错误和合成原始样本的数值验证。
+2026-10-14。来自 AE676C（3536×3536）两张色卡截图的回归修复；与 [WF 第零批/第一批](archive/2026-10-interaction/WF_PHASE_0_1_ACCEPTANCE.md) 同批交付。截图不能单独证明硬件 ADC 位深或正确的 CFA 排列，修复依据是代码中的明确错误和合成原始样本的数值验证。
 
 ## 1. 色彩错误与修复边界
 
@@ -62,7 +62,7 @@ Player One 当前 Auto 布局声明来自传感器 CFA，尚未声明偶数硬�
 
 相关自动化：`PreviewScaleTest`、`PreviewRawLayoutTest`、`SoftwareBayerBinningTest`、`Mp4ColorLayoutTest`、`VisibleLightPreviewInstrumentedTest`、`PreviewPipelineLifecycleInstrumentedTest`、`SerCfaInterpretationTest`、`SerCfaCoordinatorInstrumentedTest`、`SerCfaSelectorInstrumentedTest`、`SERPreviewInstrumentedTest`。
 
-覆盖四种 CFA × SER/PSER × 三种算法、单色/RGB 边界、左右对齐及字节序、原字节不变、元数据/校准兼容性、改排列重分析、3536² 实际 Android Bitmap 色值、单次 AWB 与预览队列生命周期。最终执行结果与构建产物汇总到 [批次验收记录](WF_PHASE_0_1_ACCEPTANCE.md)。
+覆盖四种 CFA × SER/PSER × 三种算法、单色/RGB 边界、左右对齐及字节序、原字节不变、元数据/校准兼容性、改排列重分析、3536² 实际 Android Bitmap 色值、单次 AWB 与预览队列生命周期。最终执行结果与构建产物汇总到 [批次验收记录](archive/2026-10-interaction/WF_PHASE_0_1_ACCEPTANCE.md)。
 
 本轮没有连接真实 AE676C。实际色卡还需以同一光源、曝光、增益、读出模式和白平衡复拍；模拟器数值通过不等于已经完成真实相机颜色/白平衡标定，也不承诺不同参考软件的拉伸、伽马完全相同。
 

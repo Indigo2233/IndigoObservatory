@@ -2,7 +2,7 @@
 
 首次实施于 2026-11-27，狭缝纠偏更新于 2026-12-01。
 
-本说明记录 [太阳线扫与自动重建技术方案](SOLAR_SCAN_RECONSTRUCTION_PLAN.md) 中已接入的拍摄 ROI、手动重建、值守往复和结果归档。真机双向扫描仍以设备标定和现场验收为前置条件。
+本说明记录 [太阳线扫与自动重建技术方案](archive/2026-12-solar/SOLAR_SCAN_RECONSTRUCTION_PLAN.md) 中已接入的拍摄 ROI、手动重建、值守往复和结果归档。真机双向扫描仍以设备标定和现场验收为前置条件。
 
 页面分工、预览控制和历史管理见 [太阳线扫交互策划案](SOLAR_SCAN_INTERACTION_PLAN.md)。
 

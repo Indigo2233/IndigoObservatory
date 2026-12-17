@@ -14,6 +14,22 @@ transport, measurements, and links to de-identified evidence.
 - Verify upgrade installation from the previous public APK with the production key.
 - Link the final matrix from release notes and retain logs outside ephemeral CI storage.
 
+## Automated and build evidence
+
+- Android CI runs JVM tests, Compose instrumentation-test compilation, debug and
+  signed non-debug APK builds, certificate verification and Android lint.
+- Emulator execution is separate from test compilation. The emulator build uses
+  deterministic virtual sequence devices and cannot replace physical-camera,
+  USB, mount or guide evidence.
+- For a local device build, run `.\Build.ps1 -NonCommercial` from PowerShell.
+  Install `bin/Installer/IndigoObservatory_android.apk` only after checking the
+  device serial and ABI.
+- If ADB cannot list a device, run `adb kill-server` followed by `adb start-server`
+  through the same SDK installation, then check `adb devices -l`. Resolve
+  `unauthorized` and `offline` states before installing.
+- Record the tested commit, APK hash, certificate, Android version, ABI,
+  measurements and logs with every physical-device result.
+
 ## Star map compatibility
 
 - Include Android 8.0 (API 26) and a current Android version in UI acceptance.

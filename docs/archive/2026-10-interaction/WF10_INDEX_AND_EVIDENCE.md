@@ -1,6 +1,6 @@
 # WF-10：持久化索引、按需加载与可采证基线
 
-2026-10-14。本文件记录本轮实现；旧 [宽场解算计划](PHONE_WIDE_FIELD_SOLVER_IMPLEMENTATION.md) 的“首次同时构建三个桶、持久化待办”描述属于改造前基线。交互仍遵循 [交互规范](INTERACTION_GUIDELINES.md)，真实镜筒坐标、标定和到位按 [指向方案](PHONE_PLATE_SOLVE_PLAN.md) 验证。
+2026-10-14。本文件记录本轮实现；旧 [宽场解算计划](../../PHONE_WIDE_FIELD_SOLVER_IMPLEMENTATION.md) 的“首次同时构建三个桶、持久化待办”描述属于改造前基线。交互仍遵循 [交互规范](../../INTERACTION_GUIDELINES.md)，真实镜筒坐标、标定和到位按 [指向方案](../../PHONE_PLATE_SOLVE_PLAN.md) 验证。
 
 **代码与工具可交付；≥30 组真实独立参考 WCS、真机温度/功耗/并行采集和两名新手证据没有被补造。** 本机查到的是 `emulator-5560`，数据集目录只有 README，没有合格实拍清单。索引、合成测试、模拟器采样不等于实拍准确度或续航。
 
