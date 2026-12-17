@@ -10,6 +10,8 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -24,6 +26,7 @@ import com.indigo.mobileobservatory.ui.viewmodel.CameraViewModel
 import com.indigo.mobileobservatory.util.FileLogger
 import com.indigo.mobileobservatory.media.MediaNavigationContract
 import com.indigo.mobileobservatory.media.MediaNavigationRequest
+import com.indigo.mobileobservatory.remote.RemoteHostPhase
 
 class MainActivity : ComponentActivity() {
     private var mediaNavigationRequest by mutableStateOf<MediaNavigationRequest?>(null)
@@ -47,7 +50,6 @@ class MainActivity : ComponentActivity() {
                 "pid=${android.os.Process.myPid()} action=${intent?.action} " +
                 "restored=${savedInstanceState != null}"
         )
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         enableEdgeToEdge()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             window.attributes = window.attributes.apply {
@@ -69,6 +71,19 @@ class MainActivity : ComponentActivity() {
             MobileObservatoryTheme(redNightMode = redNightMode) {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     val viewModel: CameraViewModel = viewModel()
+                    val remoteState by viewModel.remoteObservatory.state.collectAsState()
+                    DisposableEffect(remoteState.phase) {
+                        if (remoteState.phase == RemoteHostPhase.STARTING ||
+                            remoteState.phase == RemoteHostPhase.RUNNING
+                        ) {
+                            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        } else {
+                            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        }
+                        onDispose {
+                            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        }
+                    }
                     CameraScreen(
                         viewModel = viewModel,
                         redNightMode = redNightMode,

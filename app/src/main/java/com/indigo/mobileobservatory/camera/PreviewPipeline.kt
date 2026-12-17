@@ -61,7 +61,7 @@ class PreviewPipeline internal constructor(
     internal val focusAssist = FocusAssistSampler()
     internal val needsNativeSource: Boolean get() = nativeRequest != null || focusAssist.needsNativeSource
 
-    private val frameIntervalMs = (1_000L / targetFps.coerceIn(1, 60)).coerceAtLeast(1L)
+    @Volatile private var maximumFps = targetFps.coerceIn(1, 60)
     private val lifecycleLock = Any()
     // A cancelled waiting successor must not allow a third worker to overtake a still
     // converting predecessor. FrameProcessor owns reusable, non-thread-safe buffers.
@@ -76,6 +76,10 @@ class PreviewPipeline internal constructor(
 
     val frame: StateFlow<PreviewFrame?> = _frame.asStateFlow()
     val performance: StateFlow<PreviewPerformanceStats> = _performance.asStateFlow()
+
+    fun setMaximumFps(fps: Int) {
+        maximumFps = fps.coerceIn(1, 60)
+    }
 
     fun submit(frame: FrameData, traits: PixelTraits? = null, expectedGeneration: Long? = null,
                rejectedRecycler: ((ByteArray) -> Unit)? = null, sourceWidth: Int = frame.width,
@@ -217,6 +221,7 @@ class PreviewPipeline internal constructor(
                     }
 
                     val elapsedMs = (System.nanoTime() - iterationStarted) / 1_000_000L
+                    val frameIntervalMs = (1_000L / maximumFps).coerceAtLeast(1L)
                     delay((frameIntervalMs - elapsedMs).coerceAtLeast(1L))
                 }
             }

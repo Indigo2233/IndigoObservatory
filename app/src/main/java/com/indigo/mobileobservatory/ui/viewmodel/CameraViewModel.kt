@@ -85,6 +85,7 @@ import com.indigo.mobileobservatory.recording.FITSWriter
 import com.indigo.mobileobservatory.recording.FitsSequenceWriter
 import com.indigo.mobileobservatory.recording.PlanetRecordingWindow
 import com.indigo.mobileobservatory.planet.PlanetTrackingMode
+import com.indigo.mobileobservatory.remote.RemoteObservatoryController
 import com.indigo.mobileobservatory.recording.Mp4Writer
 import com.indigo.mobileobservatory.recording.PSERWriter
 import com.indigo.mobileobservatory.recording.SERWriter
@@ -204,6 +205,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             runCatching { file.canonicalFile == active.canonicalFile }.getOrDefault(file.absoluteFile == active.absoluteFile)
         } == true
     })
+    private val remoteObservatoryDelegate = lazy { RemoteObservatoryController(application, this) }
+    val remoteObservatory by remoteObservatoryDelegate
     @Volatile private var stackFrameGeometry: Triple<Int, Int, PixelFormat>? = null
     private val scienceProvenance = ScienceFrameProvenance()
     private val previewEpoch = CameraPreviewEpoch()
@@ -1509,6 +1512,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     override fun onCleared() {
+        if (remoteObservatoryDelegate.isInitialized()) remoteObservatoryDelegate.value.close()
         _virtualObservation.value?.close()
         resourceCleaner.close()
         frameProcessor.vulkanBayerPreview = false
@@ -1792,6 +1796,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         _guideStatus.value = app.getString(R.string.guiding_stopped)
     }
     fun startMountManualMove(direction: MountDirection) = mountModule.startMountManualMove(direction)
+    fun startRemoteMountManualMove(direction: MountDirection, ownerToken: String) =
+        mountModule.startMountManualMove(direction, ownerToken)
+    fun releaseRemoteMountManualMove(ownerToken: String) = mountModule.releaseManualHold(ownerToken)
     internal fun holdSolarManualMove(direction: MountDirection, ownerToken: String, raOnly: Boolean) {
         val rate = mountModule.mountSlewRate.value
         val tracking = mountModule.mountTrackingRate.value
@@ -4361,6 +4368,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
         synchronizePreviewCapture(cam, newPaused)
     }
+
+    internal fun setRemotePreviewFps(fps: Int) {
+        previewPipeline.setMaximumFps(fps.coerceIn(1, 30))
+        guidePreviewPipeline.setMaximumFps(fps.coerceIn(1, 12))
+    }
+
     fun toggleFlipH() { _flipH.value = !_flipH.value }
     fun toggleFlipV() { _flipV.value = !_flipV.value }
     fun setRotation(deg: Int) { _rotation.value = deg % 360 }

@@ -31,7 +31,7 @@ import com.indigo.mobileobservatory.ui.viewmodel.UpdateViewModel
 import com.indigo.mobileobservatory.util.FileLogger
 
 // Keep old serialized enum values readable after an app upgrade; they are never entries.
-private enum class SettingsSection { GENERAL, SEQUENCE, DIAGNOSTICS, CAMERA, FILTER_WHEEL, FOCUSER, COVER, ROTATOR }
+private enum class SettingsSection { GENERAL, REMOTE, SEQUENCE, DIAGNOSTICS, CAMERA, FILTER_WHEEL, FOCUSER, COVER, ROTATOR }
 
 /** Application preferences only. Device defaults have one home in equipment details. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -43,7 +43,7 @@ fun SettingsScreen(viewModel: CameraViewModel, onBack: () -> Unit) {
     com.indigo.mobileobservatory.ui.components.RegisterSettingsExitGuard(exit)
     val motion by viewModel.mountMotionState.collectAsStateWithPageLifecycle()
     val stop = stringResource(R.string.stop_mount)
-    val sections = listOf(SettingsSection.GENERAL, SettingsSection.DIAGNOSTICS) +
+    val sections = listOf(SettingsSection.GENERAL, SettingsSection.REMOTE, SettingsSection.DIAGNOSTICS) +
         if (SequenceFeature.ENABLED) listOf(SettingsSection.SEQUENCE) else emptyList()
     LaunchedEffect(selectedSection, SequenceFeature.ENABLED) {
         if (selectedSection !in sections) selectedSection = SettingsSection.GENERAL
@@ -70,6 +70,7 @@ fun SettingsScreen(viewModel: CameraViewModel, onBack: () -> Unit) {
             )
             when (selectedSection) {
                 SettingsSection.GENERAL -> GeneralSettingsPage(updates)
+                SettingsSection.REMOTE -> RemoteObservatorySettingsPage(viewModel)
                 SettingsSection.DIAGNOSTICS -> DiagnosticsSettingsPage()
                 SettingsSection.SEQUENCE -> if (SequenceFeature.ENABLED) SequenceSettingsEditor(viewModel, exit, onBack)
                 else -> GeneralSettingsPage(updates)
@@ -81,6 +82,7 @@ fun SettingsScreen(viewModel: CameraViewModel, onBack: () -> Unit) {
 @Composable
 private fun settingsSectionTitle(section: SettingsSection): String = stringResource(when (section) {
     SettingsSection.GENERAL -> R.string.settings_general
+    SettingsSection.REMOTE -> R.string.remote_settings
     SettingsSection.SEQUENCE -> R.string.tab_sequence
     SettingsSection.DIAGNOSTICS -> R.string.settings_diagnostics
     else -> R.string.settings_general

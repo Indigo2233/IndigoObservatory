@@ -1,0 +1,8 @@
+ZXing Core 3.5.3
+https://github.com/zxing/zxing
+
+Copyright 2007-2024 ZXing authors.
+
+ZXing Core is licensed under the Apache License, Version 2.0.
+The complete Apache License 2.0 text is provided in
+THIRD_PARTY_MJSOLEX_LICENSE.txt in this asset directory.

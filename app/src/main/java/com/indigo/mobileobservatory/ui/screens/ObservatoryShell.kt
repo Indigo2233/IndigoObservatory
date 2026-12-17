@@ -40,6 +40,7 @@ import com.indigo.mobileobservatory.astrometry.SolvedFrameFraming
 import com.indigo.mobileobservatory.astro.EquatorialEpoch
 import com.indigo.mobileobservatory.astro.EquatorialCoordinates
 import com.indigo.mobileobservatory.camera.ConnectionState
+import com.indigo.mobileobservatory.remote.RemoteHostPhase
 import com.indigo.mobileobservatory.pointing.PointingCameraSource
 import com.indigo.mobileobservatory.sequence.SequenceFeature
 import com.indigo.mobileobservatory.sequence.SequenceDraftOpen
@@ -127,7 +128,18 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
         else viewModel.pointingRepository.clearOpticalPathDirection("secondary")
     }
     val lifecycleOwner = LocalLifecycleOwner.current
+    val remoteState by viewModel.remoteObservatory.state.collectAsStateWithPageLifecycle()
+    val remoteKeepsHostRunning = remoteState.phase == RemoteHostPhase.STARTING ||
+        remoteState.phase == RemoteHostPhase.RUNNING
     val solarScanViewModel: com.indigo.mobileobservatory.ui.viewmodel.SolarScanViewModel = viewModel()
+    LaunchedEffect(remoteKeepsHostRunning) {
+        if (!remoteKeepsHostRunning &&
+            !lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+        ) {
+            viewModel.stacking.onBackground()
+            solarScanViewModel.cancel()
+        }
+    }
     val context = LocalContext.current
     val irisStore = remember(context) { IrisConfigStore.get(context) }
     val irisEnabled by irisStore.enabled.collectAsState()
@@ -143,20 +155,30 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
         irisExpanded = false
     }
     val focus = LocalFocusManager.current
-    DisposableEffect(lifecycleOwner, viewModel) {
+    DisposableEffect(lifecycleOwner, viewModel, remoteKeepsHostRunning) {
         val observer = LifecycleEventObserver { _, event ->
             var host = context
             while (host is android.content.ContextWrapper && host !is android.app.Activity) host = host.baseContext
+            if (event == Lifecycle.Event.ON_START) {
+                viewModel.remoteObservatory.setLocalUiVisible(true)
+            }
             if (event == Lifecycle.Event.ON_STOP &&
+                !remoteKeepsHostRunning &&
                 (host as? android.app.Activity)?.isChangingConfigurations != true
             ) {
                 viewModel.stacking.onBackground()
                 solarScanViewModel.cancel()
             }
+            if (event == Lifecycle.Event.ON_STOP) {
+                viewModel.remoteObservatory.setLocalUiVisible(false)
+            }
             if (event == Lifecycle.Event.ON_START) viewModel.stacking.onForeground()
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            viewModel.remoteObservatory.setLocalUiVisible(false)
+        }
     }
     fun performOpen(destination: ObservatoryDestination, argument: String?, category: String?) {
         if (destination == ObservatoryDestination.GUIDE) {

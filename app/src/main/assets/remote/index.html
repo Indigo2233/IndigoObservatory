@@ -1,0 +1,1278 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <title>靛空台远程观测</title>
+  <style>
+    :root {
+      --bg: #050c12;
+      --bg-deep: #02070b;
+      --surface: #0b1720;
+      --surface-raised: #102430;
+      --surface-soft: #0d1d27;
+      --line: #203b49;
+      --line-strong: #2d5668;
+      --text: #edf7fa;
+      --muted: #91aab7;
+      --faint: #627b88;
+      --accent: #57c9f4;
+      --accent-strong: #1b94c5;
+      --good: #69ddb3;
+      --warn: #f5bc68;
+      --danger: #ff7279;
+      --radius: 16px;
+      --shadow: 0 22px 70px #0008;
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    html { background: var(--bg); }
+    body {
+      min-height: 100vh;
+      margin: 0;
+      color: var(--text);
+      background:
+        radial-gradient(circle at 22% -5%, #16384a 0, transparent 30%),
+        radial-gradient(circle at 83% 10%, #102533 0, transparent 24%),
+        linear-gradient(180deg, #08131b 0, var(--bg) 42%, #03080c 100%);
+    }
+    body::before {
+      content: "";
+      position: fixed;
+      inset: 0;
+      z-index: -1;
+      opacity: .45;
+      pointer-events: none;
+      background-image:
+        radial-gradient(circle at 9% 17%, #d9f6ff 0 1px, transparent 1.5px),
+        radial-gradient(circle at 73% 8%, #bcecff 0 1px, transparent 1.4px),
+        radial-gradient(circle at 41% 33%, #ffffff 0 .7px, transparent 1.2px),
+        radial-gradient(circle at 89% 46%, #d5f7ff 0 .8px, transparent 1.3px),
+        radial-gradient(circle at 17% 69%, #b7e9ff 0 .7px, transparent 1.2px),
+        radial-gradient(circle at 63% 82%, #ffffff 0 .8px, transparent 1.3px);
+    }
+    button, input, select { font: inherit; }
+    button { -webkit-tap-highlight-color: transparent; }
+    .app-header {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      min-height: 70px;
+      display: grid;
+      grid-template-columns: minmax(230px, 1fr) auto minmax(230px, 1fr);
+      align-items: center;
+      gap: 20px;
+      padding: 12px max(20px, env(safe-area-inset-right)) 12px max(20px, env(safe-area-inset-left));
+      border-bottom: 1px solid #17313dcc;
+      background: #050c12e8;
+      backdrop-filter: blur(20px) saturate(130%);
+    }
+    .brand { display: flex; align-items: center; gap: 12px; min-width: 0; }
+    .brand-mark {
+      position: relative;
+      width: 38px;
+      height: 38px;
+      flex: 0 0 38px;
+      border: 1px solid #5cbeda88;
+      border-radius: 50%;
+      background:
+        radial-gradient(circle at 62% 38%, #d9fbff 0 2px, #4cbad9 3px, #143947 5px, transparent 6px),
+        radial-gradient(circle at 50% 50%, #07131a 0 55%, transparent 57%);
+      box-shadow: inset 0 0 0 5px #0a1c25, 0 0 24px #36bde633;
+    }
+    .brand-mark::before, .brand-mark::after {
+      content: "";
+      position: absolute;
+      inset: 9px 1px;
+      border: 1px solid #79dbef77;
+      border-radius: 50%;
+      transform: rotate(-28deg);
+    }
+    .brand-mark::after { inset: 1px 9px; transform: rotate(28deg); }
+    .brand-copy { min-width: 0; }
+    .brand-copy strong { display: block; font-size: 17px; letter-spacing: .04em; }
+    .brand-copy span {
+      display: block;
+      overflow: hidden;
+      color: var(--faint);
+      font-size: 9px;
+      font-weight: 650;
+      letter-spacing: .2em;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+    }
+    .header-session {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+      padding: 7px 12px;
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      background: #08151dcc;
+    }
+    .pulse-dot {
+      width: 7px;
+      height: 7px;
+      flex: 0 0 7px;
+      border-radius: 50%;
+      background: var(--good);
+      box-shadow: 0 0 0 4px #69ddb318, 0 0 14px #69ddb3aa;
+    }
+    .header-session span {
+      overflow: hidden;
+      color: var(--muted);
+      font-size: 12px;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+    }
+    .header-status {
+      display: flex;
+      justify-content: flex-end;
+      align-items: center;
+      gap: 7px;
+    }
+    .status-pill {
+      display: grid;
+      gap: 1px;
+      min-height: 40px;
+      padding: 5px 10px;
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      background: #07131bcc;
+    }
+    .status-pill span { color: var(--faint); font-size: 9px; letter-spacing: .12em; text-transform: uppercase; }
+    .status-pill b { font-size: 12px; font-weight: 650; white-space: nowrap; }
+    #connection {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      min-height: 38px;
+      padding: 7px 11px;
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      color: var(--muted);
+      background: #07131b;
+      font-size: 12px;
+      font-weight: 650;
+      white-space: nowrap;
+    }
+    #connection::before {
+      content: "";
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--warn);
+    }
+    #connection.online { color: var(--good); border-color: #2e715f; }
+    #connection.online::before { background: var(--good); box-shadow: 0 0 12px #69ddb3aa; }
+    #connection.offline { color: var(--danger); border-color: #71353a; }
+    #connection.offline::before { background: var(--danger); }
+    .shell {
+      width: min(1660px, 100%);
+      margin: 0 auto;
+      padding: 18px max(16px, env(safe-area-inset-right)) 34px max(16px, env(safe-area-inset-left));
+    }
+    .broadcast-banner {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 14px;
+      padding: 11px 14px;
+      border: 1px solid #2a5363;
+      border-radius: 12px;
+      color: #bce8f4;
+      background: linear-gradient(90deg, #12303d, #0b1c25);
+      font-size: 13px;
+    }
+    .workspace {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 382px;
+      align-items: start;
+      gap: 16px;
+    }
+    body.read-only .workspace { grid-template-columns: minmax(0, 1fr); }
+    body.read-only .control-deck { display: none; }
+    .viewer-column { display: grid; gap: 14px; min-width: 0; }
+    .scene {
+      position: relative;
+      min-height: 480px;
+      overflow: hidden;
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      background:
+        radial-gradient(circle at 50% 45%, #0a1b23 0, #02070a 66%),
+        var(--bg-deep);
+      box-shadow: var(--shadow);
+      aspect-ratio: 16 / 9;
+    }
+    #mainImage {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      background: #010407;
+      visibility: hidden;
+    }
+    #noImage {
+      position: absolute;
+      inset: 0;
+      display: grid;
+      place-items: center;
+      color: var(--faint);
+      text-align: center;
+    }
+    #noImage::before {
+      content: "";
+      position: absolute;
+      width: 72px;
+      height: 72px;
+      border: 1px solid #244655;
+      border-radius: 50%;
+      box-shadow: inset 0 0 0 12px #07141b, 0 0 40px #1a677f33;
+    }
+    #noImage span {
+      position: relative;
+      margin-top: 100px;
+      font-size: 13px;
+      letter-spacing: .04em;
+    }
+    .scene-shade {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      background:
+        linear-gradient(180deg, #0009 0, transparent 18%, transparent 72%, #000a 100%),
+        linear-gradient(90deg, #0005, transparent 15%, transparent 85%, #0005);
+    }
+    .scene-top {
+      position: absolute;
+      top: 14px;
+      left: 14px;
+      right: 14px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      pointer-events: none;
+    }
+    .live-badge, .frame-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      min-height: 31px;
+      padding: 6px 10px;
+      border: 1px solid #ffffff24;
+      border-radius: 999px;
+      color: #ebfbff;
+      background: #071017bd;
+      backdrop-filter: blur(12px);
+      font-size: 11px;
+      font-weight: 650;
+      letter-spacing: .04em;
+    }
+    .live-badge::before {
+      content: "";
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--danger);
+      box-shadow: 0 0 11px #ff7279cc;
+    }
+    .scene-caption {
+      position: absolute;
+      left: 18px;
+      right: 18px;
+      bottom: 18px;
+      display: flex;
+      align-items: end;
+      justify-content: space-between;
+      gap: 18px;
+      pointer-events: none;
+    }
+    .scene-caption .target-block { min-width: 0; }
+    .scene-caption label {
+      display: block;
+      margin-bottom: 4px;
+      color: #afc9d3;
+      font-size: 9px;
+      font-weight: 700;
+      letter-spacing: .18em;
+      text-transform: uppercase;
+    }
+    .scene-caption strong {
+      display: block;
+      overflow: hidden;
+      color: #fff;
+      font-size: clamp(22px, 3vw, 38px);
+      font-weight: 560;
+      line-height: 1.08;
+      text-shadow: 0 2px 18px #000;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .scene-caption .camera-name {
+      overflow: hidden;
+      margin-top: 6px;
+      color: #a8c3ce;
+      font-size: 12px;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+    }
+    .session-code {
+      flex: 0 0 auto;
+      color: #c5dce5;
+      font-size: 11px;
+      letter-spacing: .1em;
+      text-align: right;
+    }
+    .quick-dock {
+      display: grid;
+      grid-template-columns: minmax(150px, .8fr) minmax(300px, 1.5fr) auto;
+      align-items: end;
+      gap: 14px;
+      padding: 13px 15px;
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      background: linear-gradient(180deg, #0e202a, #09151d);
+    }
+    .quick-camera h2 {
+      overflow: hidden;
+      margin: 2px 0 3px;
+      font-size: 15px;
+      font-weight: 620;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .eyebrow {
+      color: var(--faint);
+      font-size: 9px;
+      font-weight: 700;
+      letter-spacing: .17em;
+      text-transform: uppercase;
+    }
+    .quick-camera span:last-child { color: var(--muted); font-size: 11px; }
+    .inline-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
+    .field { display: grid; gap: 5px; min-width: 0; }
+    .field > span { color: var(--muted); font-size: 10px; font-weight: 600; }
+    input, select {
+      width: 100%;
+      min-height: 40px;
+      border: 1px solid #294856;
+      border-radius: 9px;
+      padding: 8px 10px;
+      color: var(--text);
+      background: #06121a;
+      font-size: 14px;
+      font-variant-numeric: tabular-nums;
+    }
+    input:focus, select:focus { outline: 2px solid #4ec8ef; outline-offset: 1px; border-color: transparent; }
+    .button-row { display: flex; flex-wrap: wrap; gap: 8px; }
+    .button-row > button { flex: 1 1 92px; }
+    button {
+      min-height: 40px;
+      border: 1px solid #2a4857;
+      border-radius: 9px;
+      padding: 8px 11px;
+      color: var(--text);
+      background: #10232d;
+      font-size: 12px;
+      font-weight: 650;
+      cursor: pointer;
+      touch-action: manipulation;
+      transition: border-color .16s ease, background .16s ease, transform .1s ease;
+    }
+    button:hover { border-color: #4ca9c6; background: #142d39; }
+    button:active { transform: translateY(1px); }
+    button:disabled { opacity: .45; cursor: default; }
+    button.primary { border-color: #289ac2; background: #176e91; }
+    button.good { border-color: #318e72; background: #17614d; }
+    button.danger { border-color: #8c3d46; background: #65262d; }
+    button.quiet { background: transparent; }
+    .telemetry {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      background: #08151dcc;
+    }
+    .metric {
+      min-width: 0;
+      padding: 11px 13px;
+      border-right: 1px solid var(--line);
+    }
+    .metric:last-child { border-right: 0; }
+    .metric span {
+      display: block;
+      margin-bottom: 4px;
+      color: var(--faint);
+      font-size: 9px;
+      font-weight: 700;
+      letter-spacing: .13em;
+      text-transform: uppercase;
+    }
+    .metric b {
+      display: block;
+      overflow: hidden;
+      font-size: 14px;
+      font-weight: 620;
+      font-variant-numeric: tabular-nums;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .analysis-grid { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(270px, .8fr); gap: 14px; }
+    .panel {
+      overflow: hidden;
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      background: linear-gradient(150deg, #0e202a, #08151d);
+    }
+    .panel-head {
+      min-height: 44px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 9px 12px;
+      border-bottom: 1px solid var(--line);
+      background: #0d1c25b8;
+    }
+    .panel-head h2 { margin: 0; font-size: 14px; font-weight: 650; }
+    .badge {
+      margin-left: auto;
+      display: inline-flex;
+      align-items: center;
+      min-height: 24px;
+      padding: 3px 8px;
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      color: var(--muted);
+      background: #07131a;
+      font-size: 10px;
+      white-space: nowrap;
+    }
+    .badge.good { color: var(--good); border-color: #28624f; }
+    .badge.warn { color: var(--warn); border-color: #68512e; }
+    .guide-layout {
+      display: grid;
+      grid-template-columns: 142px minmax(0, 1fr);
+      min-height: 152px;
+    }
+    #guideImage { width: 142px; height: 152px; object-fit: cover; background: #010406; }
+    #guideChart { width: 100%; height: 152px; display: block; }
+    .guide-stats {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 15px;
+      padding: 9px 12px;
+      border-top: 1px solid var(--line);
+      color: var(--muted);
+      font-size: 11px;
+    }
+    .guide-stats b { color: var(--text); font-variant-numeric: tabular-nums; }
+    #guideStatus { margin-left: auto; overflow: hidden; max-width: 45%; text-overflow: ellipsis; white-space: nowrap; }
+    .session-stack { display: grid; gap: 0; }
+    .session-row { display: grid; gap: 8px; padding: 12px; }
+    .session-row + .session-row { border-top: 1px solid var(--line); }
+    .session-row-head { display: flex; align-items: center; gap: 8px; }
+    .session-row-head h3 { margin: 0; font-size: 13px; font-weight: 650; }
+    .session-row-head .badge { margin-left: auto; }
+    .progress {
+      height: 5px;
+      overflow: hidden;
+      border-radius: 999px;
+      background: #152d38;
+    }
+    #sequenceProgressBar {
+      width: 0;
+      height: 100%;
+      border-radius: inherit;
+      background: linear-gradient(90deg, #2d9ac2, #69ddb3);
+      transition: width .3s ease;
+    }
+    .session-meta { display: flex; justify-content: space-between; gap: 9px; color: var(--muted); font-size: 11px; }
+    .control-deck {
+      position: sticky;
+      top: 86px;
+      overflow: hidden;
+      border: 1px solid var(--line);
+      border-radius: 17px;
+      background: #08151de8;
+      box-shadow: var(--shadow);
+    }
+    .deck-head {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 14px 15px;
+      border-bottom: 1px solid var(--line);
+      background: linear-gradient(180deg, #102630, #0c1b24);
+    }
+    .deck-head h1 { margin: 0; font-size: 16px; }
+    .deck-head p { margin: 2px 0 0; color: var(--muted); font-size: 11px; }
+    .role-chip {
+      margin-left: auto;
+      padding: 5px 9px;
+      border: 1px solid #2d6072;
+      border-radius: 999px;
+      color: #aee7f7;
+      background: #0a2531;
+      font-size: 10px;
+      font-weight: 700;
+      white-space: nowrap;
+    }
+    .tool-tabs {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      padding: 6px;
+      border-bottom: 1px solid var(--line);
+      background: #071219;
+    }
+    .tool-tab {
+      min-height: 38px;
+      border: 0;
+      border-radius: 8px;
+      color: var(--muted);
+      background: transparent;
+      font-size: 12px;
+    }
+    .tool-tab:hover { color: var(--text); background: #10232d; }
+    .tool-tab.active {
+      color: #eafaff;
+      background: #163744;
+      box-shadow: inset 0 0 0 1px #2d5b6c;
+    }
+    .deck-body { padding: 12px; }
+    .tool-panel { display: none; }
+    .tool-panel.active { display: block; }
+    .section-title {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin: 1px 0 11px;
+      color: var(--muted);
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: .13em;
+      text-transform: uppercase;
+    }
+    .section-title::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+    .control-group { display: grid; gap: 9px; }
+    .control-group + .control-group { margin-top: 15px; }
+    .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
+    .full-button { width: 100%; }
+    .mount-pad {
+      display: grid;
+      grid-template-columns: repeat(3, 48px);
+      grid-template-rows: repeat(2, 42px);
+      gap: 6px;
+      justify-content: center;
+      margin: 4px auto;
+    }
+    .mount-pad button { min-height: 42px; padding: 3px; }
+    .mount-pad .north { grid-column: 2; }
+    .mount-pad .west { grid-column: 1; grid-row: 2; }
+    .mount-pad .south { grid-column: 3; grid-row: 2; }
+    .mount-pad .east { grid-column: 2; grid-row: 2; }
+    .hint {
+      color: var(--faint);
+      font-size: 10px;
+      line-height: 1.55;
+      text-align: center;
+    }
+    .confirm-line {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      color: var(--muted);
+      font-size: 11px;
+      line-height: 1.45;
+    }
+    .confirm-line input { width: 18px; min-width: 18px; min-height: 18px; margin-top: 1px; }
+    .system-strip {
+      display: grid;
+      gap: 6px;
+      margin-top: 12px;
+      padding-top: 12px;
+      border-top: 1px solid var(--line);
+    }
+    .status-line { display: flex; justify-content: space-between; gap: 12px; color: var(--muted); font-size: 10px; }
+    .status-line b { overflow-wrap: anywhere; color: #cfe2e9; font-weight: 560; text-align: right; }
+    #hostMessage { color: #b8d2dc; }
+    .tool-icon {
+      display: inline-grid;
+      place-items: center;
+      width: 24px;
+      height: 24px;
+      margin-right: 5px;
+      border: 1px solid #294957;
+      border-radius: 7px;
+      color: #80d5ed;
+      font-size: 11px;
+      vertical-align: middle;
+    }
+    #toast {
+      position: fixed;
+      z-index: 100;
+      left: 50%;
+      bottom: max(22px, env(safe-area-inset-bottom));
+      max-width: min(540px, calc(100vw - 28px));
+      padding: 11px 14px;
+      border: 1px solid #315666;
+      border-radius: 10px;
+      color: var(--text);
+      background: #102b38;
+      box-shadow: 0 18px 50px #000a;
+      opacity: 0;
+      pointer-events: none;
+      transform: translate(-50%, 18px);
+      transition: .2s ease;
+    }
+    #toast.show { opacity: 1; transform: translate(-50%, 0); }
+    #auth {
+      position: fixed;
+      inset: 0;
+      z-index: 120;
+      display: none;
+      place-items: center;
+      padding: 24px;
+      background: #02070bee;
+      text-align: center;
+    }
+    #auth.show { display: grid; }
+    #auth > div { max-width: 430px; }
+    .auth-mark {
+      width: 58px;
+      height: 58px;
+      margin: 0 auto 18px;
+      border: 1px solid #3a788e;
+      border-radius: 50%;
+      box-shadow: inset 0 0 0 11px #0a1b24, 0 0 30px #3bc6eb44;
+    }
+    #auth h1 { margin: 0 0 10px; font-size: 23px; }
+    #auth p { margin: 0; color: var(--muted); line-height: 1.65; }
+    .read-only .control-only { display: none !important; }
+    @media (max-width: 1120px) {
+      .workspace { grid-template-columns: minmax(0, 1fr) 340px; }
+      .quick-dock { grid-template-columns: 1fr 1.4fr; }
+      .quick-dock > .button-row { grid-column: 1 / -1; }
+      .analysis-grid { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 860px) {
+      .app-header { grid-template-columns: 1fr auto; }
+      .header-session { display: none; }
+      .workspace { display: flex; flex-direction: column; gap: 10px; }
+      .viewer-column { display: contents; }
+      .scene, .quick-dock, .telemetry, .control-deck, .analysis-grid {
+        width: 100%;
+        align-self: stretch;
+      }
+      .scene { order: 1; }
+      .quick-dock { order: 2; }
+      .telemetry { order: 3; }
+      .control-deck { order: 4; position: static; }
+      .analysis-grid { order: 5; display: grid; }
+      body.read-only .control-deck { display: none; }
+      body.read-only .quick-dock { grid-template-columns: 1fr; }
+      .scene { min-height: 0; aspect-ratio: 4 / 3; flex: 0 0 auto; }
+      .quick-dock { grid-template-columns: 1fr; align-items: stretch; }
+      .quick-dock > .button-row { grid-column: auto; }
+    }
+    @media (max-width: 580px) {
+      .app-header { min-height: 62px; padding-inline: 12px; gap: 8px; }
+      .brand-mark { width: 34px; height: 34px; flex-basis: 34px; }
+      .brand-copy strong { font-size: 15px; }
+      .header-status .status-pill { display: none; }
+      .header-status .status-pill:first-child { display: grid; }
+      #connection { padding-inline: 9px; }
+      .shell { padding: 10px 10px 26px; }
+      .workspace, .viewer-column, .analysis-grid { gap: 10px; }
+      .scene { border-radius: 13px; }
+      .scene-caption { left: 13px; right: 13px; bottom: 13px; }
+      .scene-caption strong { font-size: 24px; }
+      .session-code { display: none; }
+      .quick-dock { padding: 11px; }
+      .telemetry { grid-template-columns: 1fr 1fr; }
+      .metric:nth-child(2) { border-right: 0; }
+      .metric:nth-child(-n+2) { border-bottom: 1px solid var(--line); }
+      .guide-layout { grid-template-columns: 1fr; }
+      #guideImage { width: 100%; height: 130px; }
+      #guideChart { height: 145px; }
+      #guideStatus { max-width: 100%; margin-left: 0; }
+      .tool-tabs { position: sticky; top: 62px; z-index: 5; }
+      .tool-tab { min-height: 42px; font-size: 11px; }
+      .tool-icon { display: none; }
+      .deck-body { padding: 11px; }
+      .grid2 { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <header class="app-header">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true"></div>
+      <div class="brand-copy">
+        <strong>靛空台</strong>
+        <span>REMOTE OBSERVATORY</span>
+      </div>
+    </div>
+    <div class="header-session">
+      <i class="pulse-dot" aria-hidden="true"></i>
+      <span id="headerTarget">等待观测目标</span>
+    </div>
+    <div class="header-status">
+      <div class="status-pill"><span>Clients</span><b id="clients">-</b></div>
+      <div class="status-pill"><span>Power</span><b id="battery">-</b></div>
+      <div id="connection" class="offline">正在连接</div>
+    </div>
+  </header>
+
+  <main class="shell">
+    <div id="readOnlyNote" class="broadcast-banner" hidden>
+      <span class="pulse-dot" aria-hidden="true"></span>
+      <span id="readOnlyText">只读科普观测。你可以查看实时画面、曝光进度和导星状态。</span>
+    </div>
+
+    <div class="workspace">
+      <section class="viewer-column">
+        <section class="scene">
+          <img id="mainImage" alt="实时天文画面">
+          <div id="noImage"><span>等待主相机画面</span></div>
+          <div class="scene-shade"></div>
+          <div class="scene-top">
+            <span class="live-badge">LIVE</span>
+            <span id="frameMode" class="frame-badge">等待相机</span>
+          </div>
+          <div class="scene-caption">
+            <div class="target-block">
+              <label>Current target</label>
+              <strong id="target">未设置</strong>
+              <span class="camera-name" id="cameraName">未连接</span>
+            </div>
+            <span class="session-code">INDIGO / REMOTE FEED</span>
+          </div>
+        </section>
+
+        <section class="quick-dock">
+          <div class="quick-camera">
+            <span class="eyebrow">Host camera</span>
+            <h2 id="quickCameraName">未连接</h2>
+            <span id="quickCameraState">等待设备</span>
+          </div>
+          <div class="inline-fields control-only">
+            <label class="field">
+              <span>曝光时间 / 秒</span>
+              <input id="exposureInput" type="number" min=".01" step=".01" inputmode="decimal">
+            </label>
+            <label class="field">
+              <span>增益</span>
+              <input id="gainInput" type="number" step="1" inputmode="decimal">
+            </label>
+          </div>
+          <div class="button-row control-only">
+            <button class="primary" data-action="apply-exposure">应用参数</button>
+            <button class="good" data-action="capture">拍摄单张</button>
+            <button class="quiet" data-action="preview-pause">暂停预览</button>
+          </div>
+        </section>
+
+        <section class="telemetry">
+          <div class="metric"><span>Exposure</span><b id="exposure">-</b></div>
+          <div class="metric"><span>Gain</span><b id="gain">-</b></div>
+          <div class="metric"><span>Sensor</span><b id="cameraTemp">-</b></div>
+          <div class="metric"><span>Preview</span><b id="cameraFps">-</b></div>
+        </section>
+
+        <div class="analysis-grid">
+          <section class="panel">
+            <div class="panel-head">
+              <h2>导星实时状态</h2>
+              <span id="guideBadge" class="badge">未运行</span>
+            </div>
+            <div class="guide-layout">
+              <img id="guideImage" alt="导星相机画面">
+              <canvas id="guideChart" width="640" height="304"></canvas>
+            </div>
+            <div class="guide-stats">
+              <span>RA <b id="guideRa">-</b></span>
+              <span>DEC <b id="guideDec">-</b></span>
+              <span>RMS <b id="guideTotal">-</b></span>
+              <span id="guideStatus">等待导星相机</span>
+            </div>
+          </section>
+
+          <section class="panel session-stack">
+            <div class="panel-head">
+              <h2>今晚观测</h2>
+              <span class="badge">Session</span>
+            </div>
+            <div class="session-row">
+              <div class="session-row-head">
+                <h3>拍摄序列</h3>
+                <span id="sequenceBadge" class="badge">空闲</span>
+              </div>
+              <div class="progress" aria-hidden="true"><div id="sequenceProgressBar"></div></div>
+              <div class="session-meta">
+                <span id="sequenceProgress">等待序列</span>
+                <span id="sequenceRemaining">-</span>
+              </div>
+            </div>
+            <div class="session-row">
+              <div class="session-row-head">
+                <h3>实时叠加</h3>
+                <span id="stackBadge" class="badge">未运行</span>
+              </div>
+              <div class="session-meta">
+                <span id="stackAccepted">已叠加 0 张</span>
+                <span id="stackQuality">等待画面</span>
+              </div>
+            </div>
+          </section>
+        </div>
+      </section>
+
+      <aside class="control-deck control-only">
+        <div class="deck-head">
+          <div>
+            <h1>任务控制</h1>
+            <p>选择一项任务调整设备</p>
+          </div>
+          <span id="roleText" class="role-chip">Control Client</span>
+        </div>
+
+        <nav class="tool-tabs" role="tablist" aria-label="控制任务">
+          <button id="tab-capture" class="tool-tab active" type="button" role="tab" aria-controls="panel-capture" aria-selected="true" data-tool="capture"><span class="tool-icon">◉</span>拍摄</button>
+          <button id="tab-focus" class="tool-tab" type="button" role="tab" aria-controls="panel-focus" aria-selected="false" data-tool="focus"><span class="tool-icon">⌖</span>对焦</button>
+          <button id="tab-mount" class="tool-tab" type="button" role="tab" aria-controls="panel-mount" aria-selected="false" data-tool="mount"><span class="tool-icon">↗</span>赤道仪</button>
+          <button id="tab-sequence" class="tool-tab" type="button" role="tab" aria-controls="panel-sequence" aria-selected="false" data-tool="sequence"><span class="tool-icon">≡</span>序列</button>
+        </nav>
+
+        <div class="deck-body">
+          <section id="panel-capture" class="tool-panel active" role="tabpanel" aria-labelledby="tab-capture" data-panel="capture">
+            <div class="section-title">采集控制</div>
+            <div class="control-group">
+              <div class="button-row">
+                <button class="primary" data-action="apply-exposure">应用曝光与增益</button>
+                <button class="good" data-action="capture">拍摄单张</button>
+              </div>
+              <button class="quiet full-button" data-action="preview-pause">暂停或恢复预览</button>
+            </div>
+            <div class="control-group">
+              <div class="section-title">实时叠加</div>
+              <div class="button-row">
+                <button class="primary" data-action="stack-start">开始或继续</button>
+                <button data-action="stack-pause">暂停叠加</button>
+              </div>
+            </div>
+          </section>
+
+          <section id="panel-focus" class="tool-panel" role="tabpanel" aria-labelledby="tab-focus" data-panel="focus" hidden>
+            <div class="section-title">调焦器</div>
+            <div class="control-group">
+              <div class="grid2">
+                <label class="field"><span>相对步数</span><input id="focusStep" type="number" min="1" max="10000" value="50"></label>
+                <label class="field"><span>绝对位置</span><input id="focusPositionInput" type="number" min="0"></label>
+              </div>
+              <div class="button-row">
+                <button data-action="focus-minus">向内</button>
+                <button data-action="focus-plus">向外</button>
+                <button data-action="focus-absolute">移动到位</button>
+              </div>
+              <button class="danger full-button" data-action="focus-stop">停止调焦</button>
+            </div>
+          </section>
+
+          <section id="panel-mount" class="tool-panel" role="tabpanel" aria-labelledby="tab-mount" data-panel="mount" hidden>
+            <div class="section-title">指向赤道仪</div>
+            <div class="control-group">
+              <div class="grid2">
+                <label class="field"><span>目标名称</span><input id="gotoName" maxlength="80" value="Remote target"></label>
+                <label class="field"><span>坐标历元</span><select id="gotoFrame"><option>J2000</option><option>JNOW</option></select></label>
+                <label class="field"><span>RA / 小时</span><input id="gotoRa" type="number" min="0" max="24" step=".0001"></label>
+                <label class="field"><span>DEC / 度</span><input id="gotoDec" type="number" min="-90" max="90" step=".0001"></label>
+              </div>
+              <label class="confirm-line">
+                <input id="gotoConfirm" type="checkbox">
+                <span>确认镜筒周围无人、无遮挡。</span>
+              </label>
+              <div class="button-row">
+                <button class="primary" data-action="goto">执行 GOTO</button>
+                <button class="danger" data-action="mount-stop">全局 STOP</button>
+              </div>
+            </div>
+            <div class="control-group">
+              <div class="section-title">手动移动</div>
+              <div id="mountBadge" class="badge" style="margin:0 auto 7px">未连接</div>
+              <div class="mount-pad" aria-label="手动移动">
+                <button class="north" data-hold="NORTH">北</button>
+                <button class="west" data-hold="WEST">西</button>
+                <button class="east" data-hold="EAST">东</button>
+                <button class="south" data-hold="SOUTH">南</button>
+              </div>
+              <div class="hint">按住移动，松手停止。控制端断线后 1.5 秒内由 Host 自动停止。</div>
+            </div>
+          </section>
+
+          <section id="panel-sequence" class="tool-panel" role="tabpanel" aria-labelledby="tab-sequence" data-panel="sequence" hidden>
+            <div class="section-title">简单序列</div>
+            <div class="control-group">
+              <div class="grid2">
+                <label class="field"><span>目标名称</span><input id="sequenceTitle" maxlength="80"></label>
+                <label class="field"><span>每组曝光 / 秒</span><input id="sequenceExposure" type="number" min=".001" step=".1"></label>
+                <label class="field"><span>RA / 小时</span><input id="sequenceRa" type="number" min="0" max="24" step=".0001"></label>
+                <label class="field"><span>DEC / 度</span><input id="sequenceDec" type="number" min="-90" max="90" step=".0001"></label>
+                <label class="field"><span>增益</span><input id="sequenceGain" type="number" min="-1" step="1"></label>
+                <label class="field"><span>张数</span><input id="sequenceCount" type="number" min="1" max="10000" step="1"></label>
+              </div>
+              <button class="full-button" data-action="sequence-apply">应用序列设置</button>
+              <div class="button-row">
+                <button class="good" data-action="sequence-start">开始</button>
+                <button data-action="sequence-pause">暂停</button>
+                <button data-action="sequence-resume">继续</button>
+                <button class="danger" data-action="sequence-stop">停止</button>
+              </div>
+            </div>
+          </section>
+
+          <div class="status-line"><span>调焦位置</span><b id="focusPosition">-</b></div>
+          <div id="hostMessage" class="hint" style="margin-top:9px">主机状态正常</div>
+          <div class="system-strip">
+            <div class="status-line"><span>网络</span><b id="network">-</b></div>
+            <div class="status-line"><span>热状态</span><b id="thermal">-</b></div>
+            <div class="status-line"><span>远程帧率</span><b id="imageFps">-</b></div>
+          </div>
+        </div>
+      </aside>
+    </div>
+  </main>
+
+  <div id="toast" role="status" aria-live="polite"></div>
+  <div id="auth">
+    <div>
+      <div class="auth-mark" aria-hidden="true"></div>
+      <h1>需要连接权限</h1>
+      <p>请扫描靛空台 Host 页面显示的控制连接或只读观看二维码。直接打开此地址不会获得设备访问权限。</p>
+    </div>
+  </div>
+
+  <script>
+    const $ = id => document.getElementById(id);
+    let state = null;
+    let polling = false;
+    let retryMs = 500;
+    let lastImageKey = "";
+    let lastGuideSequence = -1;
+    let sequenceInputsReady = false;
+    let holdOwner = null;
+    let holdDirection = null;
+    let holdTimer = null;
+    let toastTimer = null;
+
+    function toast(message) {
+      const box = $("toast");
+      box.textContent = message;
+      box.classList.add("show");
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => box.classList.remove("show"), 3000);
+    }
+
+    function setText(id, value) {
+      const node = $(id);
+      if (node) node.textContent = value == null || value === "" ? "-" : String(value);
+    }
+
+    function fmtExposure(us) {
+      if (!Number.isFinite(us)) return "-";
+      const seconds = us / 1e6;
+      return seconds >= 60 ? `${(seconds / 60).toFixed(1)} min` : `${seconds.toFixed(seconds < 1 ? 3 : 1)} s`;
+    }
+
+    function commandId() {
+      if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
+      return `web-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+    }
+
+    async function post(type, data = {}) {
+      const response = await fetch("/api/v1/command", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({commandId: commandId(), type, ...data})
+      });
+      const result = await response.json().catch(() => ({ok: false, message: `HTTP ${response.status}`}));
+      toast(result.message || (result.ok ? "已执行" : "命令失败"));
+      if (!result.ok) throw new Error(result.message || "command failed");
+      return result;
+    }
+
+    async function refresh() {
+      if (polling) return;
+      polling = true;
+      try {
+        const response = await fetch("/api/v1/state", {cache: "no-store", credentials: "same-origin"});
+        if (response.status === 401) {
+          $("auth").classList.add("show");
+          throw new Error("unauthorized");
+        }
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        $("auth").classList.remove("show");
+        state = await response.json();
+        retryMs = 500;
+        $("connection").textContent = "已连接";
+        $("connection").className = "online";
+        render(state);
+      } catch (error) {
+        $("connection").textContent = "连接中断";
+        $("connection").className = "offline";
+        retryMs = Math.min(8000, retryMs * 1.7);
+      } finally {
+        polling = false;
+        setTimeout(refresh, retryMs);
+      }
+    }
+
+    function selectTool(name) {
+      document.querySelectorAll("[data-tool]").forEach(tab => {
+        const selected = tab.dataset.tool === name;
+        tab.classList.toggle("active", selected);
+        tab.setAttribute("aria-selected", String(selected));
+      });
+      document.querySelectorAll("[data-panel]").forEach(panel => {
+        const selected = panel.dataset.panel === name;
+        panel.classList.toggle("active", selected);
+        panel.hidden = !selected;
+      });
+    }
+
+    function render(s) {
+      const authorizedController = s.role === "control";
+      const activeController = authorizedController && s.control?.isController === true;
+      document.body.classList.toggle("read-only", !activeController);
+      $("readOnlyNote").hidden = activeController;
+      if (!authorizedController) {
+        setText("readOnlyText", "只读科普观测。你可以查看实时画面、曝光进度和导星状态。");
+        setText("roleText", "VIEW ONLY");
+      } else if (!activeController) {
+        setText("readOnlyText", "另一个控制端正在操作 Host。当前页面保持只读，控制端停止轮询后会自动获得控制权。");
+        setText("roleText", "CONTROL · WAITING");
+      } else {
+        setText("roleText", "CONTROL");
+      }
+      setText("headerTarget", s.sequence.title ? `${s.sequence.title} · ${s.sequence.phase}` : "实时观测会话");
+      setText("clients", s.host.clients);
+      setText("network", s.host.useHotspot ? `离线热点 · ${s.host.hotspotSsid || ""}` : "现有局域网");
+      setText("battery", s.power.batteryPercent == null ? "-" : `${s.power.batteryPercent}%`);
+      const thermalNames = ["正常", "轻微", "中度", "严重", "临界", "紧急", "关机"];
+      setText("thermal", thermalNames[s.power.thermalStatus] || s.power.thermalStatus);
+      setText("imageFps", `${s.power.imageFps} FPS 上限`);
+      setText("hostMessage", s.host.message || s.statusMessage || "主机状态正常");
+
+      const cameraName = s.camera.name || "未连接相机";
+      setText("cameraName", s.camera.name || "未连接");
+      setText("quickCameraName", cameraName);
+      setText("quickCameraState", s.camera.state === "connected" ? "采集通道已连接" : s.camera.state);
+      setText("target", s.sequence.title || "实时观测");
+      setText("exposure", fmtExposure(s.camera.exposureUs));
+      setText("gain", `${s.camera.gain} ${s.camera.gainUnit || s.camera.gainLabel || ""}`.trim());
+      setText("cameraTemp", s.camera.sensorTemperatureC == null ? "-" : `${s.camera.sensorTemperatureC.toFixed(1)} °C`);
+      setText("cameraFps", `${Number(s.camera.fps || 0).toFixed(1)} FPS`);
+      setText("frameMode", s.frames.preferred === "stack" ? `叠加 · ${s.stack.accepted} 张` : "相机预览");
+
+      const preferred = s.frames.preferred || "main";
+      const sequence = s.frames[preferred] || 0;
+      const imageKey = `${preferred}:${sequence}`;
+      if (sequence > 0 && imageKey !== lastImageKey) {
+        lastImageKey = imageKey;
+        $("mainImage").src = `/api/v1/frame/${preferred}.jpg?v=${sequence}`;
+        $("mainImage").style.visibility = "visible";
+        $("noImage").style.display = "none";
+      } else if (!sequence) {
+        $("mainImage").style.visibility = "hidden";
+        $("noImage").style.display = "grid";
+      }
+      if (s.frames.guide > 0 && s.frames.guide !== lastGuideSequence) {
+        lastGuideSequence = s.frames.guide;
+        $("guideImage").src = `/api/v1/frame/guide.jpg?v=${s.frames.guide}`;
+      }
+
+      $("guideBadge").textContent = s.guide.calibrating ? "校准中" : s.guide.running ? (s.guide.locked ? "锁定" : "丢星") : "未运行";
+      $("guideBadge").className = `badge ${s.guide.running && s.guide.locked ? "good" : s.guide.running ? "warn" : ""}`;
+      setText("guideRa", `${Number(s.guide.raRmsPx).toFixed(2)} px`);
+      setText("guideDec", `${Number(s.guide.decRmsPx).toFixed(2)} px`);
+      setText("guideTotal", `${Number(s.guide.totalRmsPx).toFixed(2)} px`);
+      setText("guideStatus", s.guide.status);
+      drawGuide(s.guide.history || []);
+
+      const done = Number(s.sequence.framesDone || 0);
+      const planned = Number(s.sequence.plannedFrames || 0);
+      const percent = planned > 0 ? Math.min(100, done / planned * 100) : 0;
+      $("sequenceProgressBar").style.width = `${percent}%`;
+      setText("sequenceProgress", planned > 0 ? `${done} / ${planned} 张` : "等待序列");
+      setText("sequenceRemaining", planned > 0 ? `剩余 ${Math.max(0, planned - done)} 张` : "-");
+      setText("sequenceBadge", s.sequence.phase);
+      $("sequenceBadge").className = `badge ${s.sequence.phase === "running" ? "good" : s.sequence.phase === "paused" ? "warn" : ""}`;
+      setText("stackBadge", s.stack.phase);
+      setText("stackAccepted", `已叠加 ${s.stack.accepted || 0} 张`);
+      setText("stackQuality", s.stack.stars ? `${s.stack.stars} 星点 · RMS ${Number(s.stack.rmsPixels).toFixed(2)}` : "等待画面");
+
+      if (activeController) {
+        if (!$("exposureInput").matches(":focus")) $("exposureInput").value = (s.camera.exposureUs / 1e6).toFixed(3);
+        if (!$("gainInput").matches(":focus")) $("gainInput").value = s.camera.gain;
+        if (!$("focusPositionInput").matches(":focus")) $("focusPositionInput").value = s.mount.focusPosition ?? "";
+        setText("focusPosition", `${s.mount.focusPosition ?? "-"}${s.mount.focusMoving ? " · 移动中" : ""}`);
+        setText("mountBadge", s.mount.state === "connected" ? (s.mount.motion === "idle" ? "已连接" : s.mount.motionLabel) : s.mount.state);
+        $("mountBadge").className = `badge ${s.mount.state === "connected" ? "good" : "warn"}`;
+        if (!sequenceInputsReady && s.sequence.title) {
+          sequenceInputsReady = true;
+          $("sequenceTitle").value = s.sequence.title;
+          $("sequenceExposure").value = s.sequence.exposureSeconds;
+          $("sequenceRa").value = s.sequence.raHours;
+          $("sequenceDec").value = s.sequence.decDegrees;
+          $("sequenceGain").value = s.sequence.gain;
+          $("sequenceCount").value = s.sequence.count;
+        }
+      }
+    }
+
+    function drawGuide(points) {
+      const canvas = $("guideChart");
+      const rect = canvas.getBoundingClientRect();
+      const ratio = window.devicePixelRatio || 1;
+      const width = Math.max(320, Math.round(rect.width * ratio));
+      const height = Math.max(140, Math.round(rect.height * ratio));
+      if (canvas.width !== width || canvas.height !== height) {
+        canvas.width = width;
+        canvas.height = height;
+      }
+      const ctx = canvas.getContext("2d");
+      ctx.clearRect(0, 0, width, height);
+      const pad = 18 * ratio;
+      ctx.strokeStyle = "#274654";
+      ctx.lineWidth = ratio;
+      ctx.beginPath();
+      ctx.moveTo(pad, height / 2);
+      ctx.lineTo(width - pad, height / 2);
+      ctx.stroke();
+      if (points.length < 2) return;
+      const maxAbs = Math.max(0.5, ...points.flatMap(p => [Math.abs(p[1]), Math.abs(p[2])]));
+      const start = points[0][0];
+      const end = points[points.length - 1][0];
+      const xFor = t => pad + (width - pad * 2) * ((t - start) / Math.max(1, end - start));
+      const yFor = y => height / 2 - (y / maxAbs) * (height / 2 - pad);
+      for (const [valueIndex, color] of [[1, "#57c9f4"], [2, "#f5a866"]]) {
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1.35 * ratio;
+        ctx.beginPath();
+        points.forEach((point, index) => {
+          const x = xFor(point[0]);
+          const y = yFor(point[valueIndex]);
+          if (index === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+        });
+        ctx.stroke();
+      }
+    }
+
+    function maybeApply() {
+      const us = Number($("exposureInput").value) * 1e6;
+      const gain = Number($("gainInput").value);
+      if (!Number.isFinite(us) || !Number.isFinite(gain)) return Promise.reject(new Error("曝光或增益无效"));
+      return post("exposure.set", {microseconds: us}).then(() => post("gain.set", {value: gain}));
+    }
+
+    async function applySequence() {
+      await post("sequence.configure", {
+        title: $("sequenceTitle").value.trim(),
+        raHours: Number($("sequenceRa").value),
+        decDegrees: Number($("sequenceDec").value),
+        exposureSeconds: Number($("sequenceExposure").value),
+        gain: Math.round(Number($("sequenceGain").value)),
+        count: Math.round(Number($("sequenceCount").value))
+      });
+      sequenceInputsReady = false;
+    }
+
+    const actions = {
+      "apply-exposure": maybeApply,
+      "capture": () => post("capture.snapshot"),
+      "preview-pause": async () => post("preview.setPaused", {paused: !state.camera.previewPaused}),
+      "focus-minus": () => post("focuser.relative", {steps: -Math.abs(Number($("focusStep").value) || 50)}),
+      "focus-plus": () => post("focuser.relative", {steps: Math.abs(Number($("focusStep").value) || 50)}),
+      "focus-absolute": () => post("focuser.absolute", {position: Math.round(Number($("focusPositionInput").value))}),
+      "focus-stop": () => post("focuser.stop"),
+      "mount-stop": () => post("mount.stop"),
+      "goto": () => post("mount.goto", {
+        name: $("gotoName").value.trim(),
+        raHours: Number($("gotoRa").value),
+        decDegrees: Number($("gotoDec").value),
+        frame: $("gotoFrame").value,
+        confirmed: $("gotoConfirm").checked
+      }),
+      "sequence-apply": applySequence,
+      "sequence-start": () => post("sequence.start"),
+      "sequence-pause": () => post("sequence.pause"),
+      "sequence-resume": () => post("sequence.resume"),
+      "sequence-stop": () => post("sequence.stop"),
+      "stack-start": () => post("stack.start"),
+      "stack-pause": () => post("stack.pause")
+    };
+
+    document.querySelectorAll("[data-tool]").forEach(tab => {
+      tab.addEventListener("click", () => selectTool(tab.dataset.tool));
+    });
+
+    document.addEventListener("click", event => {
+      const button = event.target.closest("[data-action]");
+      if (!button) return;
+      const action = actions[button.dataset.action];
+      if (!action) return;
+      button.disabled = true;
+      Promise.resolve(action()).catch(error => toast(error.message)).finally(() => button.disabled = false);
+    });
+
+    function ownerToken() {
+      return `remote-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+    }
+
+    function startHold(button) {
+      if (holdOwner) return;
+      holdDirection = button.dataset.hold;
+      holdOwner = ownerToken();
+      post("mount.manual.start", {ownerToken: holdOwner, direction: holdDirection, durationMs: 1500})
+        .catch(() => releaseHold());
+      holdTimer = setInterval(() => post("mount.manual.renew", {ownerToken: holdOwner, durationMs: 1500})
+        .catch(() => releaseHold()), 700);
+    }
+
+    function releaseHold() {
+      const owner = holdOwner;
+      holdOwner = null;
+      holdDirection = null;
+      clearInterval(holdTimer);
+      holdTimer = null;
+      if (owner) post("mount.manual.stop", {ownerToken: owner}).catch(() => {});
+    }
+
+    document.querySelectorAll("[data-hold]").forEach(button => {
+      button.addEventListener("pointerdown", event => {
+        event.preventDefault();
+        button.setPointerCapture(event.pointerId);
+        startHold(button);
+      });
+      ["pointerup", "pointercancel", "lostpointercapture"].forEach(type =>
+        button.addEventListener(type, releaseHold));
+    });
+    window.addEventListener("blur", releaseHold);
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) releaseHold();
+    });
+    window.addEventListener("resize", () => {
+      if (state) drawGuide(state.guide.history || []);
+    });
+
+    setInterval(refresh, 1000);
+    refresh();
+  </script>
+</body>
+</html>
