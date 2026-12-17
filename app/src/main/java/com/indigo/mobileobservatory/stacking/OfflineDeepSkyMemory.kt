@@ -33,18 +33,21 @@ internal data class OfflineDeepSkyMemory(
             // memory instead of the JVM heap.
             val accumulator = backend.accumulatorBytes(width, height, channels)
             // Finalization copies the native mean and UInt16 coverage into one Java image plus
-            // a compact count buffer. The input buffer is released before this copy.
-            val result = planes(channels * 4L + 2L)
+            // one count buffer. PixelCoverage keeps that count buffer or replaces it with a
+            // bounded run representation, so no second full coverage copy is required.
+            val resultSamples = planes(channels * 4L)
+            val coverage = planes(2)
+            val result = resultSamples + coverage
             val input = planes(channels * if (reusableInput) 4L else 8L)
             // Input is released before finish. Rust drops variance before copying the result.
             val base = shared + decoderWorkingBytes
-            val stacking = base + maxOf(input, result + planes(2))
+            val stacking = base + maxOf(input, result)
             // GetArrayElements can duplicate the input, or the final Float/UInt16 output.
             // Drizzle also repacks one channel plane before each projection.
             val resamplingScratch = if (backend == DeepSkyAccumulatorBackend.DRIZZLE)
                 planes(channels * 4L) else 0L
             val stackingTotal = base + maxOf(
-                input + accumulator + resamplingScratch, result * 3 + planes(2))
+                input + accumulator + resamplingScratch, result * 3 + coverage)
             // Worst supported recipe: luma, detail blur, contrast blur and a separable-blur
             // temporary during preparation; only three planes survive into Bitmap rendering.
             // An old preview can have a different aspect ratio, so reserve its maximum size.

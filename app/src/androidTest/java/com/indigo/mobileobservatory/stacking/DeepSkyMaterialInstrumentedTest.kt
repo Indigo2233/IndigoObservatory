@@ -22,6 +22,89 @@ import org.junit.runner.RunWith
 @LargeTest
 class DeepSkyMaterialInstrumentedTest {
     @Test
+    fun xiaolanjing2LightsRunFullResolutionWithoutCalibration() {
+        val root = requireNotNull(
+            InstrumentationRegistry.getInstrumentation().targetContext.getExternalFilesDir("Xiaolanjing2")
+        )
+        val lights = root.listFiles()
+            .orEmpty()
+            .filter { it.extension.equals("fits", ignoreCase = true) }
+            .sortedBy { it.name }
+        assumeTrue(lights.size == 10)
+
+        val memory = MemorySampler().start()
+        val heapLimit = Runtime.getRuntime().maxMemory()
+        val budget = StackMemoryBudget.forHeap(heapLimit)
+        val check = {}
+        val source = FitsSequenceStackSource(
+            lights.first(),
+            lights,
+            "xiaolanjing2-l-date-20261215",
+            DemosaicAlgorithm.DDFAPD,
+            null,
+            1,
+            StackTarget.DEEP_SKY,
+            CalibrationSelection(),
+            check
+        )
+        val result = source.use {
+            OfflineDeepSkyStacker().stack(
+                it,
+                DeepSkyConfig(
+                    minimumStars = 6,
+                    maxElongation = 2.5,
+                    minimumTransparency = 0.20,
+                    memoryBudgetBytes = budget
+                ),
+                checkCancelled = check,
+                decoderWorkingBytes = source.processingOverheadBytes - source.calibration.heapBytes,
+                retainedCalibrationBytes = source.calibration.heapBytes
+            )
+        }
+        assertEquals(9576, result.image.width)
+        assertEquals(6388, result.image.height)
+        assertEquals(DeepSkyAccumulatorBackend.PWS_SHIFT_ADD.algorithmId,
+            result.stats.stack.accumulatorBackend)
+        assertTrue("accepted=${result.stats.stack.accepted}", result.stats.stack.accepted >= 5)
+        assertTrue(result.image.pixels.all { it.isFinite() })
+
+        val background = BackgroundGradient.estimate(
+            result.image,
+            BackgroundParameters(enabled = true, gridSize = 8)
+        )
+        val recipe = StackProcessingParameters(
+            autoWhiteBalance = false,
+            sharpening = 0.0,
+            localContrast = 0.0,
+            background = BackgroundParameters(enabled = true, gridSize = 8)
+        )
+        val checksum = StackPostProcessor.prepare(result.image, recipe).use { prepared ->
+            val row = FloatArray(prepared.width * prepared.channels)
+            var hash = 1125899906842597L
+            for (y in 0 until prepared.height step 32) {
+                prepared.writePreviewRow(y, row)
+                for (value in row) {
+                    assertTrue("display value at row $y", value.isFinite())
+                    hash = (hash xor value.toRawBits().toLong()) * 1099511628211L
+                }
+            }
+            hash
+        }
+        memory.stop()
+        Log.i(
+            TAG,
+            "xiaolanjing2 accepted=${result.stats.stack.accepted} " +
+                "rejected=${result.stats.stack.rejectedPixelSamples} " +
+                "coverage=${result.weights.maximum} display=$checksum " +
+                "background=${background.reason}/${background.acceptedSamples} " +
+                "size=${result.image.width}x${result.image.height} " +
+                "algorithm=${result.stats.stack.accumulatorBackend} " +
+                "heapLimit=$heapLimit budget=$budget javaPeak=${memory.javaPeak} " +
+                "nativePeak=${memory.nativePeak}"
+        )
+    }
+
+    @Test
     fun qhy268mCalibrationFullResolutionShiftAddAndDisplayPipeline() {
         val root = requireNotNull(
             InstrumentationRegistry.getInstrumentation().targetContext.getExternalFilesDir("P0DeepSky")
