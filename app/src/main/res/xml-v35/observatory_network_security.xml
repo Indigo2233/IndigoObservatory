@@ -1,3 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Starting with Android 15, use only the platform's current trust decisions. -->
-<network-security-config />
+<!-- Android 15+ resolves this qualifier instead of res/xml. Keep token-
+     authenticated cleartext HTTP for private LAN Host and Client transport,
+     use only the platform's current trust decisions, and keep JPL Horizons
+     HTTPS-only. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="false">ssd.jpl.nasa.gov</domain>
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </domain-config>
+</network-security-config>
