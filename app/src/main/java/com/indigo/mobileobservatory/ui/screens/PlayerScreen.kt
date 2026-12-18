@@ -488,6 +488,31 @@ fun PlayerScreen(
             onPlateSolve = if (remoteActive) null else onPlateSolve,
             importState = if (isWorkspace && !remoteActive) importState else null,
             onCancelImport = importer::cancel,
+            onRemoteDelete = if (remoteActive) {
+                { targets ->
+                    val client = remoteClient
+                    if (client == null) false else {
+                        var failed = 0
+                        for (info in targets) {
+                            val entry = remoteEntriesByPath[info.file.absolutePath]
+                            if (entry == null) {
+                                failed++
+                                continue
+                            }
+                            val deleted = try {
+                                client.deleteRemoteFile(entry.id)
+                                true
+                            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                                throw cancelled
+                            } catch (_: Throwable) {
+                                false
+                            }
+                            if (!deleted) failed++
+                        }
+                        failed == 0
+                    }
+                }
+            } else null,
             remoteMode = remoteActive,
             onRefresh = ::refreshLibrary
         )

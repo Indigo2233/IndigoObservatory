@@ -27,13 +27,29 @@ fun VirtualObservationEntry(vm: CameraViewModel) {
     val session by vm.virtualObservation.collectAsStateWithPageLifecycle()
     val busy by vm.virtualObservationBusy.collectAsStateWithPageLifecycle()
     val message by vm.virtualObservationMessage.collectAsStateWithPageLifecycle()
+    val remoteActive by vm.remoteSessionActive.collectAsStateWithPageLifecycle()
+    val remoteActiveSession by vm.remoteVirtualObservationActive.collectAsStateWithPageLifecycle()
+    val remoteBusy by vm.remoteVirtualObservationBusy.collectAsStateWithPageLifecycle()
+    val remoteMessage by vm.remoteVirtualObservationMessage.collectAsStateWithPageLifecycle()
+    val effectiveActive = if (remoteActive) remoteActiveSession else session != null
+    val effectiveBusy = if (remoteActive) remoteBusy else busy
+    val displayedMessage = if (remoteActive) remoteMessage.orEmpty() else message
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(stringResource(R.string.virtual_title), style = MaterialTheme.typography.titleMedium)
             Text(stringResource(R.string.virtual_description), style = MaterialTheme.typography.bodySmall)
-            if (message.isNotEmpty()) Text(message, color = MaterialTheme.colorScheme.error)
-            Button(onClick = vm::startVirtualObservation, enabled = session == null && !busy,
-                modifier = Modifier.testTag("virtual-start")) { Text(stringResource(if (busy) R.string.connecting else R.string.virtual_start)) }
+            if (displayedMessage.isNotEmpty()) Text(displayedMessage, color = MaterialTheme.colorScheme.error)
+            Button(
+                onClick = if (remoteActive && effectiveActive) vm::stopVirtualObservation else vm::startVirtualObservation,
+                enabled = if (remoteActive) !effectiveBusy else session == null && !busy,
+                modifier = Modifier.testTag(if (remoteActive && effectiveActive) "virtual-remote-stop" else "virtual-start")
+            ) {
+                Text(stringResource(when {
+                    remoteActive && effectiveActive -> R.string.sim_camera_stop
+                    effectiveBusy -> R.string.connecting
+                    else -> R.string.virtual_start
+                }))
+            }
         }
     }
 }
@@ -56,6 +72,37 @@ private fun VirtualObservationControls(vm: CameraViewModel, placement: VirtualCo
     val captureOverlay = placement == VirtualControlsPlacement.OVERLAY
     val inMenu = placement == VirtualControlsPlacement.MENU
     val session by vm.virtualObservation.collectAsStateWithPageLifecycle()
+    val remoteActive by vm.remoteSessionActive.collectAsStateWithPageLifecycle()
+    val remoteActiveSession by vm.remoteVirtualObservationActive.collectAsStateWithPageLifecycle()
+    val remoteBusy by vm.remoteVirtualObservationBusy.collectAsStateWithPageLifecycle()
+    val remoteMessage by vm.remoteVirtualObservationMessage.collectAsStateWithPageLifecycle()
+    if (remoteActive) {
+        if (!remoteActiveSession && !remoteBusy && remoteMessage.isNullOrBlank()) return
+        Surface(
+            color = MaterialTheme.colorScheme.secondaryContainer,
+            shape = if (captureOverlay) MaterialTheme.shapes.medium else androidx.compose.ui.graphics.RectangleShape,
+            modifier = Modifier.testTag("virtual-banner")
+        ) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        stringResource(if (remoteBusy && !remoteActiveSession) R.string.connecting else R.string.virtual_badge),
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    TextButton(onClick = vm::stopVirtualObservation, modifier = Modifier.testTag("virtual-stop")) {
+                        Text(stringResource(R.string.sim_camera_stop))
+                    }
+                }
+                remoteMessage?.takeIf(String::isNotBlank)?.let { message ->
+                    Text(message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+        return
+    }
     session?.let { active ->
         val expandedState: MutableState<Boolean> = expansion ?: remember(active, placement) { mutableStateOf(inMenu) }
         var expanded by expandedState

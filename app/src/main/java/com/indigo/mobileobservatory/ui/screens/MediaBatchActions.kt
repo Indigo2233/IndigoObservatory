@@ -29,7 +29,8 @@ internal fun MediaBatchActions(
     canSelect: Boolean,
     onSelectAll: () -> Unit,
     onClose: () -> Unit,
-    onMoveToTrash: (() -> Unit)?
+    onMoveToTrash: (() -> Unit)?,
+    remoteMode: Boolean = false
 ) {
     var shareFailed by remember { mutableStateOf(false) }
     val shareFiles = rememberMediaShareLauncher { shareFailed = true }
@@ -59,13 +60,15 @@ internal fun MediaBatchActions(
                 DropdownMenuItem(text = {
                     Text(stringResource(if (allSelected) R.string.media_clear_selection else R.string.media_select_all))
                 }, onClick = { close(); onSelectAll() }, enabled = canSelect)
-                DropdownMenuItem(text = { Text(stringResource(R.string.media_batch_share)) }, onClick = {
-                    close()
-                    if (selected.any { it.file.isDirectory }) task.prepare(selected, share = true)
-                    else shareFiles(selected.map { it.file })
-                }, enabled = selected.isNotEmpty())
-                DropdownMenuItem(text = { Text(stringResource(R.string.media_batch_export)) },
-                    onClick = { close(); task.prepare(selected) }, enabled = selected.isNotEmpty())
+                if (!remoteMode) {
+                    DropdownMenuItem(text = { Text(stringResource(R.string.media_batch_share)) }, onClick = {
+                        close()
+                        if (selected.any { it.file.isDirectory }) task.prepare(selected, share = true)
+                        else shareFiles(selected.map { it.file })
+                    }, enabled = selected.isNotEmpty())
+                    DropdownMenuItem(text = { Text(stringResource(R.string.media_batch_export)) },
+                        onClick = { close(); task.prepare(selected) }, enabled = selected.isNotEmpty())
+                }
             }
         }
         if (state.busy) {

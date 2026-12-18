@@ -233,6 +233,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     /** Stop local hardware and task engines before the UI is bound to a remote Host. */
     private suspend fun stopLocalTasksForRemote() {
+        closeFocusAssist()
         runCatching { sequenceRuntime.stopLocal() }
         _mountStopSignal.value += 1L
         runCatching { mountModule.stopMountMotion() }
@@ -305,36 +306,83 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     val virtualObservationMessage = _virtualObservationMessage.asStateFlow()
     private val _virtualObservationBusy = MutableStateFlow(false)
     val virtualObservationBusy = _virtualObservationBusy.asStateFlow()
+    val remoteVirtualObservationActive: StateFlow<Boolean> =
+        remoteClient.state.map { it.isRemoteActive && it.host.virtualObservation }.stateIn(
+            viewModelScope, SharingStarted.Eagerly, false
+        )
+    val remoteVirtualObservationBusy: StateFlow<Boolean> =
+        remoteClient.state.map { it.isRemoteActive && it.host.virtualObservationBusy }.stateIn(
+            viewModelScope, SharingStarted.Eagerly, false
+        )
+    val remoteVirtualObservationMessage: StateFlow<String?> =
+        remoteClient.state.map { if (it.isRemoteActive) it.host.virtualObservationMessage else null }.stateIn(
+            viewModelScope, SharingStarted.Eagerly, null
+        )
+    private var virtualObservationJob: Job? = null
+    private var virtualObservationStartToken = 0L
 
     fun startVirtualObservation() {
-        if (_virtualObservationBusy.value || _virtualObservation.value != null) return
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.StartVirtualObservation)
+            return
+        }
+        if (_virtualObservationBusy.value || _virtualObservation.value != null ||
+            virtualObservationJob?.isActive == true
+        ) return
+        val token = ++virtualObservationStartToken
+        _virtualObservationMessage.value = ""
         _virtualObservationBusy.value = true
-        viewModelScope.launch {
+        virtualObservationJob = viewModelScope.launch {
             var session: com.indigo.mobileobservatory.simulation.VirtualObservatorySession? = null
             try {
+                requireVirtualObservationStart(token)
                 check(cameraManager.activeCamera == null && guideCameraManager.activeCamera == null &&
                     !mountModule.isConnected && !mountBusy.value) { app.getString(R.string.virtual_disconnect_first) }
                 session = withContext(Dispatchers.IO) { com.indigo.mobileobservatory.simulation.VirtualObservatorySession(app) }
+                requireVirtualObservationStart(token)
                 check(cameraManager.openVirtualCamera(session.primary)) { app.getString(R.string.virtual_disconnect_first) }
+                requireVirtualObservationStart(token)
                 check(guideCameraManager.openVirtualCamera(session.guide)) { app.getString(R.string.virtual_disconnect_first) }
+                requireVirtualObservationStart(token)
                 mountModule.connectVirtual(session.mount)
+                requireVirtualObservationStart(token)
                 _virtualObservation.value = session
                 _virtualObservationMessage.value = ""
+            } catch (cancelled: CancellationException) {
+                session?.let { created ->
+                    if (_virtualObservation.value !== created) cleanupFailedVirtualObservation(created)
+                }
+                throw cancelled
             } catch (failure: Exception) {
-                session?.let {
-                    if (cameraManager.activeCamera === it.primary) disconnectCamera()
-                    if (guideCameraManager.activeCamera === it.guide) disconnectGuideCamera()
-                    it.close()
+                session?.let { created ->
+                    if (_virtualObservation.value !== created) cleanupFailedVirtualObservation(created)
                 }
                 FileLogger.e("VirtualObservation", "Failed to connect virtual devices", failure)
-                _virtualObservationMessage.value = if (failure.message == app.getString(R.string.virtual_disconnect_first))
-                    app.getString(R.string.virtual_disconnect_first) else app.getString(R.string.virtual_start_failed)
-                if (failure is CancellationException) throw failure
-            } finally { _virtualObservationBusy.value = false }
+                if (virtualObservationStartToken == token) {
+                    _virtualObservationMessage.value =
+                        if (failure.message == app.getString(R.string.virtual_disconnect_first))
+                            app.getString(R.string.virtual_disconnect_first)
+                        else app.getString(R.string.virtual_start_failed)
+                }
+            } finally {
+                if (virtualObservationStartToken == token) {
+                    _virtualObservationBusy.value = false
+                    virtualObservationJob = null
+                }
+            }
         }
     }
 
     fun stopVirtualObservation() {
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.StopVirtualObservation)
+            return
+        }
+        virtualObservationStartToken++
+        _virtualObservationMessage.value = ""
+        virtualObservationJob?.takeIf { it.isActive }?.cancel()
+        virtualObservationJob = null
+        _virtualObservationBusy.value = false
         val session = _virtualObservation.value ?: return
         stopMountMotion()
         _virtualObservation.value = null
@@ -342,6 +390,20 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (guideCameraManager.activeCamera === session.guide) disconnectGuideCamera()
         mountModule.disconnectMount()
         session.close()
+    }
+
+    private suspend fun requireVirtualObservationStart(token: Long) {
+        if (virtualObservationStartToken != token) {
+            throw CancellationException("Virtual observation start superseded")
+        }
+        currentCoroutineContext().ensureActive()
+    }
+
+    private fun cleanupFailedVirtualObservation(created: com.indigo.mobileobservatory.simulation.VirtualObservatorySession) {
+        if (cameraManager.activeCamera === created.primary) disconnectCamera()
+        if (guideCameraManager.activeCamera === created.guide) disconnectGuideCamera()
+        if (mountModule.virtualObservatory === created.model) mountModule.disconnectMount()
+        created.close()
     }
     private val virtualSequenceHardware = if (BuildConfig.EMULATOR_TEST) {
         VirtualSequenceHardware()
@@ -370,11 +432,20 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     val previewPerformance: StateFlow<PreviewPerformanceStats> = previewPipeline.performance
 
     val histogram: StateFlow<HistogramData?> = frameProcessor.histogram
-    internal val focusTrace get() = previewPipeline.focusAssist.state
+    private val remoteFocusAssist = RemoteFocusAssist()
+    internal val focusTrace: StateFlow<FocusTrace> =
+        combine(remoteClient.state, previewPipeline.focusAssist.state, remoteFocusAssist.state) {
+                remote, local, remoteTrace ->
+            if (remote.isRemoteActive) remoteTrace else local
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, previewPipeline.focusAssist.state.value)
 
     private val _focusAssistEnabled = MutableStateFlow(false)
+    private val _remoteFocusAssistEnabled = MutableStateFlow(false)
     val focusAssistEnabled: StateFlow<Boolean> =
-        remoteMirror.override(_focusAssistEnabled.asStateFlow()) { false }
+        combine(remoteClient.state, _focusAssistEnabled, _remoteFocusAssistEnabled) {
+                remote, local, remoteActive ->
+            if (remote.isRemoteActive) remoteActive else local
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     private val _lp750PreviewEnabled = MutableStateFlow(false)
     val lp750PreviewEnabled: StateFlow<Boolean> =
@@ -803,6 +874,31 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             remoteMirror.isActive.collect { active ->
                 if (active) stopLocalTasksForRemote()
+            }
+        }
+        viewModelScope.launch {
+            remoteClient.previewFrame.collect { frame ->
+                if (!_remoteFocusAssistEnabled.value || !remoteActive()) return@collect
+                val current = frame ?: return@collect
+                val selection = remoteFocusAssist.currentSelection() ?: return@collect
+                val bitmap = current.bitmap
+                val width = bitmap.width
+                val height = bitmap.height
+                if (width <= 0 || height <= 0) return@collect
+                if (selection.sourceWidth != width || selection.sourceHeight != height) {
+                    remoteFocusAssist.clear()
+                    return@collect
+                }
+                val nowNanos = System.nanoTime()
+                if (!remoteFocusAssist.isSampleDue(nowNanos)) return@collect
+                val region = selection.region
+                withContext(Dispatchers.Default) {
+                    val pixels = IntArray(region.width * region.height)
+                    bitmap.getPixels(pixels, 0, region.width, region.x, region.y, region.width, region.height)
+                    remoteFocusAssist.measure(
+                        pixels, selection, width, height, current.sequence, nowNanos
+                    )
+                }
             }
         }
     }
@@ -5562,7 +5658,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     fun toggleFocusAssist() {
         if (remoteActive()) {
-            _statusMessage.value = "远程主机画面不支持本地对焦辅助"
+            if (_remoteFocusAssistEnabled.value) {
+                _remoteFocusAssistEnabled.value = false
+                remoteFocusAssist.clear()
+            } else {
+                remoteFocusAssist.clear()
+                _remoteFocusAssistEnabled.value = true
+            }
             return
         }
         if (_focusAssistEnabled.value) closeFocusAssist() else {
@@ -5573,19 +5675,36 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     internal fun closeFocusAssist() {
         _focusAssistEnabled.value = false
+        _remoteFocusAssistEnabled.value = false
         frameProcessor.focusAssistEnabled = false
-        reselectFocusTarget()
+        previewPipeline.focusAssist.clear()
+        remoteFocusAssist.clear()
     }
 
     internal fun applyFocusTarget(width: Int, height: Int, region: Roi, target: FocusTarget) {
+        if (remoteActive()) {
+            if (!_remoteFocusAssistEnabled.value) return
+            val frame = capturePreviewFrame.value ?: return
+            if (frame.sourceWidth == width && frame.sourceHeight == height) {
+                remoteFocusAssist.apply(width, height, region, target)
+            }
+            return
+        }
         if (!_focusAssistEnabled.value) return
         val frame = capturePreviewFrame.value ?: return
         if (frame.sourceWidth == width && frame.sourceHeight == height)
             previewPipeline.focusAssist.apply(width, height, region, target)
     }
 
-    internal fun reselectFocusTarget() = previewPipeline.focusAssist.clear()
-    internal fun resetFocusScale() = previewPipeline.focusAssist.resetHistory()
+    internal fun reselectFocusTarget() {
+        if (remoteActive()) remoteFocusAssist.clear()
+        else previewPipeline.focusAssist.clear()
+    }
+
+    internal fun resetFocusScale() {
+        if (remoteActive()) remoteFocusAssist.resetHistory()
+        else previewPipeline.focusAssist.resetHistory()
+    }
 
     fun setFilterWheelPosition(pos: Int) {
         if (remoteActive()) {

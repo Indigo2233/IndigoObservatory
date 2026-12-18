@@ -16,6 +16,7 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -75,7 +76,10 @@ class RemoteClientProtocolTest {
                         .put("isController", context.control.isController))
                     .put("host", JSONObject()
                         .put("phase", "running")
-                        .put("clients", clients))
+                        .put("clients", clients)
+                        .put("virtualObservation", true)
+                        .put("virtualObservationBusy", false)
+                        .put("virtualObservationMessage", "real camera connected"))
                     .put("camera", JSONObject()
                         .put("name", "Test Camera")
                         .put("state", "connected"))
@@ -118,6 +122,9 @@ class RemoteClientProtocolTest {
                 assertEquals(3, state.sequenceDone)
                 assertEquals(10, state.sequencePlanned)
                 assertTrue(state.isController)
+                assertTrue(state.host.virtualObservation)
+                assertFalse(state.host.virtualObservationBusy)
+                assertEquals("real camera connected", state.host.virtualObservationMessage)
                 assertEquals(
                     setOf("frame.main", "camera.exposure"),
                     state.capabilities
@@ -126,6 +133,55 @@ class RemoteClientProtocolTest {
                 client.close()
             }
         } finally {
+            server.stop()
+        }
+    }
+
+    @Test
+    fun nullHostTelemetryFieldsAreNotParsedAsLiteralNull() = runBlocking {
+        val host = object : RemoteHostPort {
+            override fun statusJson(context: RemoteRequestContext, clients: Int): String = JSONObject()
+                .put("ok", true)
+                .put("role", context.role.name.lowercase())
+                .put("protocol", JSONObject()
+                    .put("version", 2)
+                    .put("capabilities", JSONArray().put("files.browse")))
+                .put("control", JSONObject()
+                    .put("held", true)
+                    .put("isController", context.control.isController))
+                .put("host", JSONObject()
+                    .put("phase", "running")
+                    .put("clients", clients)
+                    .put("hotspotSsid", JSONObject.NULL)
+                    .put("message", JSONObject.NULL)
+                    .put("virtualObservation", false)
+                    .put("virtualObservationBusy", false)
+                    .put("virtualObservationMessage", JSONObject.NULL))
+                .toString()
+
+            override fun frame(kind: String): EncodedRemoteFrame? = null
+            override fun execute(context: RemoteRequestContext, command: RemoteCommandEnvelope): String =
+                RemoteCommandCodec.accepted("accepted", command.commandId)
+            override fun clientsChanged(clients: Int) = Unit
+        }
+        val server = RemoteHttpServer(
+            0,
+            RemoteCredentials("control-token", "view-token"),
+            host,
+            "<!doctype html><title>host</title>"
+        )
+        server.start(1_000, true)
+        val client = RemoteClientController()
+        try {
+            client.connect("http://127.0.0.1:${server.listeningPort}/session?token=control-token")
+            val state = withTimeout(5_000) {
+                client.state.first { it.phase == RemoteClientPhase.CONNECTED }
+            }
+            assertNull(state.host.hotspotSsid)
+            assertNull(state.host.message)
+            assertNull(state.host.virtualObservationMessage)
+        } finally {
+            client.close()
             server.stop()
         }
     }

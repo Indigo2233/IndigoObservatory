@@ -280,7 +280,6 @@ private fun deviceSummary(viewModel: CameraViewModel, destination: DeviceControl
 @Composable
 private fun EquipmentList(viewModel: CameraViewModel, onOpen: (DeviceControlDestination) -> Unit) {
     val scanError by viewModel.accessoryScanError.collectAsStateWithPageLifecycle()
-    val remoteActive by viewModel.remoteSessionActive.collectAsStateWithPageLifecycle()
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(vertical = 8.dp)
     ) {
@@ -293,7 +292,7 @@ private fun EquipmentList(viewModel: CameraViewModel, onOpen: (DeviceControlDest
                 Icon(Icons.Default.Refresh, stringResource(R.string.scan))
             }
         }
-        if (!remoteActive) Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) { VirtualObservationEntry(viewModel) }
+        Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) { VirtualObservationEntry(viewModel) }
         DeviceControlDestination.equipment.forEach { destination ->
             val summary = deviceSummary(viewModel, destination)
             Row(

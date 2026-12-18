@@ -137,6 +137,8 @@ sealed interface RemoteCommand {
     data object DisconnectMainCamera : RemoteCommand
     data object StartSimulatedCamera : RemoteCommand
     data object StopSimulatedCamera : RemoteCommand
+    data object StartVirtualObservation : RemoteCommand
+    data object StopVirtualObservation : RemoteCommand
     data object ScanGuideCameras : RemoteCommand
     data class ConnectGuideCamera(val serialNumber: String) : RemoteCommand
     data object DisconnectGuideCamera : RemoteCommand
@@ -631,6 +633,8 @@ internal object RemoteCommandCodec {
             "camera.main.disconnect" -> RemoteCommand.DisconnectMainCamera
             "camera.simulated.start" -> RemoteCommand.StartSimulatedCamera
             "camera.simulated.stop" -> RemoteCommand.StopSimulatedCamera
+            "camera.virtualObservation.start" -> RemoteCommand.StartVirtualObservation
+            "camera.virtualObservation.stop" -> RemoteCommand.StopVirtualObservation
             "guide.camera.scan" -> RemoteCommand.ScanGuideCameras
             "guide.camera.connect" -> RemoteCommand.ConnectGuideCamera(
                 serialNumber = root.requireString("serialNumber", 1, 80).trim().also {
@@ -1245,6 +1249,10 @@ internal object RemoteCommandCodec {
             .put("type", "camera.simulated.start")
         RemoteCommand.StopSimulatedCamera -> JSONObject()
             .put("type", "camera.simulated.stop")
+        RemoteCommand.StartVirtualObservation -> JSONObject()
+            .put("type", "camera.virtualObservation.start")
+        RemoteCommand.StopVirtualObservation -> JSONObject()
+            .put("type", "camera.virtualObservation.stop")
         RemoteCommand.ScanGuideCameras -> JSONObject()
             .put("type", "guide.camera.scan")
         is RemoteCommand.ConnectGuideCamera -> JSONObject()

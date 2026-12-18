@@ -152,6 +152,7 @@ internal fun MediaFileBrowser(
     onPlateSolve: (() -> Unit)?,
     importState: LibraryImportState?,
     onCancelImport: () -> Unit,
+    onRemoteDelete: (suspend (List<VideoFileInfo>) -> Boolean)? = null,
     remoteMode: Boolean = false,
     onRefresh: (Set<File>) -> Unit
 ) {
@@ -226,8 +227,31 @@ internal fun MediaFileBrowser(
     }
 
     fun moveToTrash(targets: List<VideoFileInfo>) {
-        val trash = trashDir ?: return
         if (blocked || targets.isEmpty()) return
+        if (remoteMode) {
+            val deletion = onRemoteDelete ?: return
+            mutating = true
+            scope.launch {
+                val succeeded = try {
+                    deletion(targets)
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Throwable) {
+                    false
+                } finally {
+                    mutating = false
+                }
+                selectedPaths = emptyList()
+                selecting = false
+                pendingTrash = emptyList()
+                onRefresh(emptySet())
+                if (!succeeded) {
+                    notification.showSnackbar(context.getString(R.string.media_trash_failed))
+                }
+            }
+            return
+        }
+        val trash = trashDir ?: return
         mutating = true
         scope.launch {
             val moved = try {
@@ -386,7 +410,8 @@ internal fun MediaFileBrowser(
                     selectedPaths = if (selectedFiles.size == files.size) emptyList() else files.map { it.file.absolutePath }
                 },
                 onClose = ::closeSelection,
-                onMoveToTrash = if (trashDir == null) null else ({ pendingTrash = selectedFiles })
+                onMoveToTrash = if (trashDir == null && !remoteMode) null else ({ pendingTrash = selectedFiles }),
+                remoteMode = remoteMode
             )
         } else {
             Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 4.dp),
@@ -418,11 +443,11 @@ internal fun MediaFileBrowser(
                             Icon(Icons.Default.Layers, stringResource(R.string.stack_offline_title))
                         }
                     }
-                    if (!remoteMode) {
-                        MediaActionsMenu(stringResource(R.string.media_more_actions), Modifier.testTag("media-library-more"), !blocked) { close ->
-                            DropdownMenuItem(text = { Text(stringResource(R.string.media_batch_select)) },
-                                enabled = files.isNotEmpty() && importState?.busy != true,
-                                onClick = { close(); selecting = true })
+                    MediaActionsMenu(stringResource(R.string.media_more_actions), Modifier.testTag("media-library-more"), !blocked) { close ->
+                        DropdownMenuItem(text = { Text(stringResource(R.string.media_batch_select)) },
+                            enabled = files.isNotEmpty() && importState?.busy != true,
+                            onClick = { close(); selecting = true })
+                        if (!remoteMode) {
                             onPlateSolve?.let { solve ->
                                 DropdownMenuItem(text = { Text(stringResource(R.string.plate_solve)) },
                                     onClick = { close(); solve() }, modifier = Modifier.testTag("media-plate-solve"))
@@ -476,7 +501,7 @@ internal fun MediaFileBrowser(
                                 else -> onSelect(info)
                             }
                         }),
-                        onLongClick = if (remoteMode || showTrash || selecting || importState?.busy == true) null else ({
+                        onLongClick = if (showTrash || selecting || importState?.busy == true) null else ({
                             selecting = true
                             selectedPaths = listOf(info.file.absolutePath)
                         }),
@@ -489,7 +514,13 @@ internal fun MediaFileBrowser(
                             selecting -> Checkbox(checked = checked, onCheckedChange = null, enabled = !blocked,
                                 modifier = Modifier.padding(horizontal = 12.dp))
                             else -> {
-                                if (!remoteMode) {
+                                if (remoteMode) {
+                                    MediaActionsMenu(stringResource(R.string.media_file_actions, info.name),
+                                        Modifier.testTag("media-file-menu-${info.name}"), enabled = !blocked) { close ->
+                                        DropdownMenuItem(text = { Text(stringResource(R.string.media_move_to_trash)) },
+                                            onClick = { close(); pendingTrash = listOf(info) })
+                                    }
+                                } else {
                                     MediaActionsMenu(stringResource(R.string.media_file_actions, info.name),
                                         Modifier.testTag("media-file-menu-${info.name}"), enabled = !blocked) { close ->
                                         val fitsSequence = info.format == "FITS" && info.file.isDirectory

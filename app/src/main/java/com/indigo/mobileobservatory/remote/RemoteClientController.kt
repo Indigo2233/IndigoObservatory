@@ -1034,6 +1034,8 @@ class RemoteClientController(
         RemoteCommand.DisconnectMainCamera -> "camera.main.disconnect"
         RemoteCommand.StartSimulatedCamera -> "camera.simulated.start"
         RemoteCommand.StopSimulatedCamera -> "camera.simulated.stop"
+        RemoteCommand.StartVirtualObservation -> "camera.virtualObservation.start"
+        RemoteCommand.StopVirtualObservation -> "camera.virtualObservation.stop"
         RemoteCommand.ScanGuideCameras -> "guide.camera.scan"
         is RemoteCommand.ConnectGuideCamera -> "guide.camera.connect"
         RemoteCommand.DisconnectGuideCamera -> "guide.camera.disconnect"
@@ -1623,9 +1625,12 @@ internal class RemoteClientHttpSession private constructor(
                     phase = host?.optString("phase")?.takeIf(String::isNotBlank),
                     clients = host?.optInt("clients", 0) ?: 0,
                     useHotspot = host?.optBoolean("useHotspot", false) ?: false,
-                    hotspotSsid = host?.optString("hotspotSsid")?.takeIf(String::isNotBlank),
+                    hotspotSsid = host?.optStringOrNull("hotspotSsid")?.takeIf(String::isNotBlank),
                     addresses = host?.optJSONArray("addresses").strings(),
-                    message = host?.optString("message")?.takeIf(String::isNotBlank)
+                    message = host?.optStringOrNull("message")?.takeIf(String::isNotBlank),
+                    virtualObservation = host?.optBoolean("virtualObservation", false) ?: false,
+                    virtualObservationBusy = host?.optBoolean("virtualObservationBusy", false) ?: false,
+                    virtualObservationMessage = host?.optStringOrNull("virtualObservationMessage")?.takeIf(String::isNotBlank)
                 ),
                 camera = RemoteCameraTelemetry(
                     state = camera?.optString("state")?.takeIf(String::isNotBlank),

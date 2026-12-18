@@ -16,7 +16,10 @@ data class RemoteHostTelemetry(
     val useHotspot: Boolean = false,
     val hotspotSsid: String? = null,
     val addresses: List<String> = emptyList(),
-    val message: String? = null
+    val message: String? = null,
+    val virtualObservation: Boolean = false,
+    val virtualObservationBusy: Boolean = false,
+    val virtualObservationMessage: String? = null
 )
 
 data class RemoteCoolingInfo(

@@ -237,6 +237,8 @@ class RemoteProtocolTest {
             RemoteCommand.DisconnectMainCamera,
             RemoteCommand.StartSimulatedCamera,
             RemoteCommand.StopSimulatedCamera,
+            RemoteCommand.StartVirtualObservation,
+            RemoteCommand.StopVirtualObservation,
             RemoteCommand.ScanGuideCameras,
             RemoteCommand.ConnectGuideCamera("SN-GUIDE-001"),
             RemoteCommand.DisconnectGuideCamera,
