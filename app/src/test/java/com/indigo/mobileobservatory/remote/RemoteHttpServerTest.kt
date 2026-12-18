@@ -1,8 +1,11 @@
 package com.indigo.mobileobservatory.remote
 
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URI
+import java.nio.file.Files
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -108,6 +111,86 @@ class RemoteHttpServerTest {
             assertEquals(403, viewerCommand.first)
         } finally {
             server.stop()
+        }
+    }
+
+    @Test
+    fun fileListAndDownloadRequireControlSessionAndOpaqueIds() {
+        val root = Files.createTempDirectory("indigo-http-files").toFile()
+        val captures = File(root, "captures").apply { mkdirs() }
+        File(captures, "JPG/shot.jpg").apply {
+            parentFile?.mkdirs()
+            writeText("file-content")
+        }
+        val repository = RemoteFileRepository(captures, null)
+        val host = object : RemoteHostPort, RemoteFilePort {
+            override fun statusJson(context: RemoteRequestContext, clients: Int): String =
+                JSONObject()
+                    .put("ok", true)
+                    .put("role", context.role.name.lowercase())
+                    .put("protocol", JSONObject().put("version", 2))
+                    .put("control", JSONObject()
+                        .put("held", true)
+                        .put("isController", context.control.isController))
+                    .toString()
+
+            override fun frame(kind: String): EncodedRemoteFrame? = null
+            override fun execute(context: RemoteRequestContext, command: RemoteCommandEnvelope): String =
+                RemoteCommandCodec.accepted("accepted", command.commandId)
+            override fun clientsChanged(clients: Int) = Unit
+            override fun listRemoteFiles(
+                context: RemoteRequestContext,
+                scope: String?,
+                offset: Int,
+                limit: Int,
+                query: String?
+            ): String = RemoteFileRepository.pageJson(repository.list(scope, offset, limit, query))
+
+            override fun openRemoteFile(context: RemoteRequestContext, id: String): RemoteFileDownload? {
+                val entry = repository.find(id) ?: return null
+                return RemoteFileDownload(entry.file, RemoteFileRepository.mimeType(entry.kind), entry.name)
+            }
+        }
+        val server = RemoteHttpServer(
+            0,
+            RemoteCredentials("control-token", "view-token"),
+            host,
+            "<!doctype html><title>remote</title>"
+        )
+        server.start(1_000, true)
+        try {
+            val base = "http://127.0.0.1:${server.listeningPort}"
+            val controlCookie = request("$base/session?token=control-token", followRedirects = false)
+                .second["Set-Cookie"]!!.singleOrNull().orEmpty()
+            val viewCookie = request("$base/session?token=view-token", followRedirects = false)
+                .second["Set-Cookie"]!!.singleOrNull().orEmpty()
+            assertTrue(controlCookie.startsWith("indigo_remote="))
+            assertTrue(viewCookie.startsWith("indigo_remote="))
+
+            assertEquals(403, request("$base/api/v1/files", cookie = viewCookie).first)
+            val listing = request("$base/api/v1/files?scope=captures", cookie = controlCookie)
+            assertEquals(200, listing.first)
+            val rootJson = JSONObject(listing.second.body)
+            val entry = rootJson.getJSONArray("files").getJSONObject(0)
+            val id = entry.getString("id")
+            assertTrue(id.startsWith("f-"))
+            assertEquals("shot.jpg", entry.getString("name"))
+            assertFalse(listing.second.body.contains(captures.absolutePath.replace("\\", "\\\\")))
+
+            assertEquals(403, request("$base/api/v1/files/$id", cookie = viewCookie).first)
+            val download = request("$base/api/v1/files/$id", cookie = controlCookie)
+            assertEquals(200, download.first)
+            assertEquals("file-content", download.second.body)
+            assertTrue(download.second["Content-Disposition"]!!.single().contains("shot.jpg"))
+            assertTrue(download.second["Content-Disposition"]!!.single().contains("attachment"))
+
+            assertEquals(
+                404,
+                request("$base/api/v1/files/f-000000000000000000000000", cookie = controlCookie).first
+            )
+        } finally {
+            server.stop()
+            root.deleteRecursively()
         }
     }
 

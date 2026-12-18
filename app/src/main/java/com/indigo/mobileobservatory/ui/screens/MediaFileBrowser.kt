@@ -152,6 +152,7 @@ internal fun MediaFileBrowser(
     onPlateSolve: (() -> Unit)?,
     importState: LibraryImportState?,
     onCancelImport: () -> Unit,
+    remoteMode: Boolean = false,
     onRefresh: (Set<File>) -> Unit
 ) {
     val context = LocalContext.current
@@ -406,27 +407,29 @@ internal fun MediaFileBrowser(
                             onClick = { close(); confirmEmpty = true })
                     }
                 } else {
-                    onImport?.let { importMedia ->
+                    if (!remoteMode) onImport?.let { importMedia ->
                         IconButton(onClick = importMedia, enabled = importState?.busy != true && !blocked,
                             modifier = Modifier.testTag("media-import")) {
                             Icon(Icons.Default.Add, stringResource(R.string.wf_import_video))
                         }
                     }
-                    onPostStack?.let { stack ->
+                    if (!remoteMode) onPostStack?.let { stack ->
                         IconButton(onClick = stack, enabled = !blocked, modifier = Modifier.testTag("media-post-stack")) {
                             Icon(Icons.Default.Layers, stringResource(R.string.stack_offline_title))
                         }
                     }
-                    MediaActionsMenu(stringResource(R.string.media_more_actions), Modifier.testTag("media-library-more"), !blocked) { close ->
-                        DropdownMenuItem(text = { Text(stringResource(R.string.media_batch_select)) },
-                            enabled = files.isNotEmpty() && importState?.busy != true,
-                            onClick = { close(); selecting = true })
-                        onPlateSolve?.let { solve ->
-                            DropdownMenuItem(text = { Text(stringResource(R.string.plate_solve)) },
-                                onClick = { close(); solve() }, modifier = Modifier.testTag("media-plate-solve"))
+                    if (!remoteMode) {
+                        MediaActionsMenu(stringResource(R.string.media_more_actions), Modifier.testTag("media-library-more"), !blocked) { close ->
+                            DropdownMenuItem(text = { Text(stringResource(R.string.media_batch_select)) },
+                                enabled = files.isNotEmpty() && importState?.busy != true,
+                                onClick = { close(); selecting = true })
+                            onPlateSolve?.let { solve ->
+                                DropdownMenuItem(text = { Text(stringResource(R.string.plate_solve)) },
+                                    onClick = { close(); solve() }, modifier = Modifier.testTag("media-plate-solve"))
+                            }
+                            DropdownMenuItem(text = { Text(stringResource(R.string.trash)) }, enabled = trashDir != null,
+                                onClick = { close(); showTrash = true })
                         }
-                        DropdownMenuItem(text = { Text(stringResource(R.string.trash)) }, enabled = trashDir != null,
-                            onClick = { close(); showTrash = true })
                     }
                 }
             }
@@ -469,11 +472,11 @@ internal fun MediaFileBrowser(
                         onClick = if (showTrash) null else ({
                             when {
                                 selecting -> toggle(info)
-                                info.format == "MP4" -> openMp4(context, info.file)
+                                info.format == "MP4" && !remoteMode -> openMp4(context, info.file)
                                 else -> onSelect(info)
                             }
                         }),
-                        onLongClick = if (showTrash || selecting || importState?.busy == true) null else ({
+                        onLongClick = if (remoteMode || showTrash || selecting || importState?.busy == true) null else ({
                             selecting = true
                             selectedPaths = listOf(info.file.absolutePath)
                         }),
@@ -486,39 +489,41 @@ internal fun MediaFileBrowser(
                             selecting -> Checkbox(checked = checked, onCheckedChange = null, enabled = !blocked,
                                 modifier = Modifier.padding(horizontal = 12.dp))
                             else -> {
-                                MediaActionsMenu(stringResource(R.string.media_file_actions, info.name),
-                                    Modifier.testTag("media-file-menu-${info.name}"), enabled = !blocked) { close ->
-                                    val fitsSequence = info.format == "FITS" && info.file.isDirectory
-                                    val recordingFrames = info.format == "SER" || info.format == "PSER"
-                                    if (recordingFrames || fitsSequence && trashDir != null) {
-                                        DropdownMenuItem(text = { Text(stringResource(R.string.stack_review_frames)) },
-                                            onClick = { close(); onReviewFrames(info.file) })
+                                if (!remoteMode) {
+                                    MediaActionsMenu(stringResource(R.string.media_file_actions, info.name),
+                                        Modifier.testTag("media-file-menu-${info.name}"), enabled = !blocked) { close ->
+                                        val fitsSequence = info.format == "FITS" && info.file.isDirectory
+                                        val recordingFrames = info.format == "SER" || info.format == "PSER"
+                                        if (recordingFrames || fitsSequence && trashDir != null) {
+                                            DropdownMenuItem(text = { Text(stringResource(R.string.stack_review_frames)) },
+                                                onClick = { close(); onReviewFrames(info.file) })
+                                        }
+                                        if (onStackFile != null && (recordingFrames || fitsSequence)) {
+                                            DropdownMenuItem(text = { Text(stringResource(R.string.media_stack_action)) },
+                                                onClick = { close(); onStackFile(info.file) }, modifier = Modifier.testTag("media-stack-${info.name}"))
+                                        }
+                                        if (onSolarScanFile != null && info.format == "SER") {
+                                            DropdownMenuItem(
+                                                text = { Text(stringResource(R.string.solar_scan_reconstruct)) },
+                                                onClick = { close(); onSolarScanFile(info.file) },
+                                                modifier = Modifier.testTag("media-solar-${info.name}")
+                                            )
+                                        }
+                                        if (info.file.isFile) {
+                                            DropdownMenuItem(text = { Text(stringResource(R.string.rename)) }, onClick = {
+                                                close()
+                                                renameText = info.file.nameWithoutExtension
+                                                renameError = null
+                                                renameTarget = info
+                                            }, modifier = Modifier.testTag("media-rename-${info.name}"))
+                                            DropdownMenuItem(text = { Text(stringResource(R.string.media_batch_share)) }, onClick = {
+                                                close()
+                                                shareFiles(listOf(info.file))
+                                            }, modifier = Modifier.testTag("media-share-${info.name}"))
+                                        }
+                                        DropdownMenuItem(text = { Text(stringResource(R.string.media_move_to_trash)) }, enabled = trashDir != null,
+                                            onClick = { close(); pendingTrash = listOf(info) })
                                     }
-                                    if (onStackFile != null && (recordingFrames || fitsSequence)) {
-                                        DropdownMenuItem(text = { Text(stringResource(R.string.media_stack_action)) },
-                                            onClick = { close(); onStackFile(info.file) }, modifier = Modifier.testTag("media-stack-${info.name}"))
-                                    }
-                                    if (onSolarScanFile != null && info.format == "SER") {
-                                        DropdownMenuItem(
-                                            text = { Text(stringResource(R.string.solar_scan_reconstruct)) },
-                                            onClick = { close(); onSolarScanFile(info.file) },
-                                            modifier = Modifier.testTag("media-solar-${info.name}")
-                                        )
-                                    }
-                                    if (info.file.isFile) {
-                                        DropdownMenuItem(text = { Text(stringResource(R.string.rename)) }, onClick = {
-                                            close()
-                                            renameText = info.file.nameWithoutExtension
-                                            renameError = null
-                                            renameTarget = info
-                                        }, modifier = Modifier.testTag("media-rename-${info.name}"))
-                                        DropdownMenuItem(text = { Text(stringResource(R.string.media_batch_share)) }, onClick = {
-                                            close()
-                                            shareFiles(listOf(info.file))
-                                        }, modifier = Modifier.testTag("media-share-${info.name}"))
-                                    }
-                                    DropdownMenuItem(text = { Text(stringResource(R.string.media_move_to_trash)) }, enabled = trashDir != null,
-                                        onClick = { close(); pendingTrash = listOf(info) })
                                 }
                             }
                         }
@@ -568,7 +573,8 @@ private fun MediaFileRow(
     actions: @Composable () -> Unit
 ) {
     val date = remember(info) {
-        DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(info.file.lastModified()))
+        DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
+            .format(Date(info.modifiedMs ?: info.file.lastModified()))
     }
     val expiry = remember(trashExpiresAtMs) {
         trashExpiresAtMs

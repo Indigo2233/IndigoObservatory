@@ -121,11 +121,11 @@ internal fun CaptureWorkspaceScreen(
     val captureFormat by viewModel.captureFormat.collectAsStateWithPageLifecycle()
     val recordFormat by viewModel.recordFormat.collectAsStateWithPageLifecycle()
     val recordLimit by viewModel.recordLimit.collectAsStateWithPageLifecycle()
-    val liveStackState by viewModel.stacking.live.state.collectAsStateWithPageLifecycle()
+    val liveStackState by viewModel.liveStackState.collectAsStateWithPageLifecycle()
     val previewPaused by viewModel.previewPaused.collectAsStateWithPageLifecycle()
     val captureNotice by viewModel.captureNotice.collectAsStateWithPageLifecycle()
     val recordingFinalizing by viewModel.recordingFinalizing.collectAsStateWithPageLifecycle()
-    val sequencePhase = if (SequenceFeature.ENABLED) viewModel.sequenceRuntime.state.collectAsStateWithPageLifecycle().value.phase else null
+    val sequencePhase = if (SequenceFeature.ENABLED) viewModel.sequenceRunState.collectAsStateWithPageLifecycle().value.phase else null
     val selectionEditable = viewModel.canEditCaptureSelection(isRecording || recordingFinalizing, liveStackState.phase,
         sequencePhase == SequencePhase.Running || sequencePhase == SequencePhase.Paused)
     val focusAssistEnabled by viewModel.focusAssistEnabled.collectAsStateWithPageLifecycle()
@@ -133,7 +133,7 @@ internal fun CaptureWorkspaceScreen(
     val cameraCfa by viewModel.cameraCfa.collectAsStateWithPageLifecycle()
     val showCameraCfa by viewModel.showCameraCfaDialog.collectAsStateWithPageLifecycle()
     val cameraCfaApplying by viewModel.cameraCfaApplying.collectAsStateWithPageLifecycle()
-    val cfaLiveState by viewModel.stacking.live.state.collectAsStateWithPageLifecycle()
+    val cfaLiveState by viewModel.liveStackState.collectAsStateWithPageLifecycle()
     val cfaCalibrationState by viewModel.stacking.calibration.state.collectAsStateWithPageLifecycle()
     val cfaCalibrationMessage = stringResource(R.string.camera_cfa_busy_calibration)
 
@@ -248,13 +248,15 @@ internal fun CaptureWorkspaceScreen(
         vulkanEnabled = viewModel.vulkanPreviewEnabled.collectAsStateWithPageLifecycle().value,
         vulkanStatus = viewModel.vulkanPreviewStatus.collectAsStateWithPageLifecycle().value)
     val sensorHeight = imagingHeight
+    val remoteState = viewModel.remoteClient.state.collectAsStateWithPageLifecycle().value
     val activeCamera = viewModel.cameraManager.activeCamera
-    val roiMinW = activeCamera?.roiMinWidth ?: 8
-    val roiMinH = activeCamera?.roiMinHeight ?: 8
-    val roiWidthStep = activeCamera?.roiWidthStep ?: 8
-    val roiHeightStep = activeCamera?.roiHeightStep ?: 8
-    val roiOffsetXStep = activeCamera?.roiOffsetXStep ?: 1
-    val roiOffsetYStep = activeCamera?.roiOffsetYStep ?: 1
+    val remoteCamera = remoteState.camera
+    val roiMinW = if (remoteState.isRemoteActive) remoteCamera.roiMinWidth ?: 8 else activeCamera?.roiMinWidth ?: 8
+    val roiMinH = if (remoteState.isRemoteActive) remoteCamera.roiMinHeight ?: 8 else activeCamera?.roiMinHeight ?: 8
+    val roiWidthStep = if (remoteState.isRemoteActive) remoteCamera.roiWidthStep ?: 8 else activeCamera?.roiWidthStep ?: 8
+    val roiHeightStep = if (remoteState.isRemoteActive) remoteCamera.roiHeightStep ?: 8 else activeCamera?.roiHeightStep ?: 8
+    val roiOffsetXStep = if (remoteState.isRemoteActive) remoteCamera.roiOffsetXStep ?: 1 else activeCamera?.roiOffsetXStep ?: 1
+    val roiOffsetYStep = if (remoteState.isRemoteActive) remoteCamera.roiOffsetYStep ?: 1 else activeCamera?.roiOffsetYStep ?: 1
     val roiLimits = RoiEditingLimits(
         sensorWidth = sensorWidth,
         sensorHeight = sensorHeight,

@@ -60,6 +60,7 @@ import com.indigo.mobileobservatory.remote.RemoteClientPhase
 import com.indigo.mobileobservatory.remote.RemoteClientState
 import com.indigo.mobileobservatory.remote.RemoteHostPhase
 import com.indigo.mobileobservatory.remote.RemoteObservatoryState
+import com.indigo.mobileobservatory.remote.RemoteSessionRole
 import com.indigo.mobileobservatory.ui.viewmodel.CameraViewModel
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
@@ -327,6 +328,13 @@ private fun RemoteClientSummary(state: RemoteClientState) {
         if (state.phase == RemoteClientPhase.CONNECTED ||
             state.phase == RemoteClientPhase.RECONNECTING
         ) {
+            if (state.role == RemoteSessionRole.VIEW) {
+                Text(
+                    stringResource(R.string.remote_client_view_only),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.tertiary
+                )
+            }
             Text(
                 stringResource(
                     R.string.remote_client_control,
@@ -359,6 +367,13 @@ private fun RemoteClientSummary(state: RemoteClientState) {
                 stringResource(R.string.remote_client_clients, state.clients),
                 style = MaterialTheme.typography.bodyMedium
             )
+            if (state.phase == RemoteClientPhase.CONNECTED) {
+                Text(
+                    stringResource(R.string.remote_client_native_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
         state.message?.takeIf(String::isNotBlank)?.takeIf { state.phase == RemoteClientPhase.ERROR }?.let { message ->
             Text(

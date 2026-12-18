@@ -122,6 +122,9 @@ fun SequenceScreen(
     val scope = rememberCoroutineScope()
     val runtime = viewModel.sequenceRuntime
     val state by runtime.state.collectAsStateWithPageLifecycle()
+    val remoteActive by viewModel.remoteSessionActive.collectAsStateWithPageLifecycle()
+    val remoteRequiresSkip by viewModel.sequenceRequiresSkip.collectAsStateWithPageLifecycle()
+    val requiresSkip = if (remoteActive) remoteRequiresSkip else runtime.control.requiresSkip
     val mode by runtime.mode.collectAsStateWithPageLifecycle()
     val draft by runtime.draft.collectAsStateWithPageLifecycle()
     val document by runtime.document.collectAsStateWithPageLifecycle()
@@ -505,7 +508,7 @@ fun SequenceScreen(
             }
             if (running) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (state.phase == SequencePhase.Paused) {
-                    Button(onClick = runtime::resume, enabled = !runtime.control.requiresSkip, modifier = Modifier.weight(1f)) {
+                    Button(onClick = runtime::resume, enabled = !requiresSkip, modifier = Modifier.weight(1f)) {
                         Text(stringResource(R.string.resume))
                     }
                 } else {

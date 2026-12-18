@@ -29,6 +29,7 @@ internal fun ObservatoryDeviceBar(viewModel: CameraViewModel, redNightMode: Bool
     val coolingInfo by viewModel.coolingInfo.collectAsStateWithPageLifecycle()
     val sensorTempTenths by viewModel.sensorTempTenths.collectAsStateWithPageLifecycle()
     val rampStatus by viewModel.rampStatus.collectAsStateWithPageLifecycle()
+    val remoteClient by viewModel.remoteClient.state.collectAsStateWithPageLifecycle()
     val fwConnected by viewModel.filterWheelConnected.collectAsStateWithPageLifecycle()
     val fwPosition by viewModel.filterWheelPosition.collectAsStateWithPageLifecycle()
     val fwMoving by viewModel.filterWheelMoving.collectAsStateWithPageLifecycle()
@@ -91,7 +92,27 @@ internal fun ObservatoryDeviceBar(viewModel: CameraViewModel, redNightMode: Bool
     } else {
         null
     }
-    val statusDevices = listOf(
+    val remoteStatus = if (remoteClient.isRemoteActive) {
+        DeviceStatus(
+            key = "remote",
+            label = stringResource(R.string.remote_badge_label),
+            value = when {
+                remoteClient.phase == com.indigo.mobileobservatory.remote.RemoteClientPhase.RECONNECTING ->
+                    stringResource(R.string.remote_badge_reconnecting)
+                remoteClient.isController -> stringResource(R.string.remote_badge_controlling)
+                else -> stringResource(R.string.remote_badge_waiting)
+            },
+            code = when {
+                remoteClient.phase == com.indigo.mobileobservatory.remote.RemoteClientPhase.RECONNECTING ->
+                    DeviceStatusCode.CONNECTING
+                remoteClient.isController -> DeviceStatusCode.ACTIVE
+                else -> DeviceStatusCode.READY
+            },
+            icon = Icons.Default.Link
+        )
+    } else null
+    val statusDevices = listOfNotNull(
+        remoteStatus,
         DeviceStatus(
             key = "camera",
             label = stringResource(R.string.camera),
@@ -155,6 +176,6 @@ internal fun ObservatoryDeviceBar(viewModel: CameraViewModel, redNightMode: Bool
 
     ObservatoryStatusBar(devices = statusDevices, redNightMode = redNightMode, modifier = Modifier.testTag("observatory-device-strip"),
         onToggleRedNight = onRedNightModeChange, onOpenSettings = onSettings,
-        onDeviceClick = { onDevice(it.key) },
+        onDeviceClick = { if (it.key != "remote") onDevice(it.key) },
         assistantButton = onAssistant?.let { click -> { IrisLauncher(redNightMode, click) } })
 }

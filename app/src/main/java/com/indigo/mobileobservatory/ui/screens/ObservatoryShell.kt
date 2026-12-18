@@ -802,7 +802,8 @@ private fun ObservatoryContent(
             initialFile = playerFile?.let(::File), initialCategory = playerCategory,
             excludeFile = vm.getActiveRecordingFile(), onBack = back,
             onFramesEdited = vm.stacking::refreshEditedSource,
-            isRecordingFile = { it.absoluteFile == vm.getActiveRecordingFile()?.absoluteFile })
+            isRecordingFile = { it.absoluteFile == vm.getActiveRecordingFile()?.absoluteFile },
+            remoteClient = vm.remoteClient)
         ObservatoryDestination.SOLAR_SCAN -> {
             SolarScanScreen(
                 viewModel = solarScanViewModel,
@@ -844,7 +845,8 @@ private fun ObservatoryContent(
                 onFramesEdited = vm.stacking::refreshEditedSource,
                 isRecordingFile = { it.absoluteFile == vm.getActiveRecordingFile()?.absoluteFile },
                 onPostStack = { openStack(StackMode.PLANETARY) },
-                onPlateSolve = { open(ObservatoryDestination.PLATE_SOLVE) }, onBack = back)
+                onPlateSolve = { open(ObservatoryDestination.PLATE_SOLVE) }, onBack = back,
+                remoteClient = vm.remoteClient)
             ObservatoryWorkspace.EQUIPMENT -> AccessoriesScreen(vm,
                 onOpenCamera = visitCamera, onBack = back)
             ObservatoryWorkspace.TOOLS -> BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -892,11 +894,16 @@ private fun ObservatorySequenceSummary(vm: CameraViewModel, current: Observatory
                                        open: (ObservatoryDestination) -> Unit) {
     if (!SequenceFeature.ENABLED) return
     val state by vm.sequenceRuntime.state.collectAsStateWithPageLifecycle()
+    val remote by vm.remoteClient.state.collectAsStateWithPageLifecycle()
+    val remoteRequiresSkip by vm.sequenceRequiresSkip.collectAsStateWithPageLifecycle()
     val paused = state.phase == com.indigo.mobileobservatory.sequence.SequencePhase.Paused
     if (current != ObservatoryDestination.SEQUENCE && (paused || state.phase == com.indigo.mobileobservatory.sequence.SequencePhase.Running)) {
-        SequenceProgressStrip(title = state.currentClassName ?: stringResource(R.string.tab_sequence),
+        val title = if (remote.isRemoteActive) {
+            remote.sequence.title ?: stringResource(R.string.tab_sequence)
+        } else state.currentClassName ?: stringResource(R.string.tab_sequence)
+        SequenceProgressStrip(title = title,
             detail = sequenceFrameProgress(state.framesDone, vm.sequenceRuntime.plannedFrameCount()), paused = paused,
-            canResume = !vm.sequenceRuntime.control.requiresSkip,
+            canResume = !(if (remote.isRemoteActive) remoteRequiresSkip else vm.sequenceRuntime.control.requiresSkip),
             onOpen = { open(ObservatoryDestination.SEQUENCE) }, onPause = vm.sequenceRuntime::pause,
             onResume = vm.sequenceRuntime::resume, onStop = vm.sequenceRuntime::stop)
     }

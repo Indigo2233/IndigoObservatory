@@ -1,0 +1,526 @@
+package com.indigo.mobileobservatory.remote
+
+import android.graphics.Bitmap
+
+enum class RemoteClientPhase {
+    STOPPED,
+    CONNECTING,
+    CONNECTED,
+    RECONNECTING,
+    ERROR
+}
+
+data class RemoteHostTelemetry(
+    val phase: String? = null,
+    val clients: Int = 0,
+    val useHotspot: Boolean = false,
+    val hotspotSsid: String? = null,
+    val addresses: List<String> = emptyList(),
+    val message: String? = null
+)
+
+data class RemoteCoolingInfo(
+    val hasTec: Boolean = false,
+    val canSetTarget: Boolean = false,
+    val targetMinTenths: Int = 0,
+    val targetMaxTenths: Int = 0,
+    val tecVoltageMaxTenths: Int = 0
+)
+
+data class RemoteGainCapabilityState(
+    val kind: String? = null,
+    val label: String = "Gain",
+    val unit: String? = null,
+    val min: Float = 0f,
+    val max: Float = 0f,
+    val step: Float = 1f,
+    val defaultValue: Float = 0f,
+    val allowedValues: List<Float> = emptyList(),
+    val decimalPlaces: Int = 0,
+    val continuous: Boolean = false,
+    val writable: Boolean = true
+)
+
+data class RemoteRoiTelemetry(
+    val x: Int = 0,
+    val y: Int = 0,
+    val width: Int = 1,
+    val height: Int = 1
+)
+
+data class RemoteNativeReadoutMode(
+    val id: String,
+    val displayName: String
+)
+
+data class RemoteCameraTelemetry(
+    val state: String? = null,
+    val name: String? = null,
+    val sensorName: String? = null,
+    val serialNumber: String? = null,
+    val maxBitDepth: Int = 8,
+    val pixelSizeUm: Float? = null,
+    val width: Int = 0,
+    val height: Int = 0,
+    val imagingWidth: Int? = null,
+    val imagingHeight: Int? = null,
+    val exposureUs: Float = 0f,
+    val exposureMinUs: Float? = null,
+    val exposureMaxUs: Float? = null,
+    val exposureUiMinUs: Float? = null,
+    val exposureUiMaxUs: Float? = null,
+    val roiMinWidth: Int? = null,
+    val roiMinHeight: Int? = null,
+    val roiWidthStep: Int? = null,
+    val roiHeightStep: Int? = null,
+    val roiOffsetXStep: Int? = null,
+    val roiOffsetYStep: Int? = null,
+    val gain: Float = 0f,
+    val gainCapability: RemoteGainCapabilityState? = null,
+    val offset: Float? = null,
+    val offsetMin: Float? = null,
+    val offsetMax: Float? = null,
+    val offsetLabel: String = "Offset",
+    val offsetStep: Float = 1f,
+    val binning: Int = 1,
+    val pixelFormat: String? = null,
+    val supportedPixelFormats: List<String> = emptyList(),
+    val readoutMode: String? = null,
+    val supportedReadoutModes: List<String> = emptyList(),
+    val nativeReadoutModes: List<RemoteNativeReadoutMode> = emptyList(),
+    val nativeReadoutModeId: String? = null,
+    val usbBandwidth: Int? = null,
+    val usbBandwidthMin: Int? = null,
+    val usbBandwidthMax: Int? = null,
+    val roi: RemoteRoiTelemetry? = null,
+    val supportsHostRoi: Boolean = true,
+    val longExposureEnabled: Boolean = false,
+    val autoStretch: Boolean = true,
+    val lp750Enabled: Boolean = false,
+    val previewPaused: Boolean = false,
+    val fps: Float = 0f,
+    val sensorTemperatureC: Double? = null,
+    val sensorTempTenths: Int? = null,
+    val coolerOn: Boolean = false,
+    val coolingInfo: RemoteCoolingInfo? = null,
+    val targetTempTenths: Int? = null,
+    val coolingPowerPct: Float? = null,
+    val rampStatus: String? = null
+) {
+    val isConnected: Boolean get() = state == "connected"
+}
+
+data class RemoteMountCapabilities(
+    val readCoordinates: Boolean = false,
+    val goto: Boolean = false,
+    val sync: Boolean = false,
+    val tracking: Boolean = false,
+    val manualMove: Boolean = false,
+    val axisReading: String? = null,
+    val observesReleasedClutch: Boolean = false,
+    val home: Boolean = false,
+    val setHome: Boolean = false,
+    val readSite: Boolean = false,
+    val writeSite: Boolean = false,
+    val readTime: Boolean = false,
+    val writeTime: Boolean = false
+)
+
+data class RemoteMountTelemetry(
+    val state: String? = null,
+    val motion: String = "IDLE",
+    val motionLabel: String = "",
+    val manualDirection: String? = null,
+    val focusPosition: Int? = null,
+    val trackingEnabled: Boolean? = null,
+    val trackingRate: String? = null,
+    val slewRate: String? = null,
+    val busy: Boolean = false,
+    val raHours: Double? = null,
+    val decDegrees: Double? = null,
+    val siteLatitudeDeg: Double? = null,
+    val siteLongitudeDeg: Double? = null,
+    val capabilities: RemoteMountCapabilities? = null
+) {
+    val isConnected: Boolean get() = state == "connected"
+}
+
+data class RemoteFocuserInfoTelemetry(
+    val name: String = "",
+    val minPosition: Int = 0,
+    val maxPosition: Int = 0,
+    val maxStep: Int = 0,
+    val stepSize: Int = 0,
+    val fineStep: Int = 1,
+    val coarseStep: Int = 5,
+    val direction: Int = 0,
+    val backlashSteps: Int = 0,
+    val backlashDirection: Int = 0
+)
+
+data class RemoteFocuserTelemetry(
+    val connected: Boolean = false,
+    val position: Int? = null,
+    val moving: Boolean = false,
+    val temperatureC: Float? = null,
+    val info: RemoteFocuserInfoTelemetry? = null
+)
+
+data class RemoteSequenceRowTelemetry(
+    val exposureSeconds: Double,
+    val gain: Int,
+    val count: Int,
+    val filterName: String? = null,
+    val offset: Int = -1,
+    val binX: Int = 1,
+    val binY: Int = 1,
+    val imageType: String = "LIGHT",
+    val enabled: Boolean = true
+)
+
+data class RemoteSequenceTargetTelemetry(
+    val name: String,
+    val raHours: Double,
+    val decDegrees: Double,
+    val positionAngleDeg: Double = 0.0,
+    val enabled: Boolean = true,
+    val panelNumber: Int? = null,
+    val panelRow: Int? = null,
+    val panelColumn: Int? = null,
+    val mosaicRows: Int? = null,
+    val mosaicColumns: Int? = null,
+    val overlapPercent: Int? = null,
+    val mosaicPlanName: String? = null,
+    val mosaicTraversal: String? = null,
+    val mosaicStartCorner: String? = null,
+    val mosaicCenterRaHours: Double? = null,
+    val mosaicCenterDecDeg: Double? = null
+)
+
+data class RemoteSequenceTelemetry(
+    val phase: String = "idle",
+    val message: String? = null,
+    val framesDone: Int = 0,
+    val plannedFrames: Int? = null,
+    val mode: String? = null,
+    val locked: Boolean = false,
+    val requiresSkip: Boolean = false,
+    val title: String? = null,
+    val raHours: Double? = null,
+    val decDegrees: Double? = null,
+    val exposureSeconds: Double? = null,
+    val gain: Int? = null,
+    val count: Int? = null,
+    val rows: List<RemoteSequenceRowTelemetry> = emptyList(),
+    val positionAngleDeg: Double = 0.0,
+    val coolToC: Double? = null,
+    val slewBefore: Boolean = false,
+    val centerBefore: Boolean = false,
+    val guideBefore: Boolean = false,
+    val autofocusBefore: Boolean = false,
+    val rotateBefore: Boolean = false,
+    val ditherEvery: Int? = null,
+    val ditherPixels: Double = 3.0,
+    val altitudeEndDeg: Double? = null,
+    val endStopGuide: Boolean = false,
+    val endWarm: Boolean = false,
+    val endStopTracking: Boolean = false,
+    val endGoHome: Boolean = false,
+    val endCloseCover: Boolean = false,
+    val targets: List<RemoteSequenceTargetTelemetry> = emptyList()
+)
+
+data class RemoteStackTelemetry(
+    val phase: String = "empty",
+    val received: Long = 0,
+    val accepted: Long = 0,
+    val rejected: Long = 0,
+    val dropped: Long = 0,
+    val exposureSeconds: Double = 0.0,
+    val stars: Int = 0,
+    val rmsPixels: Double = 0.0,
+    val rotationDegrees: Double = 0.0,
+    val processingMs: Double = 0.0,
+    val reason: String = ""
+)
+
+data class RemoteGuidePoint(
+    val timestampMs: Long,
+    val raErrorPx: Float,
+    val decErrorPx: Float
+)
+
+data class RemoteGuideStarTelemetry(
+    val x: Float,
+    val y: Float,
+    val snr: Float = 0f,
+    val radiusPx: Float? = null,
+    val saturated: Boolean = false
+)
+
+data class RemoteGuideCalibrationTelemetry(
+    val eastXPerMs: Float = 0f,
+    val eastYPerMs: Float = 0f,
+    val northXPerMs: Float = 0f,
+    val northYPerMs: Float = 0f,
+    val pulseMs: Int = 0,
+    val eastSteps: Int = 0,
+    val northSteps: Int = 0,
+    val eastTravelPx: Float = 0f,
+    val northTravelPx: Float = 0f,
+    val raBacklashMs: Int = 0,
+    val decBacklashMs: Int = 0,
+    val fitResidualPx: Float = 0f,
+    val raReturnResidualPx: Float = 0f,
+    val decReturnResidualPx: Float = 0f,
+    val eastRatePxPerSec: Float = 0f,
+    val northRatePxPerSec: Float = 0f,
+    val advisories: List<String> = emptyList()
+)
+
+data class RemoteGuideTelemetry(
+    val connected: Boolean = false,
+    val running: Boolean = false,
+    val calibrating: Boolean = false,
+    val locked: Boolean = false,
+    val exposing: Boolean = false,
+    val exposureRequested: Boolean = false,
+    val status: String = "",
+    val exposureUs: Float? = null,
+    val gain: Float? = null,
+    val gainCapability: RemoteGainCapabilityState? = null,
+    val pixelFormat: String? = null,
+    val supportedPixelFormats: List<String> = emptyList(),
+    val calibrationState: String = "IDLE",
+    val calibration: RemoteGuideCalibrationTelemetry? = null,
+    val stars: List<RemoteGuideStarTelemetry> = emptyList(),
+    val referenceStars: List<RemoteGuideStarTelemetry> = emptyList(),
+    val primaryStar: RemoteGuideStarTelemetry? = null,
+    val raRmsPx: Float = 0f,
+    val decRmsPx: Float = 0f,
+    val totalRmsPx: Float = 0f,
+    val history: List<RemoteGuidePoint> = emptyList()
+)
+
+data class RemoteFilterWheelTelemetry(
+    val connected: Boolean = false,
+    val name: String? = null,
+    val slotCount: Int = 0,
+    val position: Int = -2,
+    val slotNames: List<String> = emptyList(),
+    val moving: Boolean = false,
+    val bidirectional: Boolean = true
+)
+
+data class RemoteCoverTelemetry(
+    val connected: Boolean = false,
+    val deviceInfo: String? = null,
+    val coverState: String = "NOT_PRESENT",
+    val calibratorState: String = "NOT_PRESENT",
+    val brightness: Int = 0,
+    val maxBrightness: Int = 0
+)
+
+data class RemoteRotatorTelemetry(
+    val connected: Boolean = false,
+    val deviceInfo: String? = null,
+    val angleDegrees: Double = 0.0,
+    val positionSteps: Int = 0,
+    val moving: Boolean = false,
+    val stepsPerDegree: Int = 0,
+    val stepsPerDegreeFromBoard: Boolean = false,
+    val supportsStepConfiguration: Boolean = false,
+    val reversed: Boolean = false,
+    val hold: Boolean = false,
+    val supportsHold: Boolean = false
+)
+
+data class RemotePowerOutputTelemetry(
+    val kind: String,
+    val index: Int,
+    val commandAddress: Int
+)
+
+data class RemoteDewHeaterCapabilityTelemetry(
+    val index: Int,
+    val commandAddress: Int,
+    val supportedModes: List<String> = emptyList(),
+    val supportsEnabledSwitch: Boolean = true,
+    val manualOutputMaximum: Int = 100
+)
+
+data class RemotePowerBoxCapabilitiesTelemetry(
+    val identity: String = "",
+    val firmware: Int = 0,
+    val dcOutputs: List<RemotePowerOutputTelemetry> = emptyList(),
+    val usbMasterOutput: RemotePowerOutputTelemetry? = null,
+    val usbOutputs: List<RemotePowerOutputTelemetry> = emptyList(),
+    val dewHeaters: List<RemoteDewHeaterCapabilityTelemetry> = emptyList(),
+    val hasAmbientSensor: Boolean = false,
+    val hasDeviceTemperatureSensor: Boolean = false,
+    val canControlOutputs: Boolean = false
+)
+
+data class RemoteDewHeaterStateTelemetry(
+    val enabled: Boolean = false,
+    val mode: String? = null,
+    val outputValue: Double = 0.0
+)
+
+data class RemotePowerBoxTelemetryState(
+    val statusFormat: String = "EXTENDED",
+    val dcOutputs: List<Boolean> = emptyList(),
+    val usbMasterEnabled: Boolean? = null,
+    val usbOutputs: List<Boolean> = emptyList(),
+    val usbControlCount: Int = 0,
+    val dewHeaters: List<RemoteDewHeaterStateTelemetry> = emptyList(),
+    val ambientSensorAttached: Boolean = false,
+    val deviceTemperatureSensorAttached: Boolean = false,
+    val deviceTemperatureC: Double? = null,
+    val ambientTemperatureC: Double? = null,
+    val humidityPercent: Double? = null,
+    val dewPointC: Double? = null,
+    val inputVoltageV: Double? = null,
+    val outputCurrentA: Double? = null,
+    val outputPowerW: Double? = null
+)
+
+data class RemotePowerBoxTelemetry(
+    val connected: Boolean = false,
+    val capabilities: RemotePowerBoxCapabilitiesTelemetry? = null,
+    val telemetry: RemotePowerBoxTelemetryState? = null,
+    val interfaceNames: Map<String, String> = emptyMap()
+)
+
+data class RemoteEnvironmentTelemetry(
+    val heaterSupported: Boolean = false,
+    val heaterLevel: Int = 0,
+    val heaterMaxLevel: Int = 0,
+    val fanSupported: Boolean = false,
+    val fanLevel: Int = 0,
+    val fanMaxLevel: Int = 0
+)
+
+data class RemoteAccessoriesTelemetry(
+    val filterWheel: RemoteFilterWheelTelemetry = RemoteFilterWheelTelemetry(),
+    val cover: RemoteCoverTelemetry = RemoteCoverTelemetry(),
+    val rotator: RemoteRotatorTelemetry = RemoteRotatorTelemetry(),
+    val powerBox: RemotePowerBoxTelemetry = RemotePowerBoxTelemetry(),
+    val environment: RemoteEnvironmentTelemetry = RemoteEnvironmentTelemetry()
+)
+
+data class RemoteCaptureTelemetry(
+    val targetName: String? = null,
+    val calibration: String? = null,
+    val captureFormat: String = "JPG",
+    val recordFormat: String = "MP4"
+)
+
+data class RemoteFileEntry(
+    val id: String,
+    val name: String,
+    val relativePath: String,
+    val scope: String,
+    val kind: String,
+    val size: Long,
+    val modifiedMs: Long
+)
+
+data class RemoteFileListState(
+    val loading: Boolean = false,
+    val loaded: Boolean = false,
+    val scope: String? = null,
+    val query: String = "",
+    val offset: Int = 0,
+    val limit: Int = 0,
+    val total: Int = 0,
+    val files: List<RemoteFileEntry> = emptyList(),
+    val error: String? = null
+)
+
+enum class RemoteFileTransferPhase {
+    DOWNLOADING,
+    READY,
+    FAILED
+}
+
+data class RemoteFileTransfer(
+    val fileId: String,
+    val name: String,
+    val downloadedBytes: Long = 0,
+    val totalBytes: Long = 0,
+    val phase: RemoteFileTransferPhase = RemoteFileTransferPhase.DOWNLOADING,
+    val localPath: String? = null,
+    val message: String? = null
+)
+
+data class RemotePowerTelemetry(
+    val batteryPercent: Int? = null,
+    val externalPower: Boolean = false,
+    val batteryOptimized: Boolean = false,
+    val thermalStatus: Int = 0,
+    val imageFps: Double = 0.0
+)
+
+data class RemoteFramesTelemetry(
+    val main: Long = 0,
+    val stack: Long = 0,
+    val guide: Long = 0,
+    val preferred: String = "main"
+) {
+    val preferredKind: String get() = if (preferred == "stack" && stack > 0) "stack" else "main"
+    val preferredSequence: Long get() = if (preferredKind == "stack") stack else main
+}
+
+data class RemoteClientState(
+    val phase: RemoteClientPhase = RemoteClientPhase.STOPPED,
+    val hostAddress: String? = null,
+    val protocolVersion: Int? = null,
+    val minimumClientVersion: Int? = null,
+    val role: RemoteSessionRole? = null,
+    val controlHeld: Boolean = false,
+    val isController: Boolean = false,
+    val controlExpiresAt: String? = null,
+    val capabilities: Set<String> = emptySet(),
+    val host: RemoteHostTelemetry = RemoteHostTelemetry(),
+    val camera: RemoteCameraTelemetry = RemoteCameraTelemetry(),
+    val mount: RemoteMountTelemetry = RemoteMountTelemetry(),
+    val focuser: RemoteFocuserTelemetry = RemoteFocuserTelemetry(),
+    val guide: RemoteGuideTelemetry = RemoteGuideTelemetry(),
+    val sequence: RemoteSequenceTelemetry = RemoteSequenceTelemetry(),
+    val stack: RemoteStackTelemetry = RemoteStackTelemetry(),
+    val accessories: RemoteAccessoriesTelemetry = RemoteAccessoriesTelemetry(),
+    val capture: RemoteCaptureTelemetry = RemoteCaptureTelemetry(),
+    val power: RemotePowerTelemetry = RemotePowerTelemetry(),
+    val frames: RemoteFramesTelemetry = RemoteFramesTelemetry(),
+    val statusMessage: String? = null,
+    val message: String? = null,
+    val lastUpdatedAtMs: Long? = null
+) {
+    val isRemoteActive: Boolean
+        get() = phase == RemoteClientPhase.CONNECTED || phase == RemoteClientPhase.RECONNECTING
+
+    // Compatibility projections used by the existing remote settings summary.
+    val hostPhase: String? get() = host.phase
+    val cameraName: String? get() = camera.name
+    val cameraState: String? get() = camera.state
+    val sequenceTitle: String? get() = sequence.title
+    val sequencePhase: String? get() = sequence.phase
+    val sequenceDone: Int get() = sequence.framesDone
+    val sequencePlanned: Int get() = sequence.plannedFrames ?: 0
+    val clients: Int get() = host.clients
+}
+
+data class RemotePreviewFrame(
+    val kind: String,
+    val sequence: Long,
+    val bitmap: Bitmap,
+    val receivedAtMs: Long
+)
+
+data class RemoteCommandFeedback(
+    val success: Boolean,
+    val commandType: String,
+    val message: String,
+    val atMs: Long = System.currentTimeMillis()
+)

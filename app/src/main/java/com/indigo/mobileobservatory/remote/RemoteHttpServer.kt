@@ -2,6 +2,8 @@ package com.indigo.mobileobservatory.remote
 
 import fi.iki.elonen.NanoHTTPD
 import java.io.ByteArrayInputStream
+import java.io.FileInputStream
+import java.net.URLEncoder
 
 internal class RemoteHttpServer(
     port: Int,
@@ -35,6 +37,10 @@ internal class RemoteHttpServer(
                     }
                 session.method == Method.GET && session.uri.startsWith("/api/v1/frame/") ->
                     authenticated(session) { _, _ -> frame(session) }
+                session.method == Method.GET && session.uri == "/api/v1/files" ->
+                    authenticated(session) { context, _ -> listFiles(session, context) }
+                session.method == Method.GET && session.uri.startsWith("/api/v1/files/") ->
+                    authenticated(session) { context, _ -> downloadFile(session, context) }
                 session.method == Method.POST && session.uri == "/api/v1/command" ->
                     authenticated(session) { context, _ -> executeCommand(session, context) }
                 else -> secure(newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "not found"))
@@ -117,6 +123,40 @@ internal class RemoteHttpServer(
         })
     }
 
+    private fun listFiles(session: IHTTPSession, context: RemoteRequestContext): Response {
+        if (context.role != RemoteSessionRole.CONTROL) return forbidden("control session required")
+        val port = host as? RemoteFilePort ?: return notFound()
+        val scope = session.parameters["scope"]?.firstOrNull()
+        val offset = session.parameters["offset"]?.firstOrNull()?.toIntOrNull() ?: 0
+        val limit = session.parameters["limit"]?.firstOrNull()?.toIntOrNull() ?: 100
+        val query = session.parameters["q"]?.firstOrNull()
+        return secure(noStore(newFixedLengthResponse(
+            Response.Status.OK,
+            "application/json; charset=utf-8",
+            port.listRemoteFiles(context, scope, offset, limit, query)
+        )))
+    }
+
+    private fun downloadFile(session: IHTTPSession, context: RemoteRequestContext): Response {
+        if (context.role != RemoteSessionRole.CONTROL) return forbidden("control session required")
+        val port = host as? RemoteFilePort ?: return notFound()
+        val id = session.uri.removePrefix("/api/v1/files/")
+        if (id.isEmpty() || id.contains('/')) return notFound()
+        val download = port.openRemoteFile(context, id) ?: return notFound()
+        val file = download.file
+        if (!file.isFile) return notFound()
+        val encodedName = URLEncoder.encode(download.downloadName, "UTF-8").replace("+", "%20")
+        return secure(noStore(newFixedLengthResponse(
+            Response.Status.OK,
+            download.mimeType,
+            FileInputStream(file),
+            file.length()
+        ).apply {
+            addHeader("Content-Disposition", "attachment; filename*=UTF-8''$encodedName")
+            addHeader("Accept-Ranges", "none")
+        }))
+    }
+
     private inline fun authenticated(
         session: IHTTPSession,
         block: (RemoteRequestContext, Int) -> Response
@@ -189,6 +229,10 @@ internal class RemoteHttpServer(
     private fun badRequest(message: String): Response =
         secure(noStore(newFixedLengthResponse(Response.Status.BAD_REQUEST, "application/json; charset=utf-8",
             RemoteCommandCodec.failure(message))))
+
+    private fun notFound(): Response =
+        secure(noStore(newFixedLengthResponse(Response.Status.NOT_FOUND, "application/json; charset=utf-8",
+            RemoteCommandCodec.failure("file not found"))))
 
     private fun noStore(response: Response): Response = response.apply {
         addHeader("Cache-Control", "no-store")

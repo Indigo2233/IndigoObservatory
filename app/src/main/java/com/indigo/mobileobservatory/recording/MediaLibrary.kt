@@ -3,7 +3,13 @@ package com.indigo.mobileobservatory.recording
 import com.indigo.mobileobservatory.media.MediaLineage
 import java.io.File
 
-data class VideoFileInfo(val file: File, val name: String, val size: Long, val format: String)
+data class VideoFileInfo(
+    val file: File,
+    val name: String,
+    val size: Long,
+    val format: String,
+    val modifiedMs: Long? = null
+)
 
 enum class MediaCategory(val extensions: List<String>) {
     RECENT(emptyList()),

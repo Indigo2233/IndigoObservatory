@@ -8,6 +8,7 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -18,6 +19,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -25,6 +27,28 @@ import org.json.JSONObject
 internal class SequenceRunInterrupted(message: String) : IllegalStateException(message)
 
 enum class SequenceEditorMode { Simple, Advanced }
+
+/**
+ * Bridge to a remote Host-owned sequence. The Client edits its own draft and
+ * submits it for execution; the Host remains the source of run state while the
+ * session is attached.
+ */
+interface SequenceRemoteSession {
+    val state: StateFlow<SequenceRunState>
+    val plannedFrames: StateFlow<Int?>
+    val requiresSkip: StateFlow<Boolean>
+    fun start(
+        draft: SimpleSequenceDraft,
+        mode: SequenceEditorMode,
+        documentJson: String?,
+        confirmRestart: Boolean
+    )
+    fun pause()
+    fun resume()
+    fun stop()
+    fun skip()
+    fun skipToEnd()
+}
 
 internal enum class SequenceDraftOpen { Opened, NeedsConfirmation, Busy }
 
@@ -139,8 +163,32 @@ class SequenceRuntime(
     private val opticalPathMutex = Mutex()
     private var runSettings = SequenceSettings()
 
+    private val remoteSession = MutableStateFlow<SequenceRemoteSession?>(null)
     private val _state = MutableStateFlow(SequenceRunState(SequencePhase.Idle))
-    val state: StateFlow<SequenceRunState> = _state.asStateFlow()
+    private val _displayState = MutableStateFlow(SequenceRunState(SequencePhase.Idle))
+    val state: StateFlow<SequenceRunState> = _displayState.asStateFlow()
+    private var remoteStateJob: Job? = null
+
+    fun attachRemote(session: SequenceRemoteSession?) {
+        remoteStateJob?.cancel()
+        remoteStateJob = null
+        remoteSession.value = session
+        if (session == null) {
+            _displayState.value = _state.value
+        } else {
+            _displayState.value = session.state.value
+            remoteStateJob = scope.launch {
+                session.state.collect { _displayState.value = it }
+            }
+        }
+    }
+
+    private fun setLocalState(value: SequenceRunState) {
+        _state.value = value
+        if (remote() == null) _displayState.value = value
+    }
+
+    private fun remote(): SequenceRemoteSession? = remoteSession.value
     private val _mode = MutableStateFlow(SequenceEditorMode.Simple)
     val mode: StateFlow<SequenceEditorMode> = _mode.asStateFlow()
     private val _draft = MutableStateFlow(
@@ -173,9 +221,9 @@ class SequenceRuntime(
     private val engine = SequenceEngine(this, control, world) { next ->
         // Publish terminal state after the session manifest has been committed.
         if (next.phase == SequencePhase.Running || next.phase == SequencePhase.Paused) {
-            _state.value = if (next.phase == SequencePhase.Running && control.isPaused) {
+            setLocalState(if (next.phase == SequencePhase.Running && control.isPaused) {
                 _state.value.copy(phase = SequencePhase.Paused, framesDone = next.framesDone, nodeStatus = next.nodeStatus)
-            } else next
+            } else next)
         }
     }
     private var guidingWanted = false
@@ -315,6 +363,18 @@ class SequenceRuntime(
         _generation.value = _generation.value + 1
     }
 
+    /** Load a Client-supplied document for the next run without replacing a saved Host template. */
+    fun importUnsavedDocument(json: String) {
+        check(!running()) { "Sequence is running" }
+        val root = parseNinaSequence(json)
+        require(root.className == "SequenceRootContainer") { "Expected a NINA sequence root" }
+        _document.value = root
+        _mode.value = SequenceEditorMode.Advanced
+        history.clear()
+        publishHistory()
+        _generation.value = _generation.value + 1
+    }
+
     fun saveSetTemplate(id: String): Boolean {
         val node = findSequenceNode(currentDocument(), id) ?: return false
         if (sequenceStructural(node)) return false
@@ -380,6 +440,18 @@ class SequenceRuntime(
     }
 
     fun start(settings: SequenceSettings = SequenceSettings(), confirmRestart: Boolean = false) {
+        remote()?.let { remote ->
+            val phase = remote.state.value.phase
+            if (phase == SequencePhase.Running || phase == SequencePhase.Paused) return
+            if (phase == SequencePhase.Interrupted && !confirmRestart) return
+            remote.start(
+                draft = _draft.value,
+                mode = _mode.value,
+                documentJson = if (_mode.value == SequenceEditorMode.Advanced) exportJson() else null,
+                confirmRestart = confirmRestart
+            )
+            return
+        }
         if (running() || (_state.value.phase == SequencePhase.Interrupted && !confirmRestart)) return
         val trackDispatch = _mode.value == SequenceEditorMode.Simple && _draft.value.targets.isEmpty()
         _remainingDraft.value = null
@@ -389,7 +461,7 @@ class SequenceRuntime(
         sessionDir = null
         val wasLocked = _locked.value
         control.reset()
-        _state.value = SequenceRunState(SequencePhase.Running)
+        setLocalState(SequenceRunState(SequencePhase.Running))
         _frames.value = emptyList()
         _autofocus.value = emptyList()
         guidingWanted = false
@@ -416,10 +488,10 @@ class SequenceRuntime(
                 }
                 val finished = checkNotNull(result) { "Sequence session ended before execution" }
                 writeSession(root, finished.phase, finished.message)
-                _state.value = finished
+                setLocalState(finished)
             } catch (cancelled: CancellationException) {
                 // Leave the last committed checkpoint available for read-only recovery.
-                _state.value = _state.value.copy(phase = SequencePhase.Interrupted, framesDone = _frames.value.size)
+                setLocalState(_state.value.copy(phase = SequencePhase.Interrupted, framesDone = _frames.value.size))
                 throw cancelled
             } catch (interrupted: SequenceRunInterrupted) {
                 val phase = if (control.isStopped) SequencePhase.Stopped else SequencePhase.Interrupted
@@ -439,8 +511,8 @@ class SequenceRuntime(
                         null
                     }
                     if (recovered != null) showInterruptedSession(recovered)
-                    else _state.value = interruptedState
-                } else _state.value = interruptedState
+                    else setLocalState(interruptedState)
+                } else setLocalState(interruptedState)
             } catch (failure: Exception) {
                 val failed = _state.value.copy(phase = SequencePhase.Failed, framesDone = _frames.value.size, message = failure.message)
                 try {
@@ -448,7 +520,7 @@ class SequenceRuntime(
                 } catch (storage: SequenceStorageFailure) {
                     failure.addSuppressed(storage)
                 }
-                _state.value = failed
+                setLocalState(failed)
             } finally {
                 exposureLedger = null
                 runRoot = null
@@ -459,6 +531,7 @@ class SequenceRuntime(
 
     /** Restore the last interrupted run for inspection. Device actions require a new Start. */
     suspend fun restoreInterruptedSession(): Boolean {
+        if (remote() != null) return false
         if (!canRestoreAutomatically()) return false
         val saved = withContext(Dispatchers.IO) {
             val latest = sessionsDir.listFiles()?.asSequence()?.filter { it.isDirectory }
@@ -502,7 +575,7 @@ class SequenceRuntime(
         _remainingDraft.value = saved.remaining?.draft
         _unconfirmedExposure.value = saved.remaining?.unconfirmed == true
         _generation.value++
-        _state.value = SequenceRunState(SequencePhase.Interrupted, framesDone = saved.frames.size, message = saved.message)
+        setLocalState(SequenceRunState(SequencePhase.Interrupted, framesDone = saved.frames.size, message = saved.message))
     }
 
     private data class InterruptedSession(
@@ -524,15 +597,31 @@ class SequenceRuntime(
         _frames.value = emptyList()
         _autofocus.value = emptyList()
         _generation.value++
-        _state.value = SequenceRunState(SequencePhase.Idle)
+        setLocalState(SequenceRunState(SequencePhase.Idle))
         return true
     }
 
-    fun stop() = control.stop()
-    fun skip() = control.requestSkip()
-    fun skipToEnd() = control.requestSkipToEnd()
+    fun stop() {
+        remote()?.let { it.stop(); return }
+        control.stop()
+    }
+    fun stopLocal() = control.stop()
+    fun skip() {
+        remote()?.let { it.skip(); return }
+        control.requestSkip()
+    }
+    fun skipToEnd() {
+        remote()?.let { it.skipToEnd(); return }
+        control.requestSkipToEnd()
+    }
+    fun skipLocal() = control.requestSkip()
+    fun skipToEndLocal() = control.requestSkipToEnd()
+    fun requiresSkip(): Boolean = remote()?.requiresSkip?.value ?: control.requiresSkip
 
-    fun running(): Boolean = _state.value.phase == SequencePhase.Running || _state.value.phase == SequencePhase.Paused
+    fun running(): Boolean {
+        val phase = remote()?.state?.value?.phase ?: _state.value.phase
+        return phase == SequencePhase.Running || phase == SequencePhase.Paused
+    }
 
     internal fun runRequiresEquipment(): Boolean {
         fun requiresEquipment(node: NinaNode): Boolean {
@@ -552,6 +641,7 @@ class SequenceRuntime(
         validatedDsoCoordinates(targetContainer(null)) ?: (_draft.value.raHours to _draft.value.decDegrees)
 
     fun plannedFrameCount(): Int? {
+        remote()?.plannedFrames?.value?.let { return it }
         runRoot?.let { return it.plannedFrames() }
         return when (_mode.value) {
             SequenceEditorMode.Simple -> _draft.value.plannedFrames()
@@ -560,6 +650,7 @@ class SequenceRuntime(
     }
 
     fun pause() {
+        remote()?.let { it.pause(); return }
         control.pause()
         publishPause()
     }
@@ -571,15 +662,16 @@ class SequenceRuntime(
 
     private fun publishPause() {
         if (_state.value.phase == SequencePhase.Running) {
-            _state.value = _state.value.copy(phase = SequencePhase.Paused)
+            setLocalState(_state.value.copy(phase = SequencePhase.Paused))
         }
     }
 
     fun resume() {
+        remote()?.let { it.resume(); return }
         control.resume()
         if (control.isPaused) return
         if (_state.value.phase == SequencePhase.Paused) {
-            _state.value = _state.value.copy(phase = SequencePhase.Running, message = null)
+            setLocalState(_state.value.copy(phase = SequencePhase.Running, message = null))
         }
     }
 

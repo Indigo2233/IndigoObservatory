@@ -68,6 +68,11 @@ import com.indigo.mobileobservatory.ui.components.Lp750Credit
 import com.indigo.mobileobservatory.mount.MountCoordinates
 import com.indigo.mobileobservatory.recording.SERReader
 import com.indigo.mobileobservatory.recording.MediaLibrary
+import com.indigo.mobileobservatory.remote.RemoteClientController
+import com.indigo.mobileobservatory.remote.RemoteClientState
+import com.indigo.mobileobservatory.remote.RemoteFileEntry
+import com.indigo.mobileobservatory.remote.RemoteFileListState
+import com.indigo.mobileobservatory.remote.RemoteFileTransfer
 import androidx.core.content.FileProvider
 import android.widget.Toast
 import com.indigo.mobileobservatory.stacking.StackBitmap
@@ -79,7 +84,9 @@ import com.indigo.mobileobservatory.util.FitsHeaderParser
 import com.indigo.mobileobservatory.util.FitsDisplayStretch
 import com.indigo.mobileobservatory.ui.theme.ObservatoryTheme
 import com.indigo.mobileobservatory.util.FileLogger
+import com.indigo.mobileobservatory.util.ImageUtils
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
 import java.io.File
 import org.json.JSONObject
 import kotlin.math.pow
@@ -151,6 +158,28 @@ private fun firstFitsIn(file: File): File? {
         ?.firstOrNull()
 }
 
+private fun remoteScopeFor(category: MediaCategory): String = when (category) {
+    MediaCategory.RECENT -> "all"
+    MediaCategory.PHOTOS, MediaCategory.JPG -> "captures"
+    MediaCategory.VIDEOS -> "recordings"
+    MediaCategory.STACK_RESULTS -> "stack"
+    MediaCategory.FITS -> "all"
+    MediaCategory.SER_PSER, MediaCategory.MP4 -> "recordings"
+}
+
+private fun remoteKindMatches(category: MediaCategory, kind: String): Boolean {
+    val normalized = kind.uppercase()
+    return when (category) {
+        MediaCategory.RECENT -> true
+        MediaCategory.PHOTOS, MediaCategory.JPG -> normalized in setOf("JPG", "JPEG", "PNG")
+        MediaCategory.VIDEOS -> normalized in setOf("SER", "PSER", "MP4")
+        MediaCategory.STACK_RESULTS -> normalized in setOf("JPG", "JPEG", "PNG", "FIT", "FITS")
+        MediaCategory.FITS -> normalized in setOf("FIT", "FITS")
+        MediaCategory.SER_PSER -> normalized in setOf("SER", "PSER")
+        MediaCategory.MP4 -> normalized == "MP4"
+    }
+}
+
 @Composable
 fun PlayerScreen(
     recordingsDir: File?,
@@ -170,7 +199,8 @@ fun PlayerScreen(
     /** External file viewing has a platform Back boundary and a separate app-owned Up destination. */
     onNavigateUp: (() -> Unit)? = null,
     onFramesEdited: (File) -> Unit = {},
-    isRecordingFile: (File) -> Boolean = { it.absoluteFile == excludeFile?.absoluteFile }
+    isRecordingFile: (File) -> Boolean = { it.absoluteFile == excludeFile?.absoluteFile },
+    remoteClient: RemoteClientController? = null
 ) {
     // Orientation belongs to CameraScreen's navigation owner. Mutating it again here,
     // especially during disposal, can request a second Activity configuration change.
@@ -192,6 +222,15 @@ fun PlayerScreen(
     val scope = rememberCoroutineScope()
     var frameEditPath by rememberSaveable { mutableStateOf<String?>(null) }
     var showFilePicker by rememberSaveable { mutableStateOf(true) }
+    val emptyRemoteState = remember { MutableStateFlow(RemoteClientState()) }
+    val emptyRemoteFiles = remember { MutableStateFlow(RemoteFileListState()) }
+    val emptyRemoteTransfers = remember { MutableStateFlow(emptyMap<String, RemoteFileTransfer>()) }
+    val remoteState by (remoteClient?.state ?: emptyRemoteState).collectAsStateWithPageLifecycle()
+    val remoteActive = remoteState.isRemoteActive
+    val remoteFiles by (remoteClient?.fileList ?: emptyRemoteFiles).collectAsStateWithPageLifecycle()
+    val remoteTransfers by (remoteClient?.fileTransfers ?: emptyRemoteTransfers)
+        .collectAsStateWithPageLifecycle()
+    var pendingRemoteEntry by remember { mutableStateOf<RemoteFileEntry?>(null) }
     com.indigo.mobileobservatory.ui.components.ReportObservatoryImmersion(selectedFile != null && !showFilePicker)
     var refreshTrigger by remember { mutableIntStateOf(0) }
     val importer: LibraryImportViewModel = androidx.lifecycle.viewmodel.compose.viewModel(key = "library-import")
@@ -277,12 +316,50 @@ fun PlayerScreen(
     
     val trashDir = recordingsDir?.resolve(".trash")
     var listing by remember(recordingsDir, capturesDir) { mutableStateOf<Pair<MediaCategory, List<VideoFileInfo>>?>(null) }
-    LaunchedEffect(recordingsDir, capturesDir, selectedCategory, refreshTrigger, excludeFile) {
+    LaunchedEffect(remoteActive, recordingsDir, capturesDir, selectedCategory, refreshTrigger, excludeFile) {
+        if (remoteActive) return@LaunchedEffect
         val category = selectedCategory
         val files = withContext(Dispatchers.IO) { MediaLibrary.browse(recordingsDir, capturesDir, category, excludeFile) }
         listing = category to files
     }
-    val currentFiles = listing?.takeIf { it.first == selectedCategory }?.second
+    LaunchedEffect(remoteActive, selectedCategory, refreshTrigger) {
+        if (remoteActive) {
+            remoteClient?.refreshFileList(
+                fileScope = remoteScopeFor(selectedCategory),
+                query = "",
+                offset = 0,
+                limit = 200
+            )
+        }
+    }
+    val remotePlaceholderRoot = remember { File("indigo-remote") }
+    val remoteInfos = remember(remoteActive, remoteFiles.files, selectedCategory) {
+        if (!remoteActive) emptyList()
+        else remoteFiles.files
+            .filter { remoteKindMatches(selectedCategory, it.kind) }
+            .map { entry ->
+                VideoFileInfo(
+                    file = File(remotePlaceholderRoot, entry.id),
+                    name = entry.name,
+                    size = entry.size,
+                    format = entry.kind.uppercase(),
+                    modifiedMs = entry.modifiedMs
+                )
+            }
+    }
+    val remoteEntriesByPath = remember(remoteActive, remoteFiles.files) {
+        remoteFiles.files.associateBy { File(remotePlaceholderRoot, it.id).absolutePath }
+    }
+    val currentFiles = if (remoteActive) {
+        if (remoteFiles.loading && !remoteFiles.loaded) null else remoteInfos
+    } else {
+        listing?.takeIf { it.first == selectedCategory }?.second
+    }
+    val currentLoading = if (remoteActive) {
+        remoteFiles.loading && !remoteFiles.loaded
+    } else {
+        currentFiles == null
+    }
     val currentExclude by rememberUpdatedState(excludeFile)
     var deletingFile by remember { mutableStateOf(false) }
     fun refreshLibrary(removed: Set<File> = emptySet()) {
@@ -317,26 +394,85 @@ fun PlayerScreen(
     }
 
     if (showFilePicker && selectedFile == null) {
+        pendingRemoteEntry?.let { entry ->
+            val transfer = remoteTransfers[entry.id]
+            val downloaded = transfer?.downloadedBytes ?: 0L
+            val total = transfer?.totalBytes?.takeIf { it > 0L } ?: entry.size
+            Dialog(onDismissRequest = {}) {
+                Surface(shape = MaterialTheme.shapes.medium) {
+                    Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text(
+                            stringResource(R.string.remote_file_downloading, entry.name),
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        if (total > 0L) {
+                            LinearProgressIndicator(
+                                progress = (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        } else {
+                            LinearProgressIndicator(Modifier.fillMaxWidth())
+                        }
+                        Text(
+                            "${ImageUtils.formatFileSize(downloaded)} / ${ImageUtils.formatFileSize(total)}",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+            }
+        }
         MediaFileBrowser(
             recordingsDir = recordingsDir,
             capturesDir = capturesDir,
-            trashDir = trashDir,
+            trashDir = if (remoteActive) null else trashDir,
             listState = listState,
             files = currentFiles?.filterNot { it.file == excludeFile }.orEmpty(),
-            loading = currentFiles == null,
+            loading = currentLoading,
             initialCategory = initialCategory,
             onSelect = { info ->
-                selectedFile = info
-                showFilePicker = false
-                directFileUnavailable = false
+                if (remoteActive) {
+                    val entry = remoteEntriesByPath[info.file.absolutePath]
+                    if (entry != null) {
+                        pendingRemoteEntry = entry
+                        scope.launch {
+                            val result = remoteClient?.downloadFile(entry)
+                            pendingRemoteEntry = null
+                            result?.onSuccess { downloaded ->
+                                if (entry.kind.equals("MP4", ignoreCase = true)) {
+                                    openMp4(context, downloaded)
+                                } else {
+                                    selectedFile = VideoFileInfo(
+                                        file = downloaded,
+                                        name = entry.name,
+                                        size = downloaded.length(),
+                                        format = entry.kind.uppercase(),
+                                        modifiedMs = entry.modifiedMs
+                                    )
+                                    showFilePicker = false
+                                    directFileUnavailable = false
+                                }
+                            }?.onFailure { failure ->
+                                Toast.makeText(
+                                    context,
+                                    failure.message ?: context.getString(R.string.remote_file_download_failed),
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        }
+                    }
+                } else {
+                    selectedFile = info
+                    showFilePicker = false
+                    directFileUnavailable = false
+                }
             },
             onBack = onNavigateUp ?: onBack,
             onStackFile = onStackFile,
             onSolarScanFile = onSolarScanFile,
             onReviewFrames = { frameEditPath = it.absolutePath },
             selectedCategory = selectedCategory,
-            excludeFile = excludeFile,
-            fileUnavailable = directFileUnavailable,
+            excludeFile = if (remoteActive) null else excludeFile,
+            fileUnavailable = directFileUnavailable || (remoteActive && remoteFiles.error != null),
             onCategoryChange = { cat ->
                 if (cat != selectedCategory) {
                     selectedCategory = cat
@@ -344,9 +480,12 @@ fun PlayerScreen(
                 }
             },
             isWorkspace = isWorkspace, onCamera = onCamera,
-            onImport = onImport ?: if (isWorkspace) ({ importPicker.launch(arrayOf("*/*")) }) else null,
-            onPostStack = onPostStack, onPlateSolve = onPlateSolve, importState = if (isWorkspace) importState else null,
+            onImport = if (remoteActive) null else onImport ?: if (isWorkspace) ({ importPicker.launch(arrayOf("*/*")) }) else null,
+            onPostStack = if (remoteActive) null else onPostStack,
+            onPlateSolve = if (remoteActive) null else onPlateSolve,
+            importState = if (isWorkspace && !remoteActive) importState else null,
             onCancelImport = importer::cancel,
+            remoteMode = remoteActive,
             onRefresh = ::refreshLibrary
         )
     } else {
@@ -378,7 +517,13 @@ fun PlayerScreen(
                 onViewExported = { file ->
                     MediaLibrary.describe(file)?.let { selectedFile = it; showFilePicker = false }
                 },
-                onSolve = { plateSolvePath = (firstFitsIn(info.file) ?: info.file).absolutePath },
+                onSolve = {
+                    if (remoteActive) {
+                        Toast.makeText(context, R.string.remote_file_manage_on_host, Toast.LENGTH_SHORT).show()
+                    } else {
+                        plateSolvePath = (firstFitsIn(info.file) ?: info.file).absolutePath
+                    }
+                },
                 onStackFile = onStackFile?.let { launch -> { file: File ->
                     launch(file)
                 } },
@@ -386,27 +531,35 @@ fun PlayerScreen(
                     launch(file)
                 } },
                 onDelete = {
-                    if (deletingFile) return@PlaybackView
-                    deletingFile = true
-                    selectedMediaLease?.close()
-                    selectedMediaLease = null
-                    scope.launch {
-                        val moved = withContext(Dispatchers.IO) {
-                            trashDir != null && info.file != currentExclude && MediaTrash.move(info.file, trashDir)
-                        }
-                        deletingFile = false
-                        if (moved) {
-                            refreshLibrary(setOf(info.file))
-                            if (selectedFile == info) leaveFile()
-                        } else {
-                            if (selectedFile == info) mediaLeaseRevision++
-                            Toast.makeText(context, R.string.media_trash_failed, Toast.LENGTH_LONG).show()
+                    if (remoteActive) {
+                        Toast.makeText(context, R.string.remote_file_manage_on_host, Toast.LENGTH_SHORT).show()
+                    } else {
+                        if (deletingFile) return@PlaybackView
+                        deletingFile = true
+                        selectedMediaLease?.close()
+                        selectedMediaLease = null
+                        scope.launch {
+                            val moved = withContext(Dispatchers.IO) {
+                                trashDir != null && info.file != currentExclude && MediaTrash.move(info.file, trashDir)
+                            }
+                            deletingFile = false
+                            if (moved) {
+                                refreshLibrary(setOf(info.file))
+                                if (selectedFile == info) leaveFile()
+                            } else {
+                                if (selectedFile == info) mediaLeaseRevision++
+                                Toast.makeText(context, R.string.media_trash_failed, Toast.LENGTH_LONG).show()
+                            }
                         }
                     }
                 },
                 onRename = { renamed ->
-                    refreshTrigger++
-                    selectedFile = MediaLibrary.describe(renamed)
+                    if (remoteActive) {
+                        Toast.makeText(context, R.string.remote_file_manage_on_host, Toast.LENGTH_SHORT).show()
+                    } else {
+                        refreshTrigger++
+                        selectedFile = MediaLibrary.describe(renamed)
+                    }
                 },
                 onReleaseRenameLease = {
                     selectedMediaLease?.close()

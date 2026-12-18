@@ -8,8 +8,11 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -561,6 +564,83 @@ class SequenceRuntimeHardwareMappingTest {
         assertEquals(40.0, checkNotNull(dsoPositionAngle(advancedTargets.first())), 1e-9)
         assertTrue(advancedTargets.all { it.childItems().any { child -> child.className == "SequentialContainer" } })
         assertEquals(40.0, checkNotNull(advancedRuntime.mosaicPlan()).positionAngleDeg, 1e-9)
+    }
+
+    @Test
+    fun importUnsavedDocumentLoadsClientPlanWithoutOverwritingSavedTemplate() = runTest {
+        val templatesDir = Files.createTempDirectory("sequence-templates").toFile()
+        val savedFile = File(templatesDir, "Shared Plan.json")
+        val savedJson = emptyAdvancedSequence("Saved Plan").toJson(indent = 0)
+        savedFile.writeText(savedJson)
+        val runtime = SequenceRuntime(
+            templatesDir = templatesDir,
+            sessionsDir = Files.createTempDirectory("sequence-sessions").toFile(),
+            scope = this,
+            hardware = RecordingSequenceHardware()
+        )
+
+        runtime.importUnsavedDocument(emptyAdvancedSequence("Client Plan").toJson(indent = 0))
+
+        assertEquals(savedJson, savedFile.readText())
+        assertEquals(listOf("Shared Plan"), runtime.templateNames())
+        assertEquals(SequenceEditorMode.Advanced, runtime.mode.value)
+        assertEquals("Client Plan", parseNinaSequence(runtime.exportJson()).textField("Name"))
+    }
+
+    @Test
+    fun remoteSequenceRoutesSkipCommandsAndMirrorsRequiresSkip() = runTest {
+        val runtime = SequenceRuntime(
+            templatesDir = Files.createTempDirectory("sequence-templates").toFile(),
+            sessionsDir = Files.createTempDirectory("sequence-sessions").toFile(),
+            scope = this,
+            hardware = RecordingSequenceHardware()
+        )
+        val remoteState = MutableStateFlow(SequenceRunState(SequencePhase.Paused))
+        val remoteRequiresSkip = MutableStateFlow(true)
+        var startCalls = 0
+        var stopCalls = 0
+        var skipCalls = 0
+        var skipToEndCalls = 0
+        val session = object : SequenceRemoteSession {
+            override val state: StateFlow<SequenceRunState> = remoteState
+            override val plannedFrames: StateFlow<Int?> = MutableStateFlow(12)
+            override val requiresSkip: StateFlow<Boolean> = remoteRequiresSkip
+            override fun start(
+                draft: SimpleSequenceDraft,
+                mode: SequenceEditorMode,
+                documentJson: String?,
+                confirmRestart: Boolean
+            ) {
+                startCalls += 1
+            }
+            override fun pause() = Unit
+            override fun resume() = Unit
+            override fun stop() {
+                stopCalls += 1
+            }
+            override fun skip() {
+                skipCalls += 1
+            }
+            override fun skipToEnd() {
+                skipToEndCalls += 1
+            }
+        }
+
+        runtime.attachRemote(session)
+
+        assertTrue(runtime.running())
+        assertEquals(12, runtime.plannedFrameCount())
+        assertTrue(runtime.requiresSkip())
+        runtime.skip()
+        runtime.skipToEnd()
+        runtime.stop()
+        assertEquals(0, startCalls)
+        assertEquals(1, skipCalls)
+        assertEquals(1, skipToEndCalls)
+        assertEquals(1, stopCalls)
+
+        runtime.attachRemote(null)
+        assertFalse(runtime.requiresSkip())
     }
 }
 

@@ -113,15 +113,24 @@ private fun GuideSettingsCategory(label: String, selected: Boolean, onSelect: ()
 
 @Composable
 private fun GuideSettingsContent(vm: CameraViewModel, tab: Int, modifier: Modifier) {
+    val remoteActive by vm.remoteSessionActive.collectAsStateWithPageLifecycle()
     // Each category owns its scroll position; selecting a category starts at its heading.
     key(tab) {
         Column(modifier.verticalScroll(rememberScrollState()).padding(20.dp).testTag("guide-settings-content"),
             verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            when (tab) {
-                0 -> GuideCameraSettings(vm)
-                1 -> GuideCalibrationSettings(vm)
-                2 -> GuideAlgorithmSettings(vm)
-                3 -> GuideOpticsSettings(vm)
+            if (remoteActive && tab != 0) {
+                Text(
+                    stringResource(R.string.remote_guide_local_settings),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                when (tab) {
+                    0 -> GuideCameraSettings(vm)
+                    1 -> GuideCalibrationSettings(vm)
+                    2 -> GuideAlgorithmSettings(vm)
+                    3 -> GuideOpticsSettings(vm)
+                }
             }
         }
     }
@@ -129,6 +138,7 @@ private fun GuideSettingsContent(vm: CameraViewModel, tab: Int, modifier: Modifi
 
 @Composable
 private fun GuideCameraSettings(vm: CameraViewModel) {
+    val remoteActive by vm.remoteSessionActive.collectAsStateWithPageLifecycle()
     val exposure by vm.guideExposureUs.collectAsStateWithPageLifecycle()
     val gain by vm.guideGain.collectAsStateWithPageLifecycle()
     val capability by vm.guideGainCapability.collectAsStateWithPageLifecycle()
@@ -146,10 +156,14 @@ private fun GuideCameraSettings(vm: CameraViewModel) {
     capability?.let { GainControl(capability = it, gain = gain, onGainChange = vm::setGuideGain, enabled = enabled, writeInProgress = writing) }
     GuideSettingsHeading(stringResource(R.string.gw_bit_depth))
     GuideSettingsChoice(formats, format, { "${it.nativeBits} bit · ${it.name}" }, vm::setGuidePixelFormat, enabled)
-    GuideSettingsHeading(stringResource(R.string.gw_readout))
-    if (native.isNotEmpty()) GuideSettingsChoice(native.map { it.id }, nativeId,
-        { id -> native.firstOrNull { it.id == id }?.displayName ?: id }, vm::setGuideNativeReadoutMode, enabled)
-    else GuideSettingsChoice(modes, mode, { it.displayName }, vm::setGuideReadoutMode, enabled)
+    if (remoteActive) {
+        GuideSettingsHelp(stringResource(R.string.remote_guide_local_settings))
+    } else {
+        GuideSettingsHeading(stringResource(R.string.gw_readout))
+        if (native.isNotEmpty()) GuideSettingsChoice(native.map { it.id }, nativeId,
+            { id -> native.firstOrNull { it.id == id }?.displayName ?: id }, vm::setGuideNativeReadoutMode, enabled)
+        else GuideSettingsChoice(modes, mode, { it.displayName }, vm::setGuideReadoutMode, enabled)
+    }
     GuideSettingsHelp(stringResource(R.string.gw_raw_help))
 }
 

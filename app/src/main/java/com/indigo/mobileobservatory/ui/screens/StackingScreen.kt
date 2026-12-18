@@ -67,10 +67,14 @@ fun StackingScreen(viewModel: CameraViewModel, mode: StackMode, onBack: () -> Un
     val coordinator = viewModel.stacking
     val task = coordinator.task.collectAsStateWithPageLifecycle().value
     val rendering by coordinator.rendering.collectAsStateWithPageLifecycle()
-    val live = coordinator.live.state.collectAsStateWithPageLifecycle().value
+    val live = viewModel.liveStackState.collectAsStateWithPageLifecycle().value
     val rendered by coordinator.preview.collectAsStateWithPageLifecycle()
     val sourcePreview by coordinator.sourcePreview.collectAsStateWithPageLifecycle()
-    val cameraFrame by viewModel.previewBitmap.collectAsStateWithPageLifecycle()
+    val localCameraFrame by viewModel.previewBitmap.collectAsStateWithPageLifecycle()
+    val remoteClient by viewModel.remoteClient.state.collectAsStateWithPageLifecycle()
+    val remoteActive by viewModel.remoteSessionActive.collectAsStateWithPageLifecycle()
+    val remoteFrame by viewModel.remoteClient.previewFrame.collectAsStateWithPageLifecycle()
+    val cameraFrame = if (remoteClient.isRemoteActive) remoteFrame?.bitmap else localCameraFrame
     val showStack by coordinator.showLiveStack.collectAsStateWithPageLifecycle()
     val parameters by coordinator.processing.collectAsStateWithPageLifecycle()
     val backgroundWarning by coordinator.backgroundWarning.collectAsStateWithPageLifecycle()
@@ -190,6 +194,11 @@ fun StackingScreen(viewModel: CameraViewModel, mode: StackMode, onBack: () -> Un
         }
         if (mode == StackMode.LIVE) {
             LiveStackControls(viewModel, live, showStack, target, onCamera)
+        } else if (remoteActive) {
+            Text(
+                stringResource(R.string.remote_offline_stack_unavailable),
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         } else {
             Text(stringResource(if (target == StackTarget.PLANETARY) R.string.stack_planetary_steps else R.string.stack_deep_sky_steps), style = MaterialTheme.typography.bodySmall)
             OfflineStackControls(coordinator, task, drawnRoi, target,
@@ -439,7 +448,7 @@ private fun LiveStackControls(vm: CameraViewModel, state: LiveStackState, showSt
                     Icon(Icons.Default.PlayArrow, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp))
                     Text(stringResource(R.string.stack_start), maxLines = 1)
                 }
-                LiveStackPhase.RUNNING -> Button(onClick = { c.live.pause() },
+                LiveStackPhase.RUNNING -> Button(onClick = vm::pauseLiveStack,
                     modifier = Modifier.weight(1.35f), contentPadding = PaddingValues(horizontal = 12.dp)) {
                     Icon(Icons.Default.Pause, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp))
                     Text(stringResource(R.string.stack_pause), maxLines = 1)
@@ -552,7 +561,7 @@ private fun LiveStackDock(vm: CameraViewModel, state: LiveStackState, showStack:
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
-        if (state.phase == LiveStackPhase.RUNNING) Button(onClick = { c.live.pause() }) {
+        if (state.phase == LiveStackPhase.RUNNING) Button(onClick = vm::pauseLiveStack) {
             Icon(Icons.Default.Pause, null, Modifier.size(18.dp))
         } else if (state.phase == LiveStackPhase.PAUSED) Button(onClick = vm::startLiveStack) {
             Icon(Icons.Default.PlayArrow, null, Modifier.size(18.dp))

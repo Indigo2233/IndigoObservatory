@@ -132,6 +132,163 @@ class RemoteProtocolTest {
     }
 
     @Test
+    fun cameraGuideAndAccessoryCommandsRoundTrip() {
+        val commands = listOf(
+            RemoteCommand.SetPixelFormat("MONO16"),
+            RemoteCommand.SetReadoutMode("HCG"),
+            RemoteCommand.SetNativeReadoutMode("native-mode-1"),
+            RemoteCommand.SetUsbBandwidth(45),
+            RemoteCommand.SetOffset(100f),
+            RemoteCommand.SetTargetName("M42"),
+            RemoteCommand.SetTargetName(null),
+            RemoteCommand.SetCalibrationType("DARK"),
+            RemoteCommand.SetCalibrationType(null),
+            RemoteCommand.SetCaptureFormat("FITS"),
+            RemoteCommand.SetHeaterLevel(3),
+            RemoteCommand.SetFanLevel(2),
+            RemoteCommand.SetGuideExposureRunning(true),
+            RemoteCommand.StartGuiding,
+            RemoteCommand.SetGuideRunning(false),
+            RemoteCommand.StartGuideCalibration,
+            RemoteCommand.ClearGuideCalibration,
+            RemoteCommand.AutoSelectGuideStar,
+            RemoteCommand.SelectGuideStar(123.5f, 456.25f),
+            RemoteCommand.SetGuideExposure(1_500_000f),
+            RemoteCommand.SetGuideGain(12.5f),
+            RemoteCommand.SetGuidePixelFormat("MONO16"),
+            RemoteCommand.SetFilterWheelPosition(3),
+            RemoteCommand.ResetFilterWheel,
+            RemoteCommand.SetFilterWheelSlotName(2, "Ha"),
+            RemoteCommand.SetFilterWheelSlotCount(7),
+            RemoteCommand.SetFilterWheelBidirectional(false),
+            RemoteCommand.MountSync("M31", 0.712, 41.269, "J2000"),
+            RemoteCommand.SetMountHome,
+            RemoteCommand.ReadMountSite,
+            RemoteCommand.SetMountSite(31.2, 121.5),
+            RemoteCommand.OpenCover,
+            RemoteCommand.CloseCover,
+            RemoteCommand.HaltCover,
+            RemoteCommand.SetCalibratorBrightness(64),
+            RemoteCommand.CalibratorOff,
+            RemoteCommand.MoveRotatorTo(12.5),
+            RemoteCommand.MoveRotatorRelative(-5.0),
+            RemoteCommand.HaltRotator,
+            RemoteCommand.HomeRotator,
+            RemoteCommand.ZeroRotator,
+            RemoteCommand.SetPowerBoxDcOutput(1, true),
+            RemoteCommand.SetPowerBoxUsbOutput(0, false),
+            RemoteCommand.SetPowerBoxUsbMaster(true),
+            RemoteCommand.SetPowerBoxDewEnabled(0, true),
+            RemoteCommand.SetPowerBoxDewMode(0, "AUTOMATIC"),
+            RemoteCommand.SetPowerBoxDewPower(0, 55),
+            RemoteCommand.SetPowerBoxInterfaceNames(mapOf("dc:2" to "Camera", "dew:1" to "Guide dew")),
+            RemoteCommand.StartSequence(confirmRestart = true),
+            RemoteCommand.SetSequenceDocument("""{"schema":"indigo-sequence-1"}"""),
+            RemoteCommand.SkipSequence,
+            RemoteCommand.SkipSequenceToEnd,
+            RemoteCommand.ConfigureSequence(
+                title = "Full plan",
+                raHours = 5.588,
+                decDegrees = -5.391,
+                exposureSeconds = 30.0,
+                gain = 100,
+                count = 2,
+                rows = listOf(
+                    RemoteSequenceRowSpec(
+                        exposureSeconds = 30.0,
+                        gain = 100,
+                        count = 2,
+                        filterName = "L",
+                        offset = 12,
+                        binX = 2,
+                        binY = 2,
+                        imageType = "DARK",
+                        enabled = false
+                    )
+                ),
+                positionAngleDeg = 15.5,
+                coolToC = -10.0,
+                slewBefore = true,
+                centerBefore = true,
+                guideBefore = true,
+                autofocusBefore = true,
+                rotateBefore = true,
+                ditherEvery = 3,
+                ditherPixels = 4.5,
+                altitudeEndDeg = 25.0,
+                endStopGuide = true,
+                endWarm = true,
+                endStopTracking = true,
+                endGoHome = true,
+                endCloseCover = true,
+                targets = listOf(
+                    RemoteSequenceTargetSpec(
+                        name = "M42",
+                        raHours = 5.588,
+                        decDegrees = -5.391,
+                        positionAngleDeg = 20.0,
+                        enabled = true,
+                        panelNumber = 1,
+                        panelRow = 2,
+                        panelColumn = 3,
+                        mosaicRows = 2,
+                        mosaicColumns = 3,
+                        overlapPercent = 20,
+                        mosaicPlanName = "Orion",
+                        mosaicTraversal = "ROW_MAJOR",
+                        mosaicStartCorner = "TOP_LEFT",
+                        mosaicCenterRaHours = 5.6,
+                        mosaicCenterDecDeg = -5.4
+                    )
+                ),
+                fullDraft = true
+            )
+        )
+        commands.forEach { command ->
+            val wire = RemoteCommandCodec.encode(command).toString()
+            assertEquals(command, RemoteCommandCodec.parse(wire))
+        }
+    }
+
+    @Test
+    fun newCommandValidationRejectsInvalidPayloads() {
+        assertTrue(runCatching {
+            RemoteCommandCodec.parse("""{"type":"camera.pixelFormat.set","format":"UNKNOWN"}""")
+        }.isFailure)
+        assertTrue(runCatching {
+            RemoteCommandCodec.parse("""{"type":"camera.readoutMode.set","mode":"UNKNOWN"}""")
+        }.isFailure)
+        assertTrue(runCatching {
+            RemoteCommandCodec.parse("""{"type":"powerBox.dew.mode.set","index":0,"mode":"TURBO"}""")
+        }.isFailure)
+        assertTrue(runCatching {
+            RemoteCommandCodec.parse("""{"type":"powerBox.interfaceNames.set","names":{"../escape":"x"}}""")
+        }.isFailure)
+        assertTrue(runCatching {
+            RemoteCommandCodec.parse("""{"type":"filterWheel.position.set","position":-1}""")
+        }.isFailure)
+        assertTrue(runCatching {
+            RemoteCommandCodec.parse("""{"type":"guide.exposure.set","microseconds":1000}""")
+        }.isFailure)
+        assertTrue(runCatching {
+            RemoteCommandCodec.parse("""{"type":"mount.setSite","latitudeDeg":95,"longitudeDeg":0}""")
+        }.isFailure)
+        assertTrue(runCatching {
+            RemoteCommandCodec.parse("""{"type":"filterWheel.slotCount.set","count":99}""")
+        }.isFailure)
+        assertTrue(runCatching {
+            RemoteCommandCodec.parse(
+                """{"type":"sequence.configure","title":"x","raHours":1,"decDegrees":0,"exposureSeconds":1,"gain":1,"count":1,"rows":[{"exposureSeconds":1,"gain":1,"count":1,"imageType":"BOGUS"}]}"""
+            )
+        }.isFailure)
+        assertTrue(runCatching {
+            RemoteCommandCodec.parse(
+                """{"type":"sequence.configure","title":"x","raHours":1,"decDegrees":0,"exposureSeconds":1,"gain":1,"count":1,"targets":[{"name":"M42","raHours":5,"decDegrees":0,"overlapPercent":150}]}"""
+            )
+        }.isFailure)
+    }
+
+    @Test
     fun sessionRegistryExpiresOnlySilentSessions() {
         var sequence = 0
         val registry = RemoteSessionRegistry(

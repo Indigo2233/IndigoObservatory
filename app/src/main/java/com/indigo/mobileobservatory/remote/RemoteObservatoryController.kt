@@ -8,13 +8,24 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import com.indigo.mobileobservatory.accessories.power.DewHeaterMode
+import com.indigo.mobileobservatory.accessories.power.GeminiPowerCapabilities
+import com.indigo.mobileobservatory.accessories.power.GeminiPowerTelemetry
 import com.indigo.mobileobservatory.camera.ConnectionState
 import com.indigo.mobileobservatory.camera.ExposureLimits
+import com.indigo.mobileobservatory.camera.PixelFormat
+import com.indigo.mobileobservatory.camera.ReadoutMode
+import com.indigo.mobileobservatory.camera.Roi
+import com.indigo.mobileobservatory.guide.GuideCalibration
+import com.indigo.mobileobservatory.guide.GuideStar
 import com.indigo.mobileobservatory.mount.MountConnectionState
 import com.indigo.mobileobservatory.mount.MountDirection
 import com.indigo.mobileobservatory.sequence.SequenceEditorMode
 import com.indigo.mobileobservatory.sequence.SequenceFeature
 import com.indigo.mobileobservatory.sequence.SimpleExposureRow
+import com.indigo.mobileobservatory.sequence.SimpleSequenceDraft
+import com.indigo.mobileobservatory.sequence.SimpleSequenceTarget
+import com.indigo.mobileobservatory.stacking.CalibrationType
 import com.indigo.mobileobservatory.stacking.LiveStackPhase
 import com.indigo.mobileobservatory.ui.viewmodel.CameraViewModel
 import java.io.Closeable
@@ -43,10 +54,16 @@ import org.json.JSONObject
 class RemoteObservatoryController internal constructor(
     private val context: Context,
     private val viewModel: CameraViewModel
-) : RemoteHostPort, Closeable {
+) : RemoteHostPort, RemoteFilePort, Closeable {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val _state = MutableStateFlow(RemoteObservatoryState())
     val state: StateFlow<RemoteObservatoryState> = _state.asStateFlow()
+
+    private val fileRepository by lazy {
+        RemoteFileRepository(viewModel.getCapturesDir(), viewModel.getRecordingsDir()) {
+            viewModel.getActiveRecordingFile()
+        }
+    }
 
     private val mainFrame = AtomicReference<EncodedRemoteFrame?>()
     private val stackFrame = AtomicReference<EncodedRemoteFrame?>()
@@ -215,22 +232,89 @@ class RemoteObservatoryController internal constructor(
         val cameraObject = JSONObject()
             .put("state", cameraLabel(camera))
             .put("exposureUs", viewModel.exposureUs.value.toDouble())
+            .put("exposureUiMinUs", viewModel.exposureUiMinUs.value.toDouble())
+            .put("exposureUiMaxUs", viewModel.exposureUiMaxUs.value.toDouble())
             .put("gain", viewModel.gain.value.toDouble())
             .put("gainLabel", gain?.label ?: "Gain")
             .put("gainUnit", gain?.unit ?: JSONObject.NULL)
+            .put("offset", viewModel.offset.value ?: JSONObject.NULL)
+            .put("offsetMin", viewModel.offsetRange.value?.min ?: JSONObject.NULL)
+            .put("offsetMax", viewModel.offsetRange.value?.max ?: JSONObject.NULL)
+            .put("offsetLabel", viewModel.offsetLabel.value)
+            .put("offsetStep", viewModel.offsetStep.value.toDouble())
             .put("binning", viewModel.binning.value)
+            .put("pixelFormat", viewModel.pixelFormat.value.name)
+            .put("supportedPixelFormats", JSONArray(viewModel.supportedPixelFormats.value.map(PixelFormat::name)))
+            .put("readoutMode", viewModel.readoutMode.value.name)
+            .put("supportedReadoutModes", JSONArray(viewModel.supportedReadoutModes.value.map(ReadoutMode::name)))
+            .put("nativeReadoutModes", JSONArray(viewModel.nativeReadoutModes.value.map { mode ->
+                JSONObject().put("id", mode.id).put("displayName", mode.displayName)
+            }))
+            .put("nativeReadoutModeId", viewModel.nativeReadoutModeId.value ?: JSONObject.NULL)
+            .put("usbBandwidth", viewModel.usbBandwidth.value ?: JSONObject.NULL)
+            .put("usbBandwidthMin", viewModel.usbBandwidthRange.value?.first ?: JSONObject.NULL)
+            .put("usbBandwidthMax", viewModel.usbBandwidthRange.value?.last ?: JSONObject.NULL)
+            .put("imagingWidth", viewModel.imagingWidth.value)
+            .put("imagingHeight", viewModel.imagingHeight.value)
+            .put("supportsHostRoi", viewModel.supportsHostRoi.value)
+            .put("roi", JSONObject()
+                .put("x", viewModel.roi.value.x)
+                .put("y", viewModel.roi.value.y)
+                .put("width", viewModel.roi.value.width)
+                .put("height", viewModel.roi.value.height))
             .put("longExposureEnabled", viewModel.longExposureEnabled.value)
+            .put("autoStretch", viewModel.autoStretch.value)
+            .put("lp750Enabled", viewModel.lp750PreviewEnabled.value)
             .put("sensorTemperatureC", temperatureC(viewModel.sensorTempTenths.value))
+            .put("sensorTempTenths", viewModel.sensorTempTenths.value)
             .put("previewPaused", viewModel.previewPaused.value)
             .put("fps", viewModel.fps.value.toDouble())
+            .put("coolerOn", viewModel.coolerOn.value)
+            .put("targetTempTenths", viewModel.targetTempTenths.value)
+            .put("coolingPowerPct", viewModel.coolingPowerPct.value.toDouble())
+            .put("rampStatus", viewModel.rampStatus.value)
+        viewModel.cameraManager.activeCamera?.let { active ->
+            cameraObject
+                .put("exposureMinUs", active.exposureRange.min.toDouble())
+                .put("exposureMaxUs", active.exposureRange.max.toDouble())
+                .put("roiMinWidth", active.roiMinWidth)
+                .put("roiMinHeight", active.roiMinHeight)
+                .put("roiWidthStep", active.roiWidthStep)
+                .put("roiHeightStep", active.roiHeightStep)
+                .put("roiOffsetXStep", active.roiOffsetXStep)
+                .put("roiOffsetYStep", active.roiOffsetYStep)
+        }
+        viewModel.coolingInfo.value?.let { info ->
+            cameraObject.put("coolingInfo", JSONObject()
+                .put("hasTec", info.hasTec)
+                .put("canSetTarget", info.canSetTarget)
+                .put("targetMinTenths", info.targetMinTenths)
+                .put("targetMaxTenths", info.targetMaxTenths)
+                .put("tecVoltageMaxTenths", info.tecVoltageMaxTenths))
+        }
         if (camera is ConnectionState.Connected) {
             cameraObject.put("name", camera.info.name)
                 .put("sensorName", camera.info.sensorName ?: JSONObject.NULL)
+                .put("serialNumber", camera.info.serialNumber)
+                .put("maxBitDepth", camera.info.maxBitDepth)
+                .put("pixelSizeUm", camera.info.pixelSizeUm?.toDouble() ?: JSONObject.NULL)
                 .put("width", camera.info.sensorWidth)
                 .put("height", camera.info.sensorHeight)
         }
         if (gain != null) {
-            cameraObject.put("gainMin", gain.min.toDouble())
+            cameraObject.put("gainCapability", JSONObject()
+                .put("kind", gain.kind.name)
+                .put("label", gain.label)
+                .put("unit", gain.unit ?: JSONObject.NULL)
+                .put("min", gain.min.toDouble())
+                .put("max", gain.max.toDouble())
+                .put("step", gain.step.toDouble())
+                .put("defaultValue", gain.defaultValue.toDouble())
+                .put("allowedValues", JSONArray(gain.allowedValues.map { it.toDouble() }))
+                .put("decimalPlaces", gain.decimalPlaces)
+                .put("continuous", gain.continuous)
+                .put("writable", gain.writable))
+                .put("gainMin", gain.min.toDouble())
                 .put("gainMax", gain.max.toDouble())
                 .put("gainStep", gain.step.toDouble())
                 .put("gainWritable", gain.writable)
@@ -243,8 +327,52 @@ class RemoteObservatoryController internal constructor(
             .put("manualDirection", viewModel.mountMotionState.value.manualDirection?.name ?: JSONObject.NULL)
             .put("focusPosition", viewModel.eafPosition.value)
             .put("focusMoving", viewModel.eafMoving.value)
+            .put("trackingEnabled", viewModel.mountTrackingEnabled.value ?: JSONObject.NULL)
+            .put("trackingRate", viewModel.mountTrackingRate.value?.name ?: JSONObject.NULL)
+            .put("slewRate", viewModel.mountSlewRate.value.name)
+            .put("busy", viewModel.mountBusy.value)
         viewModel.mountCoordinates.value?.let {
             mountObject.put("raHours", it.raHours).put("decDegrees", it.decDeg)
+        }
+        viewModel.mountSite.value?.let { site ->
+            mountObject.put("site", JSONObject()
+                .put("latitudeDeg", site.latitudeDeg)
+                .put("longitudeDeg", site.longitudeDeg))
+        }
+        viewModel.mountPointingCapabilities.value?.let { caps ->
+            mountObject.put("capabilities", JSONObject()
+                .put("readCoordinates", caps.readCoordinates)
+                .put("goto", caps.goto)
+                .put("sync", caps.sync)
+                .put("tracking", caps.tracking)
+                .put("manualMove", caps.manualMove)
+                .put("axisReading", caps.axisReading.name)
+                .put("observesReleasedClutch", caps.observesReleasedClutch)
+                .put("home", caps.home)
+                .put("setHome", caps.setHome)
+                .put("readSite", caps.readSite)
+                .put("writeSite", caps.writeSite)
+                .put("readTime", caps.readTime)
+                .put("writeTime", caps.writeTime))
+        }
+
+        val focuserObject = JSONObject()
+            .put("connected", viewModel.eafConnected.value)
+            .put("position", viewModel.eafPosition.value)
+            .put("moving", viewModel.eafMoving.value)
+            .put("temperatureC", viewModel.eafTemperature.value?.toDouble() ?: JSONObject.NULL)
+        viewModel.eafInfo.value?.let { info ->
+            focuserObject.put("info", JSONObject()
+                .put("name", info.name)
+                .put("minPosition", info.minPosition)
+                .put("maxPosition", info.maxPosition)
+                .put("maxStep", info.maxStep)
+                .put("stepSize", info.stepSize)
+                .put("fineStep", info.fineStep)
+                .put("coarseStep", info.coarseStep)
+                .put("direction", info.direction)
+                .put("backlashSteps", info.backlashSteps)
+                .put("backlashDirection", info.backlashDirection))
         }
 
         val guideHistory = JSONArray()
@@ -255,14 +383,96 @@ class RemoteObservatoryController internal constructor(
                 .put(point.decErrorPx.toDouble()))
         }
         val guideObject = JSONObject()
+            .put("connected", viewModel.guideConnectionState.value is ConnectionState.Connected)
             .put("running", viewModel.guideRunning.value)
             .put("calibrating", viewModel.guideCalibrating.value)
             .put("locked", viewModel.guideLocked())
+            .put("exposing", viewModel.guideExposing.value)
+            .put("exposureRequested", viewModel.guideExposureRequested.value)
             .put("status", viewModel.guideStatus.value)
+            .put("exposureUs", viewModel.guideExposureUs.value.toDouble())
+            .put("gain", viewModel.guideGain.value.toDouble())
+            .put("pixelFormat", viewModel.guidePixelFormat.value.name)
+            .put("supportedPixelFormats", JSONArray(viewModel.guideSupportedPixelFormats.value.map(PixelFormat::name)))
+            .put("calibrationState", viewModel.guideCalibrationState.value.name)
+            .put("calibration", viewModel.guideCalibration.value?.let(::guideCalibrationJson) ?: JSONObject.NULL)
+            .put("stars", guideStarArray(viewModel.guideStars.value))
+            .put("referenceStars", guideStarArray(viewModel.guideReferenceStars.value))
+            .put("primaryStar", (viewModel.guideReferenceStar.value
+                ?: viewModel.guideDisplayFrame.value?.primary
+                ?: viewModel.guideStar.value)?.let(::guideStarJson) ?: JSONObject.NULL)
+            .put("gainCapability", viewModel.guideGainCapability.value?.let { gain ->
+                JSONObject()
+                    .put("kind", gain.kind.name)
+                    .put("label", gain.label)
+                    .put("unit", gain.unit ?: JSONObject.NULL)
+                    .put("min", gain.min.toDouble())
+                    .put("max", gain.max.toDouble())
+                    .put("step", gain.step.toDouble())
+                    .put("defaultValue", gain.defaultValue.toDouble())
+                    .put("allowedValues", JSONArray(gain.allowedValues.map { it.toDouble() }))
+                    .put("decimalPlaces", gain.decimalPlaces)
+                    .put("continuous", gain.continuous)
+                    .put("writable", gain.writable)
+            } ?: JSONObject.NULL)
             .put("raRmsPx", viewModel.guideRaRmsPx.value.toDouble())
             .put("decRmsPx", viewModel.guideDecRmsPx.value.toDouble())
             .put("totalRmsPx", viewModel.guideTotalRmsPx.value.toDouble())
             .put("history", guideHistory)
+
+        val filterWheel = JSONObject()
+            .put("connected", viewModel.filterWheelConnected.value)
+            .put("name", viewModel.filterWheelInfo.value?.name ?: JSONObject.NULL)
+            .put("slotCount", viewModel.filterWheelInfo.value?.slotCount ?: 0)
+            .put("position", viewModel.filterWheelPosition.value)
+            .put("slotNames", JSONArray(viewModel.filterWheelSlotNames.value))
+            .put("moving", viewModel.filterWheelMoving.value)
+            .put("bidirectional", viewModel.filterWheelBidirectional.value)
+        val cover = JSONObject()
+            .put("connected", viewModel.coverConnected.value)
+            .put("deviceInfo", viewModel.coverDeviceInfo.value ?: JSONObject.NULL)
+            .put("coverState", viewModel.coverState.value.name)
+            .put("calibratorState", viewModel.calibratorState.value.name)
+            .put("brightness", viewModel.calibratorBrightness.value)
+            .put("maxBrightness", viewModel.calibratorMaxBrightness.value)
+        val rotator = JSONObject()
+            .put("connected", viewModel.rotatorConnected.value)
+            .put("deviceInfo", viewModel.rotatorDeviceInfo.value ?: JSONObject.NULL)
+            .put("angleDegrees", viewModel.rotatorAngle.value)
+            .put("positionSteps", viewModel.rotatorPositionSteps.value)
+            .put("moving", viewModel.rotatorMoving.value)
+            .put("stepsPerDegree", viewModel.rotatorStepsPerDegree.value)
+            .put("stepsPerDegreeFromBoard", viewModel.rotatorStepsPerDegreeFromBoard.value)
+            .put("supportsStepConfiguration", viewModel.rotatorSupportsStepConfiguration.value)
+            .put("reversed", viewModel.rotatorReversed.value)
+            .put("hold", viewModel.rotatorHold.value)
+            .put("supportsHold", viewModel.rotatorSupportsHold.value)
+        val powerBox = JSONObject()
+            .put("connected", viewModel.powerBoxConnected.value)
+            .put("capabilities", viewModel.powerBoxCapabilities.value?.let(::powerBoxCapabilitiesJson)
+                ?: JSONObject.NULL)
+            .put("telemetry", viewModel.powerBoxTelemetry.value?.let(::powerBoxTelemetryJson)
+                ?: JSONObject.NULL)
+            .put("interfaceNames", JSONObject(viewModel.powerBoxInterfaceNames.value))
+        val environment = JSONObject()
+            .put("heaterSupported", viewModel.heaterSupported.value)
+            .put("heaterLevel", viewModel.heaterLevel.value)
+            .put("heaterMaxLevel", viewModel.heaterMaxLevel.value)
+            .put("fanSupported", viewModel.fanSupported.value)
+            .put("fanLevel", viewModel.fanLevel.value)
+            .put("fanMaxLevel", viewModel.fanMaxLevel.value)
+        val accessories = JSONObject()
+            .put("filterWheel", filterWheel)
+            .put("cover", cover)
+            .put("rotator", rotator)
+            .put("powerBox", powerBox)
+            .put("environment", environment)
+        val selection = viewModel.captureSelection.value
+        val capture = JSONObject()
+            .put("targetName", selection.targetName ?: JSONObject.NULL)
+            .put("calibration", selection.calibration?.name ?: JSONObject.NULL)
+            .put("captureFormat", viewModel.captureFormat.value.name)
+            .put("recordFormat", viewModel.recordFormat.value.name)
 
         val firstRow = draft.rows.firstOrNull()
         val sequenceObject = JSONObject()
@@ -272,21 +482,73 @@ class RemoteObservatoryController internal constructor(
             .put("plannedFrames", sequence.plannedFrameCount() ?: JSONObject.NULL)
             .put("mode", sequence.mode.value.name.lowercase())
             .put("locked", sequence.locked.value)
+            .put("requiresSkip", sequence.control.requiresSkip)
+            .put("title", draft.title)
+            .put("raHours", draft.raHours)
+            .put("decDegrees", draft.decDegrees)
+            .put("positionAngleDeg", draft.positionAngleDeg)
+            .put("coolToC", draft.coolToC ?: JSONObject.NULL)
+            .put("slewBefore", draft.slewBefore)
+            .put("centerBefore", draft.centerBefore)
+            .put("guideBefore", draft.guideBefore)
+            .put("autofocusBefore", draft.autofocusBefore)
+            .put("rotateBefore", draft.rotateBefore)
+            .put("ditherEvery", draft.ditherEvery ?: JSONObject.NULL)
+            .put("ditherPixels", draft.ditherPixels)
+            .put("altitudeEndDeg", draft.altitudeEndDeg ?: JSONObject.NULL)
+            .put("endStopGuide", draft.endStopGuide)
+            .put("endWarm", draft.endWarm)
+            .put("endStopTracking", draft.endStopTracking)
+            .put("endGoHome", draft.endGoHome)
+            .put("endCloseCover", draft.endCloseCover)
         firstRow?.let { row ->
-            sequenceObject.put("title", draft.title)
-                .put("raHours", draft.raHours)
-                .put("decDegrees", draft.decDegrees)
-                .put("exposureSeconds", row.exposureSeconds)
+            sequenceObject.put("exposureSeconds", row.exposureSeconds)
                 .put("gain", row.gain)
                 .put("count", row.count)
         }
+        sequenceObject.put("rows", JSONArray(draft.rows.map { row ->
+            JSONObject()
+                .put("filterName", row.filterName ?: JSONObject.NULL)
+                .put("exposureSeconds", row.exposureSeconds)
+                .put("gain", row.gain)
+                .put("count", row.count)
+                .put("offset", row.offset)
+                .put("binX", row.binX)
+                .put("binY", row.binY)
+                .put("imageType", row.imageType)
+                .put("enabled", row.enabled)
+        }))
+        sequenceObject.put("targets", JSONArray(draft.targets.map { target ->
+            JSONObject()
+                .put("name", target.name)
+                .put("raHours", target.raHours)
+                .put("decDegrees", target.decDegrees)
+                .put("positionAngleDeg", target.positionAngleDeg)
+                .put("enabled", target.enabled)
+                .put("panelNumber", target.panelNumber ?: JSONObject.NULL)
+                .put("panelRow", target.panelRow ?: JSONObject.NULL)
+                .put("panelColumn", target.panelColumn ?: JSONObject.NULL)
+                .put("mosaicRows", target.mosaicRows ?: JSONObject.NULL)
+                .put("mosaicColumns", target.mosaicColumns ?: JSONObject.NULL)
+                .put("overlapPercent", target.overlapPercent ?: JSONObject.NULL)
+                .put("mosaicPlanName", target.mosaicPlanName ?: JSONObject.NULL)
+                .put("mosaicTraversal", target.mosaicTraversal ?: JSONObject.NULL)
+                .put("mosaicStartCorner", target.mosaicStartCorner ?: JSONObject.NULL)
+                .put("mosaicCenterRaHours", target.mosaicCenterRaHours ?: JSONObject.NULL)
+                .put("mosaicCenterDecDeg", target.mosaicCenterDecDeg ?: JSONObject.NULL)
+        }))
 
         val stackObject = JSONObject()
             .put("phase", stack.phase.name.lowercase())
+            .put("received", stack.received)
             .put("accepted", stack.accepted)
             .put("rejected", stack.rejected)
+            .put("dropped", stack.dropped)
+            .put("exposureSeconds", stack.exposureSeconds)
             .put("stars", stack.stars)
             .put("rmsPixels", stack.rmsPixels)
+            .put("rotationDegrees", stack.rotationDegrees)
+            .put("processingMs", stack.processingMs)
             .put("reason", stack.reason)
 
         val powerObject = JSONObject()
@@ -338,18 +600,45 @@ class RemoteObservatoryController internal constructor(
                 .put("message", host.message ?: JSONObject.NULL))
             .put("power", powerObject)
             .put("camera", cameraObject)
+            .put("focuser", focuserObject)
             .put("guide", guideObject)
             .put("mount", mountObject)
             .put("sequence", sequenceObject)
             .put("stack", stackObject)
+            .put("accessories", accessories)
+            .put("capture", capture)
             .put("frames", frames)
             .toString()
+    }
+
+    override fun listRemoteFiles(
+        context: RemoteRequestContext,
+        scope: String?,
+        offset: Int,
+        limit: Int,
+        query: String?
+    ): String {
+        require(context.role == RemoteSessionRole.CONTROL) { "control session required" }
+        val page = fileRepository.list(scope, offset, limit, query)
+        return RemoteFileRepository.pageJson(page)
+    }
+
+    override fun openRemoteFile(context: RemoteRequestContext, id: String): RemoteFileDownload? {
+        require(context.role == RemoteSessionRole.CONTROL) { "control session required" }
+        val entry = fileRepository.find(id) ?: return null
+        if (!entry.file.isFile) return null
+        return RemoteFileDownload(
+            file = entry.file,
+            mimeType = RemoteFileRepository.mimeType(entry.kind),
+            downloadName = entry.name
+        )
     }
 
     private suspend fun executeOnMain(command: RemoteCommand) {
         require(_state.value.phase == RemoteHostPhase.RUNNING) { "remote host is not running" }
         val sequenceCommand = command is RemoteCommand.ConfigureSequence ||
-            command == RemoteCommand.StartSequence ||
+            command is RemoteCommand.StartSequence ||
+            command is RemoteCommand.SetSequenceDocument ||
             command == RemoteCommand.PauseSequence ||
             command == RemoteCommand.ResumeSequence ||
             command == RemoteCommand.StopSequence
@@ -369,6 +658,19 @@ class RemoteObservatoryController internal constructor(
                 requireCamera()
                 viewModel.setGain(command.value)
             }
+            is RemoteCommand.SetOffset -> {
+                requireCamera()
+                viewModel.setOffset(command.value)
+            }
+            is RemoteCommand.SetTargetName -> viewModel.setTargetName(command.name.orEmpty())
+            is RemoteCommand.SetCalibrationType -> {
+                val calibration = command.type?.let { name ->
+                    CalibrationType.entries.firstOrNull { it.name == name }
+                        ?: error("unsupported calibration type")
+                }
+                viewModel.setCaptureFrameType(calibration)
+            }
+            is RemoteCommand.SetCaptureFormat -> viewModel.setCaptureFormat(command.format)
             is RemoteCommand.SetPreviewPaused -> if (viewModel.previewPaused.value != command.paused) {
                 requireCamera()
                 viewModel.togglePreviewPause()
@@ -377,6 +679,65 @@ class RemoteObservatoryController internal constructor(
                 requireCamera()
                 viewModel.capture()
             }
+            is RemoteCommand.SetLongExposure -> {
+                requireCamera()
+                if (viewModel.longExposureEnabled.value != command.enabled) viewModel.toggleLongExposure()
+            }
+            is RemoteCommand.SetBinning -> {
+                requireCamera()
+                viewModel.setBinning(command.value)
+            }
+            is RemoteCommand.SetRoi -> {
+                requireCamera()
+                viewModel.setRoi(Roi(command.x, command.y, command.width, command.height))
+            }
+            is RemoteCommand.SetPixelFormat -> {
+                requireCamera()
+                val format = PixelFormat.entries.firstOrNull { it.name == command.format }
+                    ?: error("unsupported pixel format")
+                viewModel.setPixelFormat(format)
+            }
+            is RemoteCommand.SetReadoutMode -> {
+                requireCamera()
+                val mode = ReadoutMode.entries.firstOrNull { it.name == command.mode }
+                    ?: error("unsupported readout mode")
+                viewModel.setReadoutMode(mode)
+            }
+            is RemoteCommand.SetNativeReadoutMode -> {
+                requireCamera()
+                viewModel.setNativeReadoutMode(command.id)
+            }
+            is RemoteCommand.SetUsbBandwidth -> {
+                requireCamera()
+                viewModel.setUsbBandwidth(command.value)
+            }
+            is RemoteCommand.SetHeaterLevel -> {
+                requireCamera()
+                viewModel.setHeaterLevel(command.level)
+            }
+            is RemoteCommand.SetFanLevel -> {
+                requireCamera()
+                viewModel.setFanLevel(command.level)
+            }
+            is RemoteCommand.SetAutoStretch -> viewModel.setAutoStretch(command.enabled)
+            is RemoteCommand.SetLp750 -> viewModel.setLp750PreviewEnabled(command.enabled)
+            is RemoteCommand.SetCooler -> {
+                requireCamera()
+                if (viewModel.coolerOn.value != command.on) viewModel.setCoolerOn(command.on)
+            }
+            is RemoteCommand.SetTargetTemperature -> {
+                requireCamera()
+                viewModel.setTargetTemperature(command.tenthsDegC)
+            }
+            is RemoteCommand.StartCoolDown -> {
+                requireCamera()
+                viewModel.startCoolDown(command.targetTenths, command.durationMinutes)
+            }
+            is RemoteCommand.StartWarmUp -> {
+                requireCamera()
+                viewModel.startWarmUp(command.durationMinutes)
+            }
+            RemoteCommand.StopCoolingRamp -> viewModel.stopRamp()
             is RemoteCommand.MoveFocuserRelative -> {
                 requireFocuser()
                 viewModel.eafMoveRelative(command.steps)
@@ -393,21 +754,194 @@ class RemoteObservatoryController internal constructor(
                 viewModel.gotoMountTarget(command.name, command.raHours, command.decDegrees, command.frame)
             }
             RemoteCommand.StopMount -> viewModel.stopMountMotion()
+            RemoteCommand.GoMountHome -> {
+                require(viewModel.mountConnectionState.value == MountConnectionState.Connected) {
+                    "mount is not connected"
+                }
+                viewModel.goMountHome()
+            }
+            is RemoteCommand.MountSync -> {
+                require(viewModel.mountConnectionState.value == MountConnectionState.Connected) {
+                    "mount is not connected"
+                }
+                viewModel.syncMountToTarget(command.name, command.raHours, command.decDegrees, command.frame)
+            }
+            RemoteCommand.SetMountHome -> {
+                require(viewModel.mountConnectionState.value == MountConnectionState.Connected) {
+                    "mount is not connected"
+                }
+                viewModel.setMountHomeHere()
+            }
+            RemoteCommand.ReadMountSite -> {
+                require(viewModel.mountConnectionState.value == MountConnectionState.Connected) {
+                    "mount is not connected"
+                }
+                viewModel.readMountSite()
+            }
+            is RemoteCommand.SetMountSite -> {
+                require(viewModel.mountConnectionState.value == MountConnectionState.Connected) {
+                    "mount is not connected"
+                }
+                viewModel.syncPhoneSiteToMount(command.latitudeDeg, command.longitudeDeg)
+            }
+            is RemoteCommand.SetMountTracking -> {
+                require(viewModel.mountConnectionState.value == MountConnectionState.Connected) {
+                    "mount is not connected"
+                }
+                viewModel.setMountTracking(command.enabled)
+            }
+            is RemoteCommand.SetMountRate -> viewModel.setMountSlewRate(command.rate)
+            is RemoteCommand.SetMountTrackingRate -> viewModel.setMountTrackingRate(command.rate)
             is RemoteCommand.StartManualMove -> startMountLease(
                 command.ownerToken, command.direction, command.durationMs
             )
             is RemoteCommand.RenewManualMove -> renewMountLease(command.ownerToken, command.durationMs)
             is RemoteCommand.StopManualMove -> stopMountLease(command.ownerToken)
             is RemoteCommand.ConfigureSequence -> configureSequence(command)
-            RemoteCommand.StartSequence -> viewModel.sequenceRuntime.start()
+            is RemoteCommand.StartSequence -> viewModel.sequenceRuntime.start(
+                settings = viewModel.sequenceSettings.value,
+                confirmRestart = command.confirmRestart
+            )
+            is RemoteCommand.SetSequenceDocument -> setSequenceDocument(command)
             RemoteCommand.PauseSequence -> viewModel.sequenceRuntime.pause()
             RemoteCommand.ResumeSequence -> viewModel.sequenceRuntime.resume()
             RemoteCommand.StopSequence -> viewModel.sequenceRuntime.stop()
+            RemoteCommand.SkipSequence -> viewModel.sequenceRuntime.skipLocal()
+            RemoteCommand.SkipSequenceToEnd -> viewModel.sequenceRuntime.skipToEndLocal()
             RemoteCommand.StartLiveStack -> {
                 requireCamera()
                 viewModel.startLiveStack()
             }
             RemoteCommand.PauseLiveStack -> viewModel.stacking.live.pause("remote_pause")
+            is RemoteCommand.SetGuideExposureRunning -> {
+                requireGuide()
+                viewModel.setGuideExposureRunning(command.enabled)
+            }
+            RemoteCommand.StartGuiding -> {
+                requireGuide()
+                viewModel.startGuiding()
+            }
+            is RemoteCommand.SetGuideRunning -> {
+                requireGuide()
+                viewModel.setGuideRunning(command.enabled)
+            }
+            RemoteCommand.StartGuideCalibration -> {
+                requireGuide()
+                viewModel.startGuideCalibration()
+            }
+            RemoteCommand.ClearGuideCalibration -> viewModel.clearGuideCalibration()
+            RemoteCommand.AutoSelectGuideStar -> {
+                requireGuide()
+                viewModel.autoSelectGuideStar()
+            }
+            is RemoteCommand.SelectGuideStar -> {
+                requireGuide()
+                viewModel.selectGuideStar(command.x, command.y)
+            }
+            is RemoteCommand.SetGuideExposure -> {
+                requireGuide()
+                viewModel.setGuideExposure(command.microseconds)
+            }
+            is RemoteCommand.SetGuideGain -> {
+                requireGuide()
+                viewModel.setGuideGain(command.value)
+            }
+            is RemoteCommand.SetGuidePixelFormat -> {
+                requireGuide()
+                val format = PixelFormat.entries.firstOrNull { it.name == command.format }
+                    ?: error("unsupported pixel format")
+                viewModel.setGuidePixelFormat(format)
+            }
+            is RemoteCommand.SetFilterWheelPosition -> {
+                requireFilterWheel()
+                viewModel.setFilterWheelPosition(command.position)
+            }
+            RemoteCommand.ResetFilterWheel -> {
+                requireFilterWheel()
+                viewModel.resetFilterWheel()
+            }
+            is RemoteCommand.SetFilterWheelSlotName -> {
+                requireFilterWheel()
+                viewModel.setFilterWheelSlotName(command.index, command.name)
+            }
+            is RemoteCommand.SetFilterWheelSlotCount -> {
+                requireFilterWheel()
+                viewModel.setFilterWheelSlotCount(command.count)
+            }
+            is RemoteCommand.SetFilterWheelBidirectional -> {
+                requireFilterWheel()
+                viewModel.setFilterWheelBidirectional(command.enabled)
+            }
+            RemoteCommand.OpenCover -> {
+                requireCover()
+                viewModel.openCover()
+            }
+            RemoteCommand.CloseCover -> {
+                requireCover()
+                viewModel.closeCover()
+            }
+            RemoteCommand.HaltCover -> {
+                requireCover()
+                viewModel.haltCover()
+            }
+            is RemoteCommand.SetCalibratorBrightness -> {
+                requireCover()
+                viewModel.setCalibratorBrightness(command.value)
+            }
+            RemoteCommand.CalibratorOff -> {
+                requireCover()
+                viewModel.calibratorOff()
+            }
+            is RemoteCommand.MoveRotatorTo -> {
+                requireRotator()
+                viewModel.moveRotatorTo(command.angleDegrees)
+            }
+            is RemoteCommand.MoveRotatorRelative -> {
+                requireRotator()
+                viewModel.moveRotatorRelative(command.deltaDegrees)
+            }
+            RemoteCommand.HaltRotator -> {
+                requireRotator()
+                viewModel.haltRotator()
+            }
+            RemoteCommand.HomeRotator -> {
+                requireRotator()
+                viewModel.homeRotator()
+            }
+            RemoteCommand.ZeroRotator -> {
+                requireRotator()
+                viewModel.zeroRotator()
+            }
+            is RemoteCommand.SetPowerBoxDcOutput -> {
+                requirePowerBox()
+                viewModel.setPowerBoxDcOutput(command.index, command.enabled)
+            }
+            is RemoteCommand.SetPowerBoxUsbOutput -> {
+                requirePowerBox()
+                viewModel.setPowerBoxUsbOutput(command.index, command.enabled)
+            }
+            is RemoteCommand.SetPowerBoxUsbMaster -> {
+                requirePowerBox()
+                viewModel.setPowerBoxUsbMaster(command.enabled)
+            }
+            is RemoteCommand.SetPowerBoxDewEnabled -> {
+                requirePowerBox()
+                viewModel.setPowerBoxDewEnabled(command.index, command.enabled)
+            }
+            is RemoteCommand.SetPowerBoxDewMode -> {
+                requirePowerBox()
+                val mode = DewHeaterMode.entries.firstOrNull { it.name == command.mode }
+                    ?: error("unsupported dew heater mode")
+                viewModel.setPowerBoxDewMode(command.index, mode)
+            }
+            is RemoteCommand.SetPowerBoxDewPower -> {
+                requirePowerBox()
+                viewModel.setPowerBoxDewPower(command.index, command.value)
+            }
+            is RemoteCommand.SetPowerBoxInterfaceNames -> {
+                requirePowerBox()
+                viewModel.setPowerBoxInterfaceNames(command.names)
+            }
         }
     }
 
@@ -416,27 +950,94 @@ class RemoteObservatoryController internal constructor(
         require(!runtime.running() && !runtime.locked.value) { "sequence is running or locked" }
         runtime.setMode(SequenceEditorMode.Simple)
         val draft = runtime.draft.value
-        val rows = draft.rows.toMutableList()
-        val row = rows.firstOrNull() ?: SimpleExposureRow(
-            filterName = null,
-            exposureSeconds = command.exposureSeconds,
-            gain = command.gain,
-            offset = -1,
-            count = command.count
-        )
-        if (rows.isEmpty()) rows += row
-        else rows[0] = row.copy(
-            exposureSeconds = command.exposureSeconds,
-            gain = command.gain,
-            count = command.count,
-            enabled = true
-        )
-        runtime.updateDraft(draft.copy(
-            title = command.title,
-            raHours = command.raHours,
-            decDegrees = command.decDegrees,
-            rows = rows
-        ))
+        val rows: List<SimpleExposureRow> = if (command.rows.isNotEmpty()) {
+            command.rows.map { row ->
+                SimpleExposureRow(
+                    filterName = row.filterName,
+                    exposureSeconds = row.exposureSeconds,
+                    gain = row.gain,
+                    offset = row.offset,
+                    count = row.count,
+                    binX = row.binX.coerceIn(1, 16),
+                    binY = row.binY.coerceIn(1, 16),
+                    enabled = row.enabled,
+                    imageType = row.imageType
+                )
+            }
+        } else {
+            val mutable = draft.rows.toMutableList()
+            val first = mutable.firstOrNull() ?: SimpleExposureRow(
+                filterName = null,
+                exposureSeconds = command.exposureSeconds,
+                gain = command.gain,
+                offset = -1,
+                count = command.count
+            )
+            if (mutable.isEmpty()) mutable += first
+            else mutable[0] = first.copy(
+                exposureSeconds = command.exposureSeconds,
+                gain = command.gain,
+                count = command.count,
+                enabled = true
+            )
+            mutable
+        }
+        if (command.fullDraft) {
+            runtime.updateDraft(SimpleSequenceDraft(
+                title = command.title,
+                raHours = command.raHours,
+                decDegrees = command.decDegrees,
+                rows = rows,
+                positionAngleDeg = command.positionAngleDeg,
+                coolToC = command.coolToC,
+                slewBefore = command.slewBefore,
+                centerBefore = command.centerBefore,
+                guideBefore = command.guideBefore,
+                autofocusBefore = command.autofocusBefore,
+                rotateBefore = command.rotateBefore,
+                ditherEvery = command.ditherEvery,
+                ditherPixels = command.ditherPixels,
+                altitudeEndDeg = command.altitudeEndDeg,
+                endStopGuide = command.endStopGuide,
+                endWarm = command.endWarm,
+                endStopTracking = command.endStopTracking,
+                endGoHome = command.endGoHome,
+                endCloseCover = command.endCloseCover,
+                targets = command.targets.map { target ->
+                    SimpleSequenceTarget(
+                        name = target.name,
+                        raHours = target.raHours,
+                        decDegrees = target.decDegrees,
+                        positionAngleDeg = target.positionAngleDeg,
+                        enabled = target.enabled,
+                        panelNumber = target.panelNumber,
+                        panelRow = target.panelRow,
+                        panelColumn = target.panelColumn,
+                        mosaicRows = target.mosaicRows,
+                        mosaicColumns = target.mosaicColumns,
+                        overlapPercent = target.overlapPercent,
+                        mosaicPlanName = target.mosaicPlanName,
+                        mosaicTraversal = target.mosaicTraversal,
+                        mosaicStartCorner = target.mosaicStartCorner,
+                        mosaicCenterRaHours = target.mosaicCenterRaHours,
+                        mosaicCenterDecDeg = target.mosaicCenterDecDeg
+                    )
+                }
+            ))
+        } else {
+            runtime.updateDraft(draft.copy(
+                title = command.title,
+                raHours = command.raHours,
+                decDegrees = command.decDegrees,
+                rows = rows
+            ))
+        }
+    }
+
+    private fun setSequenceDocument(command: RemoteCommand.SetSequenceDocument) {
+        val runtime = viewModel.sequenceRuntime
+        require(!runtime.running() && !runtime.locked.value) { "sequence is running or locked" }
+        runtime.importUnsavedDocument(command.json)
     }
 
     private fun startMountLease(owner: String, direction: MountDirection, durationMs: Int) {
@@ -698,6 +1299,110 @@ class RemoteObservatoryController internal constructor(
     private fun requireFocuser() {
         require(viewModel.eafConnected.value) { "focuser is not connected" }
     }
+
+    private fun requireGuide() {
+        require(viewModel.guideConnectionState.value is ConnectionState.Connected) {
+            "guide camera is not connected"
+        }
+    }
+
+    private fun requireFilterWheel() {
+        require(viewModel.filterWheelConnected.value) { "filter wheel is not connected" }
+    }
+
+    private fun requireCover() {
+        require(viewModel.coverConnected.value) { "cover calibrator is not connected" }
+    }
+
+    private fun requireRotator() {
+        require(viewModel.rotatorConnected.value) { "rotator is not connected" }
+    }
+
+    private fun requirePowerBox() {
+        require(viewModel.powerBoxConnected.value) { "power box is not connected" }
+    }
+
+    private fun guideStarJson(star: GuideStar): JSONObject = JSONObject()
+        .put("x", star.x.toDouble())
+        .put("y", star.y.toDouble())
+        .put("snr", star.snr.toDouble())
+        .put("radiusPx", star.radiusPx.takeIf { it.isFinite() }?.toDouble() ?: JSONObject.NULL)
+        .put("saturated", star.saturated)
+
+    private fun guideStarArray(stars: List<GuideStar>): JSONArray {
+        val array = JSONArray()
+        stars.take(300).forEach { array.put(guideStarJson(it)) }
+        return array
+    }
+
+    private fun guideCalibrationJson(calibration: GuideCalibration): JSONObject = JSONObject()
+        .put("eastXPerMs", calibration.eastXPerMs.toDouble())
+        .put("eastYPerMs", calibration.eastYPerMs.toDouble())
+        .put("northXPerMs", calibration.northXPerMs.toDouble())
+        .put("northYPerMs", calibration.northYPerMs.toDouble())
+        .put("pulseMs", calibration.pulseMs)
+        .put("eastSteps", calibration.eastSteps)
+        .put("northSteps", calibration.northSteps)
+        .put("eastTravelPx", calibration.eastTravelPx.toDouble())
+        .put("northTravelPx", calibration.northTravelPx.toDouble())
+        .put("raBacklashMs", calibration.raBacklashMs)
+        .put("decBacklashMs", calibration.decBacklashMs)
+        .put("fitResidualPx", calibration.fitResidualPx.toDouble())
+        .put("raReturnResidualPx", calibration.raReturnResidualPx.toDouble())
+        .put("decReturnResidualPx", calibration.decReturnResidualPx.toDouble())
+        .put("eastRatePxPerSec", calibration.eastRatePxPerSec.toDouble())
+        .put("northRatePxPerSec", calibration.northRatePxPerSec.toDouble())
+        .put("advisories", JSONArray(calibration.advisories.map { it.name }))
+
+    private fun powerBoxCapabilitiesJson(capabilities: GeminiPowerCapabilities): JSONObject {
+        fun outputJson(
+            output: com.indigo.mobileobservatory.accessories.power.PowerOutputCapability?
+        ): Any = output?.let {
+            JSONObject()
+                .put("kind", it.kind.name)
+                .put("index", it.index)
+                .put("commandAddress", it.commandAddress)
+        } ?: JSONObject.NULL
+        return JSONObject()
+            .put("identity", capabilities.identity)
+            .put("firmware", capabilities.firmware)
+            .put("dcOutputs", JSONArray(capabilities.dcOutputs.map(::outputJson)))
+            .put("usbMasterOutput", outputJson(capabilities.usbMasterOutput))
+            .put("usbOutputs", JSONArray(capabilities.usbOutputs.map(::outputJson)))
+            .put("dewHeaters", JSONArray(capabilities.dewHeaters.map { heater ->
+                JSONObject()
+                    .put("index", heater.index)
+                    .put("commandAddress", heater.commandAddress)
+                    .put("supportedModes", JSONArray(heater.supportedModes.map { it.name }))
+                    .put("supportsEnabledSwitch", heater.supportsEnabledSwitch)
+                    .put("manualOutputMaximum", heater.manualOutputMaximum)
+            }))
+            .put("hasAmbientSensor", capabilities.hasAmbientSensor)
+            .put("hasDeviceTemperatureSensor", capabilities.hasDeviceTemperatureSensor)
+            .put("canControlOutputs", capabilities.canControlOutputs)
+    }
+
+    private fun powerBoxTelemetryJson(telemetry: GeminiPowerTelemetry): JSONObject = JSONObject()
+        .put("statusFormat", telemetry.statusFormat.name)
+        .put("dcOutputs", JSONArray(telemetry.dcOutputs))
+        .put("usbMasterEnabled", telemetry.usbMasterEnabled ?: JSONObject.NULL)
+        .put("usbOutputs", JSONArray(telemetry.usbOutputs))
+        .put("usbControlCount", telemetry.usbControlCount)
+        .put("dewHeaters", JSONArray(telemetry.dewHeaters.map { heater ->
+            JSONObject()
+                .put("enabled", heater.enabled)
+                .put("mode", heater.mode?.name ?: JSONObject.NULL)
+                .put("outputValue", heater.outputValue)
+        }))
+        .put("ambientSensorAttached", telemetry.ambientSensorAttached)
+        .put("deviceTemperatureSensorAttached", telemetry.deviceTemperatureSensorAttached)
+        .put("deviceTemperatureC", telemetry.deviceTemperatureC ?: JSONObject.NULL)
+        .put("ambientTemperatureC", telemetry.ambientTemperatureC ?: JSONObject.NULL)
+        .put("humidityPercent", telemetry.humidityPercent ?: JSONObject.NULL)
+        .put("dewPointC", telemetry.dewPointC ?: JSONObject.NULL)
+        .put("inputVoltageV", telemetry.inputVoltageV ?: JSONObject.NULL)
+        .put("outputCurrentA", telemetry.outputCurrentA ?: JSONObject.NULL)
+        .put("outputPowerW", telemetry.outputPowerW ?: JSONObject.NULL)
 
     private fun generateCredentials(): RemoteCredentials {
         val random = SecureRandom()

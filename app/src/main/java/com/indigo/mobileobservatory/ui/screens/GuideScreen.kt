@@ -222,8 +222,12 @@ private fun GuideStarSummary(frame: GuideDisplayFrame?, raw: Boolean, onToggleRa
         // The star view owns its own click, so the details entry stays on the text.
         Column(Modifier.weight(1f).clickable(onClickLabel = description, onClick = onDetails)) {
             Text(stringResource(R.string.guide_star), fontSize = 13.sp, lineHeight = 18.sp)
-            Text(if (profile == null) stringResource(R.string.no_star_detected) else
-                "HFR ${number(profile.hfrPx)} px · SNR ${number(frame.primary?.snr ?: 0f)}",
+            val summary = when {
+                profile != null -> "HFR ${number(profile.hfrPx)} px · SNR ${number(frame?.primary?.snr ?: 0f)}"
+                frame?.primary != null -> "SNR ${number(frame.primary.snr)}"
+                else -> null
+            }
+            Text(summary ?: stringResource(R.string.no_star_detected),
                 fontSize = 13.sp, lineHeight = 18.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
                 color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("guide-hfr"))
         }
@@ -485,20 +489,29 @@ private fun GuideDevices(vm: CameraViewModel, close: () -> Unit) {
     val camera by vm.guideConnectionState.collectAsStateWithPageLifecycle()
     val mount by vm.mountConnectionState.collectAsStateWithPageLifecycle()
     val busy by vm.mountBusy.collectAsStateWithPageLifecycle()
+    val remoteActive by vm.remoteSessionActive.collectAsStateWithPageLifecycle()
     Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(stringResource(R.string.guide_camera))
         Text((camera as? ConnectionState.Connected)?.info?.name ?: stringResource(R.string.disconnected))
-        Row {
-            TextButton(onClick = { close(); vm.guideCameraManager.enumerateDevices(); vm.showGuideDevicePicker() }) { Text(stringResource(R.string.scan)) }
-            TextButton(onClick = { if (camera is ConnectionState.Connected) vm.disconnectGuideCamera() else { close(); vm.requestGuideConnect() } }) {
-                Text(stringResource(if (camera is ConnectionState.Connected) R.string.disconnect else R.string.connect))
+        if (remoteActive) {
+            Text(stringResource(R.string.remote_device_managed_by_host), style = MaterialTheme.typography.bodySmall)
+        } else {
+            Row {
+                TextButton(onClick = { close(); vm.guideCameraManager.enumerateDevices(); vm.showGuideDevicePicker() }) { Text(stringResource(R.string.scan)) }
+                TextButton(onClick = { if (camera is ConnectionState.Connected) vm.disconnectGuideCamera() else { close(); vm.requestGuideConnect() } }) {
+                    Text(stringResource(if (camera is ConnectionState.Connected) R.string.disconnect else R.string.connect))
+                }
             }
         }
         Divider()
         Text(stringResource(R.string.tab_mount))
         Text(stringResource(if (mount is MountConnectionState.Connected) R.string.connected else R.string.disconnected))
-        TextButton(onClick = { if (mount is MountConnectionState.Connected) vm.disconnectMount() else vm.connectMount() }, enabled = !busy) {
-            Text(stringResource(if (mount is MountConnectionState.Connected) R.string.disconnect else R.string.connect))
+        if (remoteActive) {
+            Text(stringResource(R.string.remote_device_managed_by_host), style = MaterialTheme.typography.bodySmall)
+        } else {
+            TextButton(onClick = { if (mount is MountConnectionState.Connected) vm.disconnectMount() else vm.connectMount() }, enabled = !busy) {
+                Text(stringResource(if (mount is MountConnectionState.Connected) R.string.disconnect else R.string.connect))
+            }
         }
     }
 }

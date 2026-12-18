@@ -1424,4 +1424,16 @@
     <string name="remote_client_camera">主相机：%1$s</string>
     <string name="remote_client_sequence">序列：%1$s · %2$d/%3$d</string>
     <string name="remote_client_clients">Host 在线 Client：%1$d</string>
+    <string name="remote_client_native_hint">返回观测工作区后，星图、拍摄、器材和序列等本机界面会直接操作 Host 的设备与任务。</string>
+    <string name="remote_badge_label">远程</string>
+    <string name="remote_badge_controlling">控制中</string>
+    <string name="remote_badge_waiting">等待控制</string>
+    <string name="remote_badge_reconnecting">重连中</string>
+    <string name="remote_file_downloading">正在从 Host 下载 %1$s…</string>
+    <string name="remote_file_download_failed">Host 文件下载失败</string>
+    <string name="remote_file_manage_on_host">Host 端文件请在 Host 上管理</string>
+    <string name="remote_client_view_only">当前为只读会话，请扫描 Host 控制二维码后再操作设备。</string>
+    <string name="remote_device_managed_by_host">设备连接由 Host 管理</string>
+    <string name="remote_guide_local_settings">远程模式下，导星相机曝光、增益和像元格式可在此调整并作用于 Host；导星算法与校准参数请在 Host 端设置。</string>
+    <string name="remote_offline_stack_unavailable">远程模式下，离线叠加与校准请在 Host 端执行。</string>
 </resources>
