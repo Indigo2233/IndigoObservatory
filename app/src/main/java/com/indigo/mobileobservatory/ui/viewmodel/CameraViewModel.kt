@@ -405,6 +405,47 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (mountModule.virtualObservatory === created.model) mountModule.disconnectMount()
         created.close()
     }
+
+    fun setVirtualPoleError(eastDeg: Double, upDeg: Double) {
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.SetVirtualPoleError(eastDeg, upDeg))
+            return
+        }
+        _virtualObservation.value?.model?.setPoleError(eastDeg, upDeg)
+    }
+
+    fun adjustVirtualPole(eastDeg: Double, upDeg: Double) {
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.AdjustVirtualPole(eastDeg, upDeg))
+            return
+        }
+        _virtualObservation.value?.model?.adjustPole(eastDeg, upDeg)
+    }
+
+    fun setVirtualStarsVisible(visible: Boolean) {
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.SetVirtualStarsVisible(visible))
+            return
+        }
+        _virtualObservation.value?.model?.starsVisible = visible
+    }
+
+    fun queueVirtualFailedSolve() {
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.QueueVirtualFailedSolve)
+            return
+        }
+        _virtualObservation.value?.model?.failedSolvesRemaining = 2
+    }
+
+    fun setVirtualDecBacklash(milliseconds: Int) {
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.SetVirtualDecBacklash(milliseconds))
+            return
+        }
+        _virtualObservation.value?.model?.decBacklashMs = milliseconds
+    }
+
     private val virtualSequenceHardware = if (BuildConfig.EMULATOR_TEST) {
         VirtualSequenceHardware()
     } else {

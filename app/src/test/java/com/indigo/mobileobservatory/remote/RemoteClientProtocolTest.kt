@@ -79,7 +79,12 @@ class RemoteClientProtocolTest {
                         .put("clients", clients)
                         .put("virtualObservation", true)
                         .put("virtualObservationBusy", false)
-                        .put("virtualObservationMessage", "real camera connected"))
+                        .put("virtualObservationMessage", "real camera connected")
+                        .put("virtualPoleEastDeg", 0.08)
+                        .put("virtualPoleUpDeg", 0.06)
+                        .put("virtualStarsVisible", false)
+                        .put("virtualFailedSolvesRemaining", 2)
+                        .put("virtualDecBacklashMs", 3000))
                     .put("camera", JSONObject()
                         .put("name", "Test Camera")
                         .put("state", "connected"))
@@ -125,6 +130,11 @@ class RemoteClientProtocolTest {
                 assertTrue(state.host.virtualObservation)
                 assertFalse(state.host.virtualObservationBusy)
                 assertEquals("real camera connected", state.host.virtualObservationMessage)
+                assertEquals(0.08, state.host.virtualPoleEastDeg ?: 0.0, 0.0001)
+                assertEquals(0.06, state.host.virtualPoleUpDeg ?: 0.0, 0.0001)
+                assertFalse(state.host.virtualStarsVisible)
+                assertEquals(2, state.host.virtualFailedSolvesRemaining)
+                assertEquals(3000, state.host.virtualDecBacklashMs)
                 assertEquals(
                     setOf("frame.main", "camera.exposure"),
                     state.capabilities

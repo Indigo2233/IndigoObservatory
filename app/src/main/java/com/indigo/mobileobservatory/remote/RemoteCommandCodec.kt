@@ -139,6 +139,11 @@ sealed interface RemoteCommand {
     data object StopSimulatedCamera : RemoteCommand
     data object StartVirtualObservation : RemoteCommand
     data object StopVirtualObservation : RemoteCommand
+    data class SetVirtualPoleError(val eastDeg: Double, val upDeg: Double) : RemoteCommand
+    data class AdjustVirtualPole(val eastDeg: Double, val upDeg: Double) : RemoteCommand
+    data class SetVirtualStarsVisible(val visible: Boolean) : RemoteCommand
+    data object QueueVirtualFailedSolve : RemoteCommand
+    data class SetVirtualDecBacklash(val milliseconds: Int) : RemoteCommand
     data object ScanGuideCameras : RemoteCommand
     data class ConnectGuideCamera(val serialNumber: String) : RemoteCommand
     data object DisconnectGuideCamera : RemoteCommand
@@ -635,6 +640,21 @@ internal object RemoteCommandCodec {
             "camera.simulated.stop" -> RemoteCommand.StopSimulatedCamera
             "camera.virtualObservation.start" -> RemoteCommand.StartVirtualObservation
             "camera.virtualObservation.stop" -> RemoteCommand.StopVirtualObservation
+            "virtualObservation.pole.set" -> RemoteCommand.SetVirtualPoleError(
+                eastDeg = root.requireDouble("eastDeg", -180.0, 180.0),
+                upDeg = root.requireDouble("upDeg", -90.0, 90.0)
+            )
+            "virtualObservation.pole.adjust" -> RemoteCommand.AdjustVirtualPole(
+                eastDeg = root.requireDouble("eastDeg", -10.0, 10.0),
+                upDeg = root.requireDouble("upDeg", -10.0, 10.0)
+            )
+            "virtualObservation.stars.set" -> RemoteCommand.SetVirtualStarsVisible(
+                root.requireBoolean("visible")
+            )
+            "virtualObservation.failSolve" -> RemoteCommand.QueueVirtualFailedSolve
+            "virtualObservation.decBacklash.set" -> RemoteCommand.SetVirtualDecBacklash(
+                root.requireInt("milliseconds", 0, 10_000)
+            )
             "guide.camera.scan" -> RemoteCommand.ScanGuideCameras
             "guide.camera.connect" -> RemoteCommand.ConnectGuideCamera(
                 serialNumber = root.requireString("serialNumber", 1, 80).trim().also {
@@ -1253,6 +1273,22 @@ internal object RemoteCommandCodec {
             .put("type", "camera.virtualObservation.start")
         RemoteCommand.StopVirtualObservation -> JSONObject()
             .put("type", "camera.virtualObservation.stop")
+        is RemoteCommand.SetVirtualPoleError -> JSONObject()
+            .put("type", "virtualObservation.pole.set")
+            .put("eastDeg", command.eastDeg)
+            .put("upDeg", command.upDeg)
+        is RemoteCommand.AdjustVirtualPole -> JSONObject()
+            .put("type", "virtualObservation.pole.adjust")
+            .put("eastDeg", command.eastDeg)
+            .put("upDeg", command.upDeg)
+        is RemoteCommand.SetVirtualStarsVisible -> JSONObject()
+            .put("type", "virtualObservation.stars.set")
+            .put("visible", command.visible)
+        RemoteCommand.QueueVirtualFailedSolve -> JSONObject()
+            .put("type", "virtualObservation.failSolve")
+        is RemoteCommand.SetVirtualDecBacklash -> JSONObject()
+            .put("type", "virtualObservation.decBacklash.set")
+            .put("milliseconds", command.milliseconds)
         RemoteCommand.ScanGuideCameras -> JSONObject()
             .put("type", "guide.camera.scan")
         is RemoteCommand.ConnectGuideCamera -> JSONObject()

@@ -1036,6 +1036,11 @@ class RemoteClientController(
         RemoteCommand.StopSimulatedCamera -> "camera.simulated.stop"
         RemoteCommand.StartVirtualObservation -> "camera.virtualObservation.start"
         RemoteCommand.StopVirtualObservation -> "camera.virtualObservation.stop"
+        is RemoteCommand.SetVirtualPoleError -> "virtualObservation.pole.set"
+        is RemoteCommand.AdjustVirtualPole -> "virtualObservation.pole.adjust"
+        is RemoteCommand.SetVirtualStarsVisible -> "virtualObservation.stars.set"
+        RemoteCommand.QueueVirtualFailedSolve -> "virtualObservation.failSolve"
+        is RemoteCommand.SetVirtualDecBacklash -> "virtualObservation.decBacklash.set"
         RemoteCommand.ScanGuideCameras -> "guide.camera.scan"
         is RemoteCommand.ConnectGuideCamera -> "guide.camera.connect"
         RemoteCommand.DisconnectGuideCamera -> "guide.camera.disconnect"
@@ -1630,7 +1635,12 @@ internal class RemoteClientHttpSession private constructor(
                     message = host?.optStringOrNull("message")?.takeIf(String::isNotBlank),
                     virtualObservation = host?.optBoolean("virtualObservation", false) ?: false,
                     virtualObservationBusy = host?.optBoolean("virtualObservationBusy", false) ?: false,
-                    virtualObservationMessage = host?.optStringOrNull("virtualObservationMessage")?.takeIf(String::isNotBlank)
+                    virtualObservationMessage = host?.optStringOrNull("virtualObservationMessage")?.takeIf(String::isNotBlank),
+                    virtualPoleEastDeg = host?.optDoubleOrNull("virtualPoleEastDeg"),
+                    virtualPoleUpDeg = host?.optDoubleOrNull("virtualPoleUpDeg"),
+                    virtualStarsVisible = host?.optBoolean("virtualStarsVisible", true) ?: true,
+                    virtualFailedSolvesRemaining = host?.optInt("virtualFailedSolvesRemaining", 0) ?: 0,
+                    virtualDecBacklashMs = host?.optInt("virtualDecBacklashMs", 1800) ?: 1800
                 ),
                 camera = RemoteCameraTelemetry(
                     state = camera?.optString("state")?.takeIf(String::isNotBlank),

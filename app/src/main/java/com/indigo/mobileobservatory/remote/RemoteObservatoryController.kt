@@ -845,7 +845,17 @@ class RemoteObservatoryController internal constructor(
                 .put("virtualObservation", viewModel.virtualObservation.value != null)
                 .put("virtualObservationBusy", viewModel.virtualObservationBusy.value)
                 .put("virtualObservationMessage",
-                    viewModel.virtualObservationMessage.value.takeIf(String::isNotBlank) ?: JSONObject.NULL))
+                    viewModel.virtualObservationMessage.value.takeIf(String::isNotBlank) ?: JSONObject.NULL)
+                .put("virtualPoleEastDeg",
+                    viewModel.virtualObservation.value?.model?.poleError()?.first ?: JSONObject.NULL)
+                .put("virtualPoleUpDeg",
+                    viewModel.virtualObservation.value?.model?.poleError()?.second ?: JSONObject.NULL)
+                .put("virtualStarsVisible",
+                    viewModel.virtualObservation.value?.model?.starsVisible ?: true)
+                .put("virtualFailedSolvesRemaining",
+                    viewModel.virtualObservation.value?.model?.failedSolvesRemaining ?: 0)
+                .put("virtualDecBacklashMs",
+                    viewModel.virtualObservation.value?.model?.decBacklashMs ?: 1800))
             .put("power", powerObject)
             .put("camera", cameraObject)
             .put("focuser", focuserObject)
@@ -1294,6 +1304,21 @@ class RemoteObservatoryController internal constructor(
             RemoteCommand.StopSimulatedCamera -> viewModel.stopSimulatedCamera()
             RemoteCommand.StartVirtualObservation -> viewModel.startVirtualObservation()
             RemoteCommand.StopVirtualObservation -> viewModel.stopVirtualObservation()
+            is RemoteCommand.SetVirtualPoleError -> {
+                requireVirtualObservatory().model.setPoleError(command.eastDeg, command.upDeg)
+            }
+            is RemoteCommand.AdjustVirtualPole -> {
+                requireVirtualObservatory().model.adjustPole(command.eastDeg, command.upDeg)
+            }
+            is RemoteCommand.SetVirtualStarsVisible -> {
+                requireVirtualObservatory().model.starsVisible = command.visible
+            }
+            RemoteCommand.QueueVirtualFailedSolve -> {
+                requireVirtualObservatory().model.failedSolvesRemaining = 2
+            }
+            is RemoteCommand.SetVirtualDecBacklash -> {
+                requireVirtualObservatory().model.decBacklashMs = command.milliseconds
+            }
             RemoteCommand.ScanGuideCameras -> viewModel.guideCameraManager.enumerateDevices()
             is RemoteCommand.ConnectGuideCamera -> viewModel.connectGuideCameraBySn(command.serialNumber)
             RemoteCommand.DisconnectGuideCamera -> viewModel.disconnectGuideCamera()
@@ -1991,6 +2016,9 @@ class RemoteObservatoryController internal constructor(
     private fun requireCamera() {
         require(viewModel.connectionState.value is ConnectionState.Connected) { "camera is not connected" }
     }
+
+    private fun requireVirtualObservatory(): com.indigo.mobileobservatory.simulation.VirtualObservatorySession =
+        viewModel.virtualObservation.value ?: error("virtual observation is not active")
 
     private fun requireFocuser() {
         require(viewModel.eafConnected.value) { "focuser is not connected" }

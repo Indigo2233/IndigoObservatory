@@ -19,7 +19,12 @@ data class RemoteHostTelemetry(
     val message: String? = null,
     val virtualObservation: Boolean = false,
     val virtualObservationBusy: Boolean = false,
-    val virtualObservationMessage: String? = null
+    val virtualObservationMessage: String? = null,
+    val virtualPoleEastDeg: Double? = null,
+    val virtualPoleUpDeg: Double? = null,
+    val virtualStarsVisible: Boolean = true,
+    val virtualFailedSolvesRemaining: Int = 0,
+    val virtualDecBacklashMs: Int = 1800
 )
 
 data class RemoteCoolingInfo(

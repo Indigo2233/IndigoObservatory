@@ -76,8 +76,16 @@ private fun VirtualObservationControls(vm: CameraViewModel, placement: VirtualCo
     val remoteActiveSession by vm.remoteVirtualObservationActive.collectAsStateWithPageLifecycle()
     val remoteBusy by vm.remoteVirtualObservationBusy.collectAsStateWithPageLifecycle()
     val remoteMessage by vm.remoteVirtualObservationMessage.collectAsStateWithPageLifecycle()
+    val remoteState by vm.remoteClient.state.collectAsStateWithPageLifecycle()
     if (remoteActive) {
         if (!remoteActiveSession && !remoteBusy && remoteMessage.isNullOrBlank()) return
+        val remoteHost = remoteState.host
+        val expandedState: MutableState<Boolean> = expansion ?: remember(remoteActiveSession, placement) {
+            mutableStateOf(inMenu)
+        }
+        var expanded by expandedState
+        var fine by remember(remoteActiveSession) { mutableStateOf(false) }
+        var largePoleOffset by remember(remoteActiveSession) { mutableStateOf(false) }
         Surface(
             color = MaterialTheme.colorScheme.secondaryContainer,
             shape = if (captureOverlay) MaterialTheme.shapes.medium else androidx.compose.ui.graphics.RectangleShape,
@@ -85,19 +93,109 @@ private fun VirtualObservationControls(vm: CameraViewModel, placement: VirtualCo
         ) {
             Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        stringResource(if (remoteBusy && !remoteActiveSession) R.string.connecting else R.string.virtual_badge),
-                        modifier = Modifier.weight(1f),
-                        style = MaterialTheme.typography.labelMedium,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    if (remoteActiveSession) {
+                        TextButton(
+                            onClick = { expanded = !expanded },
+                            modifier = Modifier.weight(1f).testTag("virtual-controls"),
+                            contentPadding = PaddingValues(horizontal = 8.dp)
+                        ) {
+                            Text(
+                                stringResource(R.string.virtual_badge),
+                                modifier = Modifier.weight(1f, fill = false),
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Icon(
+                                if (expanded) Icons.Default.ArrowDropUp else Icons.Default.ArrowDropDown,
+                                stringResource(R.string.virtual_controls),
+                                Modifier.size(18.dp)
+                            )
+                        }
+                    } else {
+                        Text(
+                            stringResource(if (remoteBusy) R.string.connecting else R.string.virtual_badge),
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                     TextButton(onClick = vm::stopVirtualObservation, modifier = Modifier.testTag("virtual-stop")) {
                         Text(stringResource(R.string.sim_camera_stop))
                     }
                 }
                 remoteMessage?.takeIf(String::isNotBlank)?.let { message ->
                     Text(message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+                if (expanded && remoteActiveSession) {
+                    val east = remoteHost.virtualPoleEastDeg ?: 0.0
+                    val up = remoteHost.virtualPoleUpDeg ?: 0.0
+                    Text(
+                        stringResource(R.string.virtual_errors, east * 60, up * 60),
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                    val step = if (fine) 1.0 / 60 else .1
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(
+                            onClick = {
+                                largePoleOffset = !largePoleOffset
+                                vm.setVirtualPoleError(
+                                    if (largePoleOffset) .8 else
+                                        com.indigo.mobileobservatory.simulation.VirtualObservatory.DEFAULT_AZIMUTH_ERROR_DEG,
+                                    if (largePoleOffset) .6 else
+                                        com.indigo.mobileobservatory.simulation.VirtualObservatory.DEFAULT_ALTITUDE_ERROR_DEG
+                                )
+                            },
+                            modifier = Modifier.testTag("virtual-polar-preset")
+                        ) {
+                            Text(stringResource(
+                                if (largePoleOffset) R.string.virtual_small_polar_offset
+                                else R.string.virtual_large_polar_offset
+                            ))
+                        }
+                        listOf(
+                            Triple(R.string.virtual_east, step, 0.0),
+                            Triple(R.string.virtual_west, -step, 0.0),
+                            Triple(R.string.virtual_up, 0.0, step),
+                            Triple(R.string.virtual_down, 0.0, -step)
+                        ).forEachIndexed { index, action ->
+                            OutlinedButton(
+                                onClick = { vm.adjustVirtualPole(action.second, action.third) },
+                                modifier = Modifier.testTag("virtual-adjust-$index")
+                            ) { Text(stringResource(action.first)) }
+                        }
+                        TextButton(onClick = { fine = !fine }) {
+                            Text(stringResource(R.string.virtual_step, if (fine) 1 else 6))
+                        }
+                        TextButton(
+                            onClick = { vm.setVirtualStarsVisible(!remoteHost.virtualStarsVisible) },
+                            modifier = Modifier.testTag("virtual-stars")
+                        ) {
+                            Text(stringResource(
+                                if (remoteHost.virtualStarsVisible) R.string.virtual_hide_stars
+                                else R.string.virtual_show_stars
+                            ))
+                        }
+                        TextButton(
+                            onClick = vm::queueVirtualFailedSolve,
+                            modifier = Modifier.testTag("virtual-fail-solve")
+                        ) {
+                            Text(stringResource(
+                                if (remoteHost.virtualFailedSolvesRemaining > 0) R.string.virtual_failure_queued
+                                else R.string.virtual_fail_solve
+                            ))
+                        }
+                        TextButton(
+                            onClick = {
+                                vm.setVirtualDecBacklash(
+                                    if (remoteHost.virtualDecBacklashMs == 1800) 3000 else 1800
+                                )
+                            }
+                        ) {
+                            Text(stringResource(R.string.virtual_backlash, remoteHost.virtualDecBacklashMs))
+                        }
+                    }
                 }
             }
         }

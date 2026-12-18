@@ -239,6 +239,11 @@ class RemoteProtocolTest {
             RemoteCommand.StopSimulatedCamera,
             RemoteCommand.StartVirtualObservation,
             RemoteCommand.StopVirtualObservation,
+            RemoteCommand.SetVirtualPoleError(0.8, 0.6),
+            RemoteCommand.AdjustVirtualPole(-0.1, 0.1),
+            RemoteCommand.SetVirtualStarsVisible(false),
+            RemoteCommand.QueueVirtualFailedSolve,
+            RemoteCommand.SetVirtualDecBacklash(3000),
             RemoteCommand.ScanGuideCameras,
             RemoteCommand.ConnectGuideCamera("SN-GUIDE-001"),
             RemoteCommand.DisconnectGuideCamera,
@@ -444,6 +449,16 @@ class RemoteProtocolTest {
         assertTrue(runCatching {
             RemoteCommandCodec.parse(
                 """{"type":"camera.cfa.set","mode":"BOGUS"}"""
+            )
+        }.isFailure)
+        assertTrue(runCatching {
+            RemoteCommandCodec.parse(
+                """{"type":"virtualObservation.pole.set","eastDeg":200,"upDeg":0}"""
+            )
+        }.isFailure)
+        assertTrue(runCatching {
+            RemoteCommandCodec.parse(
+                """{"type":"virtualObservation.decBacklash.set","milliseconds":-1}"""
             )
         }.isFailure)
         assertTrue(runCatching {
