@@ -81,7 +81,7 @@ internal fun RemoteObservatorySettingsPage(viewModel: CameraViewModel) {
     val scanHostQr = rememberLauncherForActivityResult(ScanContract()) { result ->
         result.contents?.takeIf(String::isNotBlank)?.let { link ->
             controlLink = link
-            viewModel.remoteClient.connect(link)
+            viewModel.openSharedRemote(link)
         }
     }
     val pendingStart = remember { mutableStateOf<Boolean?>(null) }
@@ -149,8 +149,13 @@ internal fun RemoteObservatorySettingsPage(viewModel: CameraViewModel) {
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    stringResource(R.string.remote_client_title),
+                    stringResource(R.string.remote_shared_workspace_title),
                     style = MaterialTheme.typography.titleMedium
+                )
+                Text(
+                    stringResource(R.string.remote_shared_workspace_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Button(
                     onClick = {
@@ -164,7 +169,7 @@ internal fun RemoteObservatorySettingsPage(viewModel: CameraViewModel) {
                         clientState.phase == RemoteClientPhase.ERROR,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(stringResource(R.string.remote_scan_control_qr))
+                    Text(stringResource(R.string.remote_scan_shared_qr))
                 }
                 OutlinedTextField(
                     value = controlLink,
@@ -182,7 +187,7 @@ internal fun RemoteObservatorySettingsPage(viewModel: CameraViewModel) {
                     ),
                     keyboardActions = KeyboardActions(
                         onGo = {
-                            if (controlLink.isNotBlank()) viewModel.remoteClient.connect(controlLink)
+                            if (controlLink.isNotBlank()) viewModel.openSharedRemote(controlLink)
                         }
                     )
                 )
@@ -190,11 +195,18 @@ internal fun RemoteObservatorySettingsPage(viewModel: CameraViewModel) {
                     clientState.phase == RemoteClientPhase.ERROR
                 ) {
                     Button(
+                        onClick = { viewModel.openSharedRemote(controlLink) },
+                        enabled = controlLink.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(stringResource(R.string.remote_open_shared_workspace))
+                    }
+                    OutlinedButton(
                         onClick = { viewModel.remoteClient.connect(controlLink) },
                         enabled = controlLink.isNotBlank(),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(stringResource(R.string.remote_connect))
+                        Text(stringResource(R.string.remote_legacy_workspace_connect))
                     }
                 } else {
                     OutlinedButton(

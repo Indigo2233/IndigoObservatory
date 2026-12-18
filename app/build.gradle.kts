@@ -17,6 +17,23 @@ import org.gradle.api.tasks.Exec
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
+}
+
+// Ships the Compose Multiplatform Web client inside the Host APK. The browser
+// loads these assets from the existing LAN / hotspot HTTP server.
+val prepareRemoteWebAssets = tasks.register<Sync>("prepareRemoteWebAssets") {
+    group = "build"
+    description = "Copies the production Compose Multiplatform Web remote client into app assets."
+    dependsOn(":remote-shared:wasmJsBrowserDistribution")
+    from(rootProject.file("remote-shared/build/dist/wasmJs/productionExecutable")) {
+        exclude("**/*.map")
+    }
+    into(layout.buildDirectory.dir("generated/remoteWebAssets/remote/compiled"))
+}
+
+tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }.configureEach {
+    dependsOn(prepareRemoteWebAssets)
 }
 
 abstract class VerifyReleaseSigning : DefaultTask() {
@@ -818,7 +835,7 @@ val releaseKeyAliasValue = releaseKeyAlias
 
 android {
     namespace = "com.indigo.mobileobservatory"
-    compileSdk = 34
+    compileSdk = 35
 
     ndkVersion = "25.1.8937393"
 
@@ -927,9 +944,6 @@ android {
         buildConfig = true
     }
 
-    composeOptions {
-        kotlinCompilerExtensionVersion = "1.5.8"
-    }
 
     testOptions {
         // Lets tests construct android.webkit/util stubs instead of hitting "Stub!".
@@ -965,6 +979,7 @@ android {
             if (stellariumNonCommercial) {
                 assets.srcDir("src/stellarium/assets")
             }
+            assets.srcDir(layout.buildDirectory.dir("generated/remoteWebAssets"))
         }
     }
 }
@@ -1001,6 +1016,7 @@ tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
 dependencies {
     val composeBom = platform("androidx.compose:compose-bom:2023.10.01")
     implementation(composeBom)
+    implementation(project(":remote-shared"))
 
     implementation("androidx.core:core-ktx:1.12.0")
     implementation("androidx.exifinterface:exifinterface:1.3.7")

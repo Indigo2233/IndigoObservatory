@@ -5,6 +5,7 @@ import com.indigo.mobileobservatory.solar.SolarReconstructionSettings
 import com.indigo.mobileobservatory.solar.SolarReconstructionSettingsCodec
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -722,17 +723,72 @@ class RemoteProtocolTest {
     @Test
     fun controlAuthorityGrantsOneClientAndExpiresStaleOwner() {
         var now = 1_000L
-        val authority = RemoteControlAuthority(leaseDurationMs = 2_000L) { now }
-        val first = authority.observe("sid-a", RemoteSessionRole.CONTROL)
-        assertTrue(first.isController)
-        val second = authority.observe("sid-b", RemoteSessionRole.CONTROL)
-        assertFalse(second.isController)
+        val authority = RemoteControlAuthority(leaseDurationMs = 2_000L, clock = { now })
+        var losses = 0
+        authority.onLeaseLost = { _, _ -> losses += 1 }
 
+        val passive = authority.observe("sid-a", RemoteSessionRole.CONTROL)
+        assertFalse(passive.held)
+        assertFalse(passive.isController)
+
+        val first = authority.claim("sid-a", RemoteSessionRole.CONTROL, "instance-a")
+        assertTrue(first.granted)
+        assertTrue(first.state.isController)
+        assertNotNull(first.credential)
+        val firstCredential = first.credential!!
+
+        val second = authority.claim("sid-b", RemoteSessionRole.CONTROL, "instance-b")
+        assertFalse(second.granted)
+        assertFalse(second.state.isController)
+        assertTrue(second.state.held)
+
+        val sameInstanceRetry = authority.claim("sid-a", RemoteSessionRole.CONTROL, "instance-a")
+        assertTrue(sameInstanceRetry.granted)
+        assertNotNull(sameInstanceRetry.credential)
+        val retryCredential = sameInstanceRetry.credential!!
+        assertFalse(authority.isActive("sid-a", firstCredential))
+
+        // Passive observation must not extend the lease.
+        now = 2_900L
+        assertTrue(authority.observe("sid-a", RemoteSessionRole.CONTROL, retryCredential).isController)
         now = 3_001L
-        val takeover = authority.observe("sid-b", RemoteSessionRole.CONTROL)
-        assertTrue(takeover.isController)
-        val viewer = authority.observe("sid-c", RemoteSessionRole.VIEW)
-        assertFalse(viewer.isController)
+        assertFalse(authority.heartbeat("sid-a", retryCredential).isController)
+        assertFalse(authority.isActive("sid-a", retryCredential))
+
+        val next = authority.claim("sid-b", RemoteSessionRole.CONTROL, "instance-b")
+        assertTrue(next.granted)
+        val nextCredential = next.credential!!
+
+        // Explicit heartbeat extends the current holder only.
+        now = 4_500L
+        val heartbeat = authority.heartbeat("sid-b", nextCredential)
+        assertTrue(heartbeat.isController)
+        now = 6_000L
+        assertTrue(authority.isActive("sid-b", nextCredential))
+
+        val viewer = authority.claim("sid-v", RemoteSessionRole.VIEW, "instance-v")
+        assertFalse(viewer.granted)
+
+        val takeover = authority.claim(
+            "sid-c",
+            RemoteSessionRole.CONTROL,
+            "instance-c",
+            takeover = true
+        )
+        assertTrue(takeover.granted)
+        assertFalse(authority.isActive("sid-b", nextCredential))
+        assertTrue(authority.isActive("sid-c", takeover.credential!!))
+        val secondSibling = authority.claim("sid-c", RemoteSessionRole.CONTROL, "instance-c2")
+        assertFalse(secondSibling.granted)
+        assertTrue(authority.isActive("sid-c", takeover.credential!!))
+        authority.revoke()
+        assertFalse(authority.isActive("sid-c", takeover.credential!!))
+        val reacquired = authority.claim("sid-c", RemoteSessionRole.CONTROL, "instance-c2")
+        assertTrue(reacquired.granted)
+        assertFalse(authority.release("sid-c", takeover.credential))
+        assertTrue(authority.release("sid-c", reacquired.credential!!))
+        assertFalse(authority.isActive("sid-c", reacquired.credential))
+        assertTrue(losses >= 3)
     }
 
     @Test
@@ -740,11 +796,11 @@ class RemoteProtocolTest {
         var now = 1_000L
         val ledger = RemoteCommandLedger(maxEntries = 2, retentionMs = 500L) { now }
         var executions = 0
-        val first = ledger.executeOnce("sid", "command-a") {
+        val first = ledger.executeOnce("sid:1", "command-a", "gain:10") {
             executions++
             """{"ok":true}"""
         }
-        val replay = ledger.executeOnce("sid", "command-a") {
+        val replay = ledger.executeOnce("sid:1", "command-a", "gain:10") {
             executions++
             """{"ok":false}"""
         }
@@ -753,13 +809,48 @@ class RemoteProtocolTest {
         assertEquals("""{"ok":true}""", replay.body)
         assertEquals(1, executions)
 
+        val mismatch = ledger.executeOnce("sid:1", "command-a", "gain:20") {
+            executions++
+            """{"ok":true}"""
+        }
+        assertTrue(mismatch.fingerprintMismatch)
+        assertEquals(1, executions)
+
+        val newEpoch = ledger.executeOnce("sid:2", "command-a", "gain:10") {
+            executions++
+            """{"ok":true,"epoch":2}"""
+        }
+        assertFalse(newEpoch.duplicate)
+        assertEquals(2, executions)
+
         now = 1_501L
-        val next = ledger.executeOnce("sid", "command-a") {
+        val next = ledger.executeOnce("sid:2", "command-a", "gain:10") {
             executions++
             """{"ok":true,"attempt":2}"""
         }
         assertFalse(next.duplicate)
-        assertEquals(2, executions)
+        assertEquals(3, executions)
+    }
+
+    @Test
+    fun downloadTicketsAreSingleUseAndBoundToSessionFileAndEpoch() {
+        var now = 1_000L
+        var counter = 0
+        val registry = RemoteDownloadTicketRegistry(
+            lifetimeMs = 500L,
+            clock = { now },
+            ticketFactory = { "ticket-${++counter}" }
+        )
+        val first = registry.issue("sid-a", "f-1", epoch = 7L)
+        assertFalse(registry.consume(first.ticket, "sid-b", "f-1", 7L))
+        assertFalse(registry.consume(first.ticket, "sid-a", "f-2", 7L))
+        assertFalse(registry.consume(first.ticket, "sid-a", "f-1", 8L))
+        assertTrue(registry.consume(first.ticket, "sid-a", "f-1", 7L))
+        assertFalse(registry.consume(first.ticket, "sid-a", "f-1", 7L))
+
+        val expiring = registry.issue("sid-a", "f-1", 7L)
+        now = 1_501L
+        assertFalse(registry.consume(expiring.ticket, "sid-a", "f-1", 7L))
     }
 
     @Test

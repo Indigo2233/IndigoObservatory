@@ -136,6 +136,7 @@ class RemoteClientController(
             var opened: RemoteClientHttpSession? = null
             try {
                 opened = RemoteClientHttpSession.open(controlLink)
+                opened.claimControl()
                 if (!isActive) return@launch
                 session = opened
                 while (isActive) {
@@ -203,6 +204,14 @@ class RemoteClientController(
         if (solarToken != null && oldSession != null) {
             scope.launch {
                 runCatching { oldSession.execute(RemoteCommand.SolarReleaseManualMove(solarToken)) }
+            }
+        }
+        if (oldSession != null) {
+            Thread({
+                runCatching { oldSession.releaseControl() }
+            }, "indigo-remote-release").apply {
+                isDaemon = true
+                start()
             }
         }
         oldSession?.close()
@@ -1715,9 +1724,52 @@ internal class RemoteClientHttpSession private constructor(
     private val cookie: String
 ) : Closeable {
     val hostAddress: String = baseUrl.authority
+    private val instanceId: String = "android-${UUID.randomUUID()}"
+    @Volatile
+    private var controlCredential: String? = null
+    @Volatile
+    private var lastHeartbeatMs: Long = 0L
+
+    /**
+     * Connecting with a control link is an explicit user action. Claim once
+     * here; later polls only view or heartbeat the already-granted lease and
+     * never re-claim automatically after release, expiry or takeover.
+     */
+    fun claimControl(): Boolean {
+        val result = runCatching { requestControl("claim") }.getOrNull() ?: return false
+        if (result.ok && !result.credential.isNullOrBlank()) {
+            controlCredential = result.credential
+            lastHeartbeatMs = System.currentTimeMillis()
+            return true
+        }
+        return false
+    }
+
+    fun releaseControl() {
+        val credential = controlCredential ?: return
+        controlCredential = null
+        runCatching { requestControl("release", credential) }
+    }
 
     fun poll(): RemoteClientSnapshot {
-        val response = request(URL(baseUrl, "api/v1/state"), cookie = cookie, accept = "application/json")
+        val credential = controlCredential
+        if (credential != null) {
+            val now = System.currentTimeMillis()
+            if (now - lastHeartbeatMs >= 5_000L) {
+                lastHeartbeatMs = now
+                val heartbeat = runCatching { requestControl("heartbeat", credential) }.getOrNull()
+                if (heartbeat != null && (heartbeat.statusCode == 409 || heartbeat.statusCode == 403)) {
+                    if (controlCredential == credential) controlCredential = null
+                }
+            }
+        }
+        val response = request(
+            URL(baseUrl, "api/v1/state"),
+            cookie = cookie,
+            accept = "application/json",
+            credential = controlCredential,
+            instanceId = instanceId
+        )
         if (response.code !in 200..299) {
             throw RemoteClientHttpException(
                 response.code,
@@ -1726,7 +1778,12 @@ internal class RemoteClientHttpSession private constructor(
                 requiresNewSession = response.code == HttpURLConnection.HTTP_UNAUTHORIZED
             )
         }
-        return parseState(response.body)
+        val snapshot = parseState(response.body)
+        val credentialUsed = controlCredential
+        if (credentialUsed != null && !snapshot.isController && controlCredential == credentialUsed) {
+            controlCredential = null
+        }
+        return snapshot
     }
 
     fun fetchFrame(kind: String): RemoteFrameResponse {
@@ -1738,6 +1795,7 @@ internal class RemoteClientHttpSession private constructor(
         connection.setRequestProperty("Accept", "image/jpeg")
         connection.setRequestProperty("Cookie", cookie)
         connection.setRequestProperty("Connection", "close")
+        connection.addControlHeaders()
         return try {
             val code = connection.responseCode
             when (code) {
@@ -1780,7 +1838,9 @@ internal class RemoteClientHttpSession private constructor(
         val response = request(
             URL(baseUrl, "api/v1/files?$params"),
             cookie = cookie,
-            accept = "application/json"
+            accept = "application/json",
+            credential = controlCredential,
+            instanceId = instanceId
         )
         if (response.code !in 200..299) {
             throw RemoteClientHttpException(
@@ -1837,6 +1897,7 @@ internal class RemoteClientHttpSession private constructor(
         connection.setRequestProperty("Content-Type", "application/octet-stream")
         connection.setRequestProperty("Cookie", cookie)
         connection.setRequestProperty("Connection", "close")
+        connection.addControlHeaders()
         connection.setFixedLengthStreamingMode(length)
         try {
             connection.outputStream.use { output ->
@@ -1891,6 +1952,7 @@ internal class RemoteClientHttpSession private constructor(
         connection.setRequestProperty("Accept", "*/*")
         connection.setRequestProperty("Cookie", cookie)
         connection.setRequestProperty("Connection", "close")
+        connection.addControlHeaders()
         try {
             val code = connection.responseCode
             if (code != HttpURLConnection.HTTP_OK) {
@@ -1950,6 +2012,7 @@ internal class RemoteClientHttpSession private constructor(
                 connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
                 connection.setRequestProperty("Cookie", cookie)
                 connection.setRequestProperty("Connection", "close")
+                connection.addControlHeaders()
                 val body = envelope.toByteArray(Charsets.UTF_8)
                 connection.setFixedLengthStreamingMode(body.size)
                 return try {
@@ -1981,6 +2044,50 @@ internal class RemoteClientHttpSession private constructor(
             }
         }
         throw lastFailure ?: IOException("Host command failed")
+    }
+
+    private fun HttpURLConnection.addControlHeaders(
+        credential: String? = this@RemoteClientHttpSession.controlCredential
+    ) {
+        setRequestProperty("X-Indigo-Instance", instanceId)
+        credential?.takeIf(String::isNotBlank)?.let {
+            setRequestProperty("X-Indigo-Control", it)
+        }
+    }
+
+    private fun requestControl(
+        action: String,
+        credential: String? = controlCredential
+    ): RemoteControlHttpResponse {
+        val connection = URL(baseUrl, "api/v1/control").openConnection() as HttpURLConnection
+        connection.requestMethod = "POST"
+        connection.instanceFollowRedirects = false
+        connection.connectTimeout = 4_000
+        connection.readTimeout = 6_000
+        connection.doOutput = true
+        connection.setRequestProperty("Accept", "application/json")
+        connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+        connection.setRequestProperty("Cookie", cookie)
+        connection.setRequestProperty("Connection", "close")
+        connection.addControlHeaders(credential)
+        val payload = """{"action":"$action"}""".toByteArray(Charsets.UTF_8)
+        return try {
+            connection.setFixedLengthStreamingMode(payload.size)
+            connection.outputStream.use { it.write(payload) }
+            val code = connection.responseCode
+            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+            val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            val root = runCatching { JSONObject(body) }.getOrNull()
+            RemoteControlHttpResponse(
+                statusCode = code,
+                ok = code in 200..299 && root?.optBoolean("ok", false) == true,
+                message = root?.optString("message")?.takeIf(String::isNotBlank) ?: "",
+                credential = root?.optString("credential")?.takeIf(String::isNotBlank),
+                control = root?.optJSONObject("control")
+            )
+        } finally {
+            connection.disconnect()
+        }
     }
 
     override fun close() = Unit
@@ -2210,9 +2317,8 @@ internal class RemoteClientHttpSession private constructor(
                 protocolVersion = protocol?.optInt("version", 1) ?: 1,
                 minimumClientVersion = protocol?.optInt("minimumClientVersion", 1) ?: 1,
                 role = role,
-                controlHeld = control?.optBoolean("held", false) ?: (role == RemoteSessionRole.CONTROL),
-                isController = control?.optBoolean("isController")
-                    ?: (role == RemoteSessionRole.CONTROL),
+                controlHeld = control?.optBoolean("held", false) ?: false,
+                isController = control?.optBoolean("isController", false) ?: false,
                 controlExpiresAt = control?.optString("expiresAt")?.takeIf(String::isNotBlank),
                 capabilities = capabilities,
                 host = RemoteHostTelemetry(
@@ -2528,7 +2634,13 @@ internal class RemoteClientHttpSession private constructor(
             )
         }
 
-        private fun request(url: URL, cookie: String?, accept: String): ClientHttpResponse {
+        private fun request(
+            url: URL,
+            cookie: String?,
+            accept: String,
+            credential: String? = null,
+            instanceId: String? = null
+        ): ClientHttpResponse {
             val connection = url.openConnection() as HttpURLConnection
             connection.requestMethod = "GET"
             connection.instanceFollowRedirects = false
@@ -2537,6 +2649,10 @@ internal class RemoteClientHttpSession private constructor(
             connection.setRequestProperty("Accept", accept)
             connection.setRequestProperty("Connection", "close")
             cookie?.let { connection.setRequestProperty("Cookie", it) }
+            instanceId?.let { connection.setRequestProperty("X-Indigo-Instance", it) }
+            credential?.takeIf(String::isNotBlank)?.let {
+                connection.setRequestProperty("X-Indigo-Control", it)
+            }
             return try {
                 val code = connection.responseCode
                 val headers = connection.headerFields.entries
@@ -2566,6 +2682,14 @@ internal data class ClientHttpResponse(
     val code: Int,
     val headers: Map<String, String?>,
     val body: String
+)
+
+internal data class RemoteControlHttpResponse(
+    val statusCode: Int,
+    val ok: Boolean,
+    val message: String,
+    val credential: String?,
+    val control: JSONObject?
 )
 
 internal class RemoteClientHttpException(

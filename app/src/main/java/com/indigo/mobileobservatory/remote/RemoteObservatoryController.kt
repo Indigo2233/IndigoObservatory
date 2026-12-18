@@ -122,6 +122,7 @@ class RemoteObservatoryController internal constructor(
     @Volatile private var localUiVisible = true
     private var credentials: RemoteCredentials? = null
     private var server: RemoteHttpServer? = null
+    private val controlAuthority = RemoteControlAuthority()
     private var hotspotReservation: WifiManager.LocalOnlyHotspotReservation? = null
     private var networkJob: Job? = null
     private val frameJobs = mutableListOf<Job>()
@@ -247,6 +248,8 @@ class RemoteObservatoryController internal constructor(
         networkJob = null
         runCatching { server?.stop() }
         server = null
+        controlAuthority.onLeaseLost = null
+        controlAuthority.clear()
         hotspotReservation?.close()
         hotspotReservation = null
         credentials = null
@@ -300,12 +303,15 @@ class RemoteObservatoryController internal constructor(
         if (context.role != RemoteSessionRole.CONTROL) {
             return RemoteCommandCodec.failure("control session required")
         }
-        if (!context.control.isController) {
-            return RemoteCommandCodec.failure("another control client currently owns the host")
+        if (!context.checkControl()) {
+            return RemoteCommandCodec.failure("control authority changed")
         }
         return runCatching {
             val result = runBlocking {
-                withContext(Dispatchers.Main.immediate) { executeOnMain(command.command) }
+                withContext(Dispatchers.Main.immediate) {
+                    check(context.checkControl()) { "control authority changed" }
+                    executeOnMain(command.command)
+                }
             }
             RemoteCommandCodec.accepted("command accepted", command.commandId, result)
         }.getOrElse { failure ->
@@ -867,13 +873,14 @@ class RemoteObservatoryController internal constructor(
                     .map(RemoteCapability::wireName)
             ))
         val client = JSONObject()
-            .put("id", context.sessionId)
+            .put("id", remotePublicClientId(context.sessionId))
             .put("kind", context.clientKind.name.lowercase())
         val control = JSONObject()
             .put("held", context.control.held)
             .put("isController", context.control.isController)
             .put("expiresAt", context.control.expiresAtMs?.let { Instant.ofEpochMilli(it).toString() }
                 ?: JSONObject.NULL)
+            .put("epoch", context.control.epoch)
         val solve = solveCapture
         val solveCaptureObject = JSONObject()
             .put("sequence", solve.sequence)
@@ -950,7 +957,9 @@ class RemoteObservatoryController internal constructor(
         limit: Int,
         query: String?
     ): String {
-        require(context.role == RemoteSessionRole.CONTROL) { "control session required" }
+        require(context.role == RemoteSessionRole.CONTROL && context.control.isController) {
+            "control ownership required"
+        }
         if (scope?.trim()?.equals("trash", ignoreCase = true) == true) {
             val page = fileRepository.listTrash(offset, limit, query)
             return RemoteFileRepository.trashPageJson(page)
@@ -960,7 +969,9 @@ class RemoteObservatoryController internal constructor(
     }
 
     override fun openRemoteFile(context: RemoteRequestContext, id: String): RemoteFileDownload? {
-        require(context.role == RemoteSessionRole.CONTROL) { "control session required" }
+        require(context.role == RemoteSessionRole.CONTROL && context.control.isController) {
+            "control ownership required"
+        }
         val entry = fileRepository.find(id) ?: run {
             fileRepository.invalidate()
             fileRepository.find(id)
@@ -980,7 +991,9 @@ class RemoteObservatoryController internal constructor(
         length: Long,
         input: InputStream
     ): RemoteImportResult {
-        require(context.role == RemoteSessionRole.CONTROL) { "control session required" }
+        require(context.role == RemoteSessionRole.CONTROL && context.control.isController) {
+            "control ownership required"
+        }
         val result = runCatching {
             runBlocking {
                 withContext(Dispatchers.IO) {
@@ -2455,13 +2468,27 @@ class RemoteObservatoryController internal constructor(
     }
 
     private fun startServer() {
-        val page = runCatching {
+        val legacyPage = runCatching {
             context.assets.open("remote/index.html").bufferedReader().use { it.readText() }
-        }.getOrElse { throw IllegalStateException("remote page is unavailable", it) }
+        }.getOrElse { "<!doctype html><meta charset=utf-8><title>Indigo Observatory</title>" }
+        val webAssets = AndroidRemoteWebAssetStore(context).takeIf { it.hasIndex() }
+        controlAuthority.onLeaseLost = { _, _ ->
+            scope.launch {
+                releaseMountLease()
+                releaseSolarManualLease()
+            }
+        }
         val tokens = checkNotNull(credentials)
         var lastFailure: Throwable? = null
         for (port in PORT_START..PORT_END) {
-            val candidate = RemoteHttpServer(port, tokens, this, page)
+            val candidate = RemoteHttpServer(
+                port = port,
+                credentials = tokens,
+                host = this,
+                pageHtml = legacyPage,
+                controlAuthority = controlAuthority,
+                webAssets = webAssets
+            )
             try {
                 candidate.start(5_000, false)
                 server = candidate
@@ -2472,6 +2499,14 @@ class RemoteObservatoryController internal constructor(
             }
         }
         throw IllegalStateException("no remote port is available", lastFailure)
+    }
+
+    /**
+     * Local Host maintenance entry point that immediately invalidates the
+     * active remote control epoch and stops remote-controlled manual motion.
+     */
+    fun revokeRemoteControl() {
+        controlAuthority.revoke()
     }
 
     private fun startNetworkMonitor() {

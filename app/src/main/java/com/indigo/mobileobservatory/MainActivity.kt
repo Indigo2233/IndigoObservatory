@@ -5,6 +5,7 @@ import android.os.Bundle
 import android.os.Build
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.fillMaxSize
@@ -27,6 +28,9 @@ import com.indigo.mobileobservatory.util.FileLogger
 import com.indigo.mobileobservatory.media.MediaNavigationContract
 import com.indigo.mobileobservatory.media.MediaNavigationRequest
 import com.indigo.mobileobservatory.remote.RemoteHostPhase
+import com.indigo.mobileobservatory.remote.shared.RemoteWorkspaceController
+import com.indigo.mobileobservatory.remote.shared.SharedRemoteWorkspace
+import androidx.compose.runtime.LaunchedEffect
 
 class MainActivity : ComponentActivity() {
     private var mediaNavigationRequest by mutableStateOf<MediaNavigationRequest?>(null)
@@ -84,21 +88,41 @@ class MainActivity : ComponentActivity() {
                             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                         }
                     }
-                    CameraScreen(
-                        viewModel = viewModel,
-                        redNightMode = redNightMode,
-                        onRedNightModeChange = { enabled ->
-                            redNightMode = enabled
-                            prefs.edit().putBoolean("red_night_mode", enabled).apply()
-                        },
-                        mediaNavigationRequest = mediaNavigationRequest,
-                        onMediaNavigationConsumed = { id ->
-                            if (mediaNavigationRequest?.id == id) {
-                                mediaNavigationRequest = null
-                                setIntent(Intent(this, MainActivity::class.java).setAction(Intent.ACTION_MAIN))
-                            }
+                    val sharedRemoteLink by viewModel.sharedRemoteLink.collectAsState()
+                    if (sharedRemoteLink != null) {
+                        val link = sharedRemoteLink
+                        val sharedController = remember(link) { RemoteWorkspaceController() }
+                        LaunchedEffect(sharedController, link) {
+                            sharedController.start(link)
                         }
-                    )
+                        DisposableEffect(sharedController) {
+                            onDispose { sharedController.close() }
+                        }
+                        BackHandler(enabled = true) {
+                            viewModel.closeSharedRemote()
+                        }
+                        SharedRemoteWorkspace(
+                            controller = sharedController,
+                            showConnectionControls = false,
+                            onClose = viewModel::closeSharedRemote
+                        )
+                    } else {
+                        CameraScreen(
+                            viewModel = viewModel,
+                            redNightMode = redNightMode,
+                            onRedNightModeChange = { enabled ->
+                                redNightMode = enabled
+                                prefs.edit().putBoolean("red_night_mode", enabled).apply()
+                            },
+                            mediaNavigationRequest = mediaNavigationRequest,
+                            onMediaNavigationConsumed = { id ->
+                                if (mediaNavigationRequest?.id == id) {
+                                    mediaNavigationRequest = null
+                                    setIntent(Intent(this, MainActivity::class.java).setAction(Intent.ACTION_MAIN))
+                                }
+                            }
+                        )
+                    }
                 }
             }
         }

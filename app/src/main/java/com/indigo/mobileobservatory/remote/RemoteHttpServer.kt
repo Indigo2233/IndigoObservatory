@@ -4,6 +4,8 @@ import fi.iki.elonen.NanoHTTPD
 import java.io.ByteArrayInputStream
 import java.io.FileInputStream
 import java.net.URLEncoder
+import java.time.Instant
+import org.json.JSONObject
 
 internal class RemoteHttpServer(
     port: Int,
@@ -12,7 +14,9 @@ internal class RemoteHttpServer(
     private val pageHtml: String,
     private val sessions: RemoteSessionRegistry = RemoteSessionRegistry(),
     private val controlAuthority: RemoteControlAuthority = RemoteControlAuthority(),
-    private val commandLedger: RemoteCommandLedger = RemoteCommandLedger()
+    private val commandLedger: RemoteCommandLedger = RemoteCommandLedger(),
+    private val webAssets: RemoteWebAssetStore? = null,
+    private val downloadTickets: RemoteDownloadTicketRegistry = RemoteDownloadTicketRegistry()
 ) : NanoHTTPD(port) {
     @Volatile
     private var lastClientCount = 0
@@ -25,26 +29,36 @@ internal class RemoteHttpServer(
                 session.method == Method.GET && session.uri == "/healthz" ->
                     secure(newFixedLengthResponse(Response.Status.OK, MIME_PLAINTEXT, "ok"))
                 session.method == Method.GET && session.uri == "/session" -> openSession(session)
-                session.method == Method.GET && session.uri == "/" ->
-                    secure(newFixedLengthResponse(Response.Status.OK, "text/html; charset=utf-8", pageHtml))
+                session.method == Method.GET && session.uri == "/" -> indexResponse()
+                session.method == Method.POST && session.uri == "/api/v1/control" ->
+                    authenticated(session) { context, _ ->
+                        control(session, context)
+                    }
                 session.method == Method.GET && session.uri == "/api/v1/state" ->
                     authenticated(session) { context, count ->
+                        val active = context.control.isController && context.checkControl()
+                        val raw = host.statusJson(context, count)
                         secure(noStore(newFixedLengthResponse(
                             Response.Status.OK,
                             "application/json; charset=utf-8",
-                            host.statusJson(context, count)
+                            projectRemoteStatus(raw, context, active)
                         )))
                     }
                 session.method == Method.GET && session.uri.startsWith("/api/v1/frame/") ->
-                    authenticated(session) { _, _ -> frame(session) }
+                    authenticated(session) { context, _ -> frame(session, context) }
                 session.method == Method.GET && session.uri == "/api/v1/files" ->
                     authenticated(session) { context, _ -> listFiles(session, context) }
                 session.method == Method.POST && session.uri == "/api/v1/files/import" ->
                     authenticated(session) { context, _ -> importFile(session, context) }
+                session.method == Method.POST &&
+                    session.uri.startsWith("/api/v1/files/") &&
+                    session.uri.endsWith("/ticket") ->
+                    authenticated(session) { context, _ -> issueDownloadTicket(session, context) }
                 session.method == Method.GET && session.uri.startsWith("/api/v1/files/") ->
                     authenticated(session) { context, _ -> downloadFile(session, context) }
                 session.method == Method.POST && session.uri == "/api/v1/command" ->
                     authenticated(session) { context, _ -> executeCommand(session, context) }
+                session.method == Method.GET && webAssets != null -> staticAsset(session.uri.removePrefix("/"))
                 else -> secure(newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "not found"))
             }
         } catch (failure: Throwable) {
@@ -54,6 +68,36 @@ internal class RemoteHttpServer(
                 RemoteCommandCodec.failure(failure.message ?: "remote request failed")
             ))
         }
+    }
+
+    private fun indexResponse(): Response {
+        val webIndex = webAssets?.open("index.html")
+        if (webIndex != null) {
+            return assetResponse(webIndex)
+        }
+        return secure(newFixedLengthResponse(Response.Status.OK, "text/html; charset=utf-8", pageHtml))
+    }
+
+    private fun staticAsset(path: String): Response {
+        val asset = webAssets?.open(path)
+            ?: return secure(newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "not found"))
+        return assetResponse(asset)
+    }
+
+    private fun assetResponse(asset: RemoteWebAsset): Response {
+        val input = asset.openStream()
+        val response = if (asset.length >= 0L) {
+            newFixedLengthResponse(
+                Response.Status.OK,
+                asset.mimeType,
+                input,
+                asset.length
+            )
+        } else {
+            newChunkedResponse(Response.Status.OK, asset.mimeType, input)
+        }
+        response.addHeader("Cache-Control", asset.cacheControl)
+        return secure(response)
     }
 
     private fun openSession(session: IHTTPSession): Response {
@@ -77,8 +121,8 @@ internal class RemoteHttpServer(
         if (context.role != RemoteSessionRole.CONTROL) {
             return forbidden("control session required")
         }
-        if (!context.control.isController) {
-            return conflict("another control client currently owns the host")
+        if (!context.checkControl()) {
+            return conflict(controlRequiredMessage(context))
         }
         if (!requestHasJsonContent(session)) {
             return badRequest("application/json is required")
@@ -89,8 +133,17 @@ internal class RemoteHttpServer(
         val body = requestBody(session)
         val envelope = runCatching { RemoteCommandCodec.parseEnvelope(body) }
             .getOrElse { return badRequest(it.message ?: "invalid command") }
-        val result = commandLedger.executeOnce(context.sessionId, envelope.commandId) {
-            host.execute(context, envelope)
+        val scopeKey = "${context.sessionId}:${context.control.epoch}"
+        val fingerprint = envelope.command.toString()
+        val result = commandLedger.executeOnce(scopeKey, envelope.commandId, fingerprint) {
+            if (!context.checkControl()) {
+                RemoteCommandCodec.failure("control authority changed")
+            } else {
+                host.execute(context, envelope)
+            }
+        }
+        if (result.fingerprintMismatch) {
+            return conflict("commandId was already used for a different request")
         }
         return secure(noStore(newFixedLengthResponse(
             Response.Status.OK,
@@ -101,10 +154,96 @@ internal class RemoteHttpServer(
         }))
     }
 
-    private fun frame(session: IHTTPSession): Response {
+    private fun control(session: IHTTPSession, context: RemoteRequestContext): Response {
+        if (context.role != RemoteSessionRole.CONTROL) {
+            return forbidden("control session required")
+        }
+        if (!requestHasJsonContent(session)) {
+            return badRequest("application/json is required")
+        }
+        if (!requestHasSameOrigin(session)) {
+            return forbidden("cross-origin control request rejected")
+        }
+        val body = requestBody(session)
+        if (body.length > 4_096) return badRequest("control request is too large")
+        val request = runCatching { JSONObject(body) }.getOrNull()
+            ?: return badRequest("invalid control request")
+        val action = request.optString("action").trim().lowercase()
+        val credential = header(session, CONTROL_HEADER)
+        val instanceId = remoteInstanceId(session)
+        return when (action) {
+            "claim", "takeover" -> {
+                val grant = controlAuthority.claim(
+                    sessionId = context.sessionId,
+                    role = context.role,
+                    instanceId = instanceId,
+                    takeover = action == "takeover"
+                )
+                val status = if (grant.granted) Response.Status.OK else Response.Status.CONFLICT
+                secure(noStore(newFixedLengthResponse(
+                    status,
+                    "application/json; charset=utf-8",
+                    controlResultJson(grant.granted, grant.message, grant.state, grant.credential)
+                )))
+            }
+            "heartbeat" -> {
+                if (credential.isNullOrBlank()) {
+                    return controlConflict(
+                        "control credential required",
+                        controlAuthority.observe(context.sessionId, context.role)
+                    )
+                }
+                val state = controlAuthority.heartbeat(context.sessionId, credential)
+                if (!state.isController) {
+                    return controlConflict("control lease is not active", state)
+                }
+                secure(noStore(newFixedLengthResponse(
+                    Response.Status.OK,
+                    "application/json; charset=utf-8",
+                    controlResultJson(true, "control heartbeat", state, null)
+                )))
+            }
+            "release" -> {
+                if (credential.isNullOrBlank()) {
+                    return controlConflict(
+                        "control credential required",
+                        controlAuthority.observe(context.sessionId, context.role)
+                    )
+                }
+                if (!controlAuthority.release(context.sessionId, credential)) {
+                    return controlConflict(
+                        "control credential is not active",
+                        controlAuthority.observe(context.sessionId, context.role)
+                    )
+                }
+                secure(noStore(newFixedLengthResponse(
+                    Response.Status.OK,
+                    "application/json; charset=utf-8",
+                    controlResultJson(
+                        true,
+                        "control released",
+                        controlAuthority.observe(context.sessionId, context.role),
+                        null
+                    )
+                )))
+            }
+            else -> badRequest("unsupported control action")
+        }
+    }
+
+    private fun frame(session: IHTTPSession, context: RemoteRequestContext): Response {
         val kind = session.uri.removePrefix("/api/v1/frame/").removeSuffix(".jpg")
         if (kind !in setOf("main", "stack", "guide")) {
             return secure(newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "frame unavailable"))
+        }
+        val active = context.control.isController && context.checkControl()
+        val allowed = when (kind) {
+            "main", "stack" -> true
+            "guide" -> active
+            else -> false
+        }
+        if (!allowed) {
+            return forbidden("guide frame requires active host control")
         }
         val frame = host.frame(kind)
             ?: return secure(newFixedLengthResponse(Response.Status.NO_CONTENT, MIME_PLAINTEXT, ""))
@@ -127,6 +266,7 @@ internal class RemoteHttpServer(
 
     private fun listFiles(session: IHTTPSession, context: RemoteRequestContext): Response {
         if (context.role != RemoteSessionRole.CONTROL) return forbidden("control session required")
+        if (!context.checkControl()) return conflict(controlRequiredMessage(context))
         val port = host as? RemoteFilePort ?: return notFound()
         val scope = session.parameters["scope"]?.firstOrNull()
         val offset = session.parameters["offset"]?.firstOrNull()?.toIntOrNull() ?: 0
@@ -139,12 +279,50 @@ internal class RemoteHttpServer(
         )))
     }
 
+    private fun issueDownloadTicket(session: IHTTPSession, context: RemoteRequestContext): Response {
+        if (context.role != RemoteSessionRole.CONTROL) return forbidden("control session required")
+        if (!context.checkControl()) return conflict(controlRequiredMessage(context))
+        if (!requestHasSameOrigin(session)) return forbidden("cross-origin download ticket rejected")
+        if (!requestHasJsonContent(session)) return badRequest("application/json is required")
+        val id = session.uri
+            .removePrefix("/api/v1/files/")
+            .removeSuffix("/ticket")
+        if (id.isEmpty() || id.contains('/')) return notFound()
+        val port = host as? RemoteFilePort ?: return notFound()
+        val download = port.openRemoteFile(context, id) ?: return notFound()
+        if (!download.file.isFile) return notFound()
+        val ticket = downloadTickets.issue(context.sessionId, id, context.control.epoch)
+        val encodedId = URLEncoder.encode(id, "UTF-8").replace("+", "%20")
+        val encodedTicket = URLEncoder.encode(ticket.ticket, "UTF-8").replace("+", "%20")
+        return secure(noStore(newFixedLengthResponse(
+            Response.Status.OK,
+            "application/json; charset=utf-8",
+            JSONObject()
+                .put("ok", true)
+                .put("url", "/api/v1/files/$encodedId?ticket=$encodedTicket")
+                .put("expiresAt", Instant.ofEpochMilli(ticket.expiresAtMs).toString())
+                .toString()
+        )))
+    }
+
     private fun downloadFile(session: IHTTPSession, context: RemoteRequestContext): Response {
         if (context.role != RemoteSessionRole.CONTROL) return forbidden("control session required")
         val port = host as? RemoteFilePort ?: return notFound()
         val id = session.uri.removePrefix("/api/v1/files/")
         if (id.isEmpty() || id.contains('/')) return notFound()
-        val download = port.openRemoteFile(context, id) ?: return notFound()
+        var effective = context
+        var authorized = context.checkControl()
+        val ticket = session.parameters["ticket"]?.firstOrNull()
+        if (!authorized && !ticket.isNullOrBlank()) {
+            if (downloadTickets.consume(ticket, context.sessionId, id, context.control.epoch)) {
+                authorized = true
+                effective = context.copy(
+                    control = context.control.copy(isController = true)
+                )
+            }
+        }
+        if (!authorized) return conflict(controlRequiredMessage(context))
+        val download = port.openRemoteFile(effective, id) ?: return notFound()
         val file = download.file
         if (!file.isFile) return notFound()
         val encodedName = URLEncoder.encode(download.downloadName, "UTF-8").replace("+", "%20")
@@ -161,9 +339,7 @@ internal class RemoteHttpServer(
 
     private fun importFile(session: IHTTPSession, context: RemoteRequestContext): Response {
         if (context.role != RemoteSessionRole.CONTROL) return forbidden("control session required")
-        if (!context.control.isController) {
-            return conflict("another control client currently owns the host")
-        }
+        if (!context.checkControl()) return conflict(controlRequiredMessage(context))
         if (!requestHasSameOrigin(session)) return forbidden("cross-origin upload rejected")
         if (!requestHasBinaryContent(session)) return badRequest("application/octet-stream is required")
         val port = host as? RemoteMediaImportPort ?: return notFound()
@@ -200,12 +376,14 @@ internal class RemoteHttpServer(
         block: (RemoteRequestContext, Int) -> Response
     ): Response {
         val grant = sessions.touch(sessionId(session)) ?: return unauthorized()
-        val control = controlAuthority.observe(grant.sessionId, grant.role)
+        val credential = header(session, CONTROL_HEADER)
+        val control = controlAuthority.observe(grant.sessionId, grant.role, credential)
         val context = RemoteRequestContext(
             sessionId = grant.sessionId,
             role = grant.role,
             clientKind = grant.clientKind,
-            control = control
+            control = control,
+            checkControl = { controlAuthority.isActive(grant.sessionId, credential) }
         )
         val count = sessions.activeCount()
         if (count != lastClientCount) {
@@ -258,6 +436,50 @@ internal class RemoteHttpServer(
             ?: RemoteClientKind.UNKNOWN
     }
 
+    private fun remoteInstanceId(session: IHTTPSession): String {
+        val raw = header(session, INSTANCE_HEADER)?.trim().orEmpty()
+        return if (raw.length in 1..128 && raw.all { it.isLetterOrDigit() || it in "._:-" }) {
+            raw
+        } else {
+            "default"
+        }
+    }
+
+    private fun controlRequiredMessage(context: RemoteRequestContext): String =
+        if (context.control.held) {
+            "another control client currently owns the host"
+        } else {
+            "claim control after opening a control link"
+        }
+
+    private fun controlJson(state: RemoteControlState): JSONObject =
+        JSONObject()
+            .put("held", state.held)
+            .put("isController", state.isController)
+            .put("expiresAt", state.expiresAtMs?.let { Instant.ofEpochMilli(it).toString() } ?: JSONObject.NULL)
+            .put("epoch", state.epoch)
+
+    private fun controlResultJson(
+        ok: Boolean,
+        message: String,
+        state: RemoteControlState,
+        credential: String?
+    ): String = JSONObject()
+        .put("ok", ok)
+        .put("message", message)
+        .put("control", controlJson(state))
+        .apply {
+            if (credential != null) put("credential", credential)
+        }
+        .toString()
+
+    private fun controlConflict(message: String, state: RemoteControlState): Response =
+        secure(noStore(newFixedLengthResponse(
+            Response.Status.CONFLICT,
+            "application/json; charset=utf-8",
+            controlResultJson(false, message, state, null)
+        )))
+
     private fun unauthorized(): Response =
         secure(noStore(newFixedLengthResponse(Response.Status.UNAUTHORIZED, "application/json; charset=utf-8",
             RemoteCommandCodec.failure("open the control or viewer link from the host QR code"))))
@@ -286,13 +508,20 @@ internal class RemoteHttpServer(
         addHeader("X-Content-Type-Options", "nosniff")
         addHeader("X-Frame-Options", "DENY")
         addHeader("Referrer-Policy", "no-referrer")
-        addHeader("Content-Security-Policy",
-            "default-src 'self'; img-src 'self' data:; style-src 'unsafe-inline'; " +
-                "script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'")
+        addHeader(
+            "Content-Security-Policy",
+            "default-src 'self'; img-src 'self' data: blob:; " +
+                "style-src 'self' 'unsafe-inline'; " +
+                "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; " +
+                "connect-src 'self'; worker-src 'self' blob:; font-src 'self' data:; " +
+                "frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+        )
     }
 
     private companion object {
         const val COOKIE_NAME = "indigo_remote"
+        const val CONTROL_HEADER = "x-indigo-control"
+        const val INSTANCE_HEADER = "x-indigo-instance"
         const val MAX_UPLOAD_BYTES = 8L * 1024L * 1024L * 1024L
     }
 }

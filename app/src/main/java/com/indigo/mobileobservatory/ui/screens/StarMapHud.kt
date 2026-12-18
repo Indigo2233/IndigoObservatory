@@ -69,7 +69,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.PlainTooltipBox
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -367,29 +366,27 @@ internal fun StarMapCornerControls(
             val lockState = stringResource(
                 if (overlaysLocked) R.string.sky_controls_pinned else R.string.sky_controls_auto_hide
             )
-            PlainTooltipBox(tooltip = { Text(lockAction) }) {
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                IconToggleButton(
+                    checked = overlaysLocked,
+                    onCheckedChange = onOverlaysLockedChange,
+                    modifier = Modifier.size(48.dp).testTag("star-map-controls-lock")
+                        .semantics {
+                            contentDescription = lockAction
+                            stateDescription = lockState
+                        }
                 ) {
-                    IconToggleButton(
-                        checked = overlaysLocked,
-                        onCheckedChange = onOverlaysLockedChange,
-                        modifier = Modifier.size(48.dp).tooltipAnchor().testTag("star-map-controls-lock")
-                            .semantics {
-                                contentDescription = lockAction
-                                stateDescription = lockState
-                            }
-                    ) {
-                        Icon(
-                            if (overlaysLocked) Icons.Default.Lock else Icons.Default.LockOpen,
-                            contentDescription = null,
-                            modifier = Modifier.size(20.dp),
-                            tint = if (overlaysLocked) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.onSurface
-                        )
-                    }
+                    Icon(
+                        if (overlaysLocked) Icons.Default.Lock else Icons.Default.LockOpen,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                        tint = if (overlaysLocked) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurface
+                    )
                 }
             }
         }

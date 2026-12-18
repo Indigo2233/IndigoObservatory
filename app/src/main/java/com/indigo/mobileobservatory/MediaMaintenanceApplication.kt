@@ -8,11 +8,13 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import com.indigo.mobileobservatory.media.MediaTrashCleanupWorker
+import com.indigo.mobileobservatory.remote.shared.AndroidRemotePlatformRuntime
 import java.util.concurrent.TimeUnit
 
 class MediaMaintenanceApplication : Application() {
     override fun onCreate() {
         super.onCreate()
+        AndroidRemotePlatformRuntime.initialize(this)
         runCatching {
             val manager = WorkManager.getInstance(this)
             manager.enqueueUniqueWork(

@@ -229,8 +229,24 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     val remoteClient by remoteClientDelegate
     private val remoteMirrorDelegate = lazy { RemoteSessionMirror(remoteClient, viewModelScope) }
     private val remoteMirror by remoteMirrorDelegate
+    private val _sharedRemoteLink = MutableStateFlow<String?>(null)
+    val sharedRemoteLink: StateFlow<String?> = _sharedRemoteLink.asStateFlow()
     private val solarScanDelegate = lazy { SolarScanViewModel(getApplication()) }
     val solarScanViewModel by solarScanDelegate
+
+    /** Opens the Compose Multiplatform remote workspace shared with the browser client. */
+    fun openSharedRemote(link: String) {
+        val trimmed = link.trim()
+        if (trimmed.isEmpty()) return
+        if (remoteClientDelegate.isInitialized() && remoteClient.state.value.isRemoteActive) {
+            remoteClient.disconnect()
+        }
+        _sharedRemoteLink.value = trimmed
+    }
+
+    fun closeSharedRemote() {
+        _sharedRemoteLink.value = null
+    }
 
     private fun remoteActive(): Boolean = remoteMirror.active()
     val remoteSessionActive: StateFlow<Boolean> get() = remoteMirror.isActive
@@ -2178,6 +2194,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     override fun onCleared() {
+        _sharedRemoteLink.value = null
         if (remoteObservatoryDelegate.isInitialized()) remoteObservatoryDelegate.value.close()
         if (remoteClientDelegate.isInitialized()) remoteClientDelegate.value.close()
         if (solarScanDelegate.isInitialized()) solarScanDelegate.value.closeForOwner()

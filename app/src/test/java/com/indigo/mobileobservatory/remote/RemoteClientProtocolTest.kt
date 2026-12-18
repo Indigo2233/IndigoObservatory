@@ -994,6 +994,7 @@ class RemoteClientProtocolTest {
                 "http://127.0.0.1:${server.listeningPort}/session?token=control-token"
             )
             try {
+                assertTrue(session.claimControl())
                 val payload = "hello".toByteArray()
                 val response = session.uploadFile(
                     "photo.jpg",

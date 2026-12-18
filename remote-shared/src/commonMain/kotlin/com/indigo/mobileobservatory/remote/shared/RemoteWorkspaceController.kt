@@ -1,0 +1,1086 @@
+package com.indigo.mobileobservatory.remote.shared
+
+import io.ktor.client.HttpClient
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonObject
+import kotlin.concurrent.Volatile
+import kotlin.random.Random
+
+class RemoteWorkspaceController(
+    private val httpClient: HttpClient = createRemotePlatformHttpClient(),
+    private val pollIntervalMs: Long = 500L,
+    private val statePollRetryMaxMs: Long = 8_000L
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val _state = MutableStateFlow(RemoteUiState())
+    val state: StateFlow<RemoteUiState> = _state.asStateFlow()
+
+    private val refreshSignal = Channel<Unit>(Channel.CONFLATED)
+    private var connectionJob: Job? = null
+    private var previewJob: Job? = null
+    private var guidePreviewJob: Job? = null
+    private var manualMoveJob: Job? = null
+    private var solarManualMoveJob: Job? = null
+    private var controlHeartbeatJob: Job? = null
+    private var filesRequestJob: Job? = null
+    private var pendingControlRelease: Job? = null
+    private var filesRequestGeneration: Long = 0L
+    private val filesRequestLock = Mutex()
+    private var api: RemoteApi? = null
+    private val controlInstanceId: String =
+        generateRemoteInstanceId(if (remotePlatformName() == "android") "android" else "web")
+    private var controlCredential: String? = null
+    private var manualOwnerToken: String? = null
+    private var solarManualOwnerToken: String? = null
+    private var lastPreviewKey: String? = null
+    private var lastGuideSequence: Long = 0L
+    private var lastLink: String? = null
+    @Volatile
+    private var foreground: Boolean = true
+    private var closed = false
+
+    fun start(link: String? = null) {
+        if (closed) return
+        lastLink = link
+        cancelConnection()
+        cancelFileRequests()
+        clearControlCredential()
+        clearManualLease(notifyHost = false)
+        clearSolarManualLease(notifyHost = false)
+        api = null
+        _state.value = RemoteUiState(
+            phase = RemoteConnectionPhase.CONNECTING,
+            message = "正在连接 Host…"
+        )
+        connectionJob = scope.launch { runConnection(link) }
+    }
+
+    fun reconnect() {
+        if (closed) return
+        if (connectionJob?.isActive == true && api != null) {
+            refreshSignal.trySend(Unit)
+            return
+        }
+        start(lastLink)
+    }
+
+    fun disconnect() {
+        cancelFileRequests()
+        clearManualLease(notifyHost = true)
+        clearSolarManualLease(notifyHost = true)
+        releaseControlLease(notifyHost = true)
+        cancelConnection()
+        api = null
+        _state.value = RemoteUiState(phase = RemoteConnectionPhase.STOPPED)
+    }
+
+    fun close() {
+        if (closed) return
+        closed = true
+        val currentApi = api
+        val credential = controlCredential
+        val previousRelease = pendingControlRelease?.takeIf { it.isActive }
+        cancelConnection()
+        cancelFileRequests()
+        clearManualLease(notifyHost = false)
+        clearSolarManualLease(notifyHost = false)
+        clearControlCredential()
+        api = null
+        val releases = mutableListOf<Job>()
+        if (previousRelease != null) releases += previousRelease
+        if (currentApi != null && credential != null) {
+            val releaseJob = scope.launch {
+                withTimeoutOrNull(CONTROL_RELEASE_TIMEOUT_MS) {
+                    runCatching { currentApi.requestControl("release", credential) }
+                }
+            }
+            pendingControlRelease = releaseJob
+            releases += releaseJob
+        }
+        if (releases.isEmpty()) {
+            scope.cancel()
+            httpClient.close()
+        } else {
+            val completion = scope.launch {
+                releases.forEach { it.join() }
+            }
+            completion.invokeOnCompletion {
+                scope.cancel()
+                httpClient.close()
+            }
+        }
+    }
+
+    fun clearFeedback() {
+        _state.update { it.copy(feedback = null) }
+    }
+
+    fun setForeground(foreground: Boolean) {
+        if (closed) return
+        if (this.foreground == foreground) return
+        this.foreground = foreground
+        if (!foreground) {
+            stopManualMove()
+            stopSolarManualMove()
+            cancelControlHeartbeat()
+        } else {
+            refreshSignal.trySend(Unit)
+        }
+    }
+
+    fun claimControl(takeover: Boolean = false) {
+        val currentApi = api ?: run {
+            publishFeedback(false, "未连接 Host")
+            return
+        }
+        val current = _state.value
+        if (current.role != RemoteWorkspaceRole.CONTROL) {
+            publishFeedback(false, "当前为观看端，不能申请控制权")
+            return
+        }
+        if (current.controlBusy) return
+        if (!takeover && current.isController && controlCredential != null) return
+        _state.update { it.copy(controlBusy = true) }
+        val action = if (takeover) "takeover" else "claim"
+        scope.launch {
+            try {
+                val result = currentApi.requestControl(action, controlCredential)
+                if (result.ok && result.credential != null) {
+                    controlCredential = result.credential
+                    val grantedControl = result.control.copy(
+                        held = true,
+                        isController = true,
+                        epoch = result.control.epoch.takeIf { it > 0L }
+                            ?: _state.value.snapshot?.control?.epoch ?: 0L
+                    )
+                    _state.update { previous ->
+                        previous.copy(
+                            controlBusy = false,
+                            isController = true,
+                            controlHeld = true,
+                            snapshot = previous.snapshot?.copy(control = grantedControl),
+                            feedback = RemoteFeedback(
+                                true,
+                                if (takeover) "已接管 Host 控制权" else "已取得 Host 控制权",
+                                remoteEpochMillis()
+                            )
+                        )
+                    }
+                    if (foreground) startControlHeartbeat(currentApi)
+                    refreshSignal.trySend(Unit)
+                } else {
+                    if (!result.control.isController) {
+                        clearControlCredential()
+                    }
+                    val holderState = if (result.control.held || result.control.epoch > 0L) {
+                        result.control.copy(isController = false)
+                    } else {
+                        _state.value.snapshot?.control?.copy(isController = false, held = false)
+                            ?: result.control.copy(isController = false)
+                    }
+                    _state.update { previous ->
+                        previous.copy(
+                            controlBusy = false,
+                            isController = false,
+                            controlHeld = holderState.held,
+                            snapshot = previous.snapshot?.copy(control = holderState),
+                            feedback = RemoteFeedback(
+                                false,
+                                localizedControlError(result.message, holderState.held),
+                                remoteEpochMillis()
+                            )
+                        )
+                    }
+                }
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: RemoteApiException) {
+                _state.update {
+                    it.copy(
+                        controlBusy = false,
+                        feedback = RemoteFeedback(
+                            false,
+                            failure.message ?: "申请控制权失败",
+                            remoteEpochMillis()
+                        )
+                    )
+                }
+                if (failure.requiresNewSession) {
+                    handleSessionInvalid(failure.message ?: "会话已失效，请重新扫码")
+                }
+            } catch (failure: Throwable) {
+                _state.update {
+                    it.copy(
+                        controlBusy = false,
+                        feedback = RemoteFeedback(
+                            false,
+                            failure.message ?: "申请控制权失败",
+                            remoteEpochMillis()
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun releaseControl() {
+        val currentApi = api
+        val credential = controlCredential
+        if (currentApi == null || credential == null) {
+            publishFeedback(false, "当前没有 Host 控制权")
+            return
+        }
+        stopManualMove()
+        stopSolarManualMove()
+        clearControlCredential()
+        _state.update { previous ->
+            previous.copy(
+                isController = false,
+                controlHeld = false,
+                snapshot = previous.snapshot?.copy(
+                    control = previous.snapshot.control.copy(isController = false, held = false)
+                ),
+                feedback = RemoteFeedback(true, "已释放 Host 控制权", remoteEpochMillis())
+            )
+        }
+        pendingControlRelease = scope.launch {
+            withTimeoutOrNull(CONTROL_RELEASE_TIMEOUT_MS) {
+                runCatching { currentApi.requestControl("release", credential) }
+            }
+            refreshSignal.trySend(Unit)
+        }
+    }
+
+    fun sendCommand(command: JsonObject, onSuccess: (() -> Unit)? = null) {
+        val currentApi = api
+        if (currentApi == null) {
+            publishFeedback(false, "未连接 Host")
+            return
+        }
+        val current = _state.value
+        if (current.role != RemoteWorkspaceRole.CONTROL) {
+            publishFeedback(false, "当前为观看端，不能操作 Host")
+            return
+        }
+        val credential = controlCredential
+        if (!current.isController || credential == null) {
+            publishFeedback(false, "请先申请 Host 控制权")
+            return
+        }
+        val type = command.str("type") ?: "command"
+        scope.launch {
+            _state.update { it.copy(busyCommand = type) }
+            try {
+                val result = currentApi.submitCommand(command, credential)
+                _state.update {
+                    it.copy(
+                        busyCommand = null,
+                        feedback = RemoteFeedback(result.ok, result.message, remoteEpochMillis())
+                    )
+                }
+                if (result.ok) onSuccess?.invoke()
+                refreshSignal.trySend(Unit)
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: RemoteApiException) {
+                handleCommandFailure(failure)
+            } catch (failure: Throwable) {
+                _state.update {
+                    it.copy(
+                        busyCommand = null,
+                        feedback = RemoteFeedback(
+                            false,
+                            failure.message ?: "命令发送失败",
+                            remoteEpochMillis()
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun startManualMove(direction: String) {
+        val normalized = direction.uppercase()
+        val currentApi = api ?: run {
+            publishFeedback(false, "未连接 Host")
+            return
+        }
+        val current = _state.value
+        val credential = controlCredential
+        if (current.role != RemoteWorkspaceRole.CONTROL || !current.isController || credential == null) {
+            publishFeedback(false, "当前没有 Host 控制权")
+            return
+        }
+        if (manualMoveJob?.isActive == true) {
+            clearManualLease(notifyHost = true)
+        }
+        val token = generateManualOwnerToken()
+        manualOwnerToken = token
+        _state.update { it.copy(manualDirection = normalized) }
+        manualMoveJob = scope.launch {
+            try {
+                var first = true
+                while (isActive && manualOwnerToken == token) {
+                    val activeCredential = controlCredential
+                    if (activeCredential == null) {
+                        _state.update { it.copy(manualDirection = null) }
+                        break
+                    }
+                    val command = if (first) {
+                        RemoteCommands.startManualMove(token, normalized, MANUAL_LEASE_MS)
+                    } else {
+                        RemoteCommands.renewManualMove(token, MANUAL_LEASE_MS)
+                    }
+                    val result = currentApi.submitCommand(command, activeCredential)
+                    if (!result.ok) {
+                        _state.update {
+                            it.copy(
+                                feedback = RemoteFeedback(false, result.message, remoteEpochMillis()),
+                                manualDirection = null
+                            )
+                        }
+                        break
+                    }
+                    first = false
+                    delay(MANUAL_RENEW_INTERVAL_MS)
+                }
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: Throwable) {
+                _state.update {
+                    it.copy(
+                        feedback = RemoteFeedback(
+                            false,
+                            failure.message ?: "手动移动连接中断",
+                            remoteEpochMillis()
+                        ),
+                        manualDirection = null
+                    )
+                }
+            } finally {
+                if (manualOwnerToken == token) {
+                    manualOwnerToken = null
+                    _state.update { it.copy(manualDirection = null) }
+                }
+            }
+        }
+    }
+
+    fun stopManualMove() {
+        val token = manualOwnerToken ?: return
+        manualOwnerToken = null
+        manualMoveJob?.cancel()
+        manualMoveJob = null
+        _state.update { it.copy(manualDirection = null) }
+        val currentApi = api ?: return
+        val credential = controlCredential
+        scope.launch {
+            runCatching {
+                currentApi.submitCommand(RemoteCommands.stopManualMove(token), credential)
+            }
+            refreshSignal.trySend(Unit)
+        }
+    }
+
+    fun startSolarManualMove(direction: String) {
+        val normalized = direction.uppercase()
+        val currentApi = api ?: run {
+            publishFeedback(false, "未连接 Host")
+            return
+        }
+        val current = _state.value
+        val credential = controlCredential
+        if (!current.canControl || credential == null) {
+            publishFeedback(false, "当前没有 Host 控制权")
+            return
+        }
+        val manualMode = current.snapshot?.solarScan?.let {
+            it.manualTrialPreparing || it.manualTrialRecording
+        } ?: false
+        clearSolarManualLease(notifyHost = true)
+        val token = generateSolarOwnerToken()
+        solarManualOwnerToken = token
+        _state.update { it.copy(solarManualDirection = normalized) }
+        solarManualMoveJob = scope.launch {
+            try {
+                while (isActive && solarManualOwnerToken == token) {
+                    val activeCredential = controlCredential
+                    if (activeCredential == null) {
+                        _state.update { it.copy(solarManualDirection = null) }
+                        break
+                    }
+                    val command = RemoteCommands.solarHoldManualMove(normalized, token, manualMode)
+                    val result = currentApi.submitCommand(command, activeCredential)
+                    if (!result.ok) {
+                        _state.update {
+                            it.copy(
+                                feedback = RemoteFeedback(false, result.message, remoteEpochMillis()),
+                                solarManualDirection = null
+                            )
+                        }
+                        break
+                    }
+                    delay(MANUAL_RENEW_INTERVAL_MS)
+                }
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: Throwable) {
+                _state.update {
+                    it.copy(
+                        feedback = RemoteFeedback(
+                            false,
+                            failure.message ?: "太阳手动移动连接中断",
+                            remoteEpochMillis()
+                        ),
+                        solarManualDirection = null
+                    )
+                }
+            } finally {
+                if (solarManualOwnerToken == token) {
+                    solarManualOwnerToken = null
+                    _state.update { it.copy(solarManualDirection = null) }
+                }
+            }
+        }
+    }
+
+    fun stopSolarManualMove() {
+        val token = solarManualOwnerToken ?: return
+        solarManualOwnerToken = null
+        solarManualMoveJob?.cancel()
+        solarManualMoveJob = null
+        _state.update { it.copy(solarManualDirection = null) }
+        val currentApi = api ?: return
+        val credential = controlCredential
+        scope.launch {
+            runCatching {
+                currentApi.submitCommand(RemoteCommands.solarReleaseManualMove(token), credential)
+            }
+            refreshSignal.trySend(Unit)
+        }
+    }
+
+    fun deleteFile(entry: RemoteFileEntry) {
+        sendCommand(RemoteCommands.deleteRemoteFile(entry.id)) {
+            refreshFilesAfterMutation()
+        }
+    }
+
+    fun restoreTrashFile(entry: RemoteFileEntry) {
+        sendCommand(RemoteCommands.restoreRemoteFile(entry.id)) {
+            refreshFilesAfterMutation()
+        }
+    }
+
+    fun deleteTrashFile(entry: RemoteFileEntry) {
+        sendCommand(RemoteCommands.deleteRemoteTrashFile(entry.id)) {
+            refreshFilesAfterMutation()
+        }
+    }
+
+    fun renameFile(entry: RemoteFileEntry, stem: String) {
+        val normalized = stem.trim()
+        if (normalized.isEmpty()) {
+            publishFeedback(false, "新文件名不能为空")
+            return
+        }
+        sendCommand(RemoteCommands.renameRemoteFile(entry.id, normalized)) {
+            refreshFilesAfterMutation()
+        }
+    }
+
+    private fun refreshFilesAfterMutation() {
+        val files = _state.value.files
+        loadFiles(files.scope, files.query)
+    }
+
+    fun loadFiles(scopeName: String = "all", query: String = "") {
+        val currentApi = api ?: return
+        val current = _state.value
+        val credential = controlCredential
+        if (!current.canControl || credential == null) {
+            cancelFileRequests()
+            _state.update {
+                it.copy(
+                    files = it.files.copy(
+                        loading = false,
+                        error = if (current.role == RemoteWorkspaceRole.CONTROL) {
+                            "另一个控制端正在操作 Host，当前不能读取文件"
+                        } else {
+                            "文件列表仅对控制端开放"
+                        }
+                    )
+                )
+            }
+            return
+        }
+        _state.update {
+            it.copy(
+                files = it.files.copy(
+                    loading = true,
+                    loaded = false,
+                    scope = scopeName,
+                    query = query,
+                    error = null
+                )
+            )
+        }
+        var requestGeneration = 0L
+        val requestJob = scope.launch(start = CoroutineStart.LAZY) {
+            val generation = requestGeneration
+            try {
+                val page = currentApi.listFiles(scopeName, 0, 100, query, credential)
+                publishFilesIfCurrent(generation) { files ->
+                    files.copy(
+                        loading = false,
+                        loaded = true,
+                        total = page.total,
+                        offset = page.offset,
+                        limit = page.limit,
+                        files = page.files,
+                        error = null
+                    )
+                }
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: RemoteApiException) {
+                if (failure.requiresNewSession) {
+                    if (isCurrentFileRequest(generation)) {
+                        handleSessionInvalid(failure.message ?: "会话已失效，请重新扫码")
+                    }
+                } else {
+                    publishFilesIfCurrent(generation) { files ->
+                        files.copy(loading = false, error = failure.message)
+                    }
+                }
+            } catch (failure: Throwable) {
+                publishFilesIfCurrent(generation) { files ->
+                    files.copy(
+                        loading = false,
+                        error = failure.message ?: "无法读取 Host 文件列表"
+                    )
+                }
+            }
+        }
+        var previousJob: Job? = null
+        requestGeneration = withFilesRequestLock {
+            filesRequestGeneration += 1L
+            previousJob = filesRequestJob
+            filesRequestJob = requestJob
+            filesRequestGeneration
+        }
+        previousJob?.cancel()
+        requestJob.start()
+    }
+
+    fun downloadFile(entry: RemoteFileEntry) {
+        val currentApi = api ?: run {
+            publishFeedback(false, "未连接 Host")
+            return
+        }
+        val credential = controlCredential
+        if (!_state.value.canControl || credential == null) {
+            publishFeedback(false, "当前没有 Host 文件读取权限")
+            return
+        }
+        scope.launch {
+            val message = runCatching {
+                val ticketUrl = currentApi.requestDownloadTicket(entry.id, credential)
+                saveRemoteFileToDevice(
+                    url = ticketUrl,
+                    fileName = entry.name,
+                    cookieHeader = currentApi.cookieHeader
+                )
+            }.getOrElse { failure ->
+                "下载失败：${failure.message ?: "无法连接 Host"}"
+            }
+            val ok = message.startsWith("已")
+            _state.update {
+                it.copy(
+                    feedback = RemoteFeedback(ok, message, remoteEpochMillis())
+                )
+            }
+        }
+    }
+
+    fun refreshNow() {
+        refreshSignal.trySend(Unit)
+    }
+
+    private suspend fun runConnection(link: String?) {
+        val session = try {
+            openRemoteSession(httpClient, link)
+        } catch (failure: CancellationException) {
+            throw failure
+        } catch (failure: Throwable) {
+            _state.value = RemoteUiState(
+                phase = RemoteConnectionPhase.ERROR,
+                message = failure.message ?: "无法连接 Host"
+            )
+            return
+        }
+        val currentApi = RemoteApi(
+            httpClient = httpClient,
+            baseUrl = session.baseUrl,
+            cookieHeader = session.cookieHeader,
+            clientKind = session.clientKind,
+            instanceId = controlInstanceId
+        )
+        api = currentApi
+        var retryDelayMs = 500L
+        while (currentCoroutineContext().isActive) {
+            try {
+                val credentialAtRequest = controlCredential
+                val snapshot = currentApi.fetchState(credentialAtRequest)
+                ensureProtocolCompatible(snapshot)
+                if (
+                    credentialAtRequest != null &&
+                    controlCredential == credentialAtRequest &&
+                    !snapshot.control.isController
+                ) {
+                    clearControlCredential()
+                }
+                val credentialUnchanged = controlCredential == credentialAtRequest
+                val effectiveController = if (credentialUnchanged) {
+                    snapshot.control.isController && controlCredential != null
+                } else {
+                    _state.value.isController
+                }
+                if (!effectiveController) cancelFileRequests()
+                val now = remoteEpochMillis()
+                _state.update { previous ->
+                    previous.copy(
+                        phase = RemoteConnectionPhase.CONNECTED,
+                        message = null,
+                        baseUrl = session.baseUrl,
+                        role = snapshot.role,
+                        isController = effectiveController,
+                        controlHeld = snapshot.control.held,
+                        snapshot = snapshot.copy(
+                            control = snapshot.control.copy(isController = effectiveController)
+                        ),
+                        lastUpdatedAtMs = now,
+                        connectedAtMs = previous.connectedAtMs ?: now,
+                        files = if (
+                            snapshot.role == RemoteWorkspaceRole.CONTROL &&
+                            effectiveController
+                        ) previous.files else previous.files.copy(
+                            loading = false,
+                            loaded = false,
+                            files = emptyList(),
+                            error = null
+                        )
+                    )
+                }
+                if (foreground && effectiveController && controlHeartbeatJob?.isActive != true) {
+                    startControlHeartbeat(currentApi)
+                }
+                updatePreviews(currentApi, snapshot, controlCredential)
+                retryDelayMs = 500L
+                withTimeoutOrNull(pollIntervalMs) { refreshSignal.receive() }
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: RemoteApiException) {
+                if (failure.requiresNewSession) {
+                    handleSessionInvalid(failure.message ?: "会话已失效，请重新扫码")
+                    break
+                }
+                if (failure.statusCode in 400..499) {
+                    _state.update {
+                        it.copy(
+                            phase = RemoteConnectionPhase.ERROR,
+                            message = failure.message
+                        )
+                    }
+                    break
+                }
+                markReconnecting(failure.message ?: "Host 暂时不可达，正在重连…", retryDelayMs)
+                awaitRetry(retryDelayMs)
+                retryDelayMs = (retryDelayMs * 2L).coerceAtMost(statePollRetryMaxMs)
+            } catch (failure: RemoteProtocolException) {
+                _state.update {
+                    it.copy(
+                        phase = RemoteConnectionPhase.ERROR,
+                        message = failure.message ?: "Host 返回了不兼容的数据"
+                    )
+                }
+                break
+            } catch (failure: Throwable) {
+                markReconnecting(
+                    failure.message ?: "Host 暂时不可达，正在重连…",
+                    retryDelayMs
+                )
+                awaitRetry(retryDelayMs)
+                retryDelayMs = (retryDelayMs * 2L).coerceAtMost(statePollRetryMaxMs)
+            }
+        }
+    }
+
+    private suspend fun awaitRetry(delayMs: Long) {
+        withTimeoutOrNull(delayMs) { refreshSignal.receive() }
+    }
+
+    private fun ensureProtocolCompatible(snapshot: RemoteSnapshot) {
+        if (snapshot.protocolVersion < REQUIRED_PROTOCOL_VERSION) {
+            throw RemoteProtocolException(
+                "Host 协议版本 ${snapshot.protocolVersion} 过旧，请更新主机端靛空台"
+            )
+        }
+    }
+
+    private fun updatePreviews(
+        currentApi: RemoteApi,
+        snapshot: RemoteSnapshot,
+        controlCredential: String?
+    ) {
+        if (!foreground) return
+        val frames = snapshot.frames
+        val kind = frames.preferredKind
+        val sequence = frames.preferredSequence
+        if (sequence <= 0L) {
+            lastPreviewKey = null
+            if (_state.value.preview != null) {
+                _state.update { it.copy(preview = null) }
+            }
+        } else {
+            val key = "$kind:$sequence"
+            if (key != lastPreviewKey) {
+                lastPreviewKey = key
+                previewJob?.cancel()
+                previewJob = scope.launch {
+                    try {
+                        val bytes = currentApi.fetchFrame(kind, controlCredential) ?: return@launch
+                        val bitmap = decodeRemoteImage(bytes) ?: return@launch
+                        _state.update { state ->
+                            if (state.snapshot?.frames?.preferredKind == kind) {
+                                state.copy(
+                                    preview = RemotePreviewImage(
+                                        kind = kind,
+                                        sequence = sequence,
+                                        bitmap = bitmap,
+                                        receivedAtMs = remoteEpochMillis()
+                                    )
+                                )
+                            } else state
+                        }
+                    } catch (failure: CancellationException) {
+                        throw failure
+                    } catch (failure: RemoteApiException) {
+                        if (failure.requiresNewSession) handleSessionInvalid(failure.message ?: "会话已失效，请重新扫码")
+                    } catch (_: Throwable) {
+                        // A missed preview is retried when the Host publishes the next frame.
+                    }
+                }
+            }
+        }
+
+        val guideSequence = frames.guide
+        if (guideSequence <= 0L) {
+            lastGuideSequence = 0L
+            if (_state.value.guidePreview != null) {
+                _state.update { it.copy(guidePreview = null) }
+            }
+        } else if (guideSequence != lastGuideSequence) {
+            lastGuideSequence = guideSequence
+            guidePreviewJob?.cancel()
+            guidePreviewJob = scope.launch {
+                try {
+                    val bytes = currentApi.fetchFrame("guide", controlCredential) ?: return@launch
+                    val bitmap = decodeRemoteImage(bytes) ?: return@launch
+                    _state.update {
+                        it.copy(
+                            guidePreview = RemotePreviewImage(
+                                kind = "guide",
+                                sequence = guideSequence,
+                                bitmap = bitmap,
+                                receivedAtMs = remoteEpochMillis()
+                            )
+                        )
+                    }
+                } catch (failure: CancellationException) {
+                    throw failure
+                } catch (failure: RemoteApiException) {
+                    if (failure.requiresNewSession) handleSessionInvalid(failure.message ?: "会话已失效，请重新扫码")
+                } catch (_: Throwable) {
+                }
+            }
+        }
+    }
+
+    private fun markReconnecting(message: String, retryDelayMs: Long) {
+        _state.update {
+            if (it.phase == RemoteConnectionPhase.STOPPED || it.phase == RemoteConnectionPhase.ERROR) it
+            else it.copy(
+                phase = RemoteConnectionPhase.RECONNECTING,
+                message = "${message}（${(retryDelayMs / 100L).coerceAtLeast(1L) / 10.0} 秒后重试）"
+            )
+        }
+    }
+
+    private fun handleSessionInvalid(message: String) {
+        cancelConnection()
+        cancelFileRequests()
+        clearControlCredential()
+        clearManualLease(notifyHost = false)
+        clearSolarManualLease(notifyHost = false)
+        api = null
+        _state.update {
+            RemoteUiState(
+                phase = RemoteConnectionPhase.ERROR,
+                message = message.takeIf(String::isNotBlank) ?: "会话已失效，请重新扫码"
+            )
+        }
+    }
+
+    private fun handleCommandFailure(failure: RemoteApiException) {
+        if (failure.requiresNewSession) {
+            handleSessionInvalid(failure.message ?: "会话已失效，请重新扫码")
+        } else {
+            _state.update {
+                it.copy(
+                    busyCommand = null,
+                    feedback = RemoteFeedback(
+                        false,
+                        localizedControlError(failure.message ?: "命令失败", controlHeld = true),
+                        remoteEpochMillis()
+                    )
+                )
+            }
+            if (failure.statusCode == 409) {
+                refreshSignal.trySend(Unit)
+            }
+        }
+    }
+
+    private fun publishFeedback(ok: Boolean, message: String) {
+        _state.update {
+            it.copy(feedback = RemoteFeedback(ok, message, remoteEpochMillis()))
+        }
+    }
+
+    private fun cancelConnection() {
+        connectionJob?.cancel()
+        connectionJob = null
+        previewJob?.cancel()
+        previewJob = null
+        guidePreviewJob?.cancel()
+        guidePreviewJob = null
+        lastPreviewKey = null
+        lastGuideSequence = 0L
+    }
+
+    private fun clearManualLease(notifyHost: Boolean) {
+        val token = manualOwnerToken ?: return
+        manualOwnerToken = null
+        manualMoveJob?.cancel()
+        manualMoveJob = null
+        _state.update { it.copy(manualDirection = null) }
+        if (notifyHost) {
+            val currentApi = api
+            val credential = controlCredential
+            if (currentApi != null) {
+                scope.launch {
+                    runCatching {
+                        currentApi.submitCommand(RemoteCommands.stopManualMove(token), credential)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun clearSolarManualLease(notifyHost: Boolean) {
+        val token = solarManualOwnerToken ?: return
+        solarManualOwnerToken = null
+        solarManualMoveJob?.cancel()
+        solarManualMoveJob = null
+        _state.update { it.copy(solarManualDirection = null) }
+        if (notifyHost) {
+            val currentApi = api
+            val credential = controlCredential
+            if (currentApi != null) {
+                scope.launch {
+                    runCatching {
+                        currentApi.submitCommand(
+                            RemoteCommands.solarReleaseManualMove(token),
+                            credential
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun startControlHeartbeat(currentApi: RemoteApi) {
+        controlHeartbeatJob?.cancel()
+        controlHeartbeatJob = scope.launch {
+            while (isActive) {
+                delay(CONTROL_HEARTBEAT_INTERVAL_MS)
+                if (!foreground) break
+                val credential = controlCredential ?: break
+                try {
+                    val result = currentApi.requestControl("heartbeat", credential)
+                    if (!result.ok) {
+                        if (controlCredential == credential) {
+                            clearControlCredential()
+                            _state.update { previous ->
+                                previous.copy(
+                                    isController = false,
+                                    controlHeld = result.control.held,
+                                    snapshot = previous.snapshot?.copy(
+                                        control = result.control.copy(isController = false)
+                                    ),
+                                    feedback = RemoteFeedback(
+                                        false,
+                                        "控制权已失效，请重新申请",
+                                        remoteEpochMillis()
+                                    )
+                                )
+                            }
+                            refreshSignal.trySend(Unit)
+                        }
+                        break
+                    }
+                    if (controlCredential == credential) {
+                        _state.update { previous ->
+                            previous.copy(
+                                isController = true,
+                                controlHeld = true,
+                                snapshot = previous.snapshot?.copy(
+                                    control = result.control.copy(
+                                        held = true,
+                                        isController = true
+                                    )
+                                )
+                            )
+                        }
+                    }
+                } catch (failure: CancellationException) {
+                    throw failure
+                } catch (failure: RemoteApiException) {
+                    if (failure.requiresNewSession) {
+                        handleSessionInvalid(failure.message ?: "会话已失效，请重新扫码")
+                        break
+                    }
+                } catch (_: Throwable) {
+                    // Transient network failure: keep the credential until the
+                    // next state poll or heartbeat confirms whether it is valid.
+                }
+            }
+        }
+    }
+
+    private fun cancelControlHeartbeat() {
+        controlHeartbeatJob?.cancel()
+        controlHeartbeatJob = null
+    }
+
+    private fun clearControlCredential() {
+        controlCredential = null
+        cancelControlHeartbeat()
+    }
+
+    private fun releaseControlLease(notifyHost: Boolean) {
+        val credential = controlCredential
+        clearControlCredential()
+        if (notifyHost && credential != null) {
+            val currentApi = api
+            if (currentApi != null) {
+                pendingControlRelease = scope.launch {
+                    withTimeoutOrNull(CONTROL_RELEASE_TIMEOUT_MS) {
+                        runCatching { currentApi.requestControl("release", credential) }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun cancelFileRequests() {
+        val previousJob = withFilesRequestLock {
+            filesRequestGeneration += 1L
+            val job = filesRequestJob
+            filesRequestJob = null
+            job
+        }
+        previousJob?.cancel()
+    }
+
+    private fun <T> withFilesRequestLock(block: () -> T): T {
+        while (!filesRequestLock.tryLock()) {
+            // The lock only guards in-memory field swaps and state publication.
+        }
+        return try {
+            block()
+        } finally {
+            filesRequestLock.unlock()
+        }
+    }
+
+    private fun publishFilesIfCurrent(
+        generation: Long,
+        transform: (RemoteFilesState) -> RemoteFilesState
+    ) {
+        withFilesRequestLock {
+            if (filesRequestGeneration == generation && _state.value.canControl) {
+                _state.update { it.copy(files = transform(it.files)) }
+            }
+        }
+    }
+
+    private fun isCurrentFileRequest(generation: Long): Boolean =
+        withFilesRequestLock {
+            filesRequestGeneration == generation && _state.value.canControl
+        }
+
+    private fun localizedControlError(message: String, controlHeld: Boolean): String =
+        when (message.trim()) {
+            "another control client currently owns the host" ->
+                "另一个控制端正在操作 Host"
+            "control lease is not active",
+            "control credential is not active",
+            "control credential required" ->
+                "控制权已失效，请重新申请"
+            "claim control after opening a control link",
+            "control claim required" ->
+                if (controlHeld) "另一个控制端正在操作 Host" else "请先申请 Host 控制权"
+            "control session required" ->
+                "当前为观看端，没有控制资格"
+            "control authority changed" ->
+                "控制权已变更，本次操作未执行"
+            else -> message.ifBlank { "控制操作失败" }
+        }
+
+    private fun generateSolarOwnerToken(): String {
+        val prefix = if (remotePlatformName() == "android") "android" else "web"
+        return "solar-$prefix-${remoteEpochMillis()}-${Random.nextInt(0, Int.MAX_VALUE).toString(16)}"
+    }
+
+    private fun generateManualOwnerToken(): String {
+        val prefix = if (remotePlatformName() == "android") "android" else "web"
+        return "$prefix-${remoteEpochMillis()}-${Random.nextInt(0, Int.MAX_VALUE).toString(16)}"
+    }
+
+    private companion object {
+        const val REQUIRED_PROTOCOL_VERSION = 2
+        const val MANUAL_LEASE_MS = 1_200
+        const val MANUAL_RENEW_INTERVAL_MS = 400L
+        const val CONTROL_HEARTBEAT_INTERVAL_MS = 5_000L
+        const val CONTROL_RELEASE_TIMEOUT_MS = 1_500L
+    }
+}

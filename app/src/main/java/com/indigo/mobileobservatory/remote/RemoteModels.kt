@@ -89,14 +89,16 @@ internal enum class RemoteCapability(val wireName: String) {
 data class RemoteControlState(
     val held: Boolean = false,
     val isController: Boolean = false,
-    val expiresAtMs: Long? = null
+    val expiresAtMs: Long? = null,
+    val epoch: Long = 0L
 )
 
 data class RemoteRequestContext(
     val sessionId: String,
     val role: RemoteSessionRole,
     val clientKind: RemoteClientKind,
-    val control: RemoteControlState
+    val control: RemoteControlState,
+    val checkControl: () -> Boolean = { control.isController }
 )
 
 data class RemoteObservatoryState(

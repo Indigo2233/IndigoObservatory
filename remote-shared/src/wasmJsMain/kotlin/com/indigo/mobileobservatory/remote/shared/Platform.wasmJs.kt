@@ -1,0 +1,67 @@
+@file:OptIn(kotlin.js.ExperimentalWasmJsInterop::class)
+
+package com.indigo.mobileobservatory.remote.shared
+
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.toComposeImageBitmap
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.js.Js
+import kotlinx.browser.document
+import kotlinx.browser.window
+import org.jetbrains.skia.Image
+import org.w3c.dom.HTMLAnchorElement
+import org.w3c.dom.events.Event
+
+@JsFun("() => Date.now()")
+private external fun jsDateNow(): Double
+
+@JsFun("() => window.location.origin")
+private external fun jsLocationOrigin(): String
+
+@JsFun("() => document.visibilityState !== 'hidden'")
+private external fun jsDocumentVisible(): Boolean
+
+actual fun createRemotePlatformHttpClient(): HttpClient =
+    HttpClient(Js) {
+        configureRemoteClientBase()
+    }
+
+actual fun decodeRemoteImage(bytes: ByteArray): ImageBitmap? =
+    runCatching { Image.makeFromEncoded(bytes).toComposeImageBitmap() }.getOrNull()
+
+actual fun remoteEpochMillis(): Long = jsDateNow().toLong()
+
+actual fun remotePlatformName(): String = "web"
+
+actual suspend fun openRemoteSession(client: HttpClient, link: String?): RemoteOpenedSession =
+    RemoteOpenedSession(
+        baseUrl = jsLocationOrigin().trimEnd('/'),
+        cookieHeader = null,
+        clientKind = "web"
+    )
+
+actual suspend fun saveRemoteFileToDevice(
+    url: String,
+    fileName: String,
+    cookieHeader: String?
+): String {
+    val anchor = document.createElement("a") as HTMLAnchorElement
+    anchor.href = url
+    anchor.download = fileName
+    anchor.style.display = "none"
+    document.body?.appendChild(anchor)
+    anchor.click()
+    anchor.remove()
+    return "已开始下载 $fileName"
+}
+
+actual fun observeRemoteForeground(onChange: (Boolean) -> Unit): RemoteForegroundObservation {
+    val listener: (Event) -> Unit = { onChange(jsDocumentVisible()) }
+    document.addEventListener("visibilitychange", listener)
+    onChange(jsDocumentVisible())
+    return object : RemoteForegroundObservation {
+        override fun dispose() {
+            document.removeEventListener("visibilitychange", listener)
+        }
+    }
+}
