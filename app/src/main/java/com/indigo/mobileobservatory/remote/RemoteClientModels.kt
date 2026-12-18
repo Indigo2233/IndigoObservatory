@@ -26,7 +26,8 @@ data class RemoteHostTelemetry(
     val virtualFailedSolvesRemaining: Int = 0,
     val virtualDecBacklashMs: Int = 1800,
     val solarScan: RemoteSolarScanTelemetry = RemoteSolarScanTelemetry(),
-    val polarSolve: RemotePolarSolveTelemetry = RemotePolarSolveTelemetry()
+    val polarSolve: RemotePolarSolveTelemetry = RemotePolarSolveTelemetry(),
+    val plateSolve: RemotePlateSolveTelemetry = RemotePlateSolveTelemetry()
 )
 
 data class RemoteSolarTrialTelemetry(
@@ -81,6 +82,41 @@ data class RemotePolarSolveTelemetry(
     val previewName: String? = null,
     val previewSize: Long = 0L,
     val previewModifiedMs: Long = 0L,
+    val log: String = ""
+)
+
+data class RemoteSolveHintsTelemetry(
+    val width: Int = 0,
+    val height: Int = 0,
+    val pixelSizeUm: Double? = null,
+    val focalLengthMm: Double? = null,
+    val binning: Int = 1,
+    val fovHeightDeg: Double? = null,
+    val instrumentName: String? = null,
+    val exposureStartedAt: String? = null
+)
+
+data class RemotePlateSolveTelemetry(
+    val sequence: Long = 0L,
+    val status: String = "IDLE",
+    val message: String? = null,
+    val raDeg: Double? = null,
+    val decDeg: Double? = null,
+    val raHms: String? = null,
+    val decDms: String? = null,
+    val fovWidthDeg: Double? = null,
+    val fovHeightDeg: Double? = null,
+    val rotationDeg: Double? = null,
+    val arcsecPerPixel: Double? = null,
+    val elapsedMs: Long = 0L,
+    val matchedStars: Int = 0,
+    val rmsResidualDeg: Double? = null,
+    val confidence: Double? = null,
+    val measuredFocalLengthMm: Double? = null,
+    val imageWidth: Int = 0,
+    val imageHeight: Int = 0,
+    val wcsHeader: Map<String, String> = emptyMap(),
+    val hints: RemoteSolveHintsTelemetry = RemoteSolveHintsTelemetry(),
     val log: String = ""
 )
 

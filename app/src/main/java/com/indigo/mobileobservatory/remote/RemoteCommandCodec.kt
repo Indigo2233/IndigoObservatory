@@ -233,6 +233,25 @@ sealed interface RemoteCommand {
         val preferFullFrame: Boolean = true,
         val restoreQhySettings: Boolean = true
     ) : RemoteCommand
+    data class PlateSolveHostFile(
+        val fileId: String,
+        val focalLengthMm: Float? = null,
+        val pixelSizeUm: Float? = null,
+        val useMountHint: Boolean = true,
+        val searchRadiusDeg: Double = 30.0,
+        val blindFallback: Boolean = false
+    ) : RemoteCommand
+    data class CaptureAndSolveCurrentFrame(
+        val exposureUs: Float? = null,
+        val gain: Float? = null,
+        val focalLengthMm: Float? = null,
+        val pixelSizeUm: Float? = null,
+        val useMountHint: Boolean = true,
+        val searchRadiusDeg: Double = 30.0,
+        val blindFallback: Boolean = false,
+        val preferFullFrame: Boolean = true,
+        val restoreQhySettings: Boolean = true
+    ) : RemoteCommand
     data class SetAutoExposureMode(val mode: String) : RemoteCommand
     data class SetAwbMode(val mode: String) : RemoteCommand
     data class SetCameraCfa(val mode: String, val resetLiveStack: Boolean = false) : RemoteCommand
@@ -866,6 +885,25 @@ internal object RemoteCommandCodec {
                 searchRadiusDeg = root.requireOptionalDouble("searchRadiusDeg", 0.1, 180.0) ?: 30.0,
                 blindFallback = root.requireOptionalBoolean("blindFallback", true),
                 useMountHint = root.requireOptionalBoolean("useMountHint", true),
+                preferFullFrame = root.requireOptionalBoolean("preferFullFrame", true),
+                restoreQhySettings = root.requireOptionalBoolean("restoreQhySettings", true)
+            )
+            "plateSolve.file" -> RemoteCommand.PlateSolveHostFile(
+                fileId = root.requireFileId("fileId"),
+                focalLengthMm = root.requireOptionalFloat("focalLengthMm", 0.1f, 1_000_000f),
+                pixelSizeUm = root.requireOptionalFloat("pixelSizeUm", 0.01f, 1_000f),
+                useMountHint = root.requireOptionalBoolean("useMountHint", true),
+                searchRadiusDeg = root.requireOptionalDouble("searchRadiusDeg", 0.1, 180.0) ?: 30.0,
+                blindFallback = root.requireOptionalBoolean("blindFallback", false)
+            )
+            "camera.solveCurrent" -> RemoteCommand.CaptureAndSolveCurrentFrame(
+                exposureUs = root.requireOptionalFloat("exposureUs", 1f, 86_400_000_000f),
+                gain = root.requireOptionalFloat("gain", -10_000f, 10_000f),
+                focalLengthMm = root.requireOptionalFloat("focalLengthMm", 0.1f, 1_000_000f),
+                pixelSizeUm = root.requireOptionalFloat("pixelSizeUm", 0.01f, 1_000f),
+                useMountHint = root.requireOptionalBoolean("useMountHint", true),
+                searchRadiusDeg = root.requireOptionalDouble("searchRadiusDeg", 0.1, 180.0) ?: 30.0,
+                blindFallback = root.requireOptionalBoolean("blindFallback", false),
                 preferFullFrame = root.requireOptionalBoolean("preferFullFrame", true),
                 restoreQhySettings = root.requireOptionalBoolean("restoreQhySettings", true)
             )
@@ -1560,6 +1598,25 @@ internal object RemoteCommandCodec {
             .put("searchRadiusDeg", command.searchRadiusDeg)
             .put("blindFallback", command.blindFallback)
             .put("useMountHint", command.useMountHint)
+            .put("preferFullFrame", command.preferFullFrame)
+            .put("restoreQhySettings", command.restoreQhySettings)
+        is RemoteCommand.PlateSolveHostFile -> JSONObject()
+            .put("type", "plateSolve.file")
+            .put("fileId", command.fileId)
+            .put("focalLengthMm", command.focalLengthMm?.toDouble() ?: JSONObject.NULL)
+            .put("pixelSizeUm", command.pixelSizeUm?.toDouble() ?: JSONObject.NULL)
+            .put("useMountHint", command.useMountHint)
+            .put("searchRadiusDeg", command.searchRadiusDeg)
+            .put("blindFallback", command.blindFallback)
+        is RemoteCommand.CaptureAndSolveCurrentFrame -> JSONObject()
+            .put("type", "camera.solveCurrent")
+            .put("exposureUs", command.exposureUs?.toDouble() ?: JSONObject.NULL)
+            .put("gain", command.gain?.toDouble() ?: JSONObject.NULL)
+            .put("focalLengthMm", command.focalLengthMm?.toDouble() ?: JSONObject.NULL)
+            .put("pixelSizeUm", command.pixelSizeUm?.toDouble() ?: JSONObject.NULL)
+            .put("useMountHint", command.useMountHint)
+            .put("searchRadiusDeg", command.searchRadiusDeg)
+            .put("blindFallback", command.blindFallback)
             .put("preferFullFrame", command.preferFullFrame)
             .put("restoreQhySettings", command.restoreQhySettings)
         is RemoteCommand.SetAutoExposureMode -> JSONObject()

@@ -5,6 +5,8 @@ import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
 import com.indigo.mobileobservatory.astrometry.PlateSolveResult
+import com.indigo.mobileobservatory.astrometry.FitsSolveHints
+import com.indigo.mobileobservatory.astrometry.RemotePlateSolveOutcome
 import com.indigo.mobileobservatory.astrometry.SolvedImageWcs
 import com.indigo.mobileobservatory.media.ExternalMediaImportError
 import com.indigo.mobileobservatory.mount.MountDirection
@@ -21,6 +23,7 @@ import java.net.InetAddress
 import java.net.URI
 import java.net.URL
 import java.net.URLEncoder
+import java.time.Instant
 import java.util.UUID
 import kotlin.math.min
 import kotlinx.coroutines.CancellationException
@@ -971,6 +974,119 @@ class RemoteClientController(
         )
     }
 
+    suspend fun solveRemotePlateSolveFile(
+        fileId: String,
+        focalLengthMm: Double?,
+        pixelSizeUm: Double?,
+        useMountHint: Boolean,
+        searchRadiusDeg: Double = 30.0,
+        blindFallback: Boolean = false
+    ): RemotePlateSolveOutcome {
+        val response = executeJsonAndWait(RemoteCommand.PlateSolveHostFile(
+            fileId = fileId,
+            focalLengthMm = focalLengthMm?.toFloat(),
+            pixelSizeUm = pixelSizeUm?.toFloat(),
+            useMountHint = useMountHint,
+            searchRadiusDeg = searchRadiusDeg,
+            blindFallback = blindFallback
+        ))
+        return awaitPlateSolveOutcome(response, PLATE_SOLVE_TIMEOUT_MS)
+    }
+
+    suspend fun captureAndSolveRemoteCurrentFrame(
+        exposureUs: Float? = null,
+        gain: Float? = null,
+        focalLengthMm: Double?,
+        pixelSizeUm: Double?,
+        useMountHint: Boolean,
+        searchRadiusDeg: Double = 30.0,
+        blindFallback: Boolean = false,
+        preferFullFrame: Boolean = true,
+        restoreQhySettings: Boolean = true
+    ): RemotePlateSolveOutcome {
+        val response = executeJsonAndWait(RemoteCommand.CaptureAndSolveCurrentFrame(
+            exposureUs = exposureUs,
+            gain = gain,
+            focalLengthMm = focalLengthMm?.toFloat(),
+            pixelSizeUm = pixelSizeUm?.toFloat(),
+            useMountHint = useMountHint,
+            searchRadiusDeg = searchRadiusDeg,
+            blindFallback = blindFallback,
+            preferFullFrame = preferFullFrame,
+            restoreQhySettings = restoreQhySettings
+        ))
+        val exposureMs = (exposureUs ?: _state.value.camera.exposureUs.takeIf { it > 0f } ?: 0f) / 1_000f
+        val timeoutMs = (exposureMs.toLong().coerceIn(0L, 3_600_000L) + 180_000L)
+            .coerceIn(180_000L, 3_840_000L)
+        return awaitPlateSolveOutcome(response, timeoutMs)
+    }
+
+    private suspend fun awaitPlateSolveOutcome(
+        response: JSONObject,
+        timeoutMs: Long
+    ): RemotePlateSolveOutcome {
+        val sequence = response.optJSONObject("result")?.optLong("sequence", 0L) ?: 0L
+        if (sequence <= 0L) error("Host returned no plate-solve sequence")
+        val snapshot = withTimeout(timeoutMs) {
+            _state.first { state ->
+                (state.host.plateSolve.sequence >= sequence &&
+                    state.host.plateSolve.status in setOf("READY", "FAILED", "CANCELLED")) ||
+                    state.phase == RemoteClientPhase.ERROR ||
+                    state.phase == RemoteClientPhase.STOPPED
+            }
+        }
+        if (snapshot.phase == RemoteClientPhase.ERROR || snapshot.phase == RemoteClientPhase.STOPPED) {
+            error(snapshot.message ?: "Host 连接已断开")
+        }
+        val telemetry = snapshot.host.plateSolve
+        if (telemetry.sequence < sequence) error("Host returned a stale plate-solve result")
+        val result = PlateSolveResult(
+            success = telemetry.status == "READY",
+            message = telemetry.message ?: when (telemetry.status) {
+                "READY" -> "Host plate solve complete"
+                "CANCELLED" -> "Host plate solve cancelled"
+                else -> "Host plate solve failed"
+            },
+            raDeg = telemetry.raDeg,
+            decDeg = telemetry.decDeg,
+            raHms = telemetry.raHms,
+            decDms = telemetry.decDms,
+            fovWidthDeg = telemetry.fovWidthDeg,
+            fovHeightDeg = telemetry.fovHeightDeg,
+            rotationDeg = telemetry.rotationDeg,
+            arcsecPerPixel = telemetry.arcsecPerPixel,
+            elapsedMs = telemetry.elapsedMs,
+            matchedStars = telemetry.matchedStars,
+            rmsResidualDeg = telemetry.rmsResidualDeg,
+            confidence = telemetry.confidence,
+            measuredFocalLengthMm = telemetry.measuredFocalLengthMm,
+            log = telemetry.log
+        )
+        val wcs = if (telemetry.wcsHeader.isNotEmpty() && telemetry.imageWidth > 0 &&
+            telemetry.imageHeight > 0
+        ) {
+            SolvedImageWcs.parse(telemetry.wcsHeader, telemetry.imageWidth, telemetry.imageHeight)
+        } else null
+        val hints = telemetry.hints.let { value ->
+            FitsSolveHints(
+                width = value.width,
+                height = value.height,
+                pixelSizeUm = value.pixelSizeUm,
+                focalLengthMm = value.focalLengthMm,
+                binning = value.binning.coerceAtLeast(1),
+                fovHeightDeg = value.fovHeightDeg,
+                instrumentName = value.instrumentName,
+                exposureStartedAt = value.exposureStartedAt?.let {
+                    runCatching { Instant.parse(it) }.getOrNull()
+                }
+            )
+        }
+        return RemotePlateSolveOutcome(
+            result = if (wcs == null) result else result.copy(imageWcs = wcs),
+            hints = hints
+        )
+    }
+
     suspend fun deleteRemoteFile(fileId: String) {
         executeJsonAndWait(RemoteCommand.DeleteRemoteFile(fileId))
     }
@@ -1478,6 +1594,8 @@ class RemoteClientController(
         is RemoteCommand.StartPrecisionGoto -> "mount.precisionGoto.start"
         is RemoteCommand.CaptureTempFitsForPlateSolve -> "camera.solveFits.capture"
         is RemoteCommand.CapturePolarSolve -> "polar.captureSolve"
+        is RemoteCommand.PlateSolveHostFile -> "plateSolve.file"
+        is RemoteCommand.CaptureAndSolveCurrentFrame -> "camera.solveCurrent"
         is RemoteCommand.SetAutoExposureMode -> "camera.autoExposure.set"
         is RemoteCommand.SetAwbMode -> "camera.awb.set"
         is RemoteCommand.SetCameraCfa -> "camera.cfa.set"
@@ -1512,6 +1630,7 @@ class RemoteClientController(
         const val MAX_RETRY_DELAY_MS = 8_000L
         const val MANUAL_LEASE_MS = 1_200
         const val MANUAL_RENEW_INTERVAL_MS = 400L
+        const val PLATE_SOLVE_TIMEOUT_MS = 300_000L
         const val MAX_UPLOAD_BYTES = 8L * 1024L * 1024L * 1024L
         const val MAX_DOWNLOAD_BYTES = 2L * 1024L * 1024L * 1024L
         const val MAX_CACHE_BYTES = 512L * 1024L * 1024L
@@ -2112,7 +2231,8 @@ internal class RemoteClientHttpSession private constructor(
                     virtualFailedSolvesRemaining = host?.optInt("virtualFailedSolvesRemaining", 0) ?: 0,
                     virtualDecBacklashMs = host?.optInt("virtualDecBacklashMs", 1800) ?: 1800,
                     solarScan = parseSolarScan(host?.optJSONObject("solarScan")),
-                    polarSolve = parsePolarSolve(host?.optJSONObject("polarSolve"))
+                    polarSolve = parsePolarSolve(host?.optJSONObject("polarSolve")),
+                    plateSolve = parsePlateSolve(host?.optJSONObject("plateSolve"))
                 ),
                 camera = RemoteCameraTelemetry(
                     state = camera?.optString("state")?.takeIf(String::isNotBlank),
@@ -2663,6 +2783,53 @@ private fun parsePolarSolve(obj: JSONObject?): RemotePolarSolveTelemetry {
         previewName = obj.optStringOrNull("previewName")?.takeIf(String::isNotBlank),
         previewSize = obj.optLong("previewSize", 0L).coerceAtLeast(0L),
         previewModifiedMs = obj.optLong("previewModifiedMs", 0L).coerceAtLeast(0L),
+        log = obj.optString("log").take(64_000)
+    )
+}
+
+private fun parsePlateSolve(obj: JSONObject?): RemotePlateSolveTelemetry {
+    if (obj == null) return RemotePlateSolveTelemetry()
+    val wcsHeader = obj.optJSONObject("wcsHeader")?.let { header ->
+        buildMap {
+            header.keys().forEach { key ->
+                val value = header.optString(key)
+                if (value.isNotBlank()) put(key, value)
+            }
+        }
+    }.orEmpty()
+    val hints = obj.optJSONObject("hints")?.let { value ->
+        RemoteSolveHintsTelemetry(
+            width = value.optInt("width", 0).coerceAtLeast(0),
+            height = value.optInt("height", 0).coerceAtLeast(0),
+            pixelSizeUm = value.optDoubleOrNull("pixelSizeUm"),
+            focalLengthMm = value.optDoubleOrNull("focalLengthMm"),
+            binning = value.optInt("binning", 1).coerceAtLeast(1),
+            fovHeightDeg = value.optDoubleOrNull("fovHeightDeg"),
+            instrumentName = value.optStringOrNull("instrumentName")?.takeIf(String::isNotBlank),
+            exposureStartedAt = value.optStringOrNull("exposureStartedAt")?.takeIf(String::isNotBlank)
+        )
+    } ?: RemoteSolveHintsTelemetry()
+    return RemotePlateSolveTelemetry(
+        sequence = obj.optLong("sequence", 0L).coerceAtLeast(0L),
+        status = obj.optString("status").takeIf(String::isNotBlank)?.uppercase() ?: "IDLE",
+        message = obj.optStringOrNull("message")?.takeIf(String::isNotBlank),
+        raDeg = obj.optDoubleOrNull("raDeg"),
+        decDeg = obj.optDoubleOrNull("decDeg"),
+        raHms = obj.optStringOrNull("raHms")?.takeIf(String::isNotBlank),
+        decDms = obj.optStringOrNull("decDms")?.takeIf(String::isNotBlank),
+        fovWidthDeg = obj.optDoubleOrNull("fovWidthDeg"),
+        fovHeightDeg = obj.optDoubleOrNull("fovHeightDeg"),
+        rotationDeg = obj.optDoubleOrNull("rotationDeg"),
+        arcsecPerPixel = obj.optDoubleOrNull("arcsecPerPixel"),
+        elapsedMs = obj.optLong("elapsedMs", 0L).coerceAtLeast(0L),
+        matchedStars = obj.optInt("matchedStars", 0).coerceAtLeast(0),
+        rmsResidualDeg = obj.optDoubleOrNull("rmsResidualDeg"),
+        confidence = obj.optDoubleOrNull("confidence"),
+        measuredFocalLengthMm = obj.optDoubleOrNull("measuredFocalLengthMm"),
+        imageWidth = obj.optInt("imageWidth", 0).coerceAtLeast(0),
+        imageHeight = obj.optInt("imageHeight", 0).coerceAtLeast(0),
+        wcsHeader = wcsHeader,
+        hints = hints,
         log = obj.optString("log").take(64_000)
     )
 }

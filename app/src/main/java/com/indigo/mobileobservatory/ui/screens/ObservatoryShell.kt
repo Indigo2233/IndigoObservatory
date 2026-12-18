@@ -390,6 +390,9 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
                                             requestOpen(ObservatoryDestination.POINTING_SETUP, relationship, lens)
                                         },
                                         openSolar = { tab -> requestOpen(ObservatoryDestination.SOLAR_SCAN, null, tab.name) },
+                                        openPlateSolve = { argument, category ->
+                                            requestOpen(ObservatoryDestination.PLATE_SOLVE, argument, category)
+                                        },
                                         onSolarTabSelected = { tab ->
                                             val current = navigation.pages.lastOrNull()
                                             if (current != null && current.id == page?.id) {
@@ -399,7 +402,7 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
                                             }
                                         },
                                         onCurrentFrameSolve = { file ->
-                                            performOpen(ObservatoryDestination.PLATE_SOLVE, file.absolutePath, "current-frame")
+                                            performOpen(ObservatoryDestination.PLATE_SOLVE, file?.absolutePath, "current-frame")
                                         },
                                         solvedFraming = solvedFraming.takeIf { showFraming },
                                         onViewFraming = { framing ->
@@ -575,8 +578,9 @@ private fun ObservatoryContent(
     visitCamera: () -> Unit,
     openRemountCheck: (String, String) -> Unit,
     openSolar: (SolarTab) -> Unit,
+    openPlateSolve: (String?, String?) -> Unit,
     onSolarTabSelected: (SolarTab) -> Unit,
-    onCurrentFrameSolve: (File) -> Unit,
+    onCurrentFrameSolve: (File?) -> Unit,
     solvedFraming: SolvedFrameFraming?,
     onViewFraming: (SolvedFrameFraming) -> Unit,
     onPlayer: (File?, MediaCategory) -> Unit,
@@ -644,19 +648,56 @@ private fun ObservatoryContent(
             opticsConfiguration = opticsConfiguration, initialSource = PointingCameraSource.AUXILIARY,
             onPlateSolve = { open(ObservatoryDestination.PLATE_SOLVE) }, onDeviceControl = onDeviceControl,
             onGuide = { open(ObservatoryDestination.GUIDE) })
-        ObservatoryDestination.PLATE_SOLVE -> PlateSolveScreen(
-            initialFile = navigation.pages.lastOrNull()?.argument?.let(::File),
-            autoSolve = navigation.pages.lastOrNull()?.category == "current-frame",
-            mountCoordinates = coordinates,
-            cameraInfo = cameraInfo,
-            cameraFrameHints = cameraFrameHints,
-            onSolved = vm::recordPlateSolveResult,
-            recordingsDir = vm.getRecordingsDir(),
-            capturesDir = vm.getCapturesDir(),
-            excludeFile = vm.getActiveRecordingFile(),
-            onViewFraming = onViewFraming,
-            onBack = back
-        )
+        ObservatoryDestination.PLATE_SOLVE -> {
+            val remotePlateState by vm.remoteClient.state.collectAsStateWithPageLifecycle()
+            val page = navigation.pages.lastOrNull()
+            val remoteCategory = page?.category
+            val useRemotePlateSolve = remotePlateState.isRemoteActive &&
+                "plate.solve" in remotePlateState.capabilities &&
+                (remoteCategory == "current-frame" ||
+                    remoteCategory?.startsWith("remote-file:") == true ||
+                    page?.argument?.startsWith("f-") == true ||
+                    page?.argument == null)
+            if (useRemotePlateSolve) {
+                val source = when {
+                    remoteCategory == "current-frame" -> RemotePlateSolveSource.CurrentFrame
+                    remoteCategory?.startsWith("remote-file:") == true && page?.argument != null ->
+                        RemotePlateSolveSource.HostFile(
+                            page.argument!!,
+                            remoteCategory.removePrefix("remote-file:").ifBlank { page.argument!! }
+                        )
+                    page?.argument?.startsWith("f-") == true ->
+                        RemotePlateSolveSource.HostFile(page.argument!!, page.argument!!)
+                    else -> null
+                }
+                RemotePlateSolveScreen(
+                    remoteClient = vm.remoteClient,
+                    remoteState = remotePlateState,
+                    initialSource = source,
+                    autoSolve = remoteCategory == "current-frame",
+                    mountCoordinates = coordinates,
+                    cameraInfo = cameraInfo,
+                    cameraFrameHints = cameraFrameHints,
+                    onSolved = vm::recordPlateSolveResult,
+                    onViewFraming = onViewFraming,
+                    onBack = back
+                )
+            } else {
+                PlateSolveScreen(
+                    initialFile = page?.argument?.let(::File),
+                    autoSolve = remoteCategory == "current-frame",
+                    mountCoordinates = coordinates,
+                    cameraInfo = cameraInfo,
+                    cameraFrameHints = cameraFrameHints,
+                    onSolved = vm::recordPlateSolveResult,
+                    recordingsDir = vm.getRecordingsDir(),
+                    capturesDir = vm.getCapturesDir(),
+                    excludeFile = vm.getActiveRecordingFile(),
+                    onViewFraming = onViewFraming,
+                    onBack = back
+                )
+            }
+        }
         ObservatoryDestination.POLAR_ALIGNMENT -> {
             val remoteClientState by vm.remoteClient.state.collectAsStateWithPageLifecycle()
             val remotePolarSolve: (suspend (RemotePolarSolveRequest) ->
@@ -815,7 +856,10 @@ private fun ObservatoryContent(
             excludeFile = vm.getActiveRecordingFile(), onBack = back,
             onFramesEdited = vm.stacking::refreshEditedSource,
             isRecordingFile = { it.absoluteFile == vm.getActiveRecordingFile()?.absoluteFile },
-            remoteClient = vm.remoteClient)
+            remoteClient = vm.remoteClient,
+            onRemotePlateSolve = { entry ->
+                openPlateSolve(entry.id, "remote-file:${entry.name}")
+            })
         ObservatoryDestination.SOLAR_SCAN -> {
             SolarScanScreen(
                 viewModel = solarScanViewModel,
@@ -858,7 +902,10 @@ private fun ObservatoryContent(
                 isRecordingFile = { it.absoluteFile == vm.getActiveRecordingFile()?.absoluteFile },
                 onPostStack = { openStack(StackMode.PLANETARY) },
                 onPlateSolve = { open(ObservatoryDestination.PLATE_SOLVE) }, onBack = back,
-                remoteClient = vm.remoteClient)
+                remoteClient = vm.remoteClient,
+                onRemotePlateSolve = { entry ->
+                    openPlateSolve(entry.id, "remote-file:${entry.name}")
+                })
             ObservatoryWorkspace.EQUIPMENT -> AccessoriesScreen(vm,
                 onOpenCamera = visitCamera, onBack = back)
             ObservatoryWorkspace.TOOLS -> BoxWithConstraints(Modifier.fillMaxSize()) {

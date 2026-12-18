@@ -47,6 +47,10 @@ import com.indigo.mobileobservatory.astrometry.SolvedFrameFraming
 import com.indigo.mobileobservatory.astro.OpticsEquipment
 import com.indigo.mobileobservatory.camera.CameraInfo
 import com.indigo.mobileobservatory.mount.MountCoordinates
+import com.indigo.mobileobservatory.remote.RemoteClientController
+import com.indigo.mobileobservatory.remote.RemoteClientState
+import com.indigo.mobileobservatory.remote.RemoteFileEntry
+import com.indigo.mobileobservatory.remote.RemoteSessionRole
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -441,6 +445,379 @@ fun PlateSolveScreen(
                 )
             }
         }
+    }
+}
+
+internal sealed interface RemotePlateSolveSource {
+    data object CurrentFrame : RemotePlateSolveSource
+    data class HostFile(val fileId: String, val name: String) : RemotePlateSolveSource
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun RemotePlateSolveScreen(
+    remoteClient: RemoteClientController,
+    remoteState: RemoteClientState,
+    initialSource: RemotePlateSolveSource? = null,
+    autoSolve: Boolean = false,
+    mountCoordinates: MountCoordinates? = null,
+    cameraInfo: CameraInfo? = null,
+    cameraFrameHints: FitsSolveHints = PlateSolveOptics.cameraHints(cameraInfo),
+    onSolved: (PlateSolveResult) -> Unit = {},
+    onViewFraming: ((SolvedFrameFraming) -> Unit)? = null,
+    onBack: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val prefs = remember {
+        context.applicationContext.getSharedPreferences("mobile_observatory", android.content.Context.MODE_PRIVATE)
+    }
+    val connectedSensor = remember(cameraInfo) {
+        cameraInfo?.let {
+            OpticsEquipment.connectedSensor(it.pixelSizeUm, it.sensorWidth, it.sensorHeight, it.name)
+        }
+    }
+    val sensors = remember(connectedSensor) { listOfNotNull(connectedSensor) + OpticsEquipment.defaultSensors }
+    val initialHostFile = initialSource as? RemotePlateSolveSource.HostFile
+    var sourceKind by rememberSaveable {
+        mutableStateOf(when (initialSource) {
+            is RemotePlateSolveSource.HostFile -> "file"
+            RemotePlateSolveSource.CurrentFrame -> "current"
+            null -> if (cameraInfo != null) "current" else "file"
+        })
+    }
+    var hostFileId by rememberSaveable { mutableStateOf(initialHostFile?.fileId) }
+    var hostFileName by rememberSaveable { mutableStateOf(initialHostFile?.name) }
+    var focalLengthText by rememberSaveable {
+        mutableStateOf(prefs.getFloat("plate_focal_length_mm", 0f).takeIf { it > 0f }?.toString() ?: "")
+    }
+    var pixelSizeText by rememberSaveable {
+        mutableStateOf(
+            prefs.getFloat("plate_pixel_size_um", 0f).takeIf { it > 0f }?.let {
+                formatPixelSizeUm(it.toDouble())
+            } ?: ""
+        )
+    }
+    var selectedSensorId by rememberSaveable {
+        mutableStateOf(
+            prefs.getString("plate_sensor_id", "")?.takeIf(String::isNotBlank)
+                ?: connectedSensor?.id
+                ?: OpticsEquipment.CUSTOM_SENSOR_ID
+        )
+    }
+    var useMountHint by rememberSaveable { mutableStateOf(mountCoordinates != null) }
+    var solving by remember { mutableStateOf(false) }
+    var solveJob by remember { mutableStateOf<Job?>(null) }
+    var result by remember { mutableStateOf<PlateSolveResult?>(null) }
+    var solvedHints by remember { mutableStateOf(FitsSolveHints()) }
+    var framing by remember { mutableStateOf<SolvedFrameFraming?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var showLog by rememberSaveable { mutableStateOf(false) }
+    var autoSolveAttempted by rememberSaveable { mutableStateOf(false) }
+    var showFilePicker by rememberSaveable { mutableStateOf(false) }
+    val fileList by remoteClient.fileList.collectAsStateWithPageLifecycle()
+    val solvableFiles = remember(fileList.files) {
+        fileList.files.filter {
+            it.kind.uppercase() in setOf("FIT", "FITS", "JPG", "JPEG", "PNG")
+        }
+    }
+
+    LaunchedEffect(sensors, selectedSensorId) {
+        if (sensors.none { it.id == selectedSensorId }) {
+            selectedSensorId = OpticsEquipment.matchCatalogSensor(
+                pixelSizeUm = pixelSizeText.toDoubleOrNull()
+            )?.id ?: OpticsEquipment.CUSTOM_SENSOR_ID
+        }
+        val sensor = sensors.firstOrNull { it.id == selectedSensorId }
+        if (sensor != null && sensor.id != OpticsEquipment.CUSTOM_SENSOR_ID) {
+            val formatted = formatPixelSizeUm(sensor.pixelSizeUm)
+            if (pixelSizeText != formatted) pixelSizeText = formatted
+        }
+    }
+    LaunchedEffect(showFilePicker) {
+        if (showFilePicker) remoteClient.refreshFileList(null, "", 0, 200)
+    }
+
+    val manualSensor = sensors.firstOrNull { it.id == selectedSensorId }
+    val typedPixel = pixelSizeText.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
+    val selectedPixel = manualSensor?.let { pixelSizeForSensor(it, typedPixel) } ?: typedPixel
+    val focalLength = focalLengthText.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
+    val hintsForFov = if (sourceKind == "current") cameraFrameHints else solvedHints
+    val computedFovHeightDeg = PlateSolveOptics.astapFovDeg(hintsForFov, focalLength, selectedPixel)
+    val supportsRemoteSolve = "plate.solve" in remoteState.capabilities
+    val isController = remoteState.role == RemoteSessionRole.CONTROL && remoteState.isController
+    val sourceReady = sourceKind == "current" || !hostFileId.isNullOrBlank()
+    val canSolve = !solving && sourceReady && supportsRemoteSolve && isController
+    val solveFailedText = stringResource(R.string.plate_solve_failed)
+
+    fun solveNow() {
+        if (solving) return
+        if (!supportsRemoteSolve) {
+            error = context.getString(R.string.remote_feature_unavailable)
+            return
+        }
+        if (!isController) {
+            error = context.getString(R.string.remote_client_view_only)
+            return
+        }
+        val fileId = hostFileId
+        if (sourceKind == "file" && fileId.isNullOrBlank()) {
+            error = context.getString(R.string.remote_plate_solve_pick_image)
+            return
+        }
+        prefs.edit().apply {
+            focalLength?.let { putFloat("plate_focal_length_mm", it.toFloat()) }
+            selectedPixel?.let { putFloat("plate_pixel_size_um", it.toFloat()) }
+            putString("plate_sensor_id", selectedSensorId)
+        }.apply()
+        solving = true
+        error = null
+        result = null
+        framing = null
+        showLog = false
+        val mountHint = useMountHint && mountCoordinates != null
+        solveJob = scope.launch {
+            val outcome = runCatching {
+                if (sourceKind == "current") {
+                    remoteClient.captureAndSolveRemoteCurrentFrame(
+                        focalLengthMm = focalLength,
+                        pixelSizeUm = selectedPixel,
+                        useMountHint = mountHint
+                    )
+                } else {
+                    remoteClient.solveRemotePlateSolveFile(
+                        fileId = requireNotNull(fileId),
+                        focalLengthMm = focalLength,
+                        pixelSizeUm = selectedPixel,
+                        useMountHint = mountHint
+                    )
+                }
+            }
+            solving = false
+            solveJob = null
+            outcome.onSuccess { value ->
+                result = value.result
+                solvedHints = value.hints
+                val cameraLabel = cameraInfo?.name?.takeIf(String::isNotBlank)
+                    ?: context.getString(R.string.solved_framing_camera)
+                framing = SolvedFrameFraming.fromSolveResult(value.result, value.hints, cameraLabel)
+                if (value.result.success) onSolved(value.result)
+            }.onFailure { failure ->
+                error = failure.message?.takeIf(String::isNotBlank) ?: solveFailedText
+            }
+        }
+    }
+
+    LaunchedEffect(autoSolve, canSolve, sourceKind, hostFileId) {
+        if (autoSolve && canSolve && !autoSolveAttempted) {
+            autoSolveAttempted = true
+            solveNow()
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = {
+                solveJob?.cancel()
+                onBack()
+            }) {
+                Icon(Icons.Default.ArrowBack, contentDescription = stringResource(R.string.back))
+            }
+            Text(
+                text = stringResource(R.string.plate_solve),
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.weight(1f)
+            )
+        }
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                stringResource(R.string.remote_plate_solve_host_note),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Surface(shape = MaterialTheme.shapes.medium, tonalElevation = 1.dp) {
+                Column(
+                    Modifier.fillMaxWidth().padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        stringResource(R.string.remote_plate_solve_source),
+                        style = MaterialTheme.typography.titleSmall
+                    )
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = sourceKind == "current",
+                            onClick = {
+                                sourceKind = "current"
+                                error = null
+                                result = null
+                            },
+                            enabled = !solving,
+                            label = { Text(stringResource(R.string.remote_plate_solve_current_host)) }
+                        )
+                        OutlinedButton(
+                            onClick = { showFilePicker = true },
+                            enabled = !solving
+                        ) {
+                            Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.remote_plate_solve_choose_host))
+                        }
+                    }
+                    Text(
+                        if (sourceKind == "current") {
+                            stringResource(R.string.remote_plate_solve_current_host)
+                        } else {
+                            hostFileName?.takeIf(String::isNotBlank)
+                                ?: stringResource(R.string.remote_plate_solve_choose_host)
+                        },
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 12.sp
+                    )
+                }
+            }
+            Surface(shape = MaterialTheme.shapes.medium, tonalElevation = 1.dp) {
+                Column(
+                    Modifier.fillMaxWidth().padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    SolveOpticsFields(
+                        focalLengthText = focalLengthText,
+                        onFocalLengthChange = { focalLengthText = it },
+                        selectedSensorId = selectedSensorId,
+                        onSensorSelected = { sensor ->
+                            selectedSensorId = sensor.id
+                            pixelSizeText = formatPixelSizeUm(sensor.pixelSizeUm)
+                        },
+                        pixelSizeText = pixelSizeText,
+                        onPixelSizeChange = { pixelSizeText = it },
+                        sensors = sensors,
+                        computedFovHeightDeg = computedFovHeightDeg,
+                        enabled = !solving,
+                        automaticSensor = connectedSensor
+                    )
+                    if (mountCoordinates != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    stringResource(R.string.mount_hint),
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.outline
+                                )
+                                Text(
+                                    "${mountCoordinates.formatRa()}  ${mountCoordinates.formatDec()}",
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 12.sp
+                                )
+                            }
+                            Switch(
+                                checked = useMountHint,
+                                onCheckedChange = { useMountHint = it },
+                                enabled = !solving
+                            )
+                        }
+                    }
+                    Button(
+                        onClick = ::solveNow,
+                        enabled = canSolve,
+                        modifier = Modifier.fillMaxWidth().testTag("remote-plate-solve")
+                    ) {
+                        Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(if (solving) R.string.solving else R.string.solve))
+                    }
+                    if (solving) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if (!isController) {
+                        Text(
+                            stringResource(R.string.remote_client_view_only),
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    } else if (!supportsRemoteSolve) {
+                        Text(
+                            stringResource(R.string.remote_feature_unavailable),
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+            }
+            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            result?.let { solveResult ->
+                ResultCard(
+                    result = solveResult,
+                    showLog = showLog,
+                    onToggleLog = { showLog = !showLog },
+                    onOpenStarMap = framing?.takeIf { solveResult.success }?.let { value ->
+                        onViewFraming?.let { open -> { open(value) } }
+                    }
+                )
+            }
+        }
+    }
+    if (showFilePicker) {
+        AlertDialog(
+            onDismissRequest = { showFilePicker = false },
+            title = { Text(stringResource(R.string.plate_image_library)) },
+            text = {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    when {
+                        fileList.loading && solvableFiles.isEmpty() ->
+                            Text(stringResource(R.string.media_loading))
+                        fileList.error != null && solvableFiles.isEmpty() ->
+                            Text(fileList.error.orEmpty())
+                        solvableFiles.isEmpty() ->
+                            Text(stringResource(R.string.remote_plate_solve_no_images))
+                        else -> solvableFiles.forEach { entry ->
+                            TextButton(
+                                onClick = {
+                                    sourceKind = "file"
+                                    hostFileId = entry.id
+                                    hostFileName = entry.name
+                                    showFilePicker = false
+                                    error = null
+                                    result = null
+                                    framing = null
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(entry.name, maxLines = 2)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showFilePicker = false }) {
+                    Text(stringResource(R.string.close))
+                }
+            }
+        )
     }
 }
 

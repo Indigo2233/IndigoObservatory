@@ -506,11 +506,9 @@ internal fun MediaFileBrowser(
                         DropdownMenuItem(text = { Text(stringResource(R.string.media_batch_select)) },
                             enabled = files.isNotEmpty() && importState?.busy != true,
                             onClick = { close(); selecting = true })
-                        if (!remoteMode) {
-                            onPlateSolve?.let { solve ->
-                                DropdownMenuItem(text = { Text(stringResource(R.string.plate_solve)) },
-                                    onClick = { close(); solve() }, modifier = Modifier.testTag("media-plate-solve"))
-                            }
+                        onPlateSolve?.let { solve ->
+                            DropdownMenuItem(text = { Text(stringResource(R.string.plate_solve)) },
+                                onClick = { close(); solve() }, modifier = Modifier.testTag("media-plate-solve"))
                         }
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.trash)) },

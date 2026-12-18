@@ -1285,6 +1285,102 @@ class RemoteClientProtocolTest {
     }
 
     @Test
+    fun plateSolveTelemetryParsesHostResultWcsAndFitsHints() = runBlocking {
+        val host = object : RemoteHostPort {
+            override fun statusJson(context: RemoteRequestContext, clients: Int): String = JSONObject()
+                .put("ok", true)
+                .put("role", context.role.name.lowercase())
+                .put("protocol", JSONObject()
+                    .put("version", 2)
+                    .put("capabilities", JSONArray().put("plate.solve")))
+                .put("control", JSONObject().put("held", true).put("isController", true))
+                .put("host", JSONObject()
+                    .put("phase", "running")
+                    .put("plateSolve", JSONObject()
+                        .put("sequence", 9L)
+                        .put("status", "READY")
+                        .put("raDeg", 210.5)
+                        .put("decDeg", 41.2)
+                        .put("raHms", "14h02m00s")
+                        .put("decDms", "+41d12m00s")
+                        .put("fovWidthDeg", 1.4)
+                        .put("fovHeightDeg", 0.9)
+                        .put("rotationDeg", 8.25)
+                        .put("arcsecPerPixel", 1.2)
+                        .put("elapsedMs", 1_500L)
+                        .put("matchedStars", 64)
+                        .put("rmsResidualDeg", 0.0004)
+                        .put("confidence", 0.95)
+                        .put("measuredFocalLengthMm", 201.4)
+                        .put("imageWidth", 6000)
+                        .put("imageHeight", 4000)
+                        .put("wcsHeader", JSONObject().put("PLTSOLVD", "T").put("CRVAL1", "210.5"))
+                        .put("hints", JSONObject()
+                            .put("width", 6000)
+                            .put("height", 4000)
+                            .put("pixelSizeUm", 2.9)
+                            .put("focalLengthMm", 200.0)
+                            .put("binning", 1)
+                            .put("fovHeightDeg", 0.9)
+                            .put("instrumentName", "Host Camera")
+                            .put("exposureStartedAt", "2026-12-19T00:00:00Z"))
+                        .put("log", "Host ASTAP solved")))
+                .toString()
+
+            override fun frame(kind: String): EncodedRemoteFrame? = null
+            override fun execute(context: RemoteRequestContext, command: RemoteCommandEnvelope): String =
+                RemoteCommandCodec.accepted("accepted", command.commandId)
+            override fun clientsChanged(clients: Int) = Unit
+        }
+        val server = RemoteHttpServer(
+            0,
+            RemoteCredentials("control-token", "view-token"),
+            host,
+            "<!doctype html><title>host</title>"
+        )
+        server.start(1_000, true)
+        try {
+            val client = RemoteClientController()
+            try {
+                client.connect("http://127.0.0.1:${server.listeningPort}/session?token=control-token")
+                val state = withTimeout(5_000) {
+                    client.state.first {
+                        it.phase == RemoteClientPhase.CONNECTED &&
+                            it.host.plateSolve.status == "READY"
+                    }
+                }
+                assertTrue(state.capabilities.contains("plate.solve"))
+                val solve = state.host.plateSolve
+                assertEquals(9L, solve.sequence)
+                assertEquals(210.5, solve.raDeg ?: 0.0, 0.0001)
+                assertEquals(41.2, solve.decDeg ?: 0.0, 0.0001)
+                assertEquals("14h02m00s", solve.raHms)
+                assertEquals("+41d12m00s", solve.decDms)
+                assertEquals(1.4, solve.fovWidthDeg ?: 0.0, 0.0001)
+                assertEquals(0.9, solve.fovHeightDeg ?: 0.0, 0.0001)
+                assertEquals(8.25, solve.rotationDeg ?: 0.0, 0.0001)
+                assertEquals(1.2, solve.arcsecPerPixel ?: 0.0, 0.0001)
+                assertEquals(64, solve.matchedStars)
+                assertEquals(201.4, solve.measuredFocalLengthMm ?: 0.0, 0.0001)
+                assertEquals(6_000, solve.imageWidth)
+                assertEquals(4_000, solve.imageHeight)
+                assertEquals("T", solve.wcsHeader["PLTSOLVD"])
+                assertEquals(6_000, solve.hints.width)
+                assertEquals(4_000, solve.hints.height)
+                assertEquals(2.9, solve.hints.pixelSizeUm ?: 0.0, 0.0001)
+                assertEquals(200.0, solve.hints.focalLengthMm ?: 0.0, 0.0001)
+                assertEquals("Host Camera", solve.hints.instrumentName)
+                assertEquals("2026-12-19T00:00:00Z", solve.hints.exposureStartedAt)
+                assertEquals("Host ASTAP solved", solve.log)
+            } finally {
+                client.close()
+            }
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test
     fun solarManualMoveLeaseRenewsAndStopsThroughClient() = runBlocking {
         val commands = Collections.synchronizedList(mutableListOf<RemoteCommand>())
         val host = object : RemoteHostPort {

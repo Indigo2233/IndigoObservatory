@@ -61,7 +61,7 @@ internal fun CaptureWorkspaceScreen(
     onSequence: () -> Unit,
     onSolarScan: () -> Unit,
     onSolarReconstruction: () -> Unit,
-    onCurrentFrameSolve: (File) -> Unit
+    onCurrentFrameSolve: (File?) -> Unit
 ) {
     val connectionState by viewModel.connectionState.collectAsStateWithPageLifecycle()
     val remoteState = viewModel.remoteClient.state.collectAsStateWithPageLifecycle().value
@@ -200,6 +200,15 @@ internal fun CaptureWorkspaceScreen(
 
     fun captureCurrentFrameForSolve() {
         if (currentFrameSolveBusy) return
+        if (remoteState.isRemoteActive && "plate.solve" in remoteState.capabilities) {
+            if (remoteState.role == com.indigo.mobileobservatory.remote.RemoteSessionRole.CONTROL &&
+                remoteState.isController) {
+                onCurrentFrameSolve(null)
+            } else {
+                currentFrameSolveError = true
+            }
+            return
+        }
         currentFrameSolveBusy = true
         scope.launch {
             val file = runCatching { viewModel.captureTempFitsForPlateSolve() }.getOrNull()

@@ -203,7 +203,8 @@ fun PlayerScreen(
     onNavigateUp: (() -> Unit)? = null,
     onFramesEdited: (File) -> Unit = {},
     isRecordingFile: (File) -> Boolean = { it.absoluteFile == excludeFile?.absoluteFile },
-    remoteClient: RemoteClientController? = null
+    remoteClient: RemoteClientController? = null,
+    onRemotePlateSolve: ((RemoteFileEntry) -> Unit)? = null
 ) {
     // Orientation belongs to CameraScreen's navigation owner. Mutating it again here,
     // especially during disposal, can request a second Activity configuration change.
@@ -556,7 +557,9 @@ fun PlayerScreen(
                 } else null
             } else onImport ?: if (isWorkspace) ({ importPicker.launch(arrayOf("*/*")) }) else null,
             onPostStack = if (remoteActive) null else onPostStack,
-            onPlateSolve = if (remoteActive) null else onPlateSolve,
+            onPlateSolve = if (remoteActive) {
+                if ("plate.solve" in remoteState.capabilities) onPlateSolve else null
+            } else onPlateSolve,
             importState = if (remoteActive) {
                 LibraryImportState(
                     busy = remoteImporting,
@@ -631,7 +634,14 @@ fun PlayerScreen(
                     MediaLibrary.describe(file)?.let { selectedFile = it; showFilePicker = false }
                 },
                 onSolve = {
-                    plateSolvePath = (firstFitsIn(info.file) ?: info.file).absolutePath
+                    val entry = selectedRemoteEntry
+                    if (remoteActive && entry != null && onRemotePlateSolve != null &&
+                        "plate.solve" in remoteState.capabilities
+                    ) {
+                        onRemotePlateSolve(entry)
+                    } else {
+                        plateSolvePath = (firstFitsIn(info.file) ?: info.file).absolutePath
+                    }
                 },
                 onStackFile = onStackFile?.let { launch -> { file: File ->
                     launch(file)

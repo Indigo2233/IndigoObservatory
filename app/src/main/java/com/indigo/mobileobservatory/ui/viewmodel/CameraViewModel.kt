@@ -31,6 +31,7 @@ import com.indigo.mobileobservatory.astrometry.AstapRunner
 import com.indigo.mobileobservatory.astrometry.D50Manager
 import com.indigo.mobileobservatory.astrometry.FitsSolveHintReader
 import com.indigo.mobileobservatory.astrometry.PlateSolveResult
+import com.indigo.mobileobservatory.astrometry.RemotePlateSolveOutcome
 import com.indigo.mobileobservatory.astrometry.SolveCaptureSettings
 import com.indigo.mobileobservatory.astrometry.retrySolveCapture
 import com.indigo.mobileobservatory.astrometry.solveWithFallback
@@ -2584,6 +2585,84 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             bitmap.recycle()
         }
     }.getOrNull()
+
+    internal suspend fun solveHostFileForRemote(
+        file: File,
+        focalLengthMm: Double?,
+        pixelSizeUm: Double?,
+        useMountHint: Boolean,
+        searchRadiusDeg: Double,
+        blindFallback: Boolean
+    ): RemotePlateSolveOutcome = withContext(Dispatchers.IO) {
+        val hints = FitsSolveHintReader.read(file)
+        val scalePixel = com.indigo.mobileobservatory.astrometry.PlateSolveOptics.pixelSizeForImage(
+            hints,
+            pixelSizeUm
+        )
+        val fov = com.indigo.mobileobservatory.astrometry.PlateSolveOptics.astapFovDeg(
+            hints,
+            focalLengthMm,
+            scalePixel
+        )
+        if (fov == null) {
+            return@withContext RemotePlateSolveOutcome(
+                result = PlateSolveResult(false, app.getString(R.string.plate_solve_need_optics)),
+                hints = hints
+            )
+        }
+        val hint = if (useMountHint) mountCoordinates.value else null
+        val solved = astapRunner.solveWithFallback(
+            file,
+            fov,
+            hint,
+            searchRadiusDeg,
+            blindFallback
+        )
+        RemotePlateSolveOutcome(
+            result = solved.copy(
+                measuredFocalLengthMm = com.indigo.mobileobservatory.astrometry.PlateSolveOptics
+                    .impliedFocalLengthMm(scalePixel, solved.arcsecPerPixel, hints.binning)
+            ),
+            hints = hints
+        )
+    }
+
+    internal suspend fun captureAndSolveCurrentFrameForRemote(
+        exposureUs: Float?,
+        gain: Float?,
+        focalLengthMm: Double?,
+        pixelSizeUm: Double?,
+        useMountHint: Boolean,
+        searchRadiusDeg: Double,
+        blindFallback: Boolean,
+        preferFullFrame: Boolean,
+        restoreQhySettings: Boolean
+    ): RemotePlateSolveOutcome {
+        val file = captureTempFitsForPlateSolve(
+            requestedExposureUs = exposureUs,
+            requestedGain = gain,
+            focalLengthMm = focalLengthMm?.toFloat(),
+            preferFullFrame = preferFullFrame,
+            restoreQhySettings = restoreQhySettings
+        ) ?: return RemotePlateSolveOutcome(
+            result = PlateSolveResult(
+                false,
+                _statusMessage.value.ifBlank { app.getString(R.string.polar_capture_no_camera) }
+            )
+        )
+        return try {
+            solveHostFileForRemote(
+                file = file,
+                focalLengthMm = focalLengthMm,
+                pixelSizeUm = pixelSizeUm,
+                useMountHint = useMountHint,
+                searchRadiusDeg = searchRadiusDeg,
+                blindFallback = blindFallback
+            )
+        } finally {
+            file.delete()
+        }
+    }
 
     private suspend fun captureAndSolveForPrecisionGoto(hint: MountCoordinates?, options: SolveCaptureSettings = precisionSolveSettings(),
         onExposureMidpoint: (Long) -> Unit = {}): MountCoordinates = precisionSolveMutex.withLock {

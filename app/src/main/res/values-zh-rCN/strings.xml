@@ -1436,4 +1436,10 @@
     <string name="solar_remote_reconstruct_host">重建在 Host 上执行，只下载选中的结果文件。</string>
     <string name="solar_remote_control_required">当前为只读会话，请扫描 Host 控制二维码后再开始重建。</string>
     <string name="remote_feature_unavailable">连接的 Host 未声明此能力，请更新 Host 应用。</string>
+    <string name="remote_plate_solve_host_note">拍摄与 ASTAP 解算在 Host 上执行，仅返回解算结果。</string>
+    <string name="remote_plate_solve_source">图像来源</string>
+    <string name="remote_plate_solve_current_host">Host 当前帧</string>
+    <string name="remote_plate_solve_choose_host">选择 Host 图像</string>
+    <string name="remote_plate_solve_no_images">Host 上没有可解析的图像。</string>
+    <string name="remote_plate_solve_pick_image">请先选择 Host 图像。</string>
 </resources>

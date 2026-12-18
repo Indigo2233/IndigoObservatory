@@ -316,6 +316,32 @@ class RemoteProtocolTest {
                 focalLengthMm = 135f,
                 pixelSizeUm = 3.76f
             ),
+            RemoteCommand.PlateSolveHostFile(
+                fileId = "f-abcdef012345",
+                focalLengthMm = 200f,
+                pixelSizeUm = 2.9f,
+                useMountHint = true,
+                searchRadiusDeg = 20.0,
+                blindFallback = false
+            ),
+            RemoteCommand.PlateSolveHostFile(
+                fileId = "f-abcdef012345",
+                focalLengthMm = null,
+                pixelSizeUm = null,
+                useMountHint = false
+            ),
+            RemoteCommand.CaptureAndSolveCurrentFrame(
+                exposureUs = 1_000_000f,
+                gain = 100f,
+                focalLengthMm = 200f,
+                pixelSizeUm = 2.9f,
+                useMountHint = true,
+                searchRadiusDeg = 20.0,
+                blindFallback = true,
+                preferFullFrame = false,
+                restoreQhySettings = false
+            ),
+            RemoteCommand.CaptureAndSolveCurrentFrame(),
             RemoteCommand.SetAutoExposureMode("CONTINUOUS"),
             RemoteCommand.SetAwbMode("ONCE"),
             RemoteCommand.SetCameraCfa("BGGR", resetLiveStack = true),
@@ -593,6 +619,26 @@ class RemoteProtocolTest {
         assertTrue(runCatching {
             RemoteCommandCodec.parse(
                 """{"type":"polar.captureSolve","focalLengthMm":200,"pixelSizeUm":2.9,"searchRadiusDeg":200}"""
+            )
+        }.isFailure)
+        assertTrue(runCatching {
+            RemoteCommandCodec.parse(
+                """{"type":"plateSolve.file","fileId":"../escape"}"""
+            )
+        }.isFailure)
+        assertTrue(runCatching {
+            RemoteCommandCodec.parse(
+                """{"type":"plateSolve.file","fileId":"f-abcdef012345","searchRadiusDeg":200}"""
+            )
+        }.isFailure)
+        assertTrue(runCatching {
+            RemoteCommandCodec.parse(
+                """{"type":"camera.solveCurrent","focalLengthMm":0}"""
+            )
+        }.isFailure)
+        assertTrue(runCatching {
+            RemoteCommandCodec.parse(
+                """{"type":"camera.solveCurrent","blindFallback":"yes"}"""
             )
         }.isFailure)
         assertTrue(runCatching {
