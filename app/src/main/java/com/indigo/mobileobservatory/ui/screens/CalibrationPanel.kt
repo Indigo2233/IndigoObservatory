@@ -18,11 +18,15 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.viewModelScope
 import com.indigo.mobileobservatory.R
 import com.indigo.mobileobservatory.stacking.*
 import com.indigo.mobileobservatory.ui.components.NoticeTone
 import com.indigo.mobileobservatory.ui.components.ObservatoryNotice
 import com.indigo.mobileobservatory.ui.viewmodel.CameraViewModel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import java.io.File
 
 @Composable
 internal fun CalibrationEntry(vm: CameraViewModel, onOpen: () -> Unit) {
@@ -50,14 +54,28 @@ internal fun CalibrationPanel(vm: CameraViewModel, onDismiss: () -> Unit, onCame
     var fitsType by rememberSaveable { mutableStateOf<CalibrationType?>(null) }
     var browseFits by rememberSaveable { mutableStateOf(false) }
     var applyingFits by rememberSaveable { mutableStateOf(false) }
-    val dismiss = { library.discardChoices(); onDismiss() }
+    val remoteDownloads = remember { mutableStateListOf<List<File>>() }
+    fun releaseRemoteDownloads() {
+        if (remoteDownloads.isEmpty()) return
+        val groups = remoteDownloads.toList()
+        remoteDownloads.clear()
+        vm.viewModelScope.launch {
+            if (library.state.value.busy) library.state.first { !it.busy }
+            groups.forEach { vm.remoteClient.releaseDownloadedFiles(it) }
+        }
+    }
+    val dismiss = { library.discardChoices(); releaseRemoteDownloads(); onDismiss() }
+    DisposableEffect(Unit) { onDispose { releaseRemoteDownloads() } }
     fun chooseStored(category: CalibrationType, id: String?) {
         if (fitsChoices) library.stageChoice(category, CalibrationChoice.Stored(id))
         else library.selectMaster(category, id)
     }
     LaunchedEffect(applyingFits, state.busy, state.pendingChoices, state.message) {
         if (applyingFits && !state.busy) {
-            if (state.pendingChoices.isEmpty() && state.message.isEmpty()) onDismiss()
+            if (state.pendingChoices.isEmpty() && state.message.isEmpty()) {
+                releaseRemoteDownloads()
+                onDismiss()
+            }
             if (state.pendingChoices.isEmpty() || state.message.isNotEmpty()) applyingFits = false
         }
     }
@@ -67,6 +85,7 @@ internal fun CalibrationPanel(vm: CameraViewModel, onDismiss: () -> Unit, onCame
     }
     if (browseFits) {
         AppRecordingPicker(vm, onDismiss = { browseFits = false }, onCamera = onCamera, fitsOnly = true,
+            onRemoteDownloaded = { files -> remoteDownloads += files },
             onSelect = { file -> fitsType?.let { library.stageFits(it, listOf(Uri.fromFile(file))) }; browseFits = false },
             onSelectFits = { files -> fitsType?.let { library.stageFits(it, files.map(Uri::fromFile)) }; browseFits = false })
         return
@@ -81,6 +100,7 @@ internal fun CalibrationPanel(vm: CameraViewModel, onDismiss: () -> Unit, onCame
     }
     if (browse && type != null) {
         AppRecordingPicker(vm, onDismiss = { browse = false },
+            onRemoteDownloaded = { files -> remoteDownloads += files },
             onSelect = { file -> browse = false; library.createMaster(type, file, masterCfa) },
             onCamera = { browse = false; onDismiss(); onCamera() })
         return

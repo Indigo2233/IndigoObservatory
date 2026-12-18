@@ -25,12 +25,14 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 
@@ -41,7 +43,8 @@ import org.json.JSONObject
  * second, simplified device state.
  */
 class RemoteClientController(
-    private val cacheDirectory: File? = null
+    private val cacheDirectory: File? = null,
+    private val maxCacheBytes: Long = MAX_CACHE_BYTES
 ) : Closeable {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _state = MutableStateFlow(RemoteClientState())
@@ -84,6 +87,10 @@ class RemoteClientController(
     private var fileListJob: Job? = null
     private val downloadMutexLock = Any()
     private val downloadMutexes = mutableMapOf<String, Mutex>()
+    private val protectedCacheLock = Any()
+    private val protectedCachePaths = mutableMapOf<String, Int>()
+    private val retainedCacheLock = Any()
+    private val retainedCachePaths = mutableMapOf<String, Int>()
 
     private val manualLock = Any()
     private var manualOwnerToken: String? = null
@@ -211,6 +218,43 @@ class RemoteClientController(
             throw IllegalStateException("当前为只读会话，请扫描 Host 控制二维码")
         }
         return executeOn(current, command, publishFeedback = true)
+    }
+
+    /** Executes a command and returns the Host's structured JSON response. */
+    suspend fun executeJsonAndWait(command: RemoteCommand): JSONObject {
+        val current = session ?: error("未连接 Host")
+        if (!_state.value.isRemoteActive) error("未连接 Host")
+        if (_state.value.role != RemoteSessionRole.CONTROL) {
+            error("当前为只读会话，请扫描 Host 控制二维码")
+        }
+        try {
+            val readTimeoutMs = when (command) {
+                is RemoteCommand.SaveCameraDefaults -> 60_000
+                RemoteCommand.RecommendSolarRoi -> {
+                    val exposureMs = (_state.value.camera.exposureUs / 1_000f).toLong().coerceAtLeast(0L)
+                    (exposureMs + 60_000L).coerceIn(45_000L, 3_600_000L).toInt()
+                }
+                else -> 8_000
+            }
+            val response = withContext(Dispatchers.IO) {
+                current.executeResponse(command, readTimeoutMs)
+            }
+            _commandFeedback.value = RemoteCommandFeedback(
+                true,
+                commandType(command),
+                response.optString("message").takeIf(String::isNotBlank) ?: "命令已执行"
+            )
+            refreshSignal.trySend(Unit)
+            return response
+        } catch (failure: Throwable) {
+            publishCommandFailure(command, failure)
+            if (failure is RemoteClientHttpException && failure.requiresNewSession) {
+                expireSession(current, failure.message ?: "Host 会话已失效，请重新连接")
+            } else if (failure is RemoteClientHttpException && failure.statusCode == HttpURLConnection.HTTP_CONFLICT) {
+                refreshSignal.trySend(Unit)
+            }
+            throw failure
+        }
     }
 
     /**
@@ -537,16 +581,156 @@ class RemoteClientController(
             return Result.failure(IllegalStateException("未连接 Host"))
         }
         return downloadMutex(entry.id).withLock {
-            downloadFileLocked(current, entry)
+            downloadFileLocked(current, entry, cacheTarget(entry), prune = true)
         }
+    }
+
+    /**
+     * Downloads a set of files for one offline operation. Files in the batch
+     * stay protected from the cache limit until the caller uses the result,
+     * even when the combined size exceeds the normal cache budget.
+     */
+    suspend fun downloadFiles(entries: List<RemoteFileEntry>): Result<List<File>> {
+        if (entries.isEmpty()) return Result.success(emptyList())
+        val current = session
+        if (current == null || !_state.value.isRemoteActive) {
+            return Result.failure(IllegalStateException("未连接 Host"))
+        }
+        val targets = ArrayList<File>(entries.size)
+        for (entry in entries) {
+            val target = cacheTarget(entry)
+                ?: return failTransferList(entry, "Host 文件路径无效")
+            if (entry.size > MAX_DOWNLOAD_BYTES) {
+                return failTransferList(entry, "文件超过本机下载上限")
+            }
+            targets += target
+        }
+        val missingBytes = entries.zip(targets).sumOf { (entry, target) ->
+            if (target.isFile && target.length() == entry.size) 0L
+            else entry.size.coerceAtLeast(0L)
+        }
+        if (missingBytes > 0L) {
+            val root = cacheRoot()
+            val storageError = withContext(Dispatchers.IO) {
+                when {
+                    !root.isDirectory && !root.mkdirs() -> "无法创建下载缓存目录"
+                    root.usableSpace < missingBytes + MIN_FREE_SPACE_BYTES -> "设备剩余存储空间不足"
+                    else -> null
+                }
+            }
+            if (storageError != null) return failTransferList(entries.first(), storageError)
+        }
+        protectCache(targets)
+        try {
+            val downloaded = ArrayList<File>(entries.size)
+            for ((entry, target) in entries.zip(targets)) {
+                val result = downloadMutex(entry.id).withLock {
+                    downloadFileLocked(current, entry, target, prune = false)
+                }
+                val file = result.getOrNull()
+                    ?: return Result.failure(
+                        result.exceptionOrNull() ?: IllegalStateException("下载失败")
+                    )
+                downloaded += file
+            }
+            retainCache(downloaded)
+            withContext(Dispatchers.IO) {
+                pruneCache(emptySet())
+            }
+            return Result.success(downloaded)
+        } finally {
+            releaseCache(targets)
+        }
+    }
+
+    /**
+     * Requests one Host-side temporary FITS capture and downloads the result
+     * into the same media cache used by the file browser.
+     */
+    suspend fun captureTempFitsForPlateSolve(command: RemoteCommand.CaptureTempFitsForPlateSolve): File {
+        val current = session ?: error("未连接 Host")
+        if (!_state.value.isRemoteActive) error("未连接 Host")
+        val response = executeJsonAndWait(command)
+        val sequence = response.optJSONObject("result")?.optLong("sequence", 0L) ?: 0L
+        if (sequence <= 0L) error("Host returned no capture sequence")
+        val exposureUs = command.exposureUs
+            ?: _state.value.camera.exposureUs.takeIf { it > 0f }
+            ?: 0f
+        val timeoutMs = ((exposureUs / 1_000f).toLong().coerceIn(0L, 3_600_000L) + 60_000L)
+            .coerceIn(120_000L, 3_660_000L)
+        val snapshot = withTimeout(timeoutMs) {
+            _state.first { state ->
+                (state.solveCapture.sequence >= sequence &&
+                    state.solveCapture.status != "IDLE" &&
+                    state.solveCapture.status != "RUNNING") ||
+                    state.phase == RemoteClientPhase.ERROR ||
+                    state.phase == RemoteClientPhase.STOPPED
+            }
+        }
+        if (snapshot.phase == RemoteClientPhase.ERROR || snapshot.phase == RemoteClientPhase.STOPPED) {
+            error(snapshot.message ?: "Host 连接已断开")
+        }
+        val result = snapshot.solveCapture
+        if (result.status != "READY") error(result.message ?: "FITS capture failed")
+        val id = result.fileId ?: error("Host returned no FITS file")
+        val name = result.name ?: "$id.fits"
+        val entry = RemoteFileEntry(
+            id = id,
+            name = name,
+            relativePath = name,
+            scope = "solve",
+            kind = result.kind,
+            size = result.size,
+            modifiedMs = result.modifiedMs
+        )
+        return downloadMutex(entry.id).withLock {
+            downloadFileLocked(current, entry, cacheTarget(entry), prune = true).getOrElse { failure ->
+                error(failure.message?.takeIf(String::isNotBlank) ?: "FITS download failed")
+            }
+        }
+    }
+
+    suspend fun deleteRemoteFile(fileId: String) {
+        executeJsonAndWait(RemoteCommand.DeleteRemoteFile(fileId))
+    }
+
+    suspend fun renameRemoteFile(fileId: String, stem: String): RemoteFileRenameResult {
+        val response = executeJsonAndWait(RemoteCommand.RenameRemoteFile(fileId, stem))
+        val result = response.optJSONObject("result")
+        return RemoteFileRenameResult(
+            id = result?.optString("fileId").orEmpty().ifBlank { fileId },
+            name = result?.optString("fileName").orEmpty().ifBlank { stem }
+        )
+    }
+
+    suspend fun saveCameraDefaults(
+        command: RemoteCommand.SaveCameraDefaults
+    ): RemoteCameraDefaultsTelemetry? {
+        val response = executeJsonAndWait(command)
+        return parseCameraDefaults(response.optJSONObject("result"))
+    }
+
+    suspend fun saveFocuserDefaults(
+        command: RemoteCommand.SaveFocuserDefaults
+    ): RemoteFocuserDefaultsTelemetry? {
+        val response = executeJsonAndWait(command)
+        return parseFocuserDefaults(response.optJSONObject("result"))
+    }
+
+    suspend fun saveCoverDefaults(
+        command: RemoteCommand.SaveCoverDefaults
+    ): RemoteCoverDefaultsTelemetry? {
+        val response = executeJsonAndWait(command)
+        return parseCoverDefaults(response.optJSONObject("result"))
     }
 
     private suspend fun downloadFileLocked(
         current: RemoteClientHttpSession,
-        entry: RemoteFileEntry
+        entry: RemoteFileEntry,
+        target: File?,
+        prune: Boolean
     ): Result<File> {
-        val target = cacheTarget(entry)
-            ?: return failTransfer(entry, "Host 文件路径无效")
+        target ?: return failTransfer(entry, "Host 文件路径无效")
         val cached = target.takeIf { it.isFile && it.length() == entry.size }
         if (cached != null) {
             markTransferReady(entry, cached)
@@ -595,7 +779,7 @@ class RemoteClientController(
                     }
                     if (target.exists()) target.delete()
                     if (!temp.renameTo(target)) error("无法写入下载文件")
-                    pruneCache(keep = target)
+                    if (prune) pruneCache(setOf(target))
                     target
                 } catch (failure: Throwable) {
                     temp.delete()
@@ -622,6 +806,9 @@ class RemoteClientController(
         fileListJob = null
         _fileList.value = RemoteFileListState()
         _fileTransfers.value = emptyMap()
+        synchronized(retainedCacheLock) {
+            retainedCachePaths.clear()
+        }
     }
 
     private fun markTransferReady(entry: RemoteFileEntry, file: File) {
@@ -648,6 +835,11 @@ class RemoteClientController(
         return Result.failure(IllegalStateException(message))
     }
 
+    private fun failTransferList(entry: RemoteFileEntry, message: String): Result<List<File>> {
+        failTransfer(entry, message)
+        return Result.failure(IllegalStateException(message))
+    }
+
     private fun cacheTarget(entry: RemoteFileEntry): File? {
         if (!FILE_ID_PATTERN.matches(entry.id)) return null
         val safeName = entry.name
@@ -658,17 +850,61 @@ class RemoteClientController(
             .ifBlank { entry.id }
         val host = session?.hostAddress ?: _state.value.hostAddress ?: "unknown"
         val hostKey = Integer.toHexString(host.hashCode())
-        val root = cacheDirectory
-            ?: File(System.getProperty("java.io.tmpdir") ?: ".", "indigo-remote-media")
-        return File(File(root, "host-$hostKey"), "${entry.id}-$safeName")
+        return File(File(cacheRoot(), "host-$hostKey"), "${entry.id}-$safeName")
     }
 
-    private fun pruneCache(keep: File) {
-        val root = cacheDirectory
-            ?: File(System.getProperty("java.io.tmpdir") ?: ".", "indigo-remote-media")
+    private fun cacheRoot(): File =
+        cacheDirectory ?: File(System.getProperty("java.io.tmpdir") ?: ".", "indigo-remote-media")
+
+    private fun protectCache(targets: Collection<File>) {
+        val paths = targets.mapNotNull { file -> runCatching { file.canonicalPath }.getOrNull() }
+        synchronized(protectedCacheLock) {
+            paths.forEach { path ->
+                protectedCachePaths[path] = (protectedCachePaths[path] ?: 0) + 1
+            }
+        }
+    }
+
+    private fun releaseCache(targets: Collection<File>) {
+        val paths = targets.mapNotNull { file -> runCatching { file.canonicalPath }.getOrNull() }
+        synchronized(protectedCacheLock) {
+            paths.forEach { path ->
+                val count = (protectedCachePaths[path] ?: 0) - 1
+                if (count <= 0) protectedCachePaths.remove(path) else protectedCachePaths[path] = count
+            }
+        }
+    }
+
+    private fun protectedCacheSnapshot(): Set<String> =
+        synchronized(protectedCacheLock) { protectedCachePaths.keys.toSet() } +
+            synchronized(retainedCacheLock) { retainedCachePaths.keys.toSet() }
+
+    private fun retainCache(files: Collection<File>) {
+        val paths = files.mapNotNull { file -> runCatching { file.canonicalPath }.getOrNull() }
+        synchronized(retainedCacheLock) {
+            paths.forEach { path ->
+                retainedCachePaths[path] = (retainedCachePaths[path] ?: 0) + 1
+            }
+        }
+    }
+
+    /** Releases retention after the caller has finished using a batch download. */
+    fun releaseDownloadedFiles(files: Collection<File>) {
+        val paths = files.mapNotNull { file -> runCatching { file.canonicalPath }.getOrNull() }
+        synchronized(retainedCacheLock) {
+            paths.forEach { path ->
+                val count = (retainedCachePaths[path] ?: 0) - 1
+                if (count <= 0) retainedCachePaths.remove(path) else retainedCachePaths[path] = count
+            }
+        }
+    }
+
+    private fun pruneCache(keep: Set<File>) {
+        val root = cacheRoot()
         if (!root.isDirectory) return
         val rootPath = runCatching { root.canonicalPath + File.separator }.getOrNull() ?: return
-        val keepPath = runCatching { keep.canonicalPath }.getOrNull()
+        val keepPaths = keep.mapNotNull { file -> runCatching { file.canonicalPath }.getOrNull() }.toSet()
+        val protectedPaths = protectedCacheSnapshot()
         val files = root.walkTopDown()
             .filter { it.isFile && !it.name.endsWith(".partial") }
             .mapNotNull { file ->
@@ -679,8 +915,8 @@ class RemoteClientController(
             .toMutableList()
         var total = files.sumOf { it.length() }
         for (file in files) {
-            if (total <= MAX_CACHE_BYTES) break
-            if (file.path == keepPath) continue
+            if (total <= maxCacheBytes) break
+            if (file.path in keepPaths || file.path in protectedPaths) continue
             val length = file.length()
             if (file.delete()) total -= length
         }
@@ -737,6 +973,7 @@ class RemoteClientController(
         RemoteCommand.SkipSequenceToEnd -> "sequence.skipToEnd"
         RemoteCommand.StartLiveStack -> "stack.start"
         RemoteCommand.PauseLiveStack -> "stack.pause"
+        is RemoteCommand.SetLiveStackTarget -> "stack.target.set"
         is RemoteCommand.SetGuideExposureRunning -> "guide.exposure.setRunning"
         RemoteCommand.StartGuiding -> "guide.start"
         is RemoteCommand.SetGuideRunning -> "guide.running.set"
@@ -747,11 +984,30 @@ class RemoteClientController(
         is RemoteCommand.SetGuideExposure -> "guide.exposure.set"
         is RemoteCommand.SetGuideGain -> "guide.gain.set"
         is RemoteCommand.SetGuidePixelFormat -> "guide.pixelFormat.set"
+        is RemoteCommand.SetGuideReadoutMode -> "guide.readoutMode.set"
+        is RemoteCommand.SetGuideNativeReadoutMode -> "guide.nativeReadoutMode.set"
+        is RemoteCommand.SetGuideCalibrationSteps -> "guide.calibrationSteps.set"
+        is RemoteCommand.SetGuideCalibrationDistance -> "guide.calibrationDistance.set"
+        is RemoteCommand.SetGuideCalibrationPulseMs -> "guide.calibrationPulseMs.set"
+        is RemoteCommand.SetGuideRateSidereal -> "guide.rateSidereal.set"
+        is RemoteCommand.SetGuideBacklashEnabled -> "guide.backlashEnabled.set"
+        is RemoteCommand.SetGuideFocalLength -> "guide.focalLength.set"
+        is RemoteCommand.SetGuideAlgorithm -> "guide.algorithm.set"
+        is RemoteCommand.SetGuideDecAlgorithm -> "guide.decAlgorithm.set"
+        is RemoteCommand.SetGuideRaAggressiveness -> "guide.raAggressiveness.set"
+        is RemoteCommand.SetGuideDecAggressiveness -> "guide.decAggressiveness.set"
+        is RemoteCommand.SetGuideMinMovePx -> "guide.minMove.set"
+        is RemoteCommand.SetGuideDecMinMovePx -> "guide.decMinMove.set"
+        is RemoteCommand.SetGuideFilterParameters -> "guide.filter.set"
+        is RemoteCommand.SetGuideMultiStarEnabled -> "guide.multiStar.set"
+        is RemoteCommand.SetGuideReverseRa -> "guide.reverseRa.set"
+        is RemoteCommand.SetGuideReverseDec -> "guide.reverseDec.set"
         is RemoteCommand.SetFilterWheelPosition -> "filterWheel.position.set"
         RemoteCommand.ResetFilterWheel -> "filterWheel.reset"
         is RemoteCommand.SetFilterWheelSlotName -> "filterWheel.slotName.set"
         is RemoteCommand.SetFilterWheelSlotCount -> "filterWheel.slotCount.set"
         is RemoteCommand.SetFilterWheelBidirectional -> "filterWheel.bidirectional.set"
+        is RemoteCommand.ConfigureFilterWheel -> "filterWheel.configure"
         RemoteCommand.OpenCover -> "cover.open"
         RemoteCommand.CloseCover -> "cover.close"
         RemoteCommand.HaltCover -> "cover.halt"
@@ -762,6 +1018,9 @@ class RemoteClientController(
         RemoteCommand.HaltRotator -> "rotator.halt"
         RemoteCommand.HomeRotator -> "rotator.home"
         RemoteCommand.ZeroRotator -> "rotator.zero"
+        is RemoteCommand.SetRotatorReversed -> "rotator.reversed.set"
+        is RemoteCommand.SetRotatorHold -> "rotator.hold.set"
+        is RemoteCommand.SetRotatorStepsPerDegree -> "rotator.stepsPerDegree.set"
         is RemoteCommand.SetPowerBoxDcOutput -> "powerBox.dc.set"
         is RemoteCommand.SetPowerBoxUsbOutput -> "powerBox.usb.set"
         is RemoteCommand.SetPowerBoxUsbMaster -> "powerBox.usbMaster.set"
@@ -769,6 +1028,67 @@ class RemoteClientController(
         is RemoteCommand.SetPowerBoxDewMode -> "powerBox.dew.mode.set"
         is RemoteCommand.SetPowerBoxDewPower -> "powerBox.dew.power.set"
         is RemoteCommand.SetPowerBoxInterfaceNames -> "powerBox.interfaceNames.set"
+        RemoteCommand.ScanMainCameras -> "camera.main.scan"
+        is RemoteCommand.ConnectMainCamera -> "camera.main.connect"
+        is RemoteCommand.SwitchMainCamera -> "camera.main.switch"
+        RemoteCommand.DisconnectMainCamera -> "camera.main.disconnect"
+        RemoteCommand.StartSimulatedCamera -> "camera.simulated.start"
+        RemoteCommand.StopSimulatedCamera -> "camera.simulated.stop"
+        RemoteCommand.ScanGuideCameras -> "guide.camera.scan"
+        is RemoteCommand.ConnectGuideCamera -> "guide.camera.connect"
+        RemoteCommand.DisconnectGuideCamera -> "guide.camera.disconnect"
+        RemoteCommand.ScanAccessories -> "accessory.scan"
+        is RemoteCommand.ConnectAccessory -> "accessory.connect"
+        is RemoteCommand.DisconnectAccessory -> "accessory.disconnect"
+        RemoteCommand.ConnectMount -> "mount.connect"
+        RemoteCommand.DisconnectMount -> "mount.disconnect"
+        RemoteCommand.CancelMountConnection -> "mount.cancel"
+        is RemoteCommand.SetMountHost -> "mount.host.set"
+        is RemoteCommand.SetMountPort -> "mount.port.set"
+        is RemoteCommand.SetMountAccessMode -> "mount.accessMode.set"
+        is RemoteCommand.SetSynScanHost -> "mount.synScanHost.set"
+        is RemoteCommand.SetSynScanPort -> "mount.synScanPort.set"
+        is RemoteCommand.SetSkyWatcherMountMode -> "mount.skyWatcherMode.set"
+        is RemoteCommand.SetMountTransport -> "mount.transport.set"
+        is RemoteCommand.SetMountProtocol -> "mount.protocol.set"
+        is RemoteCommand.SetMountUsbDevice -> "mount.usbDevice.set"
+        is RemoteCommand.SetMountBaudRate -> "mount.baudRate.set"
+        is RemoteCommand.SetMountBluetoothDevice -> "mount.bluetoothAddress.set"
+        RemoteCommand.ScanMountUsbDevices -> "mount.usb.scan"
+        RemoteCommand.ScanMountBluetoothDevices -> "mount.bluetooth.scan"
+        RemoteCommand.ReadMountCoordinates -> "mount.coordinates.read"
+        RemoteCommand.ReadMountTime -> "mount.time.read"
+        RemoteCommand.SyncMountTime -> "mount.time.sync"
+        is RemoteCommand.MoveMountRaBy -> "mount.ra.move"
+        RemoteCommand.StopMountRaMove -> "mount.ra.stop"
+        RemoteCommand.EnsureMountTracking -> "mount.tracking.ensure"
+        is RemoteCommand.StartPrecisionGoto -> "mount.precisionGoto.start"
+        is RemoteCommand.CaptureTempFitsForPlateSolve -> "camera.solveFits.capture"
+        is RemoteCommand.SetAutoExposureMode -> "camera.autoExposure.set"
+        is RemoteCommand.SetAwbMode -> "camera.awb.set"
+        is RemoteCommand.SetCameraCfa -> "camera.cfa.set"
+        RemoteCommand.RecommendSolarRoi -> "solarRoi.recommend"
+        RemoteCommand.StartRecording -> "camera.recording.start"
+        RemoteCommand.StopRecording -> "camera.recording.stop"
+        is RemoteCommand.SetRecordFormat -> "camera.recordFormat.set"
+        is RemoteCommand.SetRecordLimit -> "camera.recordLimit.set"
+        is RemoteCommand.DeleteRemoteFile -> "file.delete"
+        is RemoteCommand.RenameRemoteFile -> "file.rename"
+        is RemoteCommand.StartAutofocus -> "focuser.autofocus.start"
+        RemoteCommand.StopAutofocus -> "focuser.autofocus.stop"
+        is RemoteCommand.ConfigurePlanetTracking -> "planetTracking.configure"
+        RemoteCommand.ArmPlanetTracking -> "planetTracking.arm"
+        RemoteCommand.SetFocuserZero -> "focuser.zero"
+        is RemoteCommand.SetFocuserDirection -> "focuser.direction.set"
+        is RemoteCommand.SetFocuserFineStep -> "focuser.fineStep.set"
+        is RemoteCommand.SetFocuserCoarseStep -> "focuser.coarseStep.set"
+        is RemoteCommand.SetFocuserMaxStep -> "focuser.maxStep.set"
+        is RemoteCommand.SetFocuserBacklash -> "focuser.backlash.set"
+        RemoteCommand.ContinueLiveStack -> "stack.continue"
+        RemoteCommand.ResetLiveStack -> "stack.reset"
+        is RemoteCommand.SaveCameraDefaults -> "device.cameraDefaults.save"
+        is RemoteCommand.SaveFocuserDefaults -> "device.focuserDefaults.save"
+        is RemoteCommand.SaveCoverDefaults -> "device.coverDefaults.save"
     }
 
     internal companion object {
@@ -800,8 +1120,13 @@ internal data class RemoteClientSnapshot(
     val stack: RemoteStackTelemetry,
     val accessories: RemoteAccessoriesTelemetry,
     val capture: RemoteCaptureTelemetry,
+    val recording: RemoteRecordingTelemetry,
+    val autofocus: RemoteAutofocusTelemetry,
+    val planetTracking: RemotePlanetTrackingTelemetry,
+    val solveCapture: RemoteSolveCaptureTelemetry,
     val power: RemotePowerTelemetry,
     val frames: RemoteFramesTelemetry,
+    val devices: RemoteDevicesTelemetry,
     val statusMessage: String?
 ) {
     fun toClientState(hostAddress: String): RemoteClientState = RemoteClientState(
@@ -823,8 +1148,13 @@ internal data class RemoteClientSnapshot(
         stack = stack,
         accessories = accessories,
         capture = capture,
+        recording = recording,
+        autofocus = autofocus,
+        planetTracking = planetTracking,
+        solveCapture = solveCapture,
         power = power,
         frames = frames,
+        devices = devices,
         statusMessage = statusMessage,
         message = statusMessage,
         lastUpdatedAtMs = System.currentTimeMillis()
@@ -1004,7 +1334,10 @@ internal class RemoteClientHttpSession private constructor(
      * once with the same id so the Host's idempotency ledger can return the
      * original result without repeating the physical operation.
      */
-    fun execute(command: RemoteCommand): String {
+    fun execute(command: RemoteCommand): String =
+        executeResponse(command).optString("message").takeIf(String::isNotBlank) ?: "命令已执行"
+
+    fun executeResponse(command: RemoteCommand, readTimeoutMs: Int = 8_000): JSONObject {
         val envelope = RemoteCommandCodec.encode(command)
             .put("commandId", "android-" + UUID.randomUUID().toString())
             .toString()
@@ -1015,7 +1348,7 @@ internal class RemoteClientHttpSession private constructor(
                 connection.requestMethod = "POST"
                 connection.instanceFollowRedirects = false
                 connection.connectTimeout = 4_000
-                connection.readTimeout = 8_000
+                connection.readTimeout = readTimeoutMs
                 connection.doOutput = true
                 connection.setRequestProperty("Accept", "application/json")
                 connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
@@ -1031,7 +1364,7 @@ internal class RemoteClientHttpSession private constructor(
                     val parsed = runCatching { JSONObject(responseBody) }.getOrNull()
                     val ok = code in 200..299 && parsed?.optBoolean("ok", false) == true
                     if (ok) {
-                        parsed?.optString("message")?.takeIf(String::isNotBlank) ?: "命令已执行"
+                        parsed ?: JSONObject().put("ok", true)
                     } else {
                         val message = parsed?.optString("message")?.takeIf(String::isNotBlank)
                             ?: "Host returned HTTP $code"
@@ -1152,6 +1485,11 @@ internal class RemoteClientHttpSession private constructor(
             val capture = root.optJSONObject("capture")
             val power = root.optJSONObject("power")
             val frames = root.optJSONObject("frames")
+            val devices = root.optJSONObject("devices")
+            val recording = root.optJSONObject("recording")
+            val autofocus = root.optJSONObject("autofocus")
+            val planetTracking = root.optJSONObject("planetTracking")
+            val solveCapture = root.optJSONObject("solveCapture")
 
             val capabilities = protocol?.optJSONArray("capabilities").strings().toSet()
 
@@ -1207,7 +1545,8 @@ internal class RemoteClientHttpSession private constructor(
                     readSite = c.optBoolean("readSite", false),
                     writeSite = c.optBoolean("writeSite", false),
                     readTime = c.optBoolean("readTime", false),
-                    writeTime = c.optBoolean("writeTime", false)
+                    writeTime = c.optBoolean("writeTime", false),
+                    siteUsesLocalConfiguration = c.optBoolean("siteUsesLocalConfiguration", false)
                 )
             }
 
@@ -1349,11 +1688,18 @@ internal class RemoteClientHttpSession private constructor(
                     fps = camera?.optDouble("fps", 0.0)?.toFloat() ?: 0f,
                     sensorTemperatureC = camera?.optDoubleOrNull("sensorTemperatureC"),
                     sensorTempTenths = camera?.optIntOrNull("sensorTempTenths"),
+                    roiSensorScale = camera?.optInt("roiSensorScale", 1)?.coerceAtLeast(1) ?: 1,
+                    cfa = camera?.optString("cfa")?.takeIf(String::isNotBlank)?.uppercase(),
+                    simulated = camera?.optBoolean("simulated", false) ?: false,
+                    solarRoiAvailable = camera?.optBoolean("solarRoiAvailable", false) ?: false,
+                    defaults = parseCameraDefaults(camera?.optJSONObject("defaults")),
                     coolerOn = camera?.optBoolean("coolerOn", false) ?: false,
                     coolingInfo = cooling,
                     targetTempTenths = camera?.optIntOrNull("targetTempTenths"),
                     coolingPowerPct = camera?.optDoubleOrNull("coolingPowerPct")?.toFloat(),
-                    rampStatus = camera?.optString("rampStatus")?.takeIf(String::isNotBlank)
+                    rampStatus = camera?.optString("rampStatus")?.takeIf(String::isNotBlank),
+                    autoExposureMode = camera?.optString("autoExposureMode")?.takeIf(String::isNotBlank) ?: "OFF",
+                    awbMode = camera?.optString("awbMode")?.takeIf(String::isNotBlank) ?: "OFF"
                 ),
                 mount = RemoteMountTelemetry(
                     state = mount?.optString("state")?.takeIf(String::isNotBlank),
@@ -1369,6 +1715,37 @@ internal class RemoteClientHttpSession private constructor(
                     decDegrees = mount?.optDoubleOrNull("decDegrees"),
                     siteLatitudeDeg = mountSite?.optDoubleOrNull("latitudeDeg"),
                     siteLongitudeDeg = mountSite?.optDoubleOrNull("longitudeDeg"),
+                    host = mount?.optStringOrNull("host"),
+                    port = mount?.optStringOrNull("port"),
+                    transport = mount?.optString("transport")?.takeIf(String::isNotBlank),
+                    protocol = mount?.optString("protocol")?.takeIf(String::isNotBlank),
+                    accessMode = mount?.optString("accessMode")?.takeIf(String::isNotBlank),
+                    synScanHost = mount?.optStringOrNull("synScanHost"),
+                    synScanPort = mount?.optStringOrNull("synScanPort"),
+                    skyWatcherMode = mount?.optString("skyWatcherMode")?.takeIf(String::isNotBlank),
+                    usbDeviceId = mount?.optIntOrNull("usbDeviceId"),
+                    baudRate = mount?.optStringOrNull("baudRate"),
+                    bluetoothAddress = mount?.optStringOrNull("bluetoothAddress"),
+                    detectedInfo = mount?.optString("detectedInfo")?.takeIf(String::isNotBlank),
+                    timeEpochMillis = mount?.optLongOrNull("timeEpochMillis"),
+                    usbDevices = mount?.optJSONArray("usbDevices").objects().mapNotNull { device ->
+                        val deviceId = device.optIntOrNull("deviceId") ?: return@mapNotNull null
+                        RemoteMountUsbDeviceTelemetry(
+                            deviceId = deviceId,
+                            label = device.optString("label").takeIf(String::isNotBlank) ?: "USB $deviceId",
+                            vendorId = device.optInt("vendorId", 0),
+                            productId = device.optInt("productId", 0)
+                        )
+                    },
+                    bluetoothDevices = mount?.optJSONArray("bluetoothDevices").objects().mapNotNull { device ->
+                        val address = device.optString("address").takeIf(String::isNotBlank)
+                            ?: return@mapNotNull null
+                        RemoteMountBluetoothDeviceTelemetry(
+                            address = address,
+                            label = device.optString("label").takeIf(String::isNotBlank) ?: address
+                        )
+                    },
+                    precisionGoto = parsePrecisionGoto(mount?.optJSONObject("precisionGoto")),
                     capabilities = mountCaps
                 ),
                 focuser = RemoteFocuserTelemetry(
@@ -1376,7 +1753,8 @@ internal class RemoteClientHttpSession private constructor(
                     position = focuser?.optIntOrNull("position"),
                     moving = focuser?.optBoolean("moving", false) ?: false,
                     temperatureC = focuser?.optDoubleOrNull("temperatureC")?.toFloat(),
-                    info = focuserInfo
+                    info = focuserInfo,
+                    defaults = parseFocuserDefaults(focuser?.optJSONObject("defaults"))
                 ),
                 guide = RemoteGuideTelemetry(
                     connected = guide?.optBoolean("connected", false) ?: false,
@@ -1391,6 +1769,34 @@ internal class RemoteClientHttpSession private constructor(
                     gainCapability = parseGainCapability(guide?.optJSONObject("gainCapability")),
                     pixelFormat = guide?.optString("pixelFormat")?.takeIf(String::isNotBlank),
                     supportedPixelFormats = guide?.optJSONArray("supportedPixelFormats").strings(),
+                    readoutMode = guide?.optString("readoutMode")?.takeIf(String::isNotBlank) ?: "NORMAL",
+                    supportedReadoutModes = guide?.optJSONArray("supportedReadoutModes").strings(),
+                    nativeReadoutModes = guide?.optJSONArray("nativeReadoutModes").objects().mapNotNull { mode ->
+                        val id = mode.optString("id")
+                        if (id.isBlank()) null else RemoteNativeReadoutMode(
+                            id = id,
+                            displayName = mode.optString("displayName").ifBlank { id }
+                        )
+                    },
+                    nativeReadoutModeId = guide?.optString("nativeReadoutModeId")?.takeIf(String::isNotBlank),
+                    calibrationSteps = guide?.optInt("calibrationSteps", 12)?.coerceIn(5, 20) ?: 12,
+                    calibrationDistancePx = guide?.optDouble("calibrationDistancePx", 25.0)?.toFloat()?.coerceIn(10f, 50f) ?: 25f,
+                    calibrationPulseMs = guide?.optInt("calibrationPulseMs", 1200)?.coerceIn(300, 5000) ?: 1200,
+                    rateSidereal = guide?.optDouble("rateSidereal", 0.5)?.toFloat()?.coerceIn(0.1f, 1f) ?: 0.5f,
+                    backlashEnabled = guide?.optBoolean("backlashEnabled", true) ?: true,
+                    focalLengthMm = guide?.optDouble("focalLengthMm", 0.0)?.toFloat()?.coerceIn(0f, 10_000f) ?: 0f,
+                    algorithm = guide?.optString("algorithm")?.takeIf(String::isNotBlank)?.uppercase() ?: "HYSTERESIS",
+                    decAlgorithm = guide?.optString("decAlgorithm")?.takeIf(String::isNotBlank)?.uppercase() ?: "RESIST_SWITCH",
+                    raAggressiveness = guide?.optDouble("raAggressiveness", 0.7)?.toFloat()?.coerceIn(0.1f, 1f) ?: 0.7f,
+                    decAggressiveness = guide?.optDouble("decAggressiveness", 1.0)?.toFloat()?.coerceIn(0.1f, 1f) ?: 1f,
+                    minMovePx = guide?.optDouble("minMovePx", 0.2)?.toFloat()?.coerceIn(0.05f, 1f) ?: 0.2f,
+                    decMinMovePx = guide?.optDouble("decMinMovePx", 0.2)?.toFloat()?.coerceIn(0.05f, 1f) ?: 0.2f,
+                    filterParameters = parseGuideFilterParameters(guide?.optJSONObject("filterParameters")),
+                    decFilterParameters = parseGuideFilterParameters(guide?.optJSONObject("decFilterParameters")),
+                    multiStarEnabled = guide?.optBoolean("multiStarEnabled", true) ?: true,
+                    reverseRa = guide?.optBoolean("reverseRa", false) ?: false,
+                    reverseDec = guide?.optBoolean("reverseDec", false) ?: false,
+                    geometry = parseGuideGeometry(guide?.optJSONObject("geometry")),
                     calibrationState = guide?.optString("calibrationState")?.takeIf(String::isNotBlank) ?: "IDLE",
                     calibration = parseGuideCalibration(guide?.optJSONObject("calibration")),
                     stars = parseGuideStars(guide?.optJSONArray("stars")),
@@ -1435,6 +1841,7 @@ internal class RemoteClientHttpSession private constructor(
                 ),
                 stack = RemoteStackTelemetry(
                     phase = stack?.optString("phase")?.takeIf(String::isNotBlank) ?: "empty",
+                    target = stack?.optString("target")?.takeIf(String::isNotBlank)?.uppercase() ?: "DEEP_SKY",
                     received = stack?.optLong("received", 0) ?: 0,
                     accepted = stack?.optLong("accepted", 0) ?: 0,
                     rejected = stack?.optLong("rejected", 0) ?: 0,
@@ -1453,6 +1860,10 @@ internal class RemoteClientHttpSession private constructor(
                     captureFormat = capture?.optString("captureFormat")?.takeIf(String::isNotBlank) ?: "JPG",
                     recordFormat = capture?.optString("recordFormat")?.takeIf(String::isNotBlank) ?: "MP4"
                 ),
+                recording = parseRecording(recording),
+                autofocus = parseAutofocus(autofocus),
+                planetTracking = parsePlanetTracking(planetTracking),
+                solveCapture = parseSolveCapture(solveCapture),
                 power = RemotePowerTelemetry(
                     batteryPercent = power?.optIntOrNull("batteryPercent"),
                     externalPower = power?.optBoolean("externalPower", false) ?: false,
@@ -1465,6 +1876,42 @@ internal class RemoteClientHttpSession private constructor(
                     stack = frames?.optLong("stack", 0) ?: 0,
                     guide = frames?.optLong("guide", 0) ?: 0,
                     preferred = frames?.optString("preferred", "main")?.takeIf(String::isNotBlank) ?: "main"
+                ),
+                devices = RemoteDevicesTelemetry(
+                    mainCameras = devices?.optJSONArray("mainCameras").objects().mapNotNull { camera ->
+                        val serial = camera.optString("serialNumber").takeIf(String::isNotBlank)
+                            ?: return@mapNotNull null
+                        RemoteCameraDeviceTelemetry(
+                            index = camera.optInt("index", 0),
+                            name = camera.optString("name").takeIf(String::isNotBlank) ?: serial,
+                            serialNumber = serial,
+                            brand = camera.optString("brand").takeIf(String::isNotBlank) ?: "TOUPCAM"
+                        )
+                    },
+                    guideCameras = devices?.optJSONArray("guideCameras").objects().mapNotNull { camera ->
+                        val serial = camera.optString("serialNumber").takeIf(String::isNotBlank)
+                            ?: return@mapNotNull null
+                        RemoteCameraDeviceTelemetry(
+                            index = camera.optInt("index", 0),
+                            name = camera.optString("name").takeIf(String::isNotBlank) ?: serial,
+                            serialNumber = serial,
+                            brand = camera.optString("brand").takeIf(String::isNotBlank) ?: "TOUPCAM"
+                        )
+                    },
+                    accessories = devices?.optJSONArray("accessories").objects().mapNotNull { accessory ->
+                        val type = accessory.optString("type").takeIf(String::isNotBlank)
+                            ?: return@mapNotNull null
+                        val name = accessory.optString("name").takeIf(String::isNotBlank)
+                            ?: return@mapNotNull null
+                        val roles = accessory.optJSONArray("serialRoles")?.let { array -> array.strings() }
+                        RemoteAccessoryDeviceTelemetry(
+                            name = name,
+                            type = type,
+                            usbDeviceId = accessory.optInt("usbDeviceId", 0),
+                            serialRoles = if (accessory.isNull("serialRoles")) null else roles,
+                            probing = accessory.optBoolean("probing", false)
+                        )
+                    }
                 ),
                 statusMessage = root.optString("statusMessage").takeIf(String::isNotBlank)
             )
@@ -1556,8 +2003,14 @@ private fun org.json.JSONArray?.arrays(): List<org.json.JSONArray> {
 private fun JSONObject.optDoubleOrNull(key: String): Double? =
     if (has(key) && !isNull(key)) optDouble(key, Double.NaN).takeIf { it.isFinite() } else null
 
+private fun JSONObject.optStringOrNull(key: String): String? =
+    if (has(key) && !isNull(key)) optString(key) else null
+
 private fun JSONObject.optIntOrNull(key: String): Int? =
     if (has(key) && !isNull(key)) optInt(key, Int.MIN_VALUE).takeIf { it != Int.MIN_VALUE } else null
+
+private fun JSONObject.optLongOrNull(key: String): Long? =
+    if (has(key) && !isNull(key)) optLong(key, Long.MIN_VALUE).takeIf { it != Long.MIN_VALUE } else null
 
 private fun JSONObject.optBooleanOrNull(key: String): Boolean? =
     if (has(key) && !isNull(key)) optBoolean(key) else null
@@ -1583,6 +2036,124 @@ private fun parseGainCapability(g: JSONObject?): RemoteGainCapabilityState? {
         decimalPlaces = g.optInt("decimalPlaces", 0),
         continuous = g.optBoolean("continuous", false),
         writable = g.optBoolean("writable", true)
+    )
+}
+
+private fun parseRecording(obj: JSONObject?): RemoteRecordingTelemetry {
+    if (obj == null) return RemoteRecordingTelemetry()
+    return RemoteRecordingTelemetry(
+        active = obj.optBoolean("active", false),
+        finalizing = obj.optBoolean("finalizing", false),
+        format = obj.optString("format").takeIf(String::isNotBlank)?.uppercase(),
+        limitType = obj.optString("limitType").takeIf(String::isNotBlank)?.uppercase() ?: "NONE",
+        limitValue = obj.optInt("limitValue", 0).coerceAtLeast(0),
+        frameCount = obj.optInt("frameCount", 0).coerceAtLeast(0),
+        durationMs = obj.optLong("durationMs", 0L).coerceAtLeast(0L),
+        bytes = obj.optLong("bytes", 0L).coerceAtLeast(0L)
+    )
+}
+
+private fun parseSolveCapture(obj: JSONObject?): RemoteSolveCaptureTelemetry {
+    if (obj == null) return RemoteSolveCaptureTelemetry()
+    return RemoteSolveCaptureTelemetry(
+        sequence = obj.optLong("sequence", 0L).coerceAtLeast(0L),
+        status = obj.optString("status").takeIf(String::isNotBlank)?.uppercase() ?: "IDLE",
+        message = obj.optString("message").takeIf(String::isNotBlank),
+        fileId = obj.optString("fileId").takeIf(String::isNotBlank),
+        name = obj.optString("name").takeIf(String::isNotBlank),
+        kind = obj.optString("kind").takeIf(String::isNotBlank) ?: "FITS",
+        size = obj.optLong("size", 0L).coerceAtLeast(0L),
+        modifiedMs = obj.optLong("modifiedMs", 0L).coerceAtLeast(0L)
+    )
+}
+
+private fun parseAutofocusMeasurement(obj: JSONObject?): RemoteAutofocusMeasurementTelemetry? =
+    obj?.let {
+        RemoteAutofocusMeasurementTelemetry(
+            hfr = it.optDouble("hfr", 0.0),
+            uncertainty = it.optDouble("uncertainty", 0.0),
+            stars = it.optInt("stars", 0)
+        )
+    }
+
+private fun parseAutofocus(obj: JSONObject?): RemoteAutofocusTelemetry {
+    if (obj == null) return RemoteAutofocusTelemetry()
+    return RemoteAutofocusTelemetry(
+        phase = obj.optString("phase").takeIf(String::isNotBlank)?.uppercase() ?: "IDLE",
+        samples = obj.optJSONArray("samples").objects().map { sample ->
+            RemoteAutofocusSampleTelemetry(
+                position = sample.optInt("position", 0),
+                hfr = sample.optDouble("hfr", 0.0),
+                uncertainty = sample.optDouble("uncertainty", 0.0),
+                stars = sample.optInt("stars", 0)
+            )
+        },
+        baseline = parseAutofocusMeasurement(obj.optJSONObject("baseline")),
+        fit = obj.optJSONObject("fit")?.let { fit ->
+            RemoteAutofocusFitTelemetry(
+                center = fit.optDouble("center", 0.0),
+                scale = fit.optDouble("scale", 0.0),
+                a = fit.optDouble("a", 0.0),
+                b = fit.optDouble("b", 0.0),
+                c = fit.optDouble("c", 0.0)
+            )
+        },
+        target = obj.optIntOrNull("target"),
+        validation = parseAutofocusMeasurement(obj.optJSONObject("validation")),
+        sampledPositions = obj.optInt("sampledPositions", 0).coerceAtLeast(0),
+        plannedPositions = obj.optInt("plannedPositions", 0).coerceAtLeast(0),
+        positionRestored = obj.optBoolean("positionRestored", false),
+        issue = obj.optString("issue").takeIf(String::isNotBlank)?.uppercase(),
+        detail = obj.optString("detail").takeIf(String::isNotBlank)
+    )
+}
+
+private fun parsePlanetTracking(obj: JSONObject?): RemotePlanetTrackingTelemetry {
+    if (obj == null) return RemotePlanetTrackingTelemetry()
+    val diagnostics = obj.optJSONObject("diagnostics")
+    val target = obj.optJSONObject("target")
+    val crop = obj.optJSONObject("crop")
+    return RemotePlanetTrackingTelemetry(
+        mode = obj.optString("mode").takeIf(String::isNotBlank)?.uppercase() ?: "OFF",
+        fraction = obj.optDouble("fraction", 0.5).coerceIn(1.0 / 3.0, 1.0),
+        phase = obj.optString("phase").takeIf(String::isNotBlank)?.uppercase() ?: "OFF",
+        width = obj.optInt("width", 0).coerceAtLeast(0),
+        height = obj.optInt("height", 0).coerceAtLeast(0),
+        target = target?.let {
+            RemotePlanetObservationTelemetry(
+                x = it.optDouble("x", 0.0),
+                y = it.optDouble("y", 0.0),
+                radius = it.optDouble("radius", 0.0),
+                halfWidth = it.optDouble("halfWidth", it.optDouble("radius", 0.0)),
+                halfHeight = it.optDouble("halfHeight", it.optDouble("radius", 0.0))
+            )
+        },
+        crop = crop?.let {
+            RemoteRoiTelemetry(
+                x = it.optInt("x", 0),
+                y = it.optInt("y", 0),
+                width = it.optInt("width", 1).coerceAtLeast(1),
+                height = it.optInt("height", 1).coerceAtLeast(1)
+            )
+        },
+        detail = obj.optString("detail").orEmpty(),
+        diagnostics = RemotePlanetDiagnosticsTelemetry(
+            axis = diagnostics?.optString("axis")?.takeIf(String::isNotBlank)?.uppercase(),
+            step = diagnostics?.optInt("step", 0)?.coerceAtLeast(0) ?: 0,
+            destination = diagnostics?.optJSONObject("destination")?.let {
+                RemotePlanetPointTelemetry(
+                    x = it.optDouble("x", 0.0),
+                    y = it.optDouble("y", 0.0)
+                )
+            },
+            corrections = diagnostics?.optInt("corrections", 0)?.coerceAtLeast(0) ?: 0,
+            beforePx = diagnostics?.optDoubleOrNull("beforePx"),
+            afterPx = diagnostics?.optDoubleOrNull("afterPx")
+        ),
+        detectionIntervalMs = obj.optInt("detectionIntervalMs", 200).coerceIn(100, 500),
+        outputBin = obj.optInt("outputBin", 1).coerceAtLeast(1),
+        hasFreshMountTarget = obj.optBoolean("hasFreshMountTarget", false),
+        mountAvailable = obj.optBoolean("mountAvailable", false)
     )
 }
 
@@ -1621,6 +2192,85 @@ private fun parseGuideCalibration(obj: JSONObject?): RemoteGuideCalibrationTelem
         eastRatePxPerSec = obj.optDouble("eastRatePxPerSec", 0.0).toFloat(),
         northRatePxPerSec = obj.optDouble("northRatePxPerSec", 0.0).toFloat(),
         advisories = obj.optJSONArray("advisories").strings()
+    )
+}
+
+private fun parsePrecisionGoto(obj: JSONObject?): RemotePrecisionGotoTelemetry {
+    if (obj == null) return RemotePrecisionGotoTelemetry()
+    return RemotePrecisionGotoTelemetry(
+        phase = obj.optString("phase").takeIf(String::isNotBlank)?.uppercase() ?: "IDLE",
+        targetName = obj.optString("targetName").orEmpty(),
+        iteration = obj.optInt("iteration", 0).coerceAtLeast(0),
+        maxIterations = obj.optInt("maxIterations", 5).coerceAtLeast(1),
+        errorArcmin = obj.optDoubleOrNull("errorArcmin"),
+        solvedRaHours = obj.optDoubleOrNull("solvedRaHours"),
+        solvedDecDeg = obj.optDoubleOrNull("solvedDecDeg"),
+        message = obj.optString("message").orEmpty()
+    )
+}
+
+private fun parseCameraDefaults(obj: JSONObject?): RemoteCameraDefaultsTelemetry? {
+    obj ?: return null
+    return RemoteCameraDefaultsTelemetry(
+        readoutMode = obj.optStringOrNull("readoutMode")?.takeIf(String::isNotBlank),
+        nativeReadoutModeId = obj.optStringOrNull("nativeReadoutModeId")?.takeIf(String::isNotBlank),
+        gain = obj.optDoubleOrNull("gain")?.toFloat(),
+        offset = obj.optDoubleOrNull("offset")?.toFloat(),
+        pixelFormat = obj.optStringOrNull("pixelFormat")?.takeIf(String::isNotBlank),
+        includeOverscan = obj.optBoolean("includeOverscan", false)
+    )
+}
+
+private fun parseFocuserDefaults(obj: JSONObject?): RemoteFocuserDefaultsTelemetry? {
+    obj ?: return null
+    return RemoteFocuserDefaultsTelemetry(
+        fineStep = obj.optInt("fineStep", 10).coerceAtLeast(1),
+        coarseStep = obj.optInt("coarseStep", 50).coerceAtLeast(1),
+        maxStep = obj.optIntOrNull("maxStep")?.coerceAtLeast(1),
+        direction = obj.optInt("direction", 0).coerceIn(0, 1),
+        backlashSteps = obj.optInt("backlashSteps", 0).coerceAtLeast(0),
+        backlashDirection = obj.optInt("backlashDirection", 0).coerceIn(0, 1)
+    )
+}
+
+private fun parseCoverDefaults(obj: JSONObject?): RemoteCoverDefaultsTelemetry? {
+    obj ?: return null
+    return RemoteCoverDefaultsTelemetry(
+        openAngle = obj.optInt("openAngle", 180).coerceIn(0, 360),
+        closedAngle = obj.optInt("closedAngle", 0).coerceIn(0, 360),
+        workingAngle = obj.optInt("workingAngle", 180).coerceIn(0, 360),
+        brightness = obj.optIntOrNull("brightness")?.coerceAtLeast(0)
+    )
+}
+
+private fun parseGuideFilterParameters(obj: JSONObject?): RemoteGuideFilterParametersTelemetry {
+    if (obj == null) return RemoteGuideFilterParametersTelemetry()
+    return RemoteGuideFilterParametersTelemetry(
+        hysteresis = obj.optDouble("hysteresis", 0.1).coerceIn(0.0, 0.99),
+        slopeWeight = obj.optDouble("slopeWeight", 5.0).coerceIn(0.0, 20.0),
+        fastSwitch = obj.optBoolean("fastSwitch", true),
+        predictionGain = obj.optDouble("predictionGain", 0.5).coerceIn(0.0, 1.0),
+        periodSeconds = obj.optDouble("periodSeconds", 200.0).coerceIn(10.0, 2000.0),
+        estimatePeriod = obj.optBoolean("estimatePeriod", true),
+        exposureFactor = obj.optDouble("exposureFactor", 2.0).coerceIn(1.0,20.0)
+    )
+}
+
+private fun parseGuideGeometry(obj: JSONObject?): RemoteGuideGeometryTelemetry? {
+    obj ?: return null
+    val pixelSize = obj.optDoubleOrNull("pixelSizeUm")?.toFloat() ?: return null
+    val width = obj.optInt("widthPx", 0)
+    val height = obj.optInt("heightPx", 0)
+    if (!pixelSize.isFinite() || pixelSize <= 0f || width <= 0 || height <= 0) return null
+    return RemoteGuideGeometryTelemetry(
+        pixelSizeUm = pixelSize,
+        widthPx = width,
+        heightPx = height,
+        binning = obj.optInt("binning", 1).coerceAtLeast(1),
+        deviceId = obj.optString("deviceId").orEmpty(),
+        axisPixelX = obj.optDoubleOrNull("axisPixelX"),
+        axisPixelY = obj.optDoubleOrNull("axisPixelY"),
+        axisKnown = obj.optBoolean("axisKnown", false)
     )
 }
 
@@ -1721,7 +2371,8 @@ private fun parseAccessories(obj: JSONObject?): RemoteAccessoriesTelemetry {
             coverState = cover?.optString("coverState")?.takeIf(String::isNotBlank) ?: "NOT_PRESENT",
             calibratorState = cover?.optString("calibratorState")?.takeIf(String::isNotBlank) ?: "NOT_PRESENT",
             brightness = cover?.optInt("brightness", 0) ?: 0,
-            maxBrightness = cover?.optInt("maxBrightness", 0) ?: 0
+            maxBrightness = cover?.optInt("maxBrightness", 0) ?: 0,
+            defaults = parseCoverDefaults(cover?.optJSONObject("defaults"))
         ),
         rotator = RemoteRotatorTelemetry(
             connected = rotator?.optBoolean("connected", false) ?: false,

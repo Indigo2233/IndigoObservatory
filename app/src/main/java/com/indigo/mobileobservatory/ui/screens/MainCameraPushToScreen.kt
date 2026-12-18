@@ -44,7 +44,7 @@ internal fun rememberMainPushBlocker(viewModel: CameraViewModel): String? {
                 mountMotionState.map { it.isActive }.distinctUntilChanged(),
                 stacking.live.state.map { it.phase }.distinctUntilChanged(),
                 stacking.calibration.state.map { it.busy }.distinctUntilChanged(),
-                planetTracking.ui.map { it.mode }.distinctUntilChanged())
+                planetTrackingUi.map { it.mode }.distinctUntilChanged())
             if (SequenceFeature.ENABLED) inputs.add(sequenceRuntime.state.map { it.phase }.distinctUntilChanged())
             combine(inputs) { Unit }.conflate()
         }

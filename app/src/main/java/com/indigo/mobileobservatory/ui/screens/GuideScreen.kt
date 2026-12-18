@@ -71,7 +71,7 @@ fun GuideScreen(viewModel: CameraViewModel, onBack: () -> Unit) {
     val focal by viewModel.guideFocalLength.collectAsStateWithPageLifecycle()
     val geometry by viewModel.guideCameraGeometry.collectAsStateWithPageLifecycle()
     val picker by viewModel.showGuideDevicePicker.collectAsStateWithPageLifecycle()
-    val devices by viewModel.guideDevices.collectAsStateWithPageLifecycle()
+    val guideCameraChoices by viewModel.availableGuideCameras.collectAsStateWithPageLifecycle()
     val writing by viewModel.guideGainWriteInProgress.collectAsStateWithPageLifecycle()
     var panel by rememberSaveable { mutableStateOf("") }
     var samples by rememberSaveable { mutableIntStateOf(100) }
@@ -85,12 +85,11 @@ fun GuideScreen(viewModel: CameraViewModel, onBack: () -> Unit) {
     val connected = connection is ConnectionState.Connected
 
     if (picker && foreground) {
-        val available = viewModel.camerasAvailableToGuide(devices)
         AlertDialog(onDismissRequest = viewModel::hideGuideDevicePicker,
             title = { Text(stringResource(R.string.select_guide_camera)) },
             text = {
-                if (available.isEmpty()) Text(stringResource(R.string.no_guide_camera_found))
-                else LazyColumn { items(available) { entry ->
+                if (guideCameraChoices.isEmpty()) Text(stringResource(R.string.no_guide_camera_found))
+                else LazyColumn { items(guideCameraChoices) { entry ->
                     TextButton(onClick = { viewModel.hideGuideDevicePicker(); viewModel.connectGuideCameraBySn(entry.serialNumber) }) {
                         Text("${entry.name} · ${entry.serialNumber}")
                     }
@@ -489,29 +488,20 @@ private fun GuideDevices(vm: CameraViewModel, close: () -> Unit) {
     val camera by vm.guideConnectionState.collectAsStateWithPageLifecycle()
     val mount by vm.mountConnectionState.collectAsStateWithPageLifecycle()
     val busy by vm.mountBusy.collectAsStateWithPageLifecycle()
-    val remoteActive by vm.remoteSessionActive.collectAsStateWithPageLifecycle()
     Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(stringResource(R.string.guide_camera))
         Text((camera as? ConnectionState.Connected)?.info?.name ?: stringResource(R.string.disconnected))
-        if (remoteActive) {
-            Text(stringResource(R.string.remote_device_managed_by_host), style = MaterialTheme.typography.bodySmall)
-        } else {
-            Row {
-                TextButton(onClick = { close(); vm.guideCameraManager.enumerateDevices(); vm.showGuideDevicePicker() }) { Text(stringResource(R.string.scan)) }
-                TextButton(onClick = { if (camera is ConnectionState.Connected) vm.disconnectGuideCamera() else { close(); vm.requestGuideConnect() } }) {
-                    Text(stringResource(if (camera is ConnectionState.Connected) R.string.disconnect else R.string.connect))
-                }
+        Row {
+            TextButton(onClick = { close(); vm.scanAndShowGuideDevicePicker() }) { Text(stringResource(R.string.scan)) }
+            TextButton(onClick = { if (camera is ConnectionState.Connected) vm.disconnectGuideCamera() else { close(); vm.requestGuideConnect() } }) {
+                Text(stringResource(if (camera is ConnectionState.Connected) R.string.disconnect else R.string.connect))
             }
         }
         Divider()
         Text(stringResource(R.string.tab_mount))
         Text(stringResource(if (mount is MountConnectionState.Connected) R.string.connected else R.string.disconnected))
-        if (remoteActive) {
-            Text(stringResource(R.string.remote_device_managed_by_host), style = MaterialTheme.typography.bodySmall)
-        } else {
-            TextButton(onClick = { if (mount is MountConnectionState.Connected) vm.disconnectMount() else vm.connectMount() }, enabled = !busy) {
-                Text(stringResource(if (mount is MountConnectionState.Connected) R.string.disconnect else R.string.connect))
-            }
+        TextButton(onClick = { if (mount is MountConnectionState.Connected) vm.disconnectMount() else vm.connectMount() }, enabled = !busy) {
+            Text(stringResource(if (mount is MountConnectionState.Connected) R.string.disconnect else R.string.connect))
         }
     }
 }

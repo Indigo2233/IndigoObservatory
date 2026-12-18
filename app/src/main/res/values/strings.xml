@@ -1431,9 +1431,6 @@
     <string name="remote_badge_reconnecting">reconnecting</string>
     <string name="remote_file_downloading">Downloading %1$s from host…</string>
     <string name="remote_file_download_failed">Host file download failed</string>
-    <string name="remote_file_manage_on_host">Manage host files on the host</string>
+    <string name="remote_file_manage_on_host">Host file operation failed</string>
     <string name="remote_client_view_only">View-only session. Scan the host control QR code to operate devices.</string>
-    <string name="remote_device_managed_by_host">Devices are managed on the host</string>
-    <string name="remote_guide_local_settings">In remote mode, guide exposure, gain and pixel format are applied on the host here. Configure guide algorithms and calibration parameters on the host.</string>
-    <string name="remote_offline_stack_unavailable">In remote mode, run offline stacking and calibration on the host.</string>
 </resources>

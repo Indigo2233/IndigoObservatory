@@ -49,7 +49,7 @@ internal fun irisObservatoryContext(
                 append(" photo=${viewModel.captureFormat.value.name} video=${viewModel.recordFormat.value.name}")
                 if (viewModel.roiApplying.value) append(" applyingRoi=true")
                 if (viewModel.focusAssistEnabled.value) append(" focusAssist=true")
-                val planet = viewModel.planetTracking.ui.value
+                val planet = viewModel.planetTrackingUi.value
                 append(" planetTracking=${planet.mode.name}")
                 if (planet.mode != com.indigo.mobileobservatory.planet.PlanetTrackingMode.OFF) append("/${planet.phase.name}")
             }

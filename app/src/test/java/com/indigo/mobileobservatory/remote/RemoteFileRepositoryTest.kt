@@ -101,7 +101,7 @@ class RemoteFileRepositoryTest {
         val active = File(recordings, "SER/live.ser").also { write(it, "growing") }
         write(File(recordings, "SER/done.ser"), "done")
         var excluded: File? = active
-        val repository = RemoteFileRepository(captures, recordings) { excluded }
+        val repository = RemoteFileRepository(captures, recordings) { listOfNotNull(excluded) }
         val activeId = RemoteFileRepository(captures, recordings)
             .list("recordings", 0, 10, null)
             .files.first { it.name == "live.ser" }
@@ -124,7 +124,7 @@ class RemoteFileRepositoryTest {
         write(File(activeDir, "frame_000002.fits"), "frame-2")
         write(File(recordings, "FITS/done-run/frame_000001.fits"), "done")
         var excluded: File? = activeDir
-        val repository = RemoteFileRepository(captures, recordings) { excluded }
+        val repository = RemoteFileRepository(captures, recordings) { listOfNotNull(excluded) }
         val liveRepo = RemoteFileRepository(captures, recordings)
         val activeIds = liveRepo.list("recordings", 0, 10, null).files
             .filter { it.relativePath.startsWith("FITS/live-run/") }
@@ -139,6 +139,44 @@ class RemoteFileRepositoryTest {
         excluded = null
         assertEquals(3, repository.list("recordings", 0, 10, null).total)
         activeIds.forEach { assertNotNull(repository.find(it)) }
+    }
+
+    @Test
+    fun multipleActiveWriteTargetsAreProtectedTogether() {
+        val activeRecording = File(recordings, "SER/live.ser").also { write(it, "growing") }
+        val activeSequence = File(captures, "Sequences/run-1").apply { mkdirs() }
+        val activeFrame = File(activeSequence, "frame_000001.fits").also { write(it, "frame") }
+        val completed = File(captures, "FITS/done.fits").also { write(it, "done") }
+        var excluded = listOf(activeRecording, activeSequence)
+        val repository = RemoteFileRepository(captures, recordings) { excluded }
+
+        assertEquals(
+            setOf("done.fits"),
+            repository.list(null, 0, 10, null).files.map { it.name }.toSet()
+        )
+        assertTrue(repository.isExcluded(activeRecording))
+        assertTrue(repository.isExcluded(activeFrame))
+        assertTrue(!repository.isExcluded(completed))
+
+        excluded = emptyList()
+        assertEquals(
+            setOf("done.fits", "live.ser", "frame_000001.fits"),
+            repository.list(null, 0, 10, null).files.map { it.name }.toSet()
+        )
+        assertTrue(!repository.isExcluded(activeFrame))
+    }
+
+    @Test
+    fun transientSolveFramesAreDownloadableButNeverListedAndExpire() {
+        val frame = File(root, "polar_align/solve-frame.fits").also { write(it, "fits-bytes") }
+        val repository = RemoteFileRepository(captures, recordings)
+        val entry = repository.registerTransient(frame, "solve", nowMs = 10_000L)
+        assertNotNull(entry)
+        assertEquals("FITS", entry!!.kind)
+        assertEquals(0, repository.list(null, 0, 10, null, nowMs = 10_000L).total)
+        assertEquals(frame.canonicalPath, repository.find(entry.id, nowMs = 10_001L)?.file?.canonicalPath)
+        assertNull(repository.find(entry.id, nowMs = 10_000L + 10 * 60_000L + 1L))
+        assertTrue(!frame.exists())
     }
 
     private fun write(file: File, text: String) {

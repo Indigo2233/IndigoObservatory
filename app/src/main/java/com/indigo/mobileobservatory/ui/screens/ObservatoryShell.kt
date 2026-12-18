@@ -603,10 +603,11 @@ private fun ObservatoryContent(
     val opticsRevision by vm.pointingOpticsRevision.collectAsStateWithPageLifecycle()
     val roi by vm.roi.collectAsStateWithPageLifecycle()
     val binning by vm.binning.collectAsStateWithPageLifecycle()
+    val roiSensorScale by vm.cameraRoiSensorScale.collectAsStateWithPageLifecycle()
     val opticsConfiguration = remember(opticsRevision, connection, guideConnection, guideGeometry, roi, binning) { vm.pointingOpticsConfiguration() }
     val cameraInfo = (connection as? ConnectionState.Connected)?.info
-    val cameraFrameHints = remember(connection, roi, binning) {
-        PlateSolveOptics.cameraHints(cameraInfo, roi, vm.cameraManager.activeCamera?.roiSensorScale ?: 1, binning)
+    val cameraFrameHints = remember(connection, roi, binning, roiSensorScale) {
+        PlateSolveOptics.cameraHints(cameraInfo, roi, roiSensorScale, binning)
     }
     val pointingEstimate by vm.pointingRepository.estimate.collectAsStateWithPageLifecycle()
     val directObservations by vm.pointingRepository.directObservations.collectAsStateWithPageLifecycle()
@@ -664,19 +665,21 @@ private fun ObservatoryContent(
             val polarConnection by vm.connectionState.collectAsStateWithHostLifecycle()
             val polarRoi by vm.roi.collectAsStateWithHostLifecycle()
             val polarBinning by vm.binning.collectAsStateWithHostLifecycle()
-            val preview by vm.previewBitmap.collectAsStateWithPageLifecycle()
+            val exposureMin by vm.cameraExposureMinUs.collectAsStateWithHostLifecycle()
+            val exposureMax by vm.cameraExposureMaxUs.collectAsStateWithHostLifecycle()
+            val capturePreview by vm.capturePreviewFrame.collectAsStateWithPageLifecycle()
+            val preview = capturePreview?.bitmap
             val exposure by vm.exposureUs.collectAsStateWithHostLifecycle()
-            val camera = vm.cameraManager.activeCamera
             val polarCameraInfo = (polarConnection as? ConnectionState.Connected)?.info
-            val polarFrameHints = remember(polarConnection, polarRoi, polarBinning) {
-                PlateSolveOptics.cameraHints(polarCameraInfo, polarRoi, camera?.roiSensorScale ?: 1, polarBinning)
+            val polarFrameHints = remember(polarConnection, polarRoi, polarBinning, roiSensorScale) {
+                PlateSolveOptics.cameraHints(polarCameraInfo, polarRoi, roiSensorScale, polarBinning)
             }
             key(virtual) { PolarAlignmentScreen(mountCoordinates = polarCoordinates, mountSite = site, mountBusy = busy,
                 mountMoveStatus = moveStatus, mountStopSignal = stopSignal, cameraInfo = polarCameraInfo,
                 cameraFrameHints = polarFrameHints,
                 cameraConnected = polarConnection is ConnectionState.Connected, cameraPreviewBitmap = preview,
-                cameraExposureUs = exposure, cameraExposureMinUs = camera?.exposureRange?.min ?: 1000f,
-                cameraExposureMaxUs = camera?.hwExposureMaxUs ?: 30_000_000f,
+                cameraExposureUs = exposure, cameraExposureMinUs = exposureMin,
+                cameraExposureMaxUs = exposureMax,
                 cameraPreviewSettings = vm.cameraPreviewSettings(),
                 solver = virtual, simulation = virtual != null,
                 onReadMountSite = vm::readMountSite, onSyncPhoneSiteToMount = vm::syncPhoneSiteToMount,

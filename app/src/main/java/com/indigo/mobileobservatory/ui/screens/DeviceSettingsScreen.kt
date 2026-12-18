@@ -346,10 +346,9 @@ private fun saveDeviceDraft(vm: CameraViewModel, destination: DeviceControlDesti
             }
             DeviceControlDestination.FILTER -> {
                 val count = f.getValue("count").toInt()
-                if (count != vm.filterWheelInfo.value?.slotCount) vm.setFilterWheelSlotCount(count)
-                repeat(count) { vm.setFilterWheelSlotName(it, f["name$it"].orEmpty().ifBlank { "${it + 1}" }) }
-                vm.setFilterWheelBidirectional(f["bidirectional"] == "1")
-                success(f + (0 until count).associate { "name$it" to f["name$it"].orEmpty().ifBlank { "${it + 1}" } })
+                val names = (0 until count).map { it to f["name$it"].orEmpty().ifBlank { "${it + 1}" } }
+                vm.applyFilterWheelConfiguration(count, names.map { it.second }, f["bidirectional"] == "1")
+                success(f + names.associate { "name${it.first}" to it.second })
             }
             DeviceControlDestination.ROTATOR -> {
                 vm.setRotatorStepsPerDegree(f.getValue("scale").toInt())

@@ -231,6 +231,7 @@ fun PlayerScreen(
     val remoteTransfers by (remoteClient?.fileTransfers ?: emptyRemoteTransfers)
         .collectAsStateWithPageLifecycle()
     var pendingRemoteEntry by remember { mutableStateOf<RemoteFileEntry?>(null) }
+    var selectedRemoteEntry by remember { mutableStateOf<RemoteFileEntry?>(null) }
     com.indigo.mobileobservatory.ui.components.ReportObservatoryImmersion(selectedFile != null && !showFilePicker)
     var refreshTrigger by remember { mutableIntStateOf(0) }
     val importer: LibraryImportViewModel = androidx.lifecycle.viewmodel.compose.viewModel(key = "library-import")
@@ -292,6 +293,7 @@ fun PlayerScreen(
     }
 
     val leaveFile: () -> Unit = {
+        selectedRemoteEntry = null
         if (initialFile != null) onBack() else { selectedFile = null; showFilePicker = true }
     }
     val navigateBack: () -> Unit = {
@@ -441,6 +443,7 @@ fun PlayerScreen(
                                 if (entry.kind.equals("MP4", ignoreCase = true)) {
                                     openMp4(context, downloaded)
                                 } else {
+                                    selectedRemoteEntry = entry
                                     selectedFile = VideoFileInfo(
                                         file = downloaded,
                                         name = entry.name,
@@ -518,11 +521,7 @@ fun PlayerScreen(
                     MediaLibrary.describe(file)?.let { selectedFile = it; showFilePicker = false }
                 },
                 onSolve = {
-                    if (remoteActive) {
-                        Toast.makeText(context, R.string.remote_file_manage_on_host, Toast.LENGTH_SHORT).show()
-                    } else {
-                        plateSolvePath = (firstFitsIn(info.file) ?: info.file).absolutePath
-                    }
+                    plateSolvePath = (firstFitsIn(info.file) ?: info.file).absolutePath
                 },
                 onStackFile = onStackFile?.let { launch -> { file: File ->
                     launch(file)
@@ -532,7 +531,30 @@ fun PlayerScreen(
                 } },
                 onDelete = {
                     if (remoteActive) {
-                        Toast.makeText(context, R.string.remote_file_manage_on_host, Toast.LENGTH_SHORT).show()
+                        val entry = selectedRemoteEntry
+                        if (entry != null && !deletingFile) {
+                            deletingFile = true
+                            scope.launch {
+                                val result = runCatching {
+                                    remoteClient?.deleteRemoteFile(entry.id)
+                                        ?: error("未连接 Host")
+                                }
+                                deletingFile = false
+                                if (result.isSuccess) {
+                                    remoteClient?.refreshFileList(
+                                        remoteScopeFor(selectedCategory), "", 0, 200
+                                    )
+                                    if (selectedFile == info) leaveFile()
+                                } else {
+                                    Toast.makeText(
+                                        context,
+                                        result.exceptionOrNull()?.message
+                                            ?: context.getString(R.string.remote_file_manage_on_host),
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                            }
+                        }
                     } else {
                         if (deletingFile) return@PlaybackView
                         deletingFile = true
@@ -554,13 +576,24 @@ fun PlayerScreen(
                     }
                 },
                 onRename = { renamed ->
-                    if (remoteActive) {
-                        Toast.makeText(context, R.string.remote_file_manage_on_host, Toast.LENGTH_SHORT).show()
-                    } else {
+                    if (!remoteActive) {
                         refreshTrigger++
                         selectedFile = MediaLibrary.describe(renamed)
                     }
                 },
+                remoteRename = if (remoteActive) {
+                    selectedRemoteEntry?.let { entry ->
+                        { requestedStem ->
+                            val renamed = remoteClient?.renameRemoteFile(entry.id, requestedStem)
+                                ?: error("未连接 Host")
+                            selectedRemoteEntry = entry.copy(id = renamed.id, name = renamed.name)
+                            selectedFile = info.copy(name = renamed.name)
+                            remoteClient?.refreshFileList(
+                                remoteScopeFor(selectedCategory), "", 0, 200
+                            )
+                        }
+                    }
+                } else null,
                 onReleaseRenameLease = {
                     selectedMediaLease?.close()
                     selectedMediaLease = null
@@ -607,6 +640,7 @@ private fun PlaybackView(
     onSolarScanFile: ((File) -> Unit)? = null,
     onDelete: () -> Unit = {},
     onRename: (File) -> Unit = {},
+    remoteRename: (suspend (String) -> Unit)? = null,
     onReleaseRenameLease: () -> Unit = {},
     onReacquireRenameLease: () -> Unit = {},
     onNavigateUp: (() -> Unit)? = null,
@@ -631,6 +665,7 @@ private fun PlaybackView(
             waitingForMediaLease = waitingForMediaLease,
             deletingFile = deletingFile,
             onRename = onRename,
+            remoteRename = remoteRename,
             onReleaseRenameLease = onReleaseRenameLease,
             onReacquireRenameLease = onReacquireRenameLease,
             externalUp = onNavigateUp != null,
@@ -1005,6 +1040,7 @@ private fun ImageViewScreen(
     waitingForMediaLease: Boolean,
     deletingFile: Boolean,
     onRename: (File) -> Unit = {},
+    remoteRename: (suspend (String) -> Unit)? = null,
     onReleaseRenameLease: () -> Unit = {},
     onReacquireRenameLease: () -> Unit = {},
     externalUp: Boolean = false,
@@ -1266,19 +1302,24 @@ private fun ImageViewScreen(
                     scope.launch {
                         onReleaseRenameLease()
                         try {
-                            val result = withContext(Dispatchers.IO) {
-                                runCatching {
-                                    val indexed = indexedMedia.ifEmpty {
-                                        MediaLibrary.list(recordingsDir, capturesDir, MediaCategory.RECENT, excludeFile)
+                            val result: Result<File?> = runCatching {
+                                if (remoteRename != null) {
+                                    remoteRename(name)
+                                    null
+                                } else {
+                                    withContext(Dispatchers.IO) {
+                                        val indexed = indexedMedia.ifEmpty {
+                                            MediaLibrary.list(recordingsDir, capturesDir, MediaCategory.RECENT, excludeFile)
+                                        }
+                                        MediaRename.rename(original, name, indexed, onRewritten = { recipeStore.refresh(it) })
+                                            .also { recipeStore.rename(original, it) }
                                     }
-                                    MediaRename.rename(original, name, indexed, onRewritten = { recipeStore.refresh(it) })
-                                        .also { recipeStore.rename(original, it) }
                                 }
                             }
                             result.onSuccess { renamed ->
                                 fileToRename = null
                                 renameError = null
-                                onRename(renamed)
+                                if (renamed != null) onRename(renamed)
                             }.onFailure { failure ->
                                 renameError = context.getString(when (failure.message) {
                                     "name_empty", "name_invalid", "name_too_long", "name_exists" ->
@@ -1571,7 +1612,11 @@ private fun ImageViewScreen(
                 }
             }
             if (!editing) {
-                IconButton(onClick = { fileToRename = fileInfo.file; renameText = fileInfo.file.nameWithoutExtension; renameError = null },
+                IconButton(onClick = {
+                    fileToRename = fileInfo.file
+                    renameText = fileInfo.name.substringBeforeLast('.', fileInfo.name)
+                    renameError = null
+                },
                     enabled = fileInfo.file.isFile && !exporting) {
                     Icon(Icons.Default.Edit, stringResource(R.string.rename), tint = ObservatoryTheme.colors.onImage)
                 }

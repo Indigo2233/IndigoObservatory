@@ -36,6 +36,7 @@ import com.indigo.mobileobservatory.astrometry.retrySolveCapture
 import com.indigo.mobileobservatory.astrometry.solveWithFallback
 import com.indigo.mobileobservatory.mount.MountModule
 import com.indigo.mobileobservatory.mount.MountAccessMode
+import com.indigo.mobileobservatory.mount.MountBluetoothDevice
 import com.indigo.mobileobservatory.mount.MountCoordinates
 import com.indigo.mobileobservatory.mount.MountDirection
 import com.indigo.mobileobservatory.mount.MountMotionType
@@ -46,6 +47,7 @@ import com.indigo.mobileobservatory.solar.SolarFrameCadence
 import com.indigo.mobileobservatory.mount.MountTrackingRate
 import com.indigo.mobileobservatory.mount.MountProtocolType
 import com.indigo.mobileobservatory.mount.MountTransportType
+import com.indigo.mobileobservatory.mount.MountUsbDevice
 import com.indigo.mobileobservatory.mount.SkyWatcherMountMode
 import com.indigo.mobileobservatory.astro.CoordinateTransform
 import com.indigo.mobileobservatory.astro.EquatorialCoordinates
@@ -78,6 +80,7 @@ import com.indigo.mobileobservatory.pointing.OpticalObservationKind
 import com.indigo.mobileobservatory.mount.PrecisionGotoProgress
 import com.indigo.mobileobservatory.ui.components.RecordLimit
 import com.indigo.mobileobservatory.ui.components.RecordLimitType
+import com.indigo.mobileobservatory.ui.devices.DeviceControlDestination
 import com.indigo.mobileobservatory.util.DeterministicResourceCleaner
 import com.indigo.mobileobservatory.util.FileLogger
 import com.indigo.mobileobservatory.util.ImageUtils
@@ -246,8 +249,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         _guideExposing.value = false
         guidePreviewPipeline.stop(clearFrame = false)
         runCatching { planetTracking.leaveCapture() }
-        if (autofocusProgress.value.running) runCatching { stopStandaloneAutofocus() }
-        if (_isRecording.value || _recordingFinalizing.value) runCatching { stopRecording() }
+        if (_autofocusProgress.value.running) runCatching { stopLocalAutofocus() }
+        if (_isRecording.value || _recordingFinalizing.value) runCatching { stopLocalRecording() }
         val livePhase = stacking.live.state.value.phase
         if (livePhase == LiveStackPhase.RUNNING || livePhase == LiveStackPhase.PAUSING) {
             runCatching { stacking.live.pause("remote_session") }
@@ -260,7 +263,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     @Volatile private var activePreviewTraits: PixelTraits? = null
     @Volatile private var recordingDisplayTraits: PixelTraits? = null
     private val _cameraCfa = MutableStateFlow(SerCfaInterpretation.AUTO)
-    val cameraCfa = _cameraCfa.asStateFlow()
+    val cameraCfa: StateFlow<SerCfaInterpretation> =
+        remoteMirror.override(_cameraCfa.asStateFlow()) { remoteCameraCfa(it) }
     private val _showCameraCfaDialog = MutableStateFlow(false)
     val showCameraCfaDialog = _showCameraCfaDialog.asStateFlow()
     private val _cameraCfaApplying = MutableStateFlow(false)
@@ -285,10 +289,15 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private val fitsWriter = FITSWriter()
     private val mountModule = MountModule(application, viewModelScope)
     internal val planetTracking = PlanetCaptureCoordinator(viewModelScope, mountModule, ::canMoveForPlanet)
+    internal val planetTrackingUi: StateFlow<PlanetCaptureUi> =
+        remoteMirror.override(planetTracking.ui) { remotePlanetCaptureUi(it) }
+    val planetTrackingEnabled: Boolean
+        get() = planetTrackingUi.value.mode != com.indigo.mobileobservatory.planet.PlanetTrackingMode.OFF
     private val planetFrameLock = Any()
     val mountMotionState: StateFlow<MountMotionState> =
         remoteMirror.override(mountModule.motionState) { remoteMountMotionState(it) }
-    val precisionGotoProgress: StateFlow<PrecisionGotoProgress> = mountModule.precisionGotoProgress
+    val precisionGotoProgress: StateFlow<PrecisionGotoProgress> =
+        remoteMirror.override(mountModule.precisionGotoProgress, ::remotePrecisionGotoProgress)
     private val astapRunner = AstapRunner(application)
     private val _virtualObservation = MutableStateFlow<com.indigo.mobileobservatory.simulation.VirtualObservatorySession?>(null)
     val virtualObservation = _virtualObservation.asStateFlow()
@@ -399,6 +408,25 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
     val accessoryDevices: StateFlow<List<AccessoryDeviceEntry>> = accessoryManager.devices
     val accessoryScanError: StateFlow<String?> = accessoryManager.scanError
+    private val occupiedAccessoryIds: Flow<Set<Int>> = combine(
+        accessoryManager.activeFilterWheelDeviceId,
+        accessoryManager.activeFocuserDeviceId,
+        accessoryManager.activeCoverDeviceId,
+        accessoryManager.activeRotatorDeviceId,
+        accessoryManager.activePowerBoxDeviceId
+    ) { filterWheel, focuser, cover, rotator, powerBox ->
+        setOfNotNull(filterWheel, focuser, cover, rotator, powerBox)
+    }
+    private val localAccessoryChoices: Flow<List<AccessoryDeviceChoice>> = combine(
+        accessoryManager.devices,
+        occupiedAccessoryIds
+    ) { devices, occupied ->
+        devices.filter { it.usbDevice.deviceId !in occupied }.map(::localAccessoryDeviceChoice)
+    }
+    val availableAccessoryDevices: StateFlow<List<AccessoryDeviceChoice>> =
+        combine(localAccessoryChoices, remoteClient.state) { local, remote ->
+            if (remote.isRemoteActive) remoteAccessoryChoices(remote) else local
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val activeFilterWheelDeviceId: StateFlow<Int?> = accessoryManager.activeFilterWheelDeviceId
     val activeFocuserDeviceId: StateFlow<Int?> = accessoryManager.activeFocuserDeviceId
     val activeCoverDeviceId: StateFlow<Int?> = accessoryManager.activeCoverDeviceId
@@ -565,6 +593,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     val connectionState: StateFlow<ConnectionState> =
         remoteMirror.override(cameraManager.connectionState) { remoteConnectionState(it) }
     val devices: StateFlow<List<DeviceEntry>> = cameraManager.devices
+    val availableMainCameras: StateFlow<List<CameraDeviceChoice>> =
+        combine(cameraManager.devices, remoteClient.state) { devices, remote ->
+            if (remote.isRemoteActive) remoteMainCameraChoices(remote)
+            else camerasAvailableToMain(devices).map(::localCameraDeviceChoice)
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     private val _exposureUs = MutableStateFlow(10_000f)
     val exposureUs: StateFlow<Float> =
@@ -699,6 +732,27 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         remoteMirror.override(_exposureUiMaxUs.asStateFlow()) {
             it.camera.exposureUiMaxUs ?: it.camera.exposureMaxUs ?: 86_400_000_000f
         }
+    val cameraExposureMinUs: StateFlow<Float> =
+        combine(cameraManager.connectionState, remoteClient.state) { _, remote ->
+            if (remote.isRemoteActive) {
+                remote.camera.exposureMinUs ?: remote.camera.exposureUiMinUs ?: 1_000f
+            } else {
+                cameraManager.activeCamera?.exposureRange?.min ?: 1_000f
+            }
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, 1_000f)
+    val cameraExposureMaxUs: StateFlow<Float> =
+        combine(cameraManager.connectionState, remoteClient.state) { _, remote ->
+            if (remote.isRemoteActive) {
+                remote.camera.exposureMaxUs ?: remote.camera.exposureUiMaxUs ?: 30_000_000f
+            } else {
+                cameraManager.activeCamera?.hwExposureMaxUs ?: 30_000_000f
+            }
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, 30_000_000f)
+    val cameraRoiSensorScale: StateFlow<Int> =
+        combine(cameraManager.connectionState, remoteClient.state, _roi, _binning) { _, remote, _, _ ->
+            if (remote.isRemoteActive) remote.camera.roiSensorScale.coerceAtLeast(1)
+            else cameraManager.activeCamera?.roiSensorScale ?: 1
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, 1)
 
     private val _exposureCountdown = MutableStateFlow(0f)
     val exposureCountdown: StateFlow<Float> = _exposureCountdown.asStateFlow()
@@ -711,23 +765,27 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _autoExposureMode = MutableStateFlow(AutoExposureMode.OFF)
     val autoExposureMode: StateFlow<AutoExposureMode> =
-        remoteMirror.override(_autoExposureMode.asStateFlow()) { AutoExposureMode.OFF }
+        remoteMirror.override(_autoExposureMode.asStateFlow()) { remoteAutoExposureMode(it) }
 
     private val _fps = MutableStateFlow(0f)
     val fps: StateFlow<Float> =
         remoteMirror.override(_fps.asStateFlow()) { it.camera.fps }
 
     private val _isRecording = MutableStateFlow(false)
-    val isRecording: StateFlow<Boolean> = _isRecording.asStateFlow()
+    val isRecording: StateFlow<Boolean> =
+        remoteMirror.override(_isRecording.asStateFlow()) { it.recording.active }
 
     private val _recordingFrameCount = MutableStateFlow(0)
-    val recordingFrameCount: StateFlow<Int> = _recordingFrameCount.asStateFlow()
+    val recordingFrameCount: StateFlow<Int> =
+        remoteMirror.override(_recordingFrameCount.asStateFlow()) { it.recording.frameCount }
 
     private val _recordingDurationMs = MutableStateFlow(0L)
-    val recordingDurationMs: StateFlow<Long> = _recordingDurationMs.asStateFlow()
+    val recordingDurationMs: StateFlow<Long> =
+        remoteMirror.override(_recordingDurationMs.asStateFlow()) { it.recording.durationMs }
 
     private val _recordingBytes = MutableStateFlow(0L)
-    val recordingBytes: StateFlow<Long> = _recordingBytes.asStateFlow()
+    val recordingBytes: StateFlow<Long> =
+        remoteMirror.override(_recordingBytes.asStateFlow()) { it.recording.bytes }
 
     private val _previewPaused = MutableStateFlow(false)
     val previewPaused: StateFlow<Boolean> =
@@ -798,6 +856,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     val guideConnectionState: StateFlow<ConnectionState> =
         remoteMirror.override(guideCameraManager.connectionState) { remoteGuideConnectionState(it) }
     val guideDevices: StateFlow<List<DeviceEntry>> = guideCameraManager.devices
+    val availableGuideCameras: StateFlow<List<CameraDeviceChoice>> =
+        combine(guideCameraManager.devices, remoteClient.state) { devices, remote ->
+            if (remote.isRemoteActive) remoteGuideCameraChoices(remote)
+            else camerasAvailableToGuide(devices).map(::localCameraDeviceChoice)
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     private val _guidePreviewBitmap = MutableStateFlow<Bitmap?>(null)
     val guidePreviewBitmap: StateFlow<Bitmap?> = _guidePreviewBitmap.asStateFlow()
@@ -815,22 +878,30 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             if (remote.isRemoteActive) remoteGuideDisplayFrame(remote, frame) else local
         }.stateIn(viewModelScope, SharingStarted.Eagerly, _guideDisplayFrame.value)
     private val _guideCalibrationSteps = MutableStateFlow(12)
-    val guideCalibrationSteps = _guideCalibrationSteps.asStateFlow()
+    val guideCalibrationSteps: StateFlow<Int> =
+        remoteMirror.override(_guideCalibrationSteps.asStateFlow()) { it.guide.calibrationSteps }
     private val _guideCalibrationDistance = MutableStateFlow(25f)
-    val guideCalibrationDistance = _guideCalibrationDistance.asStateFlow()
+    val guideCalibrationDistance: StateFlow<Float> =
+        remoteMirror.override(_guideCalibrationDistance.asStateFlow()) { it.guide.calibrationDistancePx }
     private val _guideFocalLength = MutableStateFlow(0f)
-    val guideFocalLength = _guideFocalLength.asStateFlow()
+    val guideFocalLength: StateFlow<Float> =
+        remoteMirror.override(_guideFocalLength.asStateFlow()) { it.guide.focalLengthMm }
     private val _guideBacklashEnabled = MutableStateFlow(true)
-    val guideBacklashEnabled = _guideBacklashEnabled.asStateFlow()
+    val guideBacklashEnabled: StateFlow<Boolean> =
+        remoteMirror.override(_guideBacklashEnabled.asStateFlow()) { it.guide.backlashEnabled }
     private val guideDecBacklash = com.indigo.mobileobservatory.guide.GuideBacklashCompensation()
     private val _guideReadoutMode = MutableStateFlow(com.indigo.mobileobservatory.camera.ReadoutMode.NORMAL)
-    val guideReadoutMode = _guideReadoutMode.asStateFlow()
+    val guideReadoutMode: StateFlow<com.indigo.mobileobservatory.camera.ReadoutMode> =
+        remoteMirror.override(_guideReadoutMode.asStateFlow()) { remoteGuideReadoutMode(it) }
     private val _guideReadoutModes = MutableStateFlow<List<com.indigo.mobileobservatory.camera.ReadoutMode>>(emptyList())
-    val guideReadoutModes = _guideReadoutModes.asStateFlow()
+    val guideReadoutModes: StateFlow<List<com.indigo.mobileobservatory.camera.ReadoutMode>> =
+        remoteMirror.override(_guideReadoutModes.asStateFlow()) { remoteGuideReadoutModes(it) }
     private val _guideNativeReadoutModes = MutableStateFlow<List<com.indigo.mobileobservatory.camera.CameraNativeReadoutMode>>(emptyList())
-    val guideNativeReadoutModes = _guideNativeReadoutModes.asStateFlow()
+    val guideNativeReadoutModes: StateFlow<List<com.indigo.mobileobservatory.camera.CameraNativeReadoutMode>> =
+        remoteMirror.override(_guideNativeReadoutModes.asStateFlow()) { remoteGuideNativeReadoutModes(it) }
     private val _guideNativeReadoutId = MutableStateFlow("")
-    val guideNativeReadoutId = _guideNativeReadoutId.asStateFlow()
+    val guideNativeReadoutId: StateFlow<String> =
+        remoteMirror.override(_guideNativeReadoutId.asStateFlow()) { remoteGuideNativeReadoutId(it) }
 
     private val _guideExposureUs = MutableStateFlow(1_000_000f)
     val guideExposureUs: StateFlow<Float> =
@@ -902,10 +973,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     val showGuideDevicePicker: StateFlow<Boolean> = _showGuideDevicePicker.asStateFlow()
 
     private val _guideRaAggressiveness = MutableStateFlow(0.7f)
-    val guideRaAggressiveness: StateFlow<Float> = _guideRaAggressiveness.asStateFlow()
+    val guideRaAggressiveness: StateFlow<Float> =
+        remoteMirror.override(_guideRaAggressiveness.asStateFlow()) { it.guide.raAggressiveness }
 
     private val _guideDecAggressiveness = MutableStateFlow(1.0f)
-    val guideDecAggressiveness: StateFlow<Float> = _guideDecAggressiveness.asStateFlow()
+    val guideDecAggressiveness: StateFlow<Float> =
+        remoteMirror.override(_guideDecAggressiveness.asStateFlow()) { it.guide.decAggressiveness }
 
     private val _guideHistory = MutableStateFlow<List<GuideHistoryPoint>>(emptyList())
     val guideHistory: StateFlow<List<GuideHistoryPoint>> =
@@ -927,33 +1000,48 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     val guidePulseMsPerPx: StateFlow<Float> = _guidePulseMsPerPx.asStateFlow()
 
     private val _guideMinMovePx = MutableStateFlow(0.2f)
-    val guideMinMovePx: StateFlow<Float> = _guideMinMovePx.asStateFlow()
+    val guideMinMovePx: StateFlow<Float> =
+        remoteMirror.override(_guideMinMovePx.asStateFlow()) { it.guide.minMovePx }
     private val _guideDecMinMovePx = MutableStateFlow(0.2f)
-    val guideDecMinMovePx = _guideDecMinMovePx.asStateFlow()
+    val guideDecMinMovePx: StateFlow<Float> =
+        remoteMirror.override(_guideDecMinMovePx.asStateFlow()) { it.guide.decMinMovePx }
 
     private val _guideAlgorithm = MutableStateFlow(GuideAlgorithm.HYSTERESIS)
-    val guideAlgorithm: StateFlow<GuideAlgorithm> = _guideAlgorithm.asStateFlow()
+    val guideAlgorithm: StateFlow<GuideAlgorithm> =
+        remoteMirror.override(_guideAlgorithm.asStateFlow()) { remoteGuideAlgorithm(it, dec = false) }
     private val _guideDecAlgorithm = MutableStateFlow(GuideAlgorithm.RESIST_SWITCH)
-    val guideDecAlgorithm = _guideDecAlgorithm.asStateFlow()
+    val guideDecAlgorithm: StateFlow<GuideAlgorithm> =
+        remoteMirror.override(_guideDecAlgorithm.asStateFlow()) { remoteGuideAlgorithm(it, dec = true) }
     private val _guideFilterParameters = MutableStateFlow(com.indigo.mobileobservatory.guide.GuideFilterParameters())
-    val guideFilterParameters = _guideFilterParameters.asStateFlow()
+    val guideFilterParameters: StateFlow<com.indigo.mobileobservatory.guide.GuideFilterParameters> =
+        remoteMirror.override(_guideFilterParameters.asStateFlow()) {
+            remoteGuideFilterParameters(it.guide.filterParameters)
+        }
     private val _guideDecFilterParameters = MutableStateFlow(com.indigo.mobileobservatory.guide.GuideFilterParameters())
-    val guideDecFilterParameters = _guideDecFilterParameters.asStateFlow()
+    val guideDecFilterParameters: StateFlow<com.indigo.mobileobservatory.guide.GuideFilterParameters> =
+        remoteMirror.override(_guideDecFilterParameters.asStateFlow()) {
+            remoteGuideFilterParameters(it.guide.decFilterParameters)
+        }
 
     private val _guideMultiStarEnabled = MutableStateFlow(true)
-    val guideMultiStarEnabled: StateFlow<Boolean> = _guideMultiStarEnabled.asStateFlow()
+    val guideMultiStarEnabled: StateFlow<Boolean> =
+        remoteMirror.override(_guideMultiStarEnabled.asStateFlow()) { it.guide.multiStarEnabled }
 
     private val _guideCalibrationPulseMs = MutableStateFlow(1200)
-    val guideCalibrationPulseMs: StateFlow<Int> = _guideCalibrationPulseMs.asStateFlow()
+    val guideCalibrationPulseMs: StateFlow<Int> =
+        remoteMirror.override(_guideCalibrationPulseMs.asStateFlow()) { it.guide.calibrationPulseMs }
 
     private val _guideRateSidereal = MutableStateFlow(.5f)
-    val guideRateSidereal = _guideRateSidereal.asStateFlow()
+    val guideRateSidereal: StateFlow<Float> =
+        remoteMirror.override(_guideRateSidereal.asStateFlow()) { it.guide.rateSidereal }
 
     private val _guideReverseRa = MutableStateFlow(false)
-    val guideReverseRa: StateFlow<Boolean> = _guideReverseRa.asStateFlow()
+    val guideReverseRa: StateFlow<Boolean> =
+        remoteMirror.override(_guideReverseRa.asStateFlow()) { it.guide.reverseRa }
 
     private val _guideReverseDec = MutableStateFlow(false)
-    val guideReverseDec: StateFlow<Boolean> = _guideReverseDec.asStateFlow()
+    val guideReverseDec: StateFlow<Boolean> =
+        remoteMirror.override(_guideReverseDec.asStateFlow()) { it.guide.reverseDec }
 
     private val frameSnapshots = FrameSnapshotRequests<CameraCfaLayout.Snapshot>()
     private val cameraDefaultsMutex = Mutex()
@@ -982,7 +1070,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private val _auxiliaryCaptureBusy = MutableStateFlow(false)
     val auxiliaryCaptureBusy = _auxiliaryCaptureBusy.asStateFlow()
     private val _guideCameraGeometry = MutableStateFlow<com.indigo.mobileobservatory.astro.ConnectedOpticsGeometry?>(null)
-    val guideCameraGeometry = _guideCameraGeometry.asStateFlow()
+    val guideCameraGeometry: StateFlow<com.indigo.mobileobservatory.astro.ConnectedOpticsGeometry?> =
+        remoteMirror.override(_guideCameraGeometry.asStateFlow(), ::remoteGuideGeometry)
     private val _guidePixelFormat = MutableStateFlow(PixelFormat.MONO8)
     val guidePixelFormat: StateFlow<PixelFormat> =
         remoteMirror.overrideLocal(_guidePixelFormat.asStateFlow()) { remote, local ->
@@ -1059,7 +1148,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     @Volatile private var solarRecordingCadence: SolarFrameCadence? = null
     @Volatile private var recordingSaveToGallery = false
     private val _recordingFinalizing = MutableStateFlow(false)
-    val recordingFinalizing = _recordingFinalizing.asStateFlow()
+    val recordingFinalizing: StateFlow<Boolean> =
+        remoteMirror.override(_recordingFinalizing.asStateFlow()) { it.recording.finalizing }
     private val _stackRoiApplyState = MutableStateFlow(StackRoiApplyState())
     val stackRoiApplyState = _stackRoiApplyState.asStateFlow()
 
@@ -1072,10 +1162,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private val dslrStillBusy = java.util.concurrent.atomic.AtomicBoolean(false)
 
     private val _recordFormat = MutableStateFlow(RecordFormat.MP4)
-    val recordFormat: StateFlow<RecordFormat> = _recordFormat.asStateFlow()
+    val recordFormat: StateFlow<RecordFormat> =
+        remoteMirror.override(_recordFormat.asStateFlow()) { remoteRecordFormat(it) }
 
     private val _recordLimit = MutableStateFlow(RecordLimit(RecordLimitType.NONE, 0))
-    val recordLimit: StateFlow<RecordLimit> = _recordLimit.asStateFlow()
+    val recordLimit: StateFlow<RecordLimit> =
+        remoteMirror.override(_recordLimit.asStateFlow()) { remoteRecordLimit(it) }
 
     private val _captureSelection = MutableStateFlow(CaptureSelection())
     val captureSelection: StateFlow<CaptureSelection> =
@@ -1094,6 +1186,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     init { frameProcessor.vulkanBayerPreview = _vulkanPreviewEnabled.value }
 
     fun setVulkanPreview(enabled: Boolean) {
+        if (remoteActive()) return
         val useGpu = enabled && supportsVulkanPreview
         if (useGpu == _vulkanPreviewEnabled.value) return
         frameProcessor.vulkanBayerPreview = useGpu
@@ -1123,36 +1216,110 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     val mountConnectionState =
         remoteMirror.override(mountModule.mountConnectionState) { remoteMountConnectionState(it) }
-    val mountHost = mountModule.mountHost
-    val mountPort = mountModule.mountPort
-    val synScanHost = mountModule.synScanHost
-    val synScanPort = mountModule.synScanPort
-    val skyWatcherMountMode = mountModule.skyWatcherMountMode
-    val mountTransport = mountModule.mountTransport
-    val mountUsbDevices = mountModule.mountUsbDevices
-    val mountUsbDeviceId = mountModule.mountUsbDeviceId
-    val mountBaudRate = mountModule.mountBaudRate
-    val mountBluetoothDevices = mountModule.mountBluetoothDevices
-    val mountBluetoothAddress = mountModule.mountBluetoothAddress
-    val mountProtocol = mountModule.mountProtocol
+    private val mountHostDraft = RemoteTextFieldDraft(maxLength = 255)
+    private val mountPortDraft = RemoteTextFieldDraft(maxLength = 5, digitsOnly = true)
+    private val synScanHostDraft = RemoteTextFieldDraft(maxLength = 255)
+    private val synScanPortDraft = RemoteTextFieldDraft(maxLength = 5, digitsOnly = true)
+    private val mountBaudRateDraft = RemoteTextFieldDraft(maxLength = 7, digitsOnly = true)
+    val mountHost: StateFlow<String> = combine(
+        mountModule.mountHost, remoteClient.state, mountHostDraft.text
+    ) { local, remote, draft ->
+        if (!remote.isRemoteActive) local else draft ?: remote.mount.host ?: local
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, mountModule.mountHost.value)
+    val mountPort: StateFlow<String> = combine(
+        mountModule.mountPort, remoteClient.state, mountPortDraft.text
+    ) { local, remote, draft ->
+        if (!remote.isRemoteActive) local else draft ?: remote.mount.port ?: local
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, mountModule.mountPort.value)
+    val synScanHost: StateFlow<String> = combine(
+        mountModule.synScanHost, remoteClient.state, synScanHostDraft.text
+    ) { local, remote, draft ->
+        if (!remote.isRemoteActive) local else draft ?: remote.mount.synScanHost ?: local
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, mountModule.synScanHost.value)
+    val synScanPort: StateFlow<String> = combine(
+        mountModule.synScanPort, remoteClient.state, synScanPortDraft.text
+    ) { local, remote, draft ->
+        if (!remote.isRemoteActive) local else draft ?: remote.mount.synScanPort ?: local
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, mountModule.synScanPort.value)
+    val skyWatcherMountMode: StateFlow<SkyWatcherMountMode> =
+        remoteMirror.overrideLocal(mountModule.skyWatcherMountMode) { remote, local ->
+            remoteSkyWatcherMountMode(remote) ?: local
+        }
+    val mountTransport: StateFlow<MountTransportType> =
+        remoteMirror.overrideLocal(mountModule.mountTransport) { remote, local ->
+            remoteMountTransport(remote) ?: local
+        }
+    val mountUsbDevices: StateFlow<List<MountUsbDevice>> =
+        remoteMirror.overrideLocal(mountModule.mountUsbDevices) { remote, local ->
+            if (remote.mount.host != null) remoteMountUsbDevices(remote) else local
+        }
+    val mountUsbDeviceId: StateFlow<Int> =
+        remoteMirror.overrideLocal(mountModule.mountUsbDeviceId) { remote, local ->
+            remote.mount.usbDeviceId ?: local
+        }
+    val mountBaudRate: StateFlow<String> = combine(
+        mountModule.mountBaudRate, remoteClient.state, mountBaudRateDraft.text
+    ) { local, remote, draft ->
+        if (!remote.isRemoteActive) local else draft ?: remote.mount.baudRate ?: local
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, mountModule.mountBaudRate.value)
+    val mountBluetoothDevices: StateFlow<List<MountBluetoothDevice>> =
+        remoteMirror.overrideLocal(mountModule.mountBluetoothDevices) { remote, local ->
+            if (remote.mount.host != null) remoteMountBluetoothDevices(remote) else local
+        }
+    val mountBluetoothAddress: StateFlow<String> =
+        remoteMirror.overrideLocal(mountModule.mountBluetoothAddress) { remote, local ->
+            remote.mount.bluetoothAddress ?: local
+        }
+    val mountProtocol: StateFlow<MountProtocolType> =
+        remoteMirror.overrideLocal(mountModule.mountProtocol) { remote, local ->
+            remoteMountProtocol(remote) ?: local
+        }
     val mountDetectedInfo =
         remoteMirror.override(mountModule.mountDetectedInfo) { remote ->
-            if (remote.mount.isConnected) "Host 赤道仪" else ""
+            remote.mount.detectedInfo ?: if (remote.mount.isConnected) "Host 赤道仪" else ""
         }
     val mountCoordinates =
         remoteMirror.override(mountModule.mountCoordinates) { remoteMountCoordinates(it) }
-    val mountAccessMode = mountModule.mountAccessMode
+    val mountAccessMode: StateFlow<MountAccessMode> =
+        remoteMirror.overrideLocal(mountModule.mountAccessMode) { remote, local ->
+            remoteMountAccessMode(remote) ?: local
+        }
     private val _mountStopSignal = MutableStateFlow(0L)
     val mountStopSignal = _mountStopSignal.asStateFlow()
     val mountPointingCapabilities =
         remoteMirror.override(mountModule.pointingCapabilities) { remoteMountCapabilities(it) }
+    val planetTrackingMountAvailable: StateFlow<Boolean> =
+        combine(remoteClient.state, mountMotionState, connectionState, mountPointingCapabilities) { remote, _, _, _ ->
+            if (remote.isRemoteActive) remote.planetTracking.mountAvailable
+            else planetTracking.mountAvailable
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, planetTracking.mountAvailable)
     val mountModelRevision =
         remoteMirror.override(mountModule.modelRevision) { remoteMountRevision(it) }
     val fieldMountSyncFields = mountModule.fieldSyncFields
     val mountAxisObservation = mountModule.axisObservation
     val mountSite =
         remoteMirror.override(mountModule.mountSite) { remoteMountSite(it) }
-    val mountTime = mountModule.mountTime
+    val mountTime =
+        remoteMirror.override(mountModule.mountTime) { remoteMountTime(it) }
+    init {
+        viewModelScope.launch {
+            remoteClient.state.collect { remote ->
+                if (!remote.isRemoteActive) {
+                    mountHostDraft.clear()
+                    mountPortDraft.clear()
+                    synScanHostDraft.clear()
+                    synScanPortDraft.clear()
+                    mountBaudRateDraft.clear()
+                } else {
+                    mountHostDraft.reconcile(remote.mount.host)
+                    mountPortDraft.reconcile(remote.mount.port)
+                    synScanHostDraft.reconcile(remote.mount.synScanHost)
+                    synScanPortDraft.reconcile(remote.mount.synScanPort)
+                    mountBaudRateDraft.reconcile(remote.mount.baudRate)
+                }
+            }
+        }
+    }
     val sequenceRuntime: SequenceRuntime by lazy {
         val files = getApplication<Application>()
         val runtime = SequenceRuntime(
@@ -1224,6 +1391,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
     val liveStackState: StateFlow<LiveStackState> =
         remoteMirror.override(stacking.live.state) { remoteLiveStackState(it) }
+    val stackLiveTarget: StateFlow<StackTarget> =
+        remoteMirror.override(stacking.liveTarget) { remoteStackTarget(it) }
     val sequenceSkyPick: StateFlow<SequenceSkyTarget?> = _sequenceSkyPick.asStateFlow()
     private val _sequenceMosaicPlan = MutableStateFlow<SequenceMosaicPlan?>(null)
     val sequenceMosaicPlan: StateFlow<SequenceMosaicPlan?> = _sequenceMosaicPlan.asStateFlow()
@@ -1425,7 +1594,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun toggleRecordFormat() {
-        selectRecordFormat(when (_recordFormat.value) {
+        selectRecordFormat(when (recordFormat.value) {
             RecordFormat.SER -> RecordFormat.PSER
             RecordFormat.PSER -> RecordFormat.MP4
             RecordFormat.MP4 -> RecordFormat.FITS
@@ -1433,7 +1602,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         })
     }
 
-    private fun selectRecordFormat(format: RecordFormat): Unit = synchronized(recordingLifecycleLock) {
+    private fun selectRecordFormat(format: RecordFormat): Unit {
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.SetRecordFormat(format.name))
+            return
+        }
+        synchronized(recordingLifecycleLock) {
         val previous = _recordFormat.value
         if (format == previous || _isRecording.value || recordingWriteSession != null ||
             primaryCaptureOwner.get() != null || frameSnapshots.currentState != null) return@synchronized
@@ -1443,14 +1617,23 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             stacking.live.state.value.phase != LiveStackPhase.RUNNING) {
             changeCaptureSettings(cam) { _recordFormat.value = format }
         } else _recordFormat.value = format
+        }
     }
 
     fun setRecordLimit(limit: RecordLimit) {
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.SetRecordLimit(limit.type.name, limit.value))
+            return
+        }
         _recordLimit.value = limit
         updateLiveStackCaptureLimit(limit)
     }
 
     fun setLiveStackTarget(target: StackTarget, resetConfirmed: Boolean = false): Boolean {
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.SetLiveStackTarget(target.name, resetConfirmed))
+            return true
+        }
         val changed = stacking.setTarget(StackMode.LIVE, target, resetConfirmed)
         if (changed) updateLiveStackCaptureLimit(_recordLimit.value)
         return changed
@@ -1469,6 +1652,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     /** A file remains unavailable until the recording queue and writer have closed. */
     fun getActiveRecordingFile(): File? = currentRecordingFile
+
+    fun getActiveSequenceSessionDirectory(): File? = sequenceRuntime.activeSessionDirectory()
 
     fun openPlanetaryStack(file: File) {
         if (file.absoluteFile == currentRecordingFile?.absoluteFile) {
@@ -1858,41 +2043,121 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         super.onCleared()
     }
 
-    fun setMountHost(value: String) { if (!remoteActive()) mountModule.setMountHost(value) }
-    fun setMountAccessMode(value: MountAccessMode) { if (!remoteActive()) mountModule.setMountAccessMode(value) }
-    fun setMountLocalSite(latitudeDeg: Double, longitudeDeg: Double) {
-        if (!remoteActive()) mountModule.setMountLocalSite(latitudeDeg, longitudeDeg)
+    fun setMountHost(value: String) {
+        if (remoteActive()) {
+            mountHostDraft.edit(value) { remoteSubmit(RemoteCommand.SetMountHost(it)) }
+            return
+        }
+        mountModule.setMountHost(value)
     }
-    fun setMountPort(value: String) { if (!remoteActive()) mountModule.setMountPort(value) }
-    fun setSynScanHost(value: String) { if (!remoteActive()) mountModule.setSynScanHost(value) }
-    fun setSynScanPort(value: String) { if (!remoteActive()) mountModule.setSynScanPort(value) }
+    fun setMountAccessMode(value: MountAccessMode) {
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.SetMountAccessMode(value.name))
+            return
+        }
+        mountModule.setMountAccessMode(value)
+    }
+    fun setMountLocalSite(latitudeDeg: Double, longitudeDeg: Double) {
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.SetMountSite(latitudeDeg, longitudeDeg))
+            return
+        }
+        mountModule.setMountLocalSite(latitudeDeg, longitudeDeg)
+    }
+    fun setMountPort(value: String) {
+        if (remoteActive()) {
+            mountPortDraft.edit(value) { remoteSubmit(RemoteCommand.SetMountPort(it)) }
+            return
+        }
+        mountModule.setMountPort(value)
+    }
+    fun setSynScanHost(value: String) {
+        if (remoteActive()) {
+            synScanHostDraft.edit(value) { remoteSubmit(RemoteCommand.SetSynScanHost(it)) }
+            return
+        }
+        mountModule.setSynScanHost(value)
+    }
+    fun setSynScanPort(value: String) {
+        if (remoteActive()) {
+            synScanPortDraft.edit(value) { remoteSubmit(RemoteCommand.SetSynScanPort(it)) }
+            return
+        }
+        mountModule.setSynScanPort(value)
+    }
     fun setSkyWatcherMountMode(value: SkyWatcherMountMode) {
-        if (!remoteActive()) mountModule.setSkyWatcherMountMode(value)
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.SetSkyWatcherMountMode(value.name))
+            return
+        }
+        mountModule.setSkyWatcherMountMode(value)
     }
     fun setMountTransport(value: MountTransportType) {
-        if (!remoteActive()) mountModule.setMountTransport(value)
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.SetMountTransport(value.name))
+            return
+        }
+        mountModule.setMountTransport(value)
     }
     fun setMountProtocol(value: MountProtocolType) {
-        if (!remoteActive()) mountModule.setMountProtocol(value)
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.SetMountProtocol(value.name))
+            return
+        }
+        mountModule.setMountProtocol(value)
     }
-    fun setMountUsbDevice(value: Int) { if (!remoteActive()) mountModule.setMountUsbDevice(value) }
-    fun setMountBaudRate(value: String) { if (!remoteActive()) mountModule.setMountBaudRate(value) }
+    fun setMountUsbDevice(value: Int) {
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.SetMountUsbDevice(value))
+            return
+        }
+        mountModule.setMountUsbDevice(value)
+    }
+    fun setMountBaudRate(value: String) {
+        if (remoteActive()) {
+            mountBaudRateDraft.edit(value) { remoteSubmit(RemoteCommand.SetMountBaudRate(it)) }
+            return
+        }
+        mountModule.setMountBaudRate(value)
+    }
     fun setMountBluetoothDevice(value: String) {
-        if (!remoteActive()) mountModule.setMountBluetoothDevice(value)
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.SetMountBluetoothDevice(value))
+            return
+        }
+        mountModule.setMountBluetoothDevice(value)
     }
-    fun scanMountUsbDevices() { if (!remoteActive()) mountModule.scanMountUsbDevices() }
-    fun scanMountBluetoothDevices() { if (!remoteActive()) mountModule.scanMountBluetoothDevices() }
+    fun scanMountUsbDevices() {
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.ScanMountUsbDevices)
+            return
+        }
+        mountModule.scanMountUsbDevices()
+    }
+    fun scanMountBluetoothDevices() {
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.ScanMountBluetoothDevices)
+            return
+        }
+        mountModule.scanMountBluetoothDevices()
+    }
     fun connectMount() {
         if (remoteActive()) {
-            _statusMessage.value = "请在 Host 上连接赤道仪"
+            remoteSubmit(RemoteCommand.ConnectMount)
             return
         }
         mountModule.connectMount()
     }
-    fun cancelMountConnection() { if (!remoteActive()) mountModule.cancelMountConnection() }
+    fun cancelMountConnection() {
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.CancelMountConnection)
+            return
+        }
+        mountModule.cancelMountConnection()
+    }
     fun disconnectMount() {
         if (remoteActive()) {
-            _statusMessage.value = "请在 Host 上断开赤道仪"
+            remoteSubmit(RemoteCommand.DisconnectMount)
             return
         }
         if (_virtualObservation.value != null) stopVirtualObservation() else mountModule.disconnectMount()
@@ -1911,10 +2176,16 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
         mountModule.syncPhoneSiteToMount(latitudeDeg, longitudeDeg)
     }
-    fun readMountTime() { if (!remoteActive()) mountModule.readMountTime() }
+    fun readMountTime() {
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.ReadMountTime)
+            return
+        }
+        mountModule.readMountTime()
+    }
     fun syncPhoneTimeToMount(epochMillis: Long = System.currentTimeMillis()) {
         if (remoteActive()) {
-            _statusMessage.value = "请在 Host 上同步时间"
+            remoteSubmit(RemoteCommand.SyncMountTime)
             return
         }
         mountModule.syncPhoneTimeToMount(epochMillis)
@@ -1986,8 +2257,18 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         fieldReference: OpticalObservation? = null
     ): Boolean {
         if (remoteActive()) {
-            _statusMessage.value = "远程模式暂不支持解析居中"
-            return false
+            if (fieldRequest != null || fieldReference != null || ownerToken != null) {
+                _statusMessage.value = "远程模式暂不支持本地视场校准记录"
+                return false
+            }
+            remoteSubmit(RemoteCommand.StartPrecisionGoto(
+                name = name,
+                raHours = raHours,
+                decDegrees = decDeg,
+                frame = frame,
+                toleranceArcmin = PrecisionGotoMath.clampToleranceArcmin(toleranceArcmin)
+            ))
+            return true
         }
         if (connectionState.value !is ConnectionState.Connected) {
             return mountModule.rejectPrecisionGoto(name, app.getString(R.string.precision_goto_need_camera))
@@ -2165,7 +2446,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
     fun moveMountRaBy(distanceDeg: Double, east: Boolean, rateDegPerSec: Double) {
         if (remoteActive()) {
-            _statusMessage.value = "远程模式暂不支持极轴转轴"
+            if (!distanceDeg.isFinite() || !rateDegPerSec.isFinite() || distanceDeg <= 0.0 || rateDegPerSec <= 0.0) return
+            remoteSubmit(RemoteCommand.MoveMountRaBy(
+                distanceDeg = distanceDeg.coerceIn(0.1, 90.0),
+                east = east,
+                rateDegPerSec = rateDegPerSec.coerceIn(0.1, 20.0)
+            ))
             return
         }
         stopGuideOperations()
@@ -2176,11 +2462,17 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         mountModule.moveMountRaBy(distanceDeg, east, rateDegPerSec)
     }
     fun stopMountRaMove() {
-        if (remoteActive()) return
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.StopMountRaMove)
+            return
+        }
         mountModule.stopMountRaMove()
     }
     suspend fun ensureMountTracking() {
-        if (remoteActive()) return
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.EnsureMountTracking)
+            return
+        }
         mountModule.ensureMountTracking()
     }
     fun stopMountMotion() {
@@ -2263,8 +2555,20 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
         mountModule.setMountHomeHere()
     }
-    fun readMountCoordinates() { if (!remoteActive()) mountModule.readMountCoordinates() }
+    fun readMountCoordinates() {
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.ReadMountCoordinates)
+            return
+        }
+        mountModule.readMountCoordinates()
+    }
     fun connectCamera(index: Int = 0) {
+        if (remoteActive()) {
+            availableMainCameras.value.firstOrNull { it.index == index }?.let { choice ->
+                remoteSubmit(RemoteCommand.ConnectMainCamera(choice.serialNumber))
+            }
+            return
+        }
         val entry = cameraManager.devices.value.firstOrNull { it.index == index }
         if (entry != null && (guideCameraManager.holdsUsbDevice(entry.usbDevice) ||
                 CameraSessionIsolation.incompatible(entry.brand, activeCameraBrand(guideCameraManager)))) {
@@ -2282,6 +2586,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun connectCameraBySn(sn: String) {
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.ConnectMainCamera(sn))
+            return
+        }
         val entry = cameraManager.devices.value.firstOrNull { it.serialNumber == sn }
         if (entry != null && CameraSessionIsolation.incompatible(entry.brand, activeCameraBrand(guideCameraManager))) {
             _statusMessage.value = app.getString(R.string.wfa_sdk_single_camera)
@@ -2303,17 +2611,44 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun switchMainCamera(sn: String) {
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.SwitchMainCamera(sn))
+            return
+        }
+        when (connectionState.value) {
+            is ConnectionState.Connected,
+            is ConnectionState.Connecting,
+            is ConnectionState.Enumerating -> disconnectCamera()
+            else -> Unit
+        }
+        connectCameraBySn(sn)
+    }
+
     fun requestConnect() {
         if (remoteActive()) {
-            _statusMessage.value = "请在 Host 上连接主相机"
+            remoteSubmit(RemoteCommand.ScanMainCameras)
+            _showDevicePicker.value = true
             return
         }
         cameraManager.enumerateDevices()
         _showDevicePicker.value = true
     }
 
+    fun scanMainCameras() {
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.ScanMainCameras)
+            return
+        }
+        cameraManager.enumerateDevices()
+    }
+
     /** Manual, session-only demo; never replaces an active or pending real connection. */
     fun startSimulatedCamera() {
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.StartSimulatedCamera)
+            return
+        }
         viewModelScope.launch(Dispatchers.IO) {
             if (!cameraManager.openSimulatedCamera(app.getString(R.string.sim_camera_name))) {
                 _statusMessage.value = app.getString(R.string.sim_camera_disconnect_first)
@@ -2322,19 +2657,23 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun stopSimulatedCamera() {
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.StopSimulatedCamera)
+            return
+        }
         if (cameraManager.activeCamera is SimulatedCamera) disconnectCamera()
     }
 
     fun disconnectCamera() {
         if (remoteActive()) {
-            _statusMessage.value = "请在 Host 上断开主相机"
+            remoteSubmit(RemoteCommand.DisconnectMainCamera)
             return
         }
         if (_virtualObservation.value != null) { stopVirtualObservation(); return }
         invalidatePreviewRun()
         cancelPendingFrameSnapshot("camera_disconnected")
         clearDisplayedScienceFrame()
-        stopRecording()
+        stopLocalRecording()
         stopExposureTimer()
         previewPipeline.stop()
         cameraManager.closeCamera()
@@ -2344,6 +2683,18 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     fun showGuideDevicePicker() { _showGuideDevicePicker.value = true }
     fun hideGuideDevicePicker() { _showGuideDevicePicker.value = false }
+    fun scanAndShowGuideDevicePicker() {
+        if (remoteActive()) remoteSubmit(RemoteCommand.ScanGuideCameras)
+        else guideCameraManager.enumerateDevices()
+        _showGuideDevicePicker.value = true
+    }
+    fun scanGuideCameras() {
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.ScanGuideCameras)
+            return
+        }
+        guideCameraManager.enumerateDevices()
+    }
 
     fun camerasAvailableToMain(devices: List<DeviceEntry>): List<DeviceEntry> =
         devices.filterNot { guideCameraManager.holdsUsbDevice(it.usbDevice) ||
@@ -2373,6 +2724,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun requestGuideConnect() {
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.ScanGuideCameras)
+            _showGuideDevicePicker.value = true
+            return
+        }
         val listed = guideCameraManager.devices.value
         val devs = camerasAvailableToGuide(listed)
         when {
@@ -2395,6 +2751,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun connectGuideCameraBySn(sn: String) {
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.ConnectGuideCamera(sn))
+            return
+        }
         if (synchronized(guideOperationLock) { guideCaptureBlocked() }) {
             _guideStatus.value = app.getString(R.string.wfa_capture_busy); return
         }
@@ -2418,6 +2778,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun disconnectGuideCamera() {
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.DisconnectGuideCamera)
+            return
+        }
         if (_virtualObservation.value != null) { stopVirtualObservation(); return }
         stopGuideOperations(invalidateCalibration = true)
         auxiliaryCaptureJob?.cancel(CancellationException("Auxiliary camera disconnected"))
@@ -2453,7 +2817,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setGuideReadoutMode(mode: com.indigo.mobileobservatory.camera.ReadoutMode) {
         if (remoteActive()) {
-            _statusMessage.value = "远程模式请在 Host 上调整导星读出模式"
+            remoteSubmit(RemoteCommand.SetGuideReadoutMode(mode.name))
             return
         }
         applyGuideSettings(invalidateCalibration = true) { cam ->
@@ -2465,7 +2829,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setGuideNativeReadoutMode(id: String) {
         if (remoteActive()) {
-            _statusMessage.value = "远程模式请在 Host 上调整导星读出模式"
+            remoteSubmit(RemoteCommand.SetGuideNativeReadoutMode(id))
             return
         }
         applyGuideSettings(invalidateCalibration = true) { cam ->
@@ -2891,12 +3255,20 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setGuideRaAggressiveness(value: Float) {
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.SetGuideRaAggressiveness(value.coerceIn(0.1f, 1.0f)))
+            return
+        }
         _guideRaAggressiveness.value = value.coerceIn(0.1f, 1.0f)
         prefs.edit().putFloat("guide_ra_aggressiveness", _guideRaAggressiveness.value)
             .putFloat("guide_ra_aggressiveness_${_guideAlgorithm.value.name}", _guideRaAggressiveness.value).apply()
     }
 
     fun setGuideDecAggressiveness(value: Float) {
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.SetGuideDecAggressiveness(value.coerceIn(0.1f, 1.0f)))
+            return
+        }
         _guideDecAggressiveness.value = value.coerceIn(0.1f, 1.0f)
         prefs.edit().putFloat("guide_dec_aggressiveness", _guideDecAggressiveness.value)
             .putFloat("guide_dec_aggressiveness_${_guideDecAlgorithm.value.name}", _guideDecAggressiveness.value).apply()
@@ -2914,6 +3286,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setGuideMinMovePx(value: Float) {
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.SetGuideMinMovePx(value.coerceIn(0.05f, 1.0f)))
+            return
+        }
         // PHD2-style deadband: useful values are almost always under 1 px.
         _guideMinMovePx.value = value.coerceIn(0.05f, 1.0f)
         prefs.edit().putFloat("guide_min_move_px", _guideMinMovePx.value)
@@ -2922,6 +3298,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setGuideAlgorithm(algorithm: GuideAlgorithm) {
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.SetGuideAlgorithm(algorithm.name))
+            return
+        }
         if (_guideAlgorithm.value == algorithm) return
         prefs.edit().putFloat("guide_ra_aggressiveness_${_guideAlgorithm.value.name}", _guideRaAggressiveness.value).apply()
         prefs.edit().putFloat("guide_ra_min_move_${_guideAlgorithm.value.name}", _guideMinMovePx.value).apply()
@@ -2936,6 +3316,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setGuideDecAlgorithm(algorithm: GuideAlgorithm) {
         if (algorithm == GuideAlgorithm.PREDICTIVE_RA) return
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.SetGuideDecAlgorithm(algorithm.name))
+            return
+        }
         if (_guideDecAlgorithm.value == algorithm) return
         prefs.edit().putFloat("guide_dec_aggressiveness_${_guideDecAlgorithm.value.name}", _guideDecAggressiveness.value).apply()
         prefs.edit().putFloat("guide_dec_min_move_${_guideDecAlgorithm.value.name}", _guideDecMinMovePx.value).apply()
@@ -2948,6 +3332,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         resetGuideAlgorithmState(false)
     }
     fun setGuideDecMinMove(value: Float) {
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.SetGuideDecMinMovePx(value.coerceIn(.05f, 1f)))
+            return
+        }
         _guideDecMinMovePx.value = value.coerceIn(.05f, 1f)
         prefs.edit().putFloat("guide_dec_min_move_px", _guideDecMinMovePx.value)
             .putFloat("guide_dec_min_move_${_guideDecAlgorithm.value.name}", _guideDecMinMovePx.value).apply()
@@ -2969,6 +3357,19 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             value.slopeWeight !in 0.0..20.0 || !value.predictionGain.isFinite() || value.predictionGain !in 0.0..1.0 ||
             !value.periodSeconds.isFinite() || value.periodSeconds !in 10.0..2000.0 ||
             !value.exposureFactor.isFinite() || value.exposureFactor !in 1.0..20.0) return
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.SetGuideFilterParameters(
+                dec = dec,
+                hysteresis = value.hysteresis,
+                slopeWeight = value.slopeWeight,
+                fastSwitch = value.fastSwitch,
+                predictionGain = value.predictionGain,
+                periodSeconds = value.periodSeconds,
+                estimatePeriod = value.estimatePeriod,
+                exposureFactor = value.exposureFactor
+            ))
+            return
+        }
         if (dec) _guideDecFilterParameters.value = value else _guideFilterParameters.value = value
         val prefix = if (dec) "guide_dec_" else "guide_"
         prefs.edit().putFloat(prefix + "hysteresis", value.hysteresis.toFloat()).putFloat(prefix + "slope_weight", value.slopeWeight.toFloat())
@@ -2979,6 +3380,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setGuideMultiStarEnabled(enabled: Boolean) {
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.SetGuideMultiStarEnabled(enabled))
+            return
+        }
         _guideMultiStarEnabled.value = enabled
         prefs.edit().putBoolean("guide_multi_star", enabled).apply()
         if (_guideReferenceStar.value != null) {
@@ -2987,27 +3392,72 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun setGuideCalibrationPulseMs(value: Int) {
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.SetGuideCalibrationPulseMs(value.coerceIn(300, 5000)))
+            return
+        }
         _guideCalibrationPulseMs.value = value.coerceIn(300, 5000)
         prefs.edit().putInt("guide_calibration_pulse_ms", _guideCalibrationPulseMs.value).apply()
     }
 
     fun setGuideRateSidereal(value: Float) {
         if (!value.isFinite()) return
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.SetGuideRateSidereal(value.coerceIn(.1f, 1f)))
+            return
+        }
         _guideRateSidereal.value = value.coerceIn(.1f, 1f)
         prefs.edit().putFloat("guide_rate_sidereal", _guideRateSidereal.value).apply()
     }
 
-    fun setGuideCalibrationSteps(value: Int) { _guideCalibrationSteps.value = value.coerceIn(5, 20); prefs.edit().putInt("guide_calibration_steps", _guideCalibrationSteps.value).apply() }
-    fun setGuideCalibrationDistance(value: Float) { _guideCalibrationDistance.value = value.coerceIn(10f, 50f); prefs.edit().putFloat("guide_calibration_distance", _guideCalibrationDistance.value).apply() }
-    fun setGuideFocalLength(value: Float) { if (value.isFinite()) { _guideFocalLength.value = value.coerceIn(0f, 10000f); prefs.edit().putFloat("guide_focal_length_mm", _guideFocalLength.value).apply() } }
-    fun setGuideBacklashEnabled(value: Boolean) { _guideBacklashEnabled.value = value; prefs.edit().putBoolean("guide_backlash_enabled", value).apply() }
+    fun setGuideCalibrationSteps(value: Int) {
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.SetGuideCalibrationSteps(value.coerceIn(5, 20)))
+            return
+        }
+        _guideCalibrationSteps.value = value.coerceIn(5, 20)
+        prefs.edit().putInt("guide_calibration_steps", _guideCalibrationSteps.value).apply()
+    }
+    fun setGuideCalibrationDistance(value: Float) {
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.SetGuideCalibrationDistance(value.coerceIn(10f, 50f)))
+            return
+        }
+        _guideCalibrationDistance.value = value.coerceIn(10f, 50f)
+        prefs.edit().putFloat("guide_calibration_distance", _guideCalibrationDistance.value).apply()
+    }
+    fun setGuideFocalLength(value: Float) {
+        if (!value.isFinite()) return
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.SetGuideFocalLength(value.coerceIn(0f, 10000f)))
+            return
+        }
+        _guideFocalLength.value = value.coerceIn(0f, 10000f)
+        prefs.edit().putFloat("guide_focal_length_mm", _guideFocalLength.value).apply()
+    }
+    fun setGuideBacklashEnabled(value: Boolean) {
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.SetGuideBacklashEnabled(value))
+            return
+        }
+        _guideBacklashEnabled.value = value
+        prefs.edit().putBoolean("guide_backlash_enabled", value).apply()
+    }
 
     fun setGuideReverseRa(enabled: Boolean) {
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.SetGuideReverseRa(enabled))
+            return
+        }
         _guideReverseRa.value = enabled
         prefs.edit().putBoolean("guide_reverse_ra", enabled).apply()
     }
 
     fun setGuideReverseDec(enabled: Boolean) {
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.SetGuideReverseDec(enabled))
+            return
+        }
         _guideReverseDec.value = enabled
         prefs.edit().putBoolean("guide_reverse_dec", enabled).apply()
     }
@@ -3459,11 +3909,19 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun stopTrackedRecording() {
         synchronized(recordingLifecycleLock) {
-            if (_isRecording.value && recordingAdmission?.window != null) stopRecording()
+            if (_isRecording.value && recordingAdmission?.window != null) stopLocalRecording()
         }
     }
 
-    internal fun configurePlanetTracking(mode: PlanetTrackingMode, fraction: Double, detectionIntervalMs: Int) =
+    internal fun configurePlanetTracking(mode: PlanetTrackingMode, fraction: Double, detectionIntervalMs: Int) {
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.ConfigurePlanetTracking(
+                mode = mode.name,
+                fraction = fraction.coerceIn(1.0 / 3.0, 1.0),
+                detectionIntervalMs = detectionIntervalMs.coerceIn(100, 500)
+            ))
+            return
+        }
         synchronized(recordingLifecycleLock) {
             if (!_recordingFinalizing.value) {
                 if (!_isRecording.value) planetTracking.configure(mode, fraction, detectionIntervalMs)
@@ -3471,9 +3929,16 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     planetTracking.stopFollowingForRecording()
             }
         }
+    }
 
-    internal fun armPlanetTracking() = synchronized(recordingLifecycleLock) {
+    internal fun armPlanetTracking() {
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.ArmPlanetTracking)
+            return
+        }
+        synchronized(recordingLifecycleLock) {
         if (!_isRecording.value && !_recordingFinalizing.value) planetTracking.arm()
+        }
     }
 
     private fun planetOutputBin(): Int = when (_recordFormat.value) {
@@ -3758,12 +4223,32 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun showCameraCfaSettings() {
+        if (remoteActive()) {
+            val remote = remoteMirror.latest()
+            if (remote.camera.state?.lowercase() != "connected") return
+            cameraCfaDialogIdentity = remoteCameraCfaIdentity(remote)
+            cameraCfaDialogLayout = remoteCameraCfaLayout(remote)
+            _showCameraCfaDialog.value = true
+            return
+        }
         val cam = cameraManager.activeCamera ?: return
         cameraCfaDialogIdentity = CameraReferenceIdentity.of(cam)
         cameraCfaDialogLayout = cameraCfaLayoutIdentity(cam)
         _showCameraCfaDialog.value = true
     }
     fun dismissCameraCfaSettings() { _showCameraCfaDialog.value = false; cameraCfaDialogIdentity = null; cameraCfaDialogLayout = null }
+
+    private fun remoteCameraCfaIdentity(remote: RemoteClientState): String =
+        "remote:${remote.hostAddress}:${remote.camera.serialNumber.orEmpty()}:${remote.camera.name.orEmpty()}"
+
+    private fun remoteCameraCfaLayout(remote: RemoteClientState): String {
+        val roi = remote.camera.roi
+        return "remote:${remote.camera.pixelFormat.orEmpty()}:" +
+            "${roi?.x ?: 0},${roi?.y ?: 0},${roi?.width ?: 0},${roi?.height ?: 0}:" +
+            "${remote.camera.binning}:${remote.camera.readoutMode.orEmpty()}:" +
+            "${remote.camera.nativeReadoutModeId.orEmpty()}:" +
+            "${remote.camera.imagingWidth ?: 0}x${remote.camera.imagingHeight ?: 0}"
+    }
 
     private fun cameraCfaChangeIssue(selection: SerCfaInterpretation, resetConfirmed: Boolean, includeSettings: Boolean = true): String? {
         val cam = cameraManager.activeCamera
@@ -3776,8 +4261,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             stackExists = stacking.live.state.value.phase !in setOf(LiveStackPhase.EMPTY, LiveStackPhase.CLOSED)), selection, resetConfirmed)
     }
 
-    fun cameraCfaChangeMessage(selection: SerCfaInterpretation, resetConfirmed: Boolean = true): String? =
-        cameraCfaChangeIssue(selection, resetConfirmed)?.let(::cameraCfaIssueMessage)
+    fun cameraCfaChangeMessage(selection: SerCfaInterpretation, resetConfirmed: Boolean = true): String? {
+        if (remoteActive()) return null
+        return cameraCfaChangeIssue(selection, resetConfirmed)?.let(::cameraCfaIssueMessage)
+    }
 
     private fun cameraCfaIssueMessage(issue: String): String = app.getString(when (issue) {
         "recording" -> R.string.camera_cfa_busy_recording
@@ -3791,6 +4278,29 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     /** Apply is explicit and serialized with all acquisition writes. It never calls setPixelFormat. */
     fun applyCameraCfa(selection: SerCfaInterpretation, resetLiveStack: Boolean = false): Boolean = synchronized(recordingLifecycleLock) {
+        if (remoteActive()) {
+            val remote = remoteMirror.latest()
+            if (remote.camera.state?.lowercase() != "connected") {
+                _statusMessage.value = app.getString(R.string.camera_cfa_device_changed)
+                return@synchronized false
+            }
+            if (cameraCfaDialogIdentity != null && cameraCfaDialogIdentity != remoteCameraCfaIdentity(remote)) {
+                _statusMessage.value = app.getString(R.string.camera_cfa_device_changed)
+                return@synchronized false
+            }
+            if (cameraCfaDialogLayout != null && cameraCfaDialogLayout != remoteCameraCfaLayout(remote)) {
+                _statusMessage.value = app.getString(R.string.camera_cfa_layout_changed)
+                dismissCameraCfaSettings()
+                return@synchronized false
+            }
+            if (selection == cameraCfa.value) {
+                dismissCameraCfaSettings()
+                return@synchronized true
+            }
+            remoteSubmit(RemoteCommand.SetCameraCfa(selection.name, resetLiveStack))
+            dismissCameraCfaSettings()
+            return@synchronized true
+        }
         val cam = cameraManager.activeCamera ?: return@synchronized false
         if (cameraCfaDialogIdentity != null && cameraCfaDialogIdentity != CameraReferenceIdentity.of(cam)) {
             _statusMessage.value = app.getString(R.string.camera_cfa_device_changed); return@synchronized false
@@ -4027,10 +4537,22 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     /** Removes the limit, then resumes the paused live stack without discarding its result. */
     fun continueLiveStackAfterCaptureLimit() {
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.ContinueLiveStack)
+            return
+        }
         val session = stacking.live.state.value
         if (session.phase != LiveStackPhase.PAUSED || session.reason != LiveStackSession.CAPTURE_LIMIT_REASON) return
         setRecordLimit(RecordLimit(RecordLimitType.NONE, 0))
         startLiveStack()
+    }
+
+    fun resetLiveStack() {
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.ResetLiveStack)
+            return
+        }
+        stacking.resetLive()
     }
 
     private fun updateLiveStackCaptureLimit(limit: RecordLimit) {
@@ -4094,7 +4616,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (layoutChanged) {
             // Finish queued bytes using their original CFA/alignment before a camera mode or
             // ROI can change the interpretation of subsequently delivered samples.
-            if (_isRecording.value || recordingWriteSession != null || currentRecordingFile != null) stopRecording()
+            if (_isRecording.value || recordingWriteSession != null || currentRecordingFile != null) stopLocalRecording()
             clearDisplayedScienceFrame()
             stackFrameGeometry = null
             _liveStackPixelFormat.value = null
@@ -4180,7 +4702,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch(Dispatchers.Default) {
             synchronized(recordingLifecycleLock) {
                 if (admission === recordingAdmission && _isRecording.value) {
-                    stopRecording()
+                    stopLocalRecording()
                     _statusMessage.value = app.getString(R.string.planet_record_layout_changed)
                 }
             }
@@ -4556,6 +5078,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun cameraDefaults(): CameraDefaults? {
+        if (remoteActive()) {
+            return remoteMirror.latest().camera.defaults?.let(::remoteCameraDefaults)
+        }
         val info = cameraManager.activeCamera?.cameraInfo ?: return null
         return deviceSettings.cameraDefaults(cameraSettingsId(info))
     }
@@ -4565,6 +5090,24 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     fun saveCameraDefaults(settings: CameraDefaults, onSaved: (CameraDefaults) -> Unit = {},
         onFailure: (Throwable) -> Unit) {
+        if (remoteActive()) {
+            val command = RemoteCommand.SaveCameraDefaults(
+                readoutMode = settings.readoutMode?.name,
+                nativeReadoutModeId = settings.nativeReadoutModeId,
+                gain = settings.gain,
+                offset = settings.offset,
+                pixelFormat = settings.pixelFormat?.name,
+                includeOverscan = settings.includeOverscan
+            )
+            viewModelScope.launch {
+                runCatching { remoteClient.saveCameraDefaults(command) }
+                    .onSuccess { saved ->
+                        onSaved(saved?.let(::remoteCameraDefaults) ?: settings)
+                    }
+                    .onFailure(onFailure)
+            }
+            return
+        }
         if (primaryCaptureOwner.get() != null) { onFailure(IllegalStateException("Reference capture in progress")); return }
         val camera = cameraManager.activeCamera
         val info = camera?.cameraInfo
@@ -4621,6 +5164,19 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun focuserDefaults(): FocuserDefaults {
+        if (remoteActive()) {
+            remoteMirror.latest().focuser.defaults?.let(::remoteFocuserDefaults)?.let { return it }
+            return eafInfo.value?.let {
+                FocuserDefaults(
+                    fineStep = it.fineStep,
+                    coarseStep = it.coarseStep,
+                    maxStep = it.maxStep.takeIf { value -> value > 0 },
+                    direction = it.direction,
+                    backlashSteps = it.backlashSteps,
+                    backlashDirection = it.backlashDirection
+                )
+            } ?: FocuserDefaults()
+        }
         val info = eafInfo.value
         val deviceId = info?.name ?: "focuser"
         if (deviceSettings.hasFocuserDefaults(deviceId)) {
@@ -4641,6 +5197,22 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     fun saveFocuserDefaults(settings: FocuserDefaults) = saveFocuserDefaults(settings, onSaved = {}, onFailure = {})
 
     fun saveFocuserDefaults(settings: FocuserDefaults, onSaved: () -> Unit = {}, onFailure: (Throwable) -> Unit) {
+        if (remoteActive()) {
+            val command = RemoteCommand.SaveFocuserDefaults(
+                fineStep = settings.fineStep,
+                coarseStep = settings.coarseStep,
+                maxStep = settings.maxStep,
+                direction = settings.direction,
+                backlashSteps = settings.backlashSteps,
+                backlashDirection = settings.backlashDirection
+            )
+            viewModelScope.launch {
+                runCatching { remoteClient.saveFocuserDefaults(command) }
+                    .onSuccess { onSaved() }
+                    .onFailure(onFailure)
+            }
+            return
+        }
         if (autofocusProgress.value.running) {
             onFailure(IllegalStateException(app.getString(R.string.autofocus_focuser_busy)))
             return
@@ -4655,11 +5227,30 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun coverDefaults(): CoverDefaults =
-        deviceSettings.coverDefaults(coverDeviceInfo.value ?: "cover")
+        if (remoteActive()) {
+            remoteMirror.latest().accessories.cover.defaults?.let(::remoteCoverDefaults)
+                ?: CoverDefaults()
+        } else {
+            deviceSettings.coverDefaults(coverDeviceInfo.value ?: "cover")
+        }
 
     fun saveCoverDefaults(settings: CoverDefaults) = saveCoverDefaults(settings, onSaved = {}, onFailure = {})
 
     fun saveCoverDefaults(settings: CoverDefaults, onSaved: () -> Unit = {}, onFailure: (Throwable) -> Unit) {
+        if (remoteActive()) {
+            val command = RemoteCommand.SaveCoverDefaults(
+                openAngle = settings.openAngle,
+                closedAngle = settings.closedAngle,
+                workingAngle = settings.workingAngle,
+                brightness = settings.brightness
+            )
+            viewModelScope.launch {
+                runCatching { remoteClient.saveCoverDefaults(command) }
+                    .onSuccess { onSaved() }
+                    .onFailure(onFailure)
+            }
+            return
+        }
         val deviceId = coverDeviceInfo.value
         if (!coverConnected.value || deviceId == null) { onFailure(IllegalStateException("device_changed")); return }
         try {
@@ -4921,11 +5512,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private val _awbMode = MutableStateFlow(FrameProcessor.AwbMode.OFF)
-    val awbMode: StateFlow<FrameProcessor.AwbMode> = _awbMode.asStateFlow()
+    val awbMode: StateFlow<FrameProcessor.AwbMode> =
+        remoteMirror.override(_awbMode.asStateFlow()) { remoteAwbMode(it) }
 
     fun setAwbMode(mode: FrameProcessor.AwbMode) {
         if (remoteActive()) {
-            _statusMessage.value = "远程模式请在 Host 上设置白平衡"
+            remoteSubmit(RemoteCommand.SetAwbMode(mode.name))
             return
         }
         when (mode) {
@@ -5041,6 +5633,20 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         fwController.setSlotCount(count)
     }
 
+    fun applyFilterWheelConfiguration(count: Int, slotNames: List<String>, bidirectional: Boolean) {
+        val safeCount = count.coerceIn(1, 16)
+        val normalized = (0 until safeCount).map { index ->
+            slotNames.getOrNull(index)?.trim()?.takeIf(String::isNotEmpty) ?: "${index + 1}"
+        }
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.ConfigureFilterWheel(safeCount, bidirectional, normalized))
+            return
+        }
+        if (filterWheelInfo.value?.slotCount != safeCount) setFilterWheelSlotCount(safeCount)
+        normalized.forEachIndexed { index, name -> setFilterWheelSlotName(index, name) }
+        if (filterWheelBidirectional.value != bidirectional) setFilterWheelBidirectional(bidirectional)
+    }
+
     fun eafMoveTo(position: Int) {
         if (remoteActive()) {
             remoteSubmit(RemoteCommand.MoveFocuserAbsolute(position))
@@ -5063,33 +5669,55 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (autofocusProgress.value.running) stopStandaloneAutofocus() else eafCtrl.halt()
     }
     fun eafSetZero() {
-        if (remoteActive()) { _statusMessage.value = "远程模式请在 Host 上设置调焦器零位"; return }
+        if (remoteActive()) { remoteSubmit(RemoteCommand.SetFocuserZero); return }
         if (!autofocusProgress.value.running) eafCtrl.setZero()
     }
     fun eafSetDirection(dir: Int) {
-        if (remoteActive()) { _statusMessage.value = "远程模式请在 Host 上调整调焦器参数"; return }
+        if (remoteActive()) { remoteSubmit(RemoteCommand.SetFocuserDirection(dir)); return }
         eafCtrl.setDirection(dir)
     }
     fun eafSetFineStep(step: Int) {
-        if (remoteActive()) { _statusMessage.value = "远程模式请在 Host 上调整调焦器参数"; return }
+        if (remoteActive()) { remoteSubmit(RemoteCommand.SetFocuserFineStep(step)); return }
         eafCtrl.setFineStep(step)
     }
     fun eafSetCoarseStep(step: Int) {
-        if (remoteActive()) { _statusMessage.value = "远程模式请在 Host 上调整调焦器参数"; return }
+        if (remoteActive()) { remoteSubmit(RemoteCommand.SetFocuserCoarseStep(step)); return }
         eafCtrl.setCoarseStep(step)
     }
     fun eafSetMaxStep(maxStep: Int) {
-        if (remoteActive()) { _statusMessage.value = "远程模式请在 Host 上调整调焦器参数"; return }
+        if (remoteActive()) { remoteSubmit(RemoteCommand.SetFocuserMaxStep(maxStep)); return }
         eafCtrl.setMaxStep(maxStep)
     }
     fun eafSetBacklash(steps: Int, direction: Int) {
-        if (remoteActive()) { _statusMessage.value = "远程模式请在 Host 上调整调焦器参数"; return }
+        if (remoteActive()) { remoteSubmit(RemoteCommand.SetFocuserBacklash(steps, direction)); return }
         eafCtrl.setBacklash(steps, direction)
     }
 
     fun scanAccessories() {
-        if (remoteActive()) return
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.ScanAccessories)
+            return
+        }
         accessoryManager.scan()
+    }
+
+    fun connectAccessoryDevice(destination: DeviceControlDestination, device: AccessoryDeviceChoice) {
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.ConnectAccessory(destination.name, device.usbDeviceId, device.name))
+            return
+        }
+        val entry = accessoryManager.devices.value.firstOrNull {
+            it.usbDevice.deviceId == device.usbDeviceId && it.name == device.name
+        } ?: return
+        when (destination) {
+            DeviceControlDestination.FILTER -> connectAccessory(entry)
+            DeviceControlDestination.FOCUSER ->
+                if (entry.type == AccessoryType.FOCUSER) connectAccessory(entry) else connectEfucoser(entry)
+            DeviceControlDestination.COVER -> connectCover(entry)
+            DeviceControlDestination.ROTATOR -> connectRotator(entry)
+            DeviceControlDestination.POWER -> connectPowerBox(entry)
+            else -> Unit
+        }
     }
 
     fun connectAccessory(device: AccessoryDeviceEntry) {
@@ -5119,26 +5747,41 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun disconnectFilterWheel() {
-        if (remoteActive()) { _statusMessage.value = "请在 Host 上断开配件"; return }
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.DisconnectAccessory("FILTER"))
+            return
+        }
         accessoryManager.disconnectFilterWheel()
     }
 
     fun disconnectEaf() {
-        if (remoteActive()) { _statusMessage.value = "请在 Host 上断开配件"; return }
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.DisconnectAccessory("FOCUSER"))
+            return
+        }
         if (autofocusProgress.value.running) return
         accessoryManager.disconnectFocuser()
     }
 
     fun disconnectCover() {
-        if (remoteActive()) { _statusMessage.value = "请在 Host 上断开配件"; return }
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.DisconnectAccessory("COVER"))
+            return
+        }
         accessoryManager.disconnectCover()
     }
     fun disconnectRotator() {
-        if (remoteActive()) { _statusMessage.value = "请在 Host 上断开配件"; return }
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.DisconnectAccessory("ROTATOR"))
+            return
+        }
         accessoryManager.disconnectRotator()
     }
     fun disconnectPowerBox() {
-        if (remoteActive()) { _statusMessage.value = "请在 Host 上断开配件"; return }
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.DisconnectAccessory("POWER"))
+            return
+        }
         accessoryManager.disconnectPowerBox()
     }
     fun setPowerBoxDcOutput(index: Int, enabled: Boolean) {
@@ -5254,17 +5897,26 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         accessoryManager.rotatorController.setZero()
     }
     fun setRotatorReversed(reversed: Boolean) {
-        if (remoteActive()) { _statusMessage.value = "远程模式请在 Host 上调整旋转器方向"; return }
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.SetRotatorReversed(reversed))
+            return
+        }
         if (reversed == rotatorReversed.value) return
         rotatorPointingGuard.beforeCommand(rotatorConnected.value)
         accessoryManager.rotatorController.setReversed(reversed)
     }
     fun setRotatorHold(enabled: Boolean) {
-        if (remoteActive()) { _statusMessage.value = "远程模式请在 Host 上调整旋转器保持"; return }
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.SetRotatorHold(enabled))
+            return
+        }
         accessoryManager.rotatorController.setHold(enabled)
     }
     fun setRotatorStepsPerDegree(value: Int) {
-        if (remoteActive()) { _statusMessage.value = "远程模式请在 Host 上调整旋转器步数"; return }
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.SetRotatorStepsPerDegree(value.coerceAtLeast(1)))
+            return
+        }
         if (value == rotatorStepsPerDegree.value) return
         rotatorPointingGuard.beforeCommand(rotatorConnected.value)
         accessoryManager.rotatorController.setStepsPerDegree(value)
@@ -5397,7 +6049,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     fun setAutoExposureMode(mode: AutoExposureMode) {
         if (remoteActive()) {
-            _statusMessage.value = "远程模式请在 Host 上设置自动曝光"
+            remoteSubmit(RemoteCommand.SetAutoExposureMode(mode.name))
             return
         }
         val effectiveMode = if (mode != AutoExposureMode.OFF &&
@@ -5474,7 +6126,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     fun startRecording() {
         if (remoteActive()) {
-            _statusMessage.value = "远程模式暂不支持录像"
+            remoteSubmit(RemoteCommand.StartRecording)
             return
         }
         startRecording(solarCadence = null)
@@ -5687,7 +6339,18 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         return key
     }
 
-    internal suspend fun recommendSolarRoi(): Roi = withContext(Dispatchers.IO) {
+    internal suspend fun recommendSolarRoi(): Roi {
+        if (remoteActive()) {
+            val response = remoteClient.executeJsonAndWait(RemoteCommand.RecommendSolarRoi)
+            val roi = response.optJSONObject("result") ?: error("Host returned no solar ROI")
+            return Roi(
+                x = roi.optInt("x"),
+                y = roi.optInt("y"),
+                width = roi.optInt("width").coerceAtLeast(1),
+                height = roi.optInt("height").coerceAtLeast(1)
+            )
+        }
+        return withContext(Dispatchers.IO) {
         val camera = checkNotNull(cameraManager.activeCamera)
         val continuous = camera is QhyCamera && camera.isContinuous16Capture
         val key = solarCaptureKey(allowContinuousPreview = continuous)
@@ -5737,6 +6400,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             source.copy(y = source.y + top, height = bottom - top)
         } finally {
             file.delete()
+        }
         }
     }
 
@@ -5826,6 +6490,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun stopRecording() {
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.StopRecording)
+            return
+        }
+        stopLocalRecording()
+    }
+
+    private fun stopLocalRecording() {
         val wasSimulated = simulatedRecordingJob != null
         closeRecordingResources(saveToGallery = true)
         if (wasSimulated) _statusMessage.value = app.getString(R.string.sim_camera_recording_done)
@@ -5983,8 +6655,20 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         restoreQhySettings: Boolean = false,
         onCaptureGeometry: (Roi, Int) -> Unit = { _, _ -> }): File? =
         if (remoteActive()) {
-            _statusMessage.value = "远程模式暂不支持当前帧解析"
-            null
+            runCatching {
+                remoteClient.captureTempFitsForPlateSolve(
+                    RemoteCommand.CaptureTempFitsForPlateSolve(
+                        exposureUs = requestedExposureUs,
+                        gain = requestedGain,
+                        focalLengthMm = focalLengthMm,
+                        preferFullFrame = preferFullFrame,
+                        restoreQhySettings = restoreQhySettings
+                    )
+                )
+            }.onFailure { failure ->
+                _statusMessage.value = failure.message?.takeIf(String::isNotBlank)
+                    ?: "远程 FITS 拍摄失败"
+            }.getOrNull()
         } else withContext(Dispatchers.IO) {
         captureSettingsMutex.withLock {
             _virtualObservation.value?.let { session ->
@@ -6790,7 +7474,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private val _autofocusProgress = MutableStateFlow(AutofocusProgress())
-    internal val autofocusProgress = _autofocusProgress.asStateFlow()
+    internal val autofocusProgress: StateFlow<AutofocusProgress> =
+        remoteMirror.override(_autofocusProgress.asStateFlow()) { remoteAutofocusProgress(it) }
     private var standaloneAutofocus: Job? = null
 
     internal fun autofocusSettings(): AutofocusSettings = AutofocusSettings(
@@ -6801,11 +7486,17 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     ).takeIf { it.valid } ?: AutofocusSettings()
 
     internal fun startStandaloneAutofocus(settings: AutofocusSettings) {
+        if (!settings.valid) return
         if (remoteActive()) {
-            _statusMessage.value = "远程模式暂不支持自动对焦"
+            remoteSubmit(RemoteCommand.StartAutofocus(
+                exposureSeconds = settings.exposureSeconds,
+                stepSize = settings.stepSize,
+                offsetSteps = settings.offsetSteps,
+                framesPerPosition = settings.framesPerPosition
+            ))
             return
         }
-        if (!settings.valid || autofocusProgress.value.running) return
+        if (autofocusProgress.value.running) return
         prefs.edit().putFloat("autofocus_exposure_s", settings.exposureSeconds.toFloat())
             .putInt("autofocus_step_size", settings.stepSize).putInt("autofocus_offset_steps", settings.offsetSteps)
             .putInt("autofocus_frames_per_point", settings.framesPerPosition).apply()
@@ -6826,6 +7517,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     internal fun stopStandaloneAutofocus() {
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.StopAutofocus)
+            return
+        }
+        stopLocalAutofocus()
+    }
+
+    private fun stopLocalAutofocus() {
         val job = standaloneAutofocus ?: return
         if (!job.isActive) return
         _autofocusProgress.update { it.copy(phase = AutofocusPhase.STOPPING) }

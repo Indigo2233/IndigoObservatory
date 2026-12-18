@@ -156,11 +156,53 @@ class RemoteProtocolTest {
             RemoteCommand.SetGuideExposure(1_500_000f),
             RemoteCommand.SetGuideGain(12.5f),
             RemoteCommand.SetGuidePixelFormat("MONO16"),
+            RemoteCommand.SetGuideReadoutMode("HCG"),
+            RemoteCommand.SetGuideNativeReadoutMode("native-mode-1"),
+            RemoteCommand.SetGuideCalibrationSteps(15),
+            RemoteCommand.SetGuideCalibrationDistance(30f),
+            RemoteCommand.SetGuideCalibrationPulseMs(900),
+            RemoteCommand.SetGuideRateSidereal(0.75f),
+            RemoteCommand.SetGuideBacklashEnabled(false),
+            RemoteCommand.SetGuideFocalLength(180f),
+            RemoteCommand.SetGuideAlgorithm("LOW_PASS"),
+            RemoteCommand.SetGuideDecAlgorithm("HYSTERESIS"),
+            RemoteCommand.SetGuideRaAggressiveness(0.6f),
+            RemoteCommand.SetGuideDecAggressiveness(0.8f),
+            RemoteCommand.SetGuideMinMovePx(0.3f),
+            RemoteCommand.SetGuideDecMinMovePx(0.25f),
+            RemoteCommand.SetGuideFilterParameters(
+                dec = false,
+                hysteresis = 0.2,
+                slopeWeight = 7.0,
+                fastSwitch = false,
+                predictionGain = 0.4,
+                periodSeconds = 300.0,
+                estimatePeriod = false,
+                exposureFactor = 3.0
+            ),
+            RemoteCommand.SetGuideFilterParameters(
+                dec = true,
+                hysteresis = 0.15,
+                slopeWeight = 4.0,
+                fastSwitch = true,
+                predictionGain = 0.6,
+                periodSeconds = 150.0,
+                estimatePeriod = true,
+                exposureFactor = 2.5
+            ),
+            RemoteCommand.SetGuideMultiStarEnabled(false),
+            RemoteCommand.SetGuideReverseRa(true),
+            RemoteCommand.SetGuideReverseDec(true),
             RemoteCommand.SetFilterWheelPosition(3),
             RemoteCommand.ResetFilterWheel,
             RemoteCommand.SetFilterWheelSlotName(2, "Ha"),
             RemoteCommand.SetFilterWheelSlotCount(7),
             RemoteCommand.SetFilterWheelBidirectional(false),
+            RemoteCommand.ConfigureFilterWheel(
+                count = 5,
+                bidirectional = true,
+                slotNames = listOf("L", "R", "G", "B", "Ha")
+            ),
             RemoteCommand.MountSync("M31", 0.712, 41.269, "J2000"),
             RemoteCommand.SetMountHome,
             RemoteCommand.ReadMountSite,
@@ -175,6 +217,9 @@ class RemoteProtocolTest {
             RemoteCommand.HaltRotator,
             RemoteCommand.HomeRotator,
             RemoteCommand.ZeroRotator,
+            RemoteCommand.SetRotatorReversed(true),
+            RemoteCommand.SetRotatorHold(false),
+            RemoteCommand.SetRotatorStepsPerDegree(240),
             RemoteCommand.SetPowerBoxDcOutput(1, true),
             RemoteCommand.SetPowerBoxUsbOutput(0, false),
             RemoteCommand.SetPowerBoxUsbMaster(true),
@@ -186,6 +231,84 @@ class RemoteProtocolTest {
             RemoteCommand.SetSequenceDocument("""{"schema":"indigo-sequence-1"}"""),
             RemoteCommand.SkipSequence,
             RemoteCommand.SkipSequenceToEnd,
+            RemoteCommand.ScanMainCameras,
+            RemoteCommand.ConnectMainCamera("SN-MAIN-001"),
+            RemoteCommand.SwitchMainCamera("SN-MAIN-002"),
+            RemoteCommand.DisconnectMainCamera,
+            RemoteCommand.StartSimulatedCamera,
+            RemoteCommand.StopSimulatedCamera,
+            RemoteCommand.ScanGuideCameras,
+            RemoteCommand.ConnectGuideCamera("SN-GUIDE-001"),
+            RemoteCommand.DisconnectGuideCamera,
+            RemoteCommand.ScanAccessories,
+            RemoteCommand.ConnectAccessory("FILTER", 42, "EFW"),
+            RemoteCommand.DisconnectAccessory("FOCUSER"),
+            RemoteCommand.ConnectMount,
+            RemoteCommand.DisconnectMount,
+            RemoteCommand.CancelMountConnection,
+            RemoteCommand.SetMountHost("192.168.1.50"),
+            RemoteCommand.SetMountPort("4030"),
+            RemoteCommand.SetMountAccessMode("READ_ONLY"),
+            RemoteCommand.SetSynScanHost("192.168.1.40"),
+            RemoteCommand.SetSynScanPort("11880"),
+            RemoteCommand.SetSkyWatcherMountMode("ALTAZ"),
+            RemoteCommand.SetMountTransport("SYNSCAN_WIFI"),
+            RemoteCommand.SetMountProtocol("SKYWATCHER"),
+            RemoteCommand.SetMountUsbDevice(12),
+            RemoteCommand.SetMountBaudRate("115200"),
+            RemoteCommand.SetMountBluetoothDevice("AA:BB:CC:DD:EE:FF"),
+            RemoteCommand.ScanMountUsbDevices,
+            RemoteCommand.ScanMountBluetoothDevices,
+            RemoteCommand.ReadMountCoordinates,
+            RemoteCommand.ReadMountTime,
+            RemoteCommand.SyncMountTime,
+            RemoteCommand.MoveMountRaBy(10.0, true, 3.0),
+            RemoteCommand.StopMountRaMove,
+            RemoteCommand.EnsureMountTracking,
+            RemoteCommand.StartPrecisionGoto("M31", 0.712, 41.269, "J2000", 1.5),
+            RemoteCommand.CaptureTempFitsForPlateSolve(1_000_000f, 100f, 200f, true, true),
+            RemoteCommand.SetAutoExposureMode("CONTINUOUS"),
+            RemoteCommand.SetAwbMode("ONCE"),
+            RemoteCommand.SetCameraCfa("BGGR", resetLiveStack = true),
+            RemoteCommand.RecommendSolarRoi,
+            RemoteCommand.StartRecording,
+            RemoteCommand.StopRecording,
+            RemoteCommand.SetRecordFormat("SER"),
+            RemoteCommand.SetRecordLimit("FRAMES", 500),
+            RemoteCommand.DeleteRemoteFile("f-abcdef012345"),
+            RemoteCommand.RenameRemoteFile("f-abcdef012345", "M42-Light-1"),
+            RemoteCommand.StartAutofocus(
+                exposureSeconds = 2.0,
+                stepSize = 50,
+                offsetSteps = 4,
+                framesPerPosition = 2
+            ),
+            RemoteCommand.StopAutofocus,
+            RemoteCommand.ConfigurePlanetTracking("CONTINUOUS", 0.5, 200),
+            RemoteCommand.ConfigurePlanetTracking("OFF", 1.0, 500),
+            RemoteCommand.ArmPlanetTracking,
+            RemoteCommand.SetFocuserZero,
+            RemoteCommand.SetFocuserDirection(1),
+            RemoteCommand.SetFocuserFineStep(10),
+            RemoteCommand.SetFocuserCoarseStep(80),
+            RemoteCommand.SetFocuserMaxStep(2000),
+            RemoteCommand.SetFocuserBacklash(15, 1),
+            RemoteCommand.SetLiveStackTarget("PLANETARY", true),
+            RemoteCommand.ContinueLiveStack,
+            RemoteCommand.ResetLiveStack,
+            RemoteCommand.SaveCameraDefaults(
+                readoutMode = "HCG",
+                nativeReadoutModeId = "native-mode-1",
+                gain = 100f,
+                offset = 20f,
+                pixelFormat = "MONO16",
+                includeOverscan = true
+            ),
+            RemoteCommand.SaveCameraDefaults(),
+            RemoteCommand.SaveFocuserDefaults(10, 50, 2000, 1, 15, 1),
+            RemoteCommand.SaveFocuserDefaults(4, 20),
+            RemoteCommand.SaveCoverDefaults(180, 0, 180, 64),
+            RemoteCommand.SaveCoverDefaults(180, 0, 180, null),
             RemoteCommand.ConfigureSequence(
                 title = "Full plan",
                 raHours = 5.588,
@@ -284,6 +407,98 @@ class RemoteProtocolTest {
         assertTrue(runCatching {
             RemoteCommandCodec.parse(
                 """{"type":"sequence.configure","title":"x","raHours":1,"decDegrees":0,"exposureSeconds":1,"gain":1,"count":1,"targets":[{"name":"M42","raHours":5,"decDegrees":0,"overlapPercent":150}]}"""
+            )
+        }.isFailure)
+        assertTrue(runCatching {
+            RemoteCommandCodec.parse(
+                """{"type":"accessory.connect","destination":"UNKNOWN","usbDeviceId":1}"""
+            )
+        }.isFailure)
+        assertTrue(runCatching {
+            RemoteCommandCodec.parse(
+                """{"type":"accessory.disconnect","destination":"UNKNOWN"}"""
+            )
+        }.isFailure)
+        assertTrue(runCatching {
+            RemoteCommandCodec.parse(
+                """{"type":"camera.main.connect","serialNumber":""}"""
+            )
+        }.isFailure)
+        assertTrue(runCatching {
+            RemoteCommandCodec.parse(
+                """{"type":"camera.main.switch","serialNumber":""}"""
+            )
+        }.isFailure)
+        assertTrue(runCatching {
+            RemoteCommandCodec.parse(
+                """{"type":"camera.autoExposure.set","mode":"BOGUS"}"""
+            )
+        }.isFailure)
+        assertTrue(runCatching {
+            RemoteCommandCodec.parse(
+                """{"type":"camera.recordFormat.set","format":"AVI"}"""
+            )
+        }.isFailure)
+        assertTrue(runCatching {
+            RemoteCommandCodec.parse(
+                """{"type":"camera.cfa.set","mode":"BOGUS"}"""
+            )
+        }.isFailure)
+        assertTrue(runCatching {
+            RemoteCommandCodec.parse(
+                """{"type":"camera.recordLimit.set","limitType":"TIME","value":0}"""
+            )
+        }.isFailure)
+        assertTrue(runCatching {
+            RemoteCommandCodec.parse(
+                """{"type":"focuser.autofocus.start","exposureSeconds":2,"stepSize":50,"offsetSteps":1,"framesPerPosition":1}"""
+            )
+        }.isFailure)
+        assertTrue(runCatching {
+            RemoteCommandCodec.parse(
+                """{"type":"focuser.direction.set","direction":2}"""
+            )
+        }.isFailure)
+        assertTrue(runCatching {
+            RemoteCommandCodec.parse(
+                """{"type":"guide.decAlgorithm.set","algorithm":"PREDICTIVE_RA"}"""
+            )
+        }.isFailure)
+        assertTrue(runCatching {
+            RemoteCommandCodec.parse("""{"type":"guide.rateSidereal.set","value":0.05}""")
+        }.isFailure)
+        assertTrue(runCatching {
+            RemoteCommandCodec.parse(
+                """{"type":"mount.precisionGoto.start","name":"M31","raHours":0.7,"decDegrees":41,"toleranceArcmin":0}"""
+            )
+        }.isFailure)
+        assertTrue(runCatching {
+            RemoteCommandCodec.parse("""{"type":"camera.solveFits.capture","exposureUs":0}""")
+        }.isFailure)
+        assertTrue(runCatching {
+            RemoteCommandCodec.parse("""{"type":"file.delete","fileId":"../escape"}""")
+        }.isFailure)
+        assertTrue(runCatching {
+            RemoteCommandCodec.parse("""{"type":"rotator.stepsPerDegree.set","value":0}""")
+        }.isFailure)
+        assertTrue(runCatching {
+            RemoteCommandCodec.parse(
+                """{"type":"device.coverDefaults.save","openAngle":400,"closedAngle":0,"workingAngle":180}"""
+            )
+        }.isFailure)
+        assertTrue(runCatching {
+            RemoteCommandCodec.parse(
+                """{"type":"planetTracking.configure","mode":"SOFTWARE","fraction":0.1,"detectionIntervalMs":200}"""
+            )
+        }.isFailure)
+        assertTrue(runCatching {
+            RemoteCommandCodec.parse(
+                """{"type":"filterWheel.configure","count":17,"bidirectional":true,"slotNames":[]}"""
+            )
+        }.isFailure)
+        assertTrue(runCatching {
+            RemoteCommandCodec.parse(
+                """{"type":"stack.target.set","target":"UNKNOWN"}"""
             )
         }.isFailure)
     }

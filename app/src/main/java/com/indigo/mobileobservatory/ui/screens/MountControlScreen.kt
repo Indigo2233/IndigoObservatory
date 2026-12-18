@@ -130,6 +130,7 @@ fun MountControlScreen(
     val accessMode by viewModel.mountAccessMode.collectAsStateWithPageLifecycle()
     val capabilities by viewModel.mountPointingCapabilities.collectAsStateWithPageLifecycle()
     val motion by viewModel.mountMotionState.collectAsStateWithPageLifecycle()
+    val remoteActive by viewModel.remoteSessionActive.collectAsStateWithPageLifecycle()
     val connected = connectionState is MountConnectionState.Connected
     val connectionUi = MountConnectionUiState.from(
         connection = connectionState,
@@ -236,7 +237,8 @@ fun MountControlScreen(
     }
 
     fun scanBluetooth() {
-        runWithBluetoothPermissions(viewModel::scanMountBluetoothDevices)
+        if (remoteActive) viewModel.scanMountBluetoothDevices()
+        else runWithBluetoothPermissions(viewModel::scanMountBluetoothDevices)
     }
 
     LaunchedEffect(Unit) {
@@ -592,7 +594,7 @@ fun MountControlScreen(
                                 MountConnectionAction.CANCEL -> viewModel.cancelMountConnection()
                                 MountConnectionAction.DISCONNECT -> viewModel.disconnectMount()
                                 MountConnectionAction.CONNECT -> {
-                                    if (transport == MountTransportType.BLUETOOTH) {
+                                    if (!remoteActive && transport == MountTransportType.BLUETOOTH) {
                                         runWithBluetoothPermissions(viewModel::connectMount)
                                     } else {
                                         viewModel.connectMount()

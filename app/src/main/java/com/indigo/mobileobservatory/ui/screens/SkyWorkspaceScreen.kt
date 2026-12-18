@@ -62,7 +62,7 @@ internal fun SkyWorkspaceScreen(viewModel: CameraViewModel, selectedTarget: Star
     val precisionSamples by viewModel.precisionSamples.samples.collectAsStateWithPageLifecycle()
     // Capture and solve share one mount operation. The sample is the authority for
     // the active exposure, including while the progress dialog is closed.
-    val precisionGotoProgress = if (progress.isActive) when (precisionSamples.first().phase) {
+    val precisionGotoProgress = if (progress.isActive && precisionSamples.isNotEmpty()) when (precisionSamples.first().phase) {
         com.indigo.mobileobservatory.polar.PolarSamplePhase.CAPTURING ->
             progress.copy(message = stringResource(R.string.solve_capturing_task))
         com.indigo.mobileobservatory.polar.PolarSamplePhase.SOLVING ->
@@ -78,6 +78,7 @@ internal fun SkyWorkspaceScreen(viewModel: CameraViewModel, selectedTarget: Star
     val appBinning by viewModel.binning.collectAsStateWithPageLifecycle()
     val guideCameraGeometry by viewModel.guideCameraGeometry.collectAsStateWithPageLifecycle()
     val opticsRevision by viewModel.pointingOpticsRevision.collectAsStateWithPageLifecycle()
+    val roiSensorScale by viewModel.cameraRoiSensorScale.collectAsStateWithPageLifecycle()
     val primaryCameraGeometry = remember(connectionState, roi, appBinning, opticsRevision) {
         viewModel.pointingOpticsConfiguration().primaryGeometry
     }
@@ -122,9 +123,7 @@ internal fun SkyWorkspaceScreen(viewModel: CameraViewModel, selectedTarget: Star
     }
     // Adapters declare whether ROI uses sensor pixels or the hardware-bin grid.
     // Software preview binning does not enlarge the physical field.
-    val hardwareBinning = remember(connectionState, roi, appBinning) {
-        viewModel.cameraManager.activeCamera?.roiSensorScale ?: 1
-    }
+    val hardwareBinning = remember(roiSensorScale) { roiSensorScale }
     val sequenceEnabled = SequenceFeature.ENABLED
     if (useWebMap) {
                     val solvedPositionAngle by viewModel.lastPlateSolvePositionAngleDeg.collectAsStateWithPageLifecycle()

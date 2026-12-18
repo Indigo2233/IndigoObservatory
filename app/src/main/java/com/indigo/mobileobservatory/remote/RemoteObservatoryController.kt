@@ -11,22 +11,39 @@ import android.os.Looper
 import com.indigo.mobileobservatory.accessories.power.DewHeaterMode
 import com.indigo.mobileobservatory.accessories.power.GeminiPowerCapabilities
 import com.indigo.mobileobservatory.accessories.power.GeminiPowerTelemetry
+import com.indigo.mobileobservatory.accessories.focuser.AutofocusSettings
+import com.indigo.mobileobservatory.camera.AccessoryType
+import com.indigo.mobileobservatory.camera.AutoExposureMode
 import com.indigo.mobileobservatory.camera.ConnectionState
 import com.indigo.mobileobservatory.camera.ExposureLimits
+import com.indigo.mobileobservatory.camera.FrameProcessor
 import com.indigo.mobileobservatory.camera.PixelFormat
 import com.indigo.mobileobservatory.camera.ReadoutMode
 import com.indigo.mobileobservatory.camera.Roi
 import com.indigo.mobileobservatory.guide.GuideCalibration
+import com.indigo.mobileobservatory.guide.GuideAlgorithm
+import com.indigo.mobileobservatory.guide.GuideFilterParameters
 import com.indigo.mobileobservatory.guide.GuideStar
 import com.indigo.mobileobservatory.mount.MountConnectionState
 import com.indigo.mobileobservatory.mount.MountDirection
+import com.indigo.mobileobservatory.media.MediaRename
+import com.indigo.mobileobservatory.media.MediaTrash
+import com.indigo.mobileobservatory.recording.MediaCategory
+import com.indigo.mobileobservatory.recording.MediaLibrary
 import com.indigo.mobileobservatory.sequence.SequenceEditorMode
 import com.indigo.mobileobservatory.sequence.SequenceFeature
 import com.indigo.mobileobservatory.sequence.SimpleExposureRow
 import com.indigo.mobileobservatory.sequence.SimpleSequenceDraft
 import com.indigo.mobileobservatory.sequence.SimpleSequenceTarget
+import com.indigo.mobileobservatory.settings.CameraDefaults
+import com.indigo.mobileobservatory.settings.CoverDefaults
+import com.indigo.mobileobservatory.settings.FocuserDefaults
 import com.indigo.mobileobservatory.stacking.CalibrationType
 import com.indigo.mobileobservatory.stacking.LiveStackPhase
+import com.indigo.mobileobservatory.stacking.SerCfaInterpretation
+import com.indigo.mobileobservatory.stacking.StackTarget
+import com.indigo.mobileobservatory.ui.components.RecordLimit
+import com.indigo.mobileobservatory.ui.components.RecordLimitType
 import com.indigo.mobileobservatory.ui.viewmodel.CameraViewModel
 import java.io.Closeable
 import java.security.SecureRandom
@@ -35,6 +52,7 @@ import java.util.Base64
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -61,7 +79,10 @@ class RemoteObservatoryController internal constructor(
 
     private val fileRepository by lazy {
         RemoteFileRepository(viewModel.getCapturesDir(), viewModel.getRecordingsDir()) {
-            viewModel.getActiveRecordingFile()
+            listOfNotNull(
+                viewModel.getActiveRecordingFile(),
+                viewModel.getActiveSequenceSessionDirectory()
+            )
         }
     }
 
@@ -85,6 +106,15 @@ class RemoteObservatoryController internal constructor(
     private val frameJobs = mutableListOf<Job>()
     private var mountLease: MountLease? = null
     private var mountLeaseJob: Job? = null
+    private data class SolveCaptureState(
+        val sequence: Long = 0L,
+        val status: String = "IDLE",
+        val message: String? = null,
+        val entry: RemoteFileRepository.Entry? = null
+    )
+    private val solveCaptureSequence = AtomicLong()
+    @Volatile private var solveCapture = SolveCaptureState()
+    private var solveCaptureJob: Job? = null
     private var startupFailure: String? = null
     private var closed = false
 
@@ -149,6 +179,9 @@ class RemoteObservatoryController internal constructor(
 
     internal fun onServiceStopped() {
         releaseMountLease()
+        solveCaptureJob?.cancel()
+        solveCaptureJob = null
+        solveCapture = SolveCaptureState()
         frameJobs.toList().forEach(Job::cancel)
         frameJobs.clear()
         networkJob?.cancel()
@@ -212,8 +245,10 @@ class RemoteObservatoryController internal constructor(
             return RemoteCommandCodec.failure("another control client currently owns the host")
         }
         return runCatching {
-            runBlocking { withContext(Dispatchers.Main.immediate) { executeOnMain(command.command) } }
-            RemoteCommandCodec.accepted("command accepted", command.commandId)
+            val result = runBlocking {
+                withContext(Dispatchers.Main.immediate) { executeOnMain(command.command) }
+            }
+            RemoteCommandCodec.accepted("command accepted", command.commandId, result)
         }.getOrElse { failure ->
             RemoteCommandCodec.failure(failure.message ?: "command failed")
         }
@@ -267,12 +302,22 @@ class RemoteObservatoryController internal constructor(
             .put("lp750Enabled", viewModel.lp750PreviewEnabled.value)
             .put("sensorTemperatureC", temperatureC(viewModel.sensorTempTenths.value))
             .put("sensorTempTenths", viewModel.sensorTempTenths.value)
+            .put("roiSensorScale", viewModel.cameraManager.activeCamera?.roiSensorScale ?: 1)
             .put("previewPaused", viewModel.previewPaused.value)
             .put("fps", viewModel.fps.value.toDouble())
             .put("coolerOn", viewModel.coolerOn.value)
             .put("targetTempTenths", viewModel.targetTempTenths.value)
             .put("coolingPowerPct", viewModel.coolingPowerPct.value.toDouble())
             .put("rampStatus", viewModel.rampStatus.value)
+            .put("autoExposureMode", viewModel.autoExposureMode.value.name)
+            .put("awbMode", viewModel.awbMode.value.name)
+            .put("cfa", viewModel.cameraCfa.value.name)
+            .put("simulated", viewModel.cameraManager.activeCamera is com.indigo.mobileobservatory.camera.SimulatedCamera)
+            .put("solarRoiAvailable", viewModel.cameraManager.activeCamera?.let { active ->
+                active.recordsLiveViewAsScience &&
+                    active !is com.indigo.mobileobservatory.camera.SimulatedCamera &&
+                    active !is com.indigo.mobileobservatory.simulation.VirtualCamera
+            } ?: false)
         viewModel.cameraManager.activeCamera?.let { active ->
             cameraObject
                 .put("exposureMinUs", active.exposureRange.min.toDouble())
@@ -319,6 +364,7 @@ class RemoteObservatoryController internal constructor(
                 .put("gainStep", gain.step.toDouble())
                 .put("gainWritable", gain.writable)
         }
+        cameraObject.put("defaults", viewModel.cameraDefaults()?.let(::cameraDefaultsJson) ?: JSONObject.NULL)
 
         val mountObject = JSONObject()
             .put("state", mountLabel(mount))
@@ -331,6 +377,41 @@ class RemoteObservatoryController internal constructor(
             .put("trackingRate", viewModel.mountTrackingRate.value?.name ?: JSONObject.NULL)
             .put("slewRate", viewModel.mountSlewRate.value.name)
             .put("busy", viewModel.mountBusy.value)
+            .put("host", viewModel.mountHost.value)
+            .put("port", viewModel.mountPort.value)
+            .put("transport", viewModel.mountTransport.value.name)
+            .put("protocol", viewModel.mountProtocol.value.name)
+            .put("accessMode", viewModel.mountAccessMode.value.name)
+            .put("synScanHost", viewModel.synScanHost.value)
+            .put("synScanPort", viewModel.synScanPort.value)
+            .put("skyWatcherMode", viewModel.skyWatcherMountMode.value.name)
+            .put("usbDeviceId", viewModel.mountUsbDeviceId.value)
+            .put("baudRate", viewModel.mountBaudRate.value)
+            .put("bluetoothAddress", viewModel.mountBluetoothAddress.value)
+            .put("detectedInfo", viewModel.mountDetectedInfo.value)
+            .put("timeEpochMillis", viewModel.mountTime.value?.epochMillis ?: JSONObject.NULL)
+            .put("usbDevices", JSONArray(viewModel.mountUsbDevices.value.map { device ->
+                JSONObject()
+                    .put("deviceId", device.deviceId)
+                    .put("label", device.label)
+                    .put("vendorId", device.vendorId)
+                    .put("productId", device.productId)
+            }))
+            .put("bluetoothDevices", JSONArray(viewModel.mountBluetoothDevices.value.map { device ->
+                JSONObject()
+                    .put("address", device.address)
+                    .put("label", device.label)
+            }))
+        val precisionGoto = viewModel.precisionGotoProgress.value
+        mountObject.put("precisionGoto", JSONObject()
+            .put("phase", precisionGoto.phase.name)
+            .put("targetName", precisionGoto.targetName)
+            .put("iteration", precisionGoto.iteration)
+            .put("maxIterations", precisionGoto.maxIterations)
+            .put("errorArcmin", precisionGoto.errorArcmin ?: JSONObject.NULL)
+            .put("solvedRaHours", precisionGoto.solvedRaHours ?: JSONObject.NULL)
+            .put("solvedDecDeg", precisionGoto.solvedDecDeg ?: JSONObject.NULL)
+            .put("message", precisionGoto.message))
         viewModel.mountCoordinates.value?.let {
             mountObject.put("raHours", it.raHours).put("decDegrees", it.decDeg)
         }
@@ -353,7 +434,8 @@ class RemoteObservatoryController internal constructor(
                 .put("readSite", caps.readSite)
                 .put("writeSite", caps.writeSite)
                 .put("readTime", caps.readTime)
-                .put("writeTime", caps.writeTime))
+                .put("writeTime", caps.writeTime)
+                .put("siteUsesLocalConfiguration", caps.siteUsesLocalConfiguration))
         }
 
         val focuserObject = JSONObject()
@@ -374,6 +456,7 @@ class RemoteObservatoryController internal constructor(
                 .put("backlashSteps", info.backlashSteps)
                 .put("backlashDirection", info.backlashDirection))
         }
+        focuserObject.put("defaults", focuserDefaultsJson(viewModel.focuserDefaults()))
 
         val guideHistory = JSONArray()
         viewModel.guideHistory.value.takeLast(240).forEach { point ->
@@ -394,6 +477,30 @@ class RemoteObservatoryController internal constructor(
             .put("gain", viewModel.guideGain.value.toDouble())
             .put("pixelFormat", viewModel.guidePixelFormat.value.name)
             .put("supportedPixelFormats", JSONArray(viewModel.guideSupportedPixelFormats.value.map(PixelFormat::name)))
+            .put("readoutMode", viewModel.guideReadoutMode.value.name)
+            .put("supportedReadoutModes", JSONArray(viewModel.guideReadoutModes.value.map(ReadoutMode::name)))
+            .put("nativeReadoutModes", JSONArray(viewModel.guideNativeReadoutModes.value.map { mode ->
+                JSONObject().put("id", mode.id).put("displayName", mode.displayName)
+            }))
+            .put("nativeReadoutModeId", viewModel.guideNativeReadoutId.value.takeIf(String::isNotBlank) ?: JSONObject.NULL)
+            .put("calibrationSteps", viewModel.guideCalibrationSteps.value)
+            .put("calibrationDistancePx", viewModel.guideCalibrationDistance.value.toDouble())
+            .put("calibrationPulseMs", viewModel.guideCalibrationPulseMs.value)
+            .put("rateSidereal", viewModel.guideRateSidereal.value.toDouble())
+            .put("backlashEnabled", viewModel.guideBacklashEnabled.value)
+            .put("focalLengthMm", viewModel.guideFocalLength.value.toDouble())
+            .put("algorithm", viewModel.guideAlgorithm.value.name)
+            .put("decAlgorithm", viewModel.guideDecAlgorithm.value.name)
+            .put("raAggressiveness", viewModel.guideRaAggressiveness.value.toDouble())
+            .put("decAggressiveness", viewModel.guideDecAggressiveness.value.toDouble())
+            .put("minMovePx", viewModel.guideMinMovePx.value.toDouble())
+            .put("decMinMovePx", viewModel.guideDecMinMovePx.value.toDouble())
+            .put("filterParameters", guideFilterParametersJson(viewModel.guideFilterParameters.value))
+            .put("decFilterParameters", guideFilterParametersJson(viewModel.guideDecFilterParameters.value))
+            .put("multiStarEnabled", viewModel.guideMultiStarEnabled.value)
+            .put("reverseRa", viewModel.guideReverseRa.value)
+            .put("reverseDec", viewModel.guideReverseDec.value)
+            .put("geometry", viewModel.guideCameraGeometry.value?.let(::guideGeometryJson) ?: JSONObject.NULL)
             .put("calibrationState", viewModel.guideCalibrationState.value.name)
             .put("calibration", viewModel.guideCalibration.value?.let(::guideCalibrationJson) ?: JSONObject.NULL)
             .put("stars", guideStarArray(viewModel.guideStars.value))
@@ -435,6 +542,7 @@ class RemoteObservatoryController internal constructor(
             .put("calibratorState", viewModel.calibratorState.value.name)
             .put("brightness", viewModel.calibratorBrightness.value)
             .put("maxBrightness", viewModel.calibratorMaxBrightness.value)
+            .put("defaults", coverDefaultsJson(viewModel.coverDefaults()))
         val rotator = JSONObject()
             .put("connected", viewModel.rotatorConnected.value)
             .put("deviceInfo", viewModel.rotatorDeviceInfo.value ?: JSONObject.NULL)
@@ -467,12 +575,132 @@ class RemoteObservatoryController internal constructor(
             .put("rotator", rotator)
             .put("powerBox", powerBox)
             .put("environment", environment)
+        val mainCameraDevices = viewModel.camerasAvailableToMain(viewModel.cameraManager.devices.value)
+        val guideCameraDevices = viewModel.camerasAvailableToGuide(viewModel.guideCameraManager.devices.value)
+        val occupiedAccessoryIds = listOfNotNull(
+            viewModel.activeFilterWheelDeviceId.value,
+            viewModel.activeFocuserDeviceId.value,
+            viewModel.activeCoverDeviceId.value,
+            viewModel.activeRotatorDeviceId.value,
+            viewModel.activePowerBoxDeviceId.value
+        ).toSet()
+        val devices = JSONObject()
+            .put("mainCameras", JSONArray(mainCameraDevices.map { device ->
+                JSONObject()
+                    .put("index", device.index)
+                    .put("name", device.name)
+                    .put("serialNumber", device.serialNumber)
+                    .put("brand", device.brand.name)
+            }))
+            .put("guideCameras", JSONArray(guideCameraDevices.map { device ->
+                JSONObject()
+                    .put("index", device.index)
+                    .put("name", device.name)
+                    .put("serialNumber", device.serialNumber)
+                    .put("brand", device.brand.name)
+            }))
+            .put("accessories", JSONArray(viewModel.accessoryDevices.value
+                .filter { it.usbDevice.deviceId !in occupiedAccessoryIds }
+                .map { device ->
+                    JSONObject()
+                        .put("name", device.name)
+                        .put("type", device.type.name)
+                        .put("usbDeviceId", device.usbDevice.deviceId)
+                        .put("serialRoles", device.serialRoles?.let { roles ->
+                            JSONArray(roles.map { it.name })
+                        } ?: JSONObject.NULL)
+                        .put("probing", device.probing)
+                }))
         val selection = viewModel.captureSelection.value
         val capture = JSONObject()
             .put("targetName", selection.targetName ?: JSONObject.NULL)
             .put("calibration", selection.calibration?.name ?: JSONObject.NULL)
             .put("captureFormat", viewModel.captureFormat.value.name)
             .put("recordFormat", viewModel.recordFormat.value.name)
+        val recordLimit = viewModel.recordLimit.value
+        val recording = JSONObject()
+            .put("active", viewModel.isRecording.value)
+            .put("finalizing", viewModel.recordingFinalizing.value)
+            .put("format", viewModel.recordFormat.value.name)
+            .put("limitType", recordLimit.type.name)
+            .put("limitValue", recordLimit.value)
+            .put("frameCount", viewModel.recordingFrameCount.value)
+            .put("durationMs", viewModel.recordingDurationMs.value)
+            .put("bytes", viewModel.recordingBytes.value)
+        val autofocusProgress = viewModel.autofocusProgress.value
+        val autofocus = JSONObject()
+            .put("phase", autofocusProgress.phase.name)
+            .put("samples", JSONArray(autofocusProgress.samples.map { sample ->
+                JSONObject()
+                    .put("position", sample.position)
+                    .put("hfr", sample.measurement.hfr)
+                    .put("uncertainty", sample.measurement.uncertainty)
+                    .put("stars", sample.measurement.stars)
+            }))
+            .put("baseline", autofocusProgress.baseline?.let { measurement ->
+                JSONObject()
+                    .put("hfr", measurement.hfr)
+                    .put("uncertainty", measurement.uncertainty)
+                    .put("stars", measurement.stars)
+            } ?: JSONObject.NULL)
+            .put("fit", autofocusProgress.fit?.let { fit ->
+                JSONObject()
+                    .put("center", fit.center)
+                    .put("scale", fit.scale)
+                    .put("a", fit.a)
+                    .put("b", fit.b)
+                    .put("c", fit.c)
+            } ?: JSONObject.NULL)
+            .put("target", autofocusProgress.target ?: JSONObject.NULL)
+            .put("validation", autofocusProgress.validation?.let { measurement ->
+                JSONObject()
+                    .put("hfr", measurement.hfr)
+                    .put("uncertainty", measurement.uncertainty)
+                    .put("stars", measurement.stars)
+            } ?: JSONObject.NULL)
+            .put("sampledPositions", autofocusProgress.sampledPositions)
+            .put("plannedPositions", autofocusProgress.plannedPositions)
+            .put("positionRestored", autofocusProgress.positionRestored)
+            .put("issue", autofocusProgress.issue?.name ?: JSONObject.NULL)
+            .put("detail", autofocusProgress.detail ?: JSONObject.NULL)
+
+        val planetUi = viewModel.planetTracking.ui.value
+        val planetDiagnostics = planetUi.diagnostics
+        val planetTracking = JSONObject()
+            .put("mode", planetUi.mode.name)
+            .put("fraction", planetUi.fraction)
+            .put("phase", planetUi.phase.name)
+            .put("width", planetUi.width)
+            .put("height", planetUi.height)
+            .put("target", planetUi.target?.let { target ->
+                JSONObject()
+                    .put("x", target.x)
+                    .put("y", target.y)
+                    .put("radius", target.radius)
+                    .put("halfWidth", target.halfWidth)
+                    .put("halfHeight", target.halfHeight)
+            } ?: JSONObject.NULL)
+            .put("crop", planetUi.crop?.let { crop ->
+                JSONObject()
+                    .put("x", crop.x)
+                    .put("y", crop.y)
+                    .put("width", crop.width)
+                    .put("height", crop.height)
+            } ?: JSONObject.NULL)
+            .put("detail", planetUi.detail)
+            .put("diagnostics", JSONObject()
+                .put("axis", planetDiagnostics.axis?.name ?: JSONObject.NULL)
+                .put("step", planetDiagnostics.step)
+                .put("destination", planetDiagnostics.destination?.let { aim ->
+                    JSONObject().put("x", aim.x).put("y", aim.y)
+                } ?: JSONObject.NULL)
+                .put("corrections", planetDiagnostics.corrections)
+                .put("beforePx", planetDiagnostics.beforePx ?: JSONObject.NULL)
+                .put("afterPx", planetDiagnostics.afterPx ?: JSONObject.NULL))
+            .put("detectionIntervalMs", planetUi.detectionIntervalMs)
+            .put("outputBin", planetUi.outputBin)
+            .put("hasFreshMountTarget", planetUi.hasFreshMountTarget)
+            .put("mountAvailable", viewModel.planetTracking.mountAvailable)
 
         val firstRow = draft.rows.firstOrNull()
         val sequenceObject = JSONObject()
@@ -540,6 +768,7 @@ class RemoteObservatoryController internal constructor(
 
         val stackObject = JSONObject()
             .put("phase", stack.phase.name.lowercase())
+            .put("target", viewModel.stacking.liveTarget.value.name)
             .put("received", stack.received)
             .put("accepted", stack.accepted)
             .put("rejected", stack.rejected)
@@ -582,6 +811,21 @@ class RemoteObservatoryController internal constructor(
             .put("isController", context.control.isController)
             .put("expiresAt", context.control.expiresAtMs?.let { Instant.ofEpochMilli(it).toString() }
                 ?: JSONObject.NULL)
+        val solve = solveCapture
+        val solveCaptureObject = JSONObject()
+            .put("sequence", solve.sequence)
+            .put("status", solve.status)
+            .put("message", solve.message ?: JSONObject.NULL)
+            .also { objectValue ->
+                solve.entry?.let { entry ->
+                    objectValue
+                        .put("fileId", entry.id)
+                        .put("name", entry.name)
+                        .put("kind", entry.kind)
+                        .put("size", entry.size)
+                        .put("modifiedMs", entry.modifiedMs)
+                }
+            }
 
         return JSONObject()
             .put("ok", true)
@@ -607,7 +851,12 @@ class RemoteObservatoryController internal constructor(
             .put("stack", stackObject)
             .put("accessories", accessories)
             .put("capture", capture)
+            .put("recording", recording)
+            .put("autofocus", autofocus)
+            .put("planetTracking", planetTracking)
+            .put("solveCapture", solveCaptureObject)
             .put("frames", frames)
+            .put("devices", devices)
             .toString()
     }
 
@@ -634,7 +883,8 @@ class RemoteObservatoryController internal constructor(
         )
     }
 
-    private suspend fun executeOnMain(command: RemoteCommand) {
+    private suspend fun executeOnMain(command: RemoteCommand): JSONObject? {
+        var result: JSONObject? = null
         require(_state.value.phase == RemoteHostPhase.RUNNING) { "remote host is not running" }
         val sequenceCommand = command is RemoteCommand.ConfigureSequence ||
             command is RemoteCommand.StartSequence ||
@@ -782,7 +1032,11 @@ class RemoteObservatoryController internal constructor(
                 require(viewModel.mountConnectionState.value == MountConnectionState.Connected) {
                     "mount is not connected"
                 }
-                viewModel.syncPhoneSiteToMount(command.latitudeDeg, command.longitudeDeg)
+                if (viewModel.mountPointingCapabilities.value?.siteUsesLocalConfiguration == true) {
+                    viewModel.setMountLocalSite(command.latitudeDeg, command.longitudeDeg)
+                } else {
+                    viewModel.syncPhoneSiteToMount(command.latitudeDeg, command.longitudeDeg)
+                }
             }
             is RemoteCommand.SetMountTracking -> {
                 require(viewModel.mountConnectionState.value == MountConnectionState.Connected) {
@@ -813,6 +1067,13 @@ class RemoteObservatoryController internal constructor(
                 viewModel.startLiveStack()
             }
             RemoteCommand.PauseLiveStack -> viewModel.stacking.live.pause("remote_pause")
+            is RemoteCommand.SetLiveStackTarget -> {
+                val target = StackTarget.entries.firstOrNull { it.name == command.target }
+                    ?: error("unsupported stack target")
+                check(viewModel.setLiveStackTarget(target, command.resetConfirmed)) {
+                    "live stack target change rejected"
+                }
+            }
             is RemoteCommand.SetGuideExposureRunning -> {
                 requireGuide()
                 viewModel.setGuideExposureRunning(command.enabled)
@@ -852,6 +1113,65 @@ class RemoteObservatoryController internal constructor(
                     ?: error("unsupported pixel format")
                 viewModel.setGuidePixelFormat(format)
             }
+            is RemoteCommand.SetGuideReadoutMode -> {
+                requireGuide()
+                val mode = ReadoutMode.entries.firstOrNull { it.name == command.mode }
+                    ?: error("unsupported readout mode")
+                viewModel.setGuideReadoutMode(mode)
+            }
+            is RemoteCommand.SetGuideNativeReadoutMode -> {
+                requireGuide()
+                viewModel.setGuideNativeReadoutMode(command.id)
+            }
+            is RemoteCommand.SetGuideCalibrationSteps ->
+                viewModel.setGuideCalibrationSteps(command.value)
+            is RemoteCommand.SetGuideCalibrationDistance ->
+                viewModel.setGuideCalibrationDistance(command.value)
+            is RemoteCommand.SetGuideCalibrationPulseMs ->
+                viewModel.setGuideCalibrationPulseMs(command.value)
+            is RemoteCommand.SetGuideRateSidereal ->
+                viewModel.setGuideRateSidereal(command.value)
+            is RemoteCommand.SetGuideBacklashEnabled ->
+                viewModel.setGuideBacklashEnabled(command.enabled)
+            is RemoteCommand.SetGuideFocalLength ->
+                viewModel.setGuideFocalLength(command.value)
+            is RemoteCommand.SetGuideAlgorithm -> {
+                val algorithm = GuideAlgorithm.entries.firstOrNull { it.name == command.algorithm }
+                    ?: error("unsupported guide algorithm")
+                viewModel.setGuideAlgorithm(algorithm)
+            }
+            is RemoteCommand.SetGuideDecAlgorithm -> {
+                val algorithm = GuideAlgorithm.entries.firstOrNull { it.name == command.algorithm }
+                    ?: error("unsupported guide algorithm")
+                viewModel.setGuideDecAlgorithm(algorithm)
+            }
+            is RemoteCommand.SetGuideRaAggressiveness ->
+                viewModel.setGuideRaAggressiveness(command.value)
+            is RemoteCommand.SetGuideDecAggressiveness ->
+                viewModel.setGuideDecAggressiveness(command.value)
+            is RemoteCommand.SetGuideMinMovePx ->
+                viewModel.setGuideMinMovePx(command.value)
+            is RemoteCommand.SetGuideDecMinMovePx ->
+                viewModel.setGuideDecMinMove(command.value)
+            is RemoteCommand.SetGuideFilterParameters -> {
+                val parameters = GuideFilterParameters(
+                    hysteresis = command.hysteresis,
+                    slopeWeight = command.slopeWeight,
+                    fastSwitch = command.fastSwitch,
+                    predictionGain = command.predictionGain,
+                    periodSeconds = command.periodSeconds,
+                    estimatePeriod = command.estimatePeriod,
+                    exposureFactor = command.exposureFactor
+                )
+                if (command.dec) viewModel.setGuideDecFilterParameters(parameters)
+                else viewModel.setGuideFilterParameters(parameters)
+            }
+            is RemoteCommand.SetGuideMultiStarEnabled ->
+                viewModel.setGuideMultiStarEnabled(command.enabled)
+            is RemoteCommand.SetGuideReverseRa ->
+                viewModel.setGuideReverseRa(command.enabled)
+            is RemoteCommand.SetGuideReverseDec ->
+                viewModel.setGuideReverseDec(command.enabled)
             is RemoteCommand.SetFilterWheelPosition -> {
                 requireFilterWheel()
                 viewModel.setFilterWheelPosition(command.position)
@@ -871,6 +1191,14 @@ class RemoteObservatoryController internal constructor(
             is RemoteCommand.SetFilterWheelBidirectional -> {
                 requireFilterWheel()
                 viewModel.setFilterWheelBidirectional(command.enabled)
+            }
+            is RemoteCommand.ConfigureFilterWheel -> {
+                requireFilterWheel()
+                viewModel.applyFilterWheelConfiguration(
+                    command.count,
+                    command.slotNames,
+                    command.bidirectional
+                )
             }
             RemoteCommand.OpenCover -> {
                 requireCover()
@@ -912,6 +1240,18 @@ class RemoteObservatoryController internal constructor(
                 requireRotator()
                 viewModel.zeroRotator()
             }
+            is RemoteCommand.SetRotatorReversed -> {
+                requireRotator()
+                viewModel.setRotatorReversed(command.reversed)
+            }
+            is RemoteCommand.SetRotatorHold -> {
+                requireRotator()
+                viewModel.setRotatorHold(command.enabled)
+            }
+            is RemoteCommand.SetRotatorStepsPerDegree -> {
+                requireRotator()
+                viewModel.setRotatorStepsPerDegree(command.value)
+            }
             is RemoteCommand.SetPowerBoxDcOutput -> {
                 requirePowerBox()
                 viewModel.setPowerBoxDcOutput(command.index, command.enabled)
@@ -942,7 +1282,321 @@ class RemoteObservatoryController internal constructor(
                 requirePowerBox()
                 viewModel.setPowerBoxInterfaceNames(command.names)
             }
+            RemoteCommand.ScanMainCameras -> viewModel.cameraManager.enumerateDevices()
+            is RemoteCommand.ConnectMainCamera -> viewModel.connectCameraBySn(command.serialNumber)
+            is RemoteCommand.SwitchMainCamera -> viewModel.switchMainCamera(command.serialNumber)
+            RemoteCommand.DisconnectMainCamera -> viewModel.disconnectCamera()
+            RemoteCommand.StartSimulatedCamera -> viewModel.startSimulatedCamera()
+            RemoteCommand.StopSimulatedCamera -> viewModel.stopSimulatedCamera()
+            RemoteCommand.ScanGuideCameras -> viewModel.guideCameraManager.enumerateDevices()
+            is RemoteCommand.ConnectGuideCamera -> viewModel.connectGuideCameraBySn(command.serialNumber)
+            RemoteCommand.DisconnectGuideCamera -> viewModel.disconnectGuideCamera()
+            RemoteCommand.ScanAccessories -> viewModel.scanAccessories()
+            is RemoteCommand.ConnectAccessory -> connectAccessory(command)
+            is RemoteCommand.DisconnectAccessory -> disconnectAccessory(command.destination)
+            RemoteCommand.ConnectMount -> viewModel.connectMount()
+            RemoteCommand.DisconnectMount -> viewModel.disconnectMount()
+            RemoteCommand.CancelMountConnection -> viewModel.cancelMountConnection()
+            is RemoteCommand.SetMountHost -> viewModel.setMountHost(command.host)
+            is RemoteCommand.SetMountPort -> viewModel.setMountPort(command.port)
+            is RemoteCommand.SetMountAccessMode -> {
+                val mode = com.indigo.mobileobservatory.mount.MountAccessMode.entries
+                    .firstOrNull { it.name == command.mode }
+                    ?: error("unsupported mount access mode")
+                viewModel.setMountAccessMode(mode)
+            }
+            is RemoteCommand.SetSynScanHost -> viewModel.setSynScanHost(command.host)
+            is RemoteCommand.SetSynScanPort -> viewModel.setSynScanPort(command.port)
+            is RemoteCommand.SetSkyWatcherMountMode -> {
+                val mode = com.indigo.mobileobservatory.mount.SkyWatcherMountMode.entries
+                    .firstOrNull { it.name == command.mode }
+                    ?: error("unsupported SkyWatcher mount mode")
+                viewModel.setSkyWatcherMountMode(mode)
+            }
+            is RemoteCommand.SetMountTransport -> {
+                val transport = com.indigo.mobileobservatory.mount.MountTransportType.entries
+                    .firstOrNull { it.name == command.transport }
+                    ?: error("unsupported mount transport")
+                viewModel.setMountTransport(transport)
+            }
+            is RemoteCommand.SetMountProtocol -> {
+                val protocol = com.indigo.mobileobservatory.mount.MountProtocolType.entries
+                    .firstOrNull { it.name == command.protocol }
+                    ?: error("unsupported mount protocol")
+                viewModel.setMountProtocol(protocol)
+            }
+            is RemoteCommand.SetMountUsbDevice -> viewModel.setMountUsbDevice(command.deviceId)
+            is RemoteCommand.SetMountBaudRate -> viewModel.setMountBaudRate(command.baudRate)
+            is RemoteCommand.SetMountBluetoothDevice ->
+                viewModel.setMountBluetoothDevice(command.address)
+            RemoteCommand.ScanMountUsbDevices -> viewModel.scanMountUsbDevices()
+            RemoteCommand.ScanMountBluetoothDevices -> viewModel.scanMountBluetoothDevices()
+            RemoteCommand.ReadMountCoordinates -> viewModel.readMountCoordinates()
+            RemoteCommand.ReadMountTime -> viewModel.readMountTime()
+            RemoteCommand.SyncMountTime -> viewModel.syncPhoneTimeToMount()
+            is RemoteCommand.MoveMountRaBy -> {
+                require(viewModel.mountConnectionState.value == MountConnectionState.Connected) {
+                    "mount is not connected"
+                }
+                viewModel.moveMountRaBy(command.distanceDeg, command.east, command.rateDegPerSec)
+            }
+            RemoteCommand.StopMountRaMove -> viewModel.stopMountRaMove()
+            RemoteCommand.EnsureMountTracking -> {
+                require(viewModel.mountConnectionState.value == MountConnectionState.Connected) {
+                    "mount is not connected"
+                }
+                viewModel.ensureMountTracking()
+            }
+            is RemoteCommand.StartPrecisionGoto -> {
+                requireCamera()
+                require(viewModel.mountConnectionState.value == MountConnectionState.Connected) {
+                    "mount is not connected"
+                }
+                val started = viewModel.startPrecisionGoto(
+                    name = command.name,
+                    raHours = command.raHours,
+                    decDeg = command.decDegrees,
+                    frame = command.frame,
+                    toleranceArcmin = command.toleranceArcmin
+                )
+                check(started) {
+                    viewModel.precisionGotoProgress.value.message.ifBlank { "precision GOTO rejected" }
+                }
+            }
+            is RemoteCommand.CaptureTempFitsForPlateSolve -> {
+                requireCamera()
+                check(solveCapture.status != "RUNNING") { "FITS capture already running" }
+                val sequence = solveCaptureSequence.incrementAndGet()
+                solveCapture = SolveCaptureState(sequence = sequence, status = "RUNNING")
+                val job = scope.launch {
+                    try {
+                        val file = viewModel.captureTempFitsForPlateSolve(
+                            requestedExposureUs = command.exposureUs,
+                            requestedGain = command.gain,
+                            focalLengthMm = command.focalLengthMm,
+                            preferFullFrame = command.preferFullFrame,
+                            restoreQhySettings = command.restoreQhySettings
+                        ) ?: error("FITS capture failed: ${viewModel.statusMessage.value.ifBlank { "no frame" }}")
+                        val entry = fileRepository.registerTransient(file, scope = "solve")
+                            ?: error("captured FITS is unavailable")
+                        if (solveCapture.sequence == sequence) {
+                            solveCapture = SolveCaptureState(
+                                sequence = sequence,
+                                status = "READY",
+                                entry = entry
+                            )
+                        }
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        if (solveCapture.sequence == sequence) {
+                            solveCapture = SolveCaptureState(
+                                sequence = sequence,
+                                status = "FAILED",
+                                message = "FITS capture cancelled"
+                            )
+                        }
+                        throw cancelled
+                    } catch (failure: Throwable) {
+                        if (solveCapture.sequence == sequence) {
+                            solveCapture = SolveCaptureState(
+                                sequence = sequence,
+                                status = "FAILED",
+                                message = failure.message ?: "FITS capture failed"
+                            )
+                        }
+                    }
+                }
+                solveCaptureJob = job
+                result = JSONObject().put("sequence", sequence)
+            }
+            is RemoteCommand.SetAutoExposureMode -> {
+                requireCamera()
+                val mode = AutoExposureMode.entries.firstOrNull { it.name == command.mode }
+                    ?: error("unsupported auto exposure mode")
+                viewModel.setAutoExposureMode(mode)
+            }
+            is RemoteCommand.SetAwbMode -> {
+                val mode = FrameProcessor.AwbMode.entries.firstOrNull { it.name == command.mode }
+                    ?: error("unsupported AWB mode")
+                viewModel.setAwbMode(mode)
+            }
+            is RemoteCommand.SetCameraCfa -> {
+                requireCamera()
+                val selection = SerCfaInterpretation.entries.firstOrNull { it.name == command.mode }
+                    ?: error("unsupported camera CFA mode")
+                val applied = viewModel.applyCameraCfa(selection, command.resetLiveStack)
+                check(applied) {
+                    viewModel.statusMessage.value.ifBlank { "camera CFA change rejected" }
+                }
+            }
+            RemoteCommand.RecommendSolarRoi -> {
+                requireCamera()
+                val roi = viewModel.recommendSolarRoi()
+                result = JSONObject()
+                    .put("x", roi.x)
+                    .put("y", roi.y)
+                    .put("width", roi.width)
+                    .put("height", roi.height)
+            }
+            RemoteCommand.StartRecording -> {
+                requireCamera()
+                viewModel.startRecording()
+            }
+            RemoteCommand.StopRecording -> viewModel.stopRecording()
+            is RemoteCommand.SetRecordFormat -> viewModel.setRecordFormat(command.format)
+            is RemoteCommand.SetRecordLimit -> viewModel.setRecordLimit(
+                RecordLimit(RecordLimitType.valueOf(command.type), command.value)
+            )
+            is RemoteCommand.DeleteRemoteFile -> {
+                val entry = fileRepository.find(command.fileId) ?: error("file not found")
+                check(!entry.id.startsWith("t-")) { "file cannot be deleted" }
+                check(!fileRepository.isExcluded(entry.file)) { "file is in use" }
+                val root = managedMediaRoot(entry.scope) ?: error("file is outside managed storage")
+                val file = entry.file.canonicalFile
+                check(file.path.startsWith(root.canonicalPath + java.io.File.separator)) {
+                    "file is outside managed storage"
+                }
+                val moved = withContext(Dispatchers.IO) {
+                    check(!fileRepository.isExcluded(file)) { "file is in use" }
+                    MediaTrash.move(file, java.io.File(root.canonicalFile, ".trash"))
+                }
+                check(moved) { "file delete failed" }
+                fileRepository.invalidate()
+            }
+            is RemoteCommand.RenameRemoteFile -> {
+                val entry = fileRepository.find(command.fileId) ?: error("file not found")
+                check(!entry.id.startsWith("t-")) { "file cannot be renamed" }
+                check(!fileRepository.isExcluded(entry.file)) { "file is in use" }
+                val root = managedMediaRoot(entry.scope) ?: error("file is outside managed storage")
+                val file = entry.file.canonicalFile
+                check(file.path.startsWith(root.canonicalPath + java.io.File.separator)) {
+                    "file is outside managed storage"
+                }
+                val renamed = withContext(Dispatchers.IO) {
+                    check(!fileRepository.isExcluded(file)) { "file is in use" }
+                    val indexed = MediaLibrary.list(
+                        viewModel.getRecordingsDir(),
+                        viewModel.getCapturesDir(),
+                        MediaCategory.RECENT,
+                        viewModel.getActiveRecordingFile()
+                    )
+                    MediaRename.rename(file, command.stem, indexed)
+                }
+                fileRepository.invalidate()
+                val renamedEntry = fileRepository.findByFile(renamed, entry.scope)
+                result = JSONObject()
+                    .put("fileId", renamedEntry?.id ?: entry.id)
+                    .put("fileName", renamed.name)
+            }
+            is RemoteCommand.StartAutofocus -> {
+                requireFocuser()
+                viewModel.startStandaloneAutofocus(AutofocusSettings(
+                    exposureSeconds = command.exposureSeconds,
+                    stepSize = command.stepSize,
+                    offsetSteps = command.offsetSteps,
+                    framesPerPosition = command.framesPerPosition
+                ))
+            }
+            RemoteCommand.StopAutofocus -> viewModel.stopStandaloneAutofocus()
+            is RemoteCommand.ConfigurePlanetTracking -> {
+                val mode = com.indigo.mobileobservatory.planet.PlanetTrackingMode.entries
+                    .firstOrNull { it.name == command.mode }
+                    ?: error("unsupported planet tracking mode")
+                viewModel.configurePlanetTracking(
+                    mode,
+                    command.fraction,
+                    command.detectionIntervalMs
+                )
+            }
+            RemoteCommand.ArmPlanetTracking -> viewModel.armPlanetTracking()
+            RemoteCommand.SetFocuserZero -> {
+                requireFocuser()
+                viewModel.eafSetZero()
+            }
+            is RemoteCommand.SetFocuserDirection -> {
+                requireFocuser()
+                viewModel.eafSetDirection(command.direction)
+            }
+            is RemoteCommand.SetFocuserFineStep -> {
+                requireFocuser()
+                viewModel.eafSetFineStep(command.step)
+            }
+            is RemoteCommand.SetFocuserCoarseStep -> {
+                requireFocuser()
+                viewModel.eafSetCoarseStep(command.step)
+            }
+            is RemoteCommand.SetFocuserMaxStep -> {
+                requireFocuser()
+                viewModel.eafSetMaxStep(command.step)
+            }
+            is RemoteCommand.SetFocuserBacklash -> {
+                requireFocuser()
+                viewModel.eafSetBacklash(command.steps, command.direction)
+            }
+            is RemoteCommand.SaveCameraDefaults -> {
+                requireCamera()
+                val settings = CameraDefaults(
+                    readoutMode = command.readoutMode?.let { name ->
+                        ReadoutMode.entries.firstOrNull { it.name == name }
+                            ?: error("unsupported readout mode")
+                    },
+                    nativeReadoutModeId = command.nativeReadoutModeId,
+                    gain = command.gain,
+                    offset = command.offset,
+                    pixelFormat = command.pixelFormat?.let { name ->
+                        PixelFormat.entries.firstOrNull { it.name == name }
+                            ?: error("unsupported pixel format")
+                    },
+                    includeOverscan = command.includeOverscan
+                )
+                val deferred = CompletableDeferred<CameraDefaults>()
+                viewModel.saveCameraDefaults(
+                    settings,
+                    onSaved = { deferred.complete(it) },
+                    onFailure = { deferred.completeExceptionally(it) }
+                )
+                result = cameraDefaultsJson(deferred.await())
+            }
+            is RemoteCommand.SaveFocuserDefaults -> {
+                requireFocuser()
+                var failure: Throwable? = null
+                viewModel.saveFocuserDefaults(
+                    FocuserDefaults(
+                        fineStep = command.fineStep,
+                        coarseStep = command.coarseStep,
+                        maxStep = command.maxStep,
+                        direction = command.direction,
+                        backlashSteps = command.backlashSteps,
+                        backlashDirection = command.backlashDirection
+                    ),
+                    onSaved = {},
+                    onFailure = { failure = it }
+                )
+                failure?.let { throw it }
+                result = focuserDefaultsJson(viewModel.focuserDefaults())
+            }
+            is RemoteCommand.SaveCoverDefaults -> {
+                requireCover()
+                var failure: Throwable? = null
+                viewModel.saveCoverDefaults(
+                    CoverDefaults(
+                        openAngle = command.openAngle,
+                        closedAngle = command.closedAngle,
+                        workingAngle = command.workingAngle,
+                        brightness = command.brightness
+                    ),
+                    onSaved = {},
+                    onFailure = { failure = it }
+                )
+                failure?.let { throw it }
+                result = coverDefaultsJson(viewModel.coverDefaults())
+            }
+            RemoteCommand.ContinueLiveStack -> {
+                requireCamera()
+                viewModel.continueLiveStackAfterCaptureLimit()
+            }
+            RemoteCommand.ResetLiveStack -> viewModel.stacking.resetLive()
         }
+        return result
     }
 
     private fun configureSequence(command: RemoteCommand.ConfigureSequence) {
@@ -1038,6 +1692,42 @@ class RemoteObservatoryController internal constructor(
         val runtime = viewModel.sequenceRuntime
         require(!runtime.running() && !runtime.locked.value) { "sequence is running or locked" }
         runtime.importUnsavedDocument(command.json)
+    }
+
+    private fun connectAccessory(command: RemoteCommand.ConnectAccessory) {
+        val device = viewModel.accessoryDevices.value.firstOrNull {
+            it.usbDevice.deviceId == command.usbDeviceId &&
+                (command.name == null || it.name == command.name)
+        } ?: error("accessory not found; rescan Host devices")
+        when (command.destination) {
+            "FILTER" -> viewModel.connectAccessory(device)
+            "FOCUSER" -> if (device.type == AccessoryType.FOCUSER) {
+                viewModel.connectAccessory(device)
+            } else {
+                viewModel.connectEfucoser(device)
+            }
+            "COVER" -> viewModel.connectCover(device)
+            "ROTATOR" -> viewModel.connectRotator(device)
+            "POWER" -> viewModel.connectPowerBox(device)
+            else -> error("unsupported accessory destination")
+        }
+    }
+
+    private fun disconnectAccessory(destination: String) {
+        when (destination) {
+            "FILTER" -> viewModel.disconnectFilterWheel()
+            "FOCUSER" -> viewModel.disconnectEaf()
+            "COVER" -> viewModel.disconnectCover()
+            "ROTATOR" -> viewModel.disconnectRotator()
+            "POWER" -> viewModel.disconnectPowerBox()
+            else -> error("unsupported accessory destination")
+        }
+    }
+
+    private fun managedMediaRoot(scope: String): java.io.File? = when (scope) {
+        "captures" -> viewModel.getCapturesDir()
+        "recordings" -> viewModel.getRecordingsDir()
+        else -> null
     }
 
     private fun startMountLease(owner: String, direction: MountDirection, durationMs: Int) {
@@ -1353,6 +2043,51 @@ class RemoteObservatoryController internal constructor(
         .put("eastRatePxPerSec", calibration.eastRatePxPerSec.toDouble())
         .put("northRatePxPerSec", calibration.northRatePxPerSec.toDouble())
         .put("advisories", JSONArray(calibration.advisories.map { it.name }))
+
+    private fun guideFilterParametersJson(
+        parameters: com.indigo.mobileobservatory.guide.GuideFilterParameters
+    ): JSONObject = JSONObject()
+        .put("hysteresis", parameters.hysteresis)
+        .put("slopeWeight", parameters.slopeWeight)
+        .put("fastSwitch", parameters.fastSwitch)
+        .put("predictionGain", parameters.predictionGain)
+        .put("periodSeconds", parameters.periodSeconds)
+        .put("estimatePeriod", parameters.estimatePeriod)
+        .put("exposureFactor", parameters.exposureFactor)
+
+    private fun guideGeometryJson(
+        geometry: com.indigo.mobileobservatory.astro.ConnectedOpticsGeometry
+    ): JSONObject = JSONObject()
+        .put("pixelSizeUm", geometry.pixelSizeUm.toDouble())
+        .put("widthPx", geometry.widthPx)
+        .put("heightPx", geometry.heightPx)
+        .put("binning", geometry.binning)
+        .put("deviceId", geometry.deviceId)
+        .put("axisPixelX", geometry.axisPixelX ?: JSONObject.NULL)
+        .put("axisPixelY", geometry.axisPixelY ?: JSONObject.NULL)
+        .put("axisKnown", geometry.axisKnown)
+
+    private fun cameraDefaultsJson(defaults: CameraDefaults): JSONObject = JSONObject()
+        .put("readoutMode", defaults.readoutMode?.name ?: JSONObject.NULL)
+        .put("nativeReadoutModeId", defaults.nativeReadoutModeId ?: JSONObject.NULL)
+        .put("gain", defaults.gain?.toDouble() ?: JSONObject.NULL)
+        .put("offset", defaults.offset?.toDouble() ?: JSONObject.NULL)
+        .put("pixelFormat", defaults.pixelFormat?.name ?: JSONObject.NULL)
+        .put("includeOverscan", defaults.includeOverscan)
+
+    private fun focuserDefaultsJson(defaults: FocuserDefaults): JSONObject = JSONObject()
+        .put("fineStep", defaults.fineStep)
+        .put("coarseStep", defaults.coarseStep)
+        .put("maxStep", defaults.maxStep ?: JSONObject.NULL)
+        .put("direction", defaults.direction)
+        .put("backlashSteps", defaults.backlashSteps)
+        .put("backlashDirection", defaults.backlashDirection)
+
+    private fun coverDefaultsJson(defaults: CoverDefaults): JSONObject = JSONObject()
+        .put("openAngle", defaults.openAngle)
+        .put("closedAngle", defaults.closedAngle)
+        .put("workingAngle", defaults.workingAngle)
+        .put("brightness", defaults.brightness ?: JSONObject.NULL)
 
     private fun powerBoxCapabilitiesJson(capabilities: GeminiPowerCapabilities): JSONObject {
         fun outputJson(

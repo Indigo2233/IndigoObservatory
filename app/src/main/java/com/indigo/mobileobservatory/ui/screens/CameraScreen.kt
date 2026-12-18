@@ -32,7 +32,6 @@ import androidx.compose.ui.window.PopupProperties
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.indigo.mobileobservatory.camera.AutoExposureMode
 import com.indigo.mobileobservatory.camera.ConnectionState
-import com.indigo.mobileobservatory.camera.DeviceEntry
 import com.indigo.mobileobservatory.camera.FrameProcessor
 import com.indigo.mobileobservatory.camera.FocusTarget
 import com.indigo.mobileobservatory.camera.GainCapability
@@ -40,6 +39,7 @@ import com.indigo.mobileobservatory.camera.Roi
 import com.indigo.mobileobservatory.ui.components.*
 import com.indigo.mobileobservatory.ui.theme.ObservatoryTheme
 import com.indigo.mobileobservatory.ui.viewmodel.CameraViewModel
+import com.indigo.mobileobservatory.ui.viewmodel.CameraDeviceChoice
 import com.indigo.mobileobservatory.mount.MountMotionState
 import com.indigo.mobileobservatory.mount.MountMotionType
 import com.indigo.mobileobservatory.mount.MountConnectionState
@@ -64,7 +64,7 @@ internal fun CaptureWorkspaceScreen(
     onCurrentFrameSolve: (File) -> Unit
 ) {
     val connectionState by viewModel.connectionState.collectAsStateWithPageLifecycle()
-    val simulated = connectionState is ConnectionState.Connected && viewModel.cameraManager.activeCamera is com.indigo.mobileobservatory.camera.SimulatedCamera
+    val remoteState = viewModel.remoteClient.state.collectAsStateWithPageLifecycle().value
     var portraitDetails by rememberSaveable { mutableStateOf(false) }
     var controlSection by rememberSaveable { mutableStateOf(ControlPanelSection.CAPTURE) }
     var manualRoi by rememberSaveable { mutableStateOf(false) }
@@ -177,7 +177,7 @@ internal fun CaptureWorkspaceScreen(
     val rampStatus by viewModel.rampStatus.collectAsStateWithPageLifecycle()
 
     val showDevicePicker by viewModel.showDevicePicker.collectAsStateWithPageLifecycle()
-    val allDevices by viewModel.cameraManager.devices.collectAsStateWithPageLifecycle()
+    val availableMainCameras by viewModel.availableMainCameras.collectAsStateWithPageLifecycle()
 
     var showPanel by rememberSaveable { mutableStateOf(true) }
     var showOverlayPanel by rememberSaveable { mutableStateOf(true) }
@@ -217,20 +217,12 @@ internal fun CaptureWorkspaceScreen(
     }
 
     if (showDevicePicker && rememberPageForeground()) {
-        val connectable = viewModel.camerasAvailableToMain(allDevices)
         DevicePickerDialog(
-            devices = connectable,
-            emptyMessage = if (allDevices.isNotEmpty() && connectable.isEmpty()) {
-                stringResource(R.string.camera_in_use_as_guide)
-            } else {
-                stringResource(R.string.no_camera_found)
-            },
+            devices = availableMainCameras,
+            emptyMessage = stringResource(R.string.no_camera_found),
             onSelect = { entry ->
                 viewModel.hideDevicePicker()
-                if (connectionState is ConnectionState.Connected) {
-                    viewModel.disconnectCamera()
-                }
-                viewModel.connectCameraBySn(entry.serialNumber)
+                viewModel.switchMainCamera(entry.serialNumber)
             },
             onDismiss = { viewModel.hideDevicePicker() }
         )
@@ -244,11 +236,14 @@ internal fun CaptureWorkspaceScreen(
         issue = { value -> if (cfaCalibrationState.busy) cfaCalibrationMessage
             else viewModel.cameraCfaChangeMessage(value) },
         onApply = { value, reset, gpu -> if (viewModel.applyCameraCfa(value, reset)) viewModel.setVulkanPreview(gpu) },
-        onDismiss = viewModel::dismissCameraCfaSettings, supportsVulkan = viewModel.supportsVulkanPreview,
+        onDismiss = viewModel::dismissCameraCfaSettings,
+        supportsVulkan = viewModel.supportsVulkanPreview && !remoteState.isRemoteActive,
         vulkanEnabled = viewModel.vulkanPreviewEnabled.collectAsStateWithPageLifecycle().value,
         vulkanStatus = viewModel.vulkanPreviewStatus.collectAsStateWithPageLifecycle().value)
     val sensorHeight = imagingHeight
-    val remoteState = viewModel.remoteClient.state.collectAsStateWithPageLifecycle().value
+    val simulated = connectionState is ConnectionState.Connected &&
+        if (remoteState.isRemoteActive) remoteState.camera.simulated
+        else viewModel.cameraManager.activeCamera is com.indigo.mobileobservatory.camera.SimulatedCamera
     val activeCamera = viewModel.cameraManager.activeCamera
     val remoteCamera = remoteState.camera
     val roiMinW = if (remoteState.isRemoteActive) remoteCamera.roiMinWidth ?: 8 else activeCamera?.roiMinWidth ?: 8
@@ -295,17 +290,26 @@ internal fun CaptureWorkspaceScreen(
     fun applyDraftRoi() {
         viewModel.setRoi(draftRoi)
     }
-    val hasSpectralRoi = connectionState is ConnectionState.Connected && supportsHostRoi &&
-        activeCamera?.recordsLiveViewAsScience == true && !simulated &&
-        activeCamera !is com.indigo.mobileobservatory.simulation.VirtualCamera
+    val hasSpectralRoi = if (remoteState.isRemoteActive) {
+        connectionState is ConnectionState.Connected && supportsHostRoi &&
+            remoteCamera.solarRoiAvailable &&
+            !remoteCamera.pixelFormat.isNullOrBlank() &&
+            !remoteCamera.pixelFormat.equals("RGB24", ignoreCase = true)
+    } else {
+        connectionState is ConnectionState.Connected && supportsHostRoi &&
+            activeCamera?.recordsLiveViewAsScience == true && !simulated &&
+            activeCamera !is com.indigo.mobileobservatory.simulation.VirtualCamera
+    }
+    val canFindSolarRoi = hasSpectralRoi
     val roiBusy = isRecording || recordingFinalizing || roiApplying
     if (planetDialog && captureForeground && connectionState is ConnectionState.Connected) {
-        val tracking by viewModel.planetTracking.ui.collectAsStateWithPageLifecycle()
+        val tracking by viewModel.planetTrackingUi.collectAsStateWithPageLifecycle()
+        val planetTrackingMountAvailable by viewModel.planetTrackingMountAvailable.collectAsStateWithPageLifecycle()
         PlanetTrackingDialog(
             ui = tracking,
             recording = isRecording,
             settingsLocked = isRecording || recordingFinalizing,
-            mountAvailable = viewModel.planetTracking.mountAvailable,
+            mountAvailable = planetTrackingMountAvailable,
             select = viewModel::configurePlanetTracking,
             arm = viewModel::armPlanetTracking,
             editReadout = if (supportsHostRoi && !roiApplying) ({
@@ -482,7 +486,7 @@ internal fun CaptureWorkspaceScreen(
                             if (LocalObservatoryPageVisible.current && !virtualInMenu) {
                                 VirtualObservationBar(viewModel, captureOverlay = true, expansion = virtualExpansion)
                             }
-                            val tracking by viewModel.planetTracking.ui.collectAsStateWithPageLifecycle()
+                            val tracking by viewModel.planetTrackingUi.collectAsStateWithPageLifecycle()
                             PlanetTrackingBadge(tracking, isRecording) { planetDialog = true }
                             if (isRecording) {
                                 if (mountPadVisible && ((focusAssistEnabled && previewHeight < 320.dp) || shortMountPreview)) {
@@ -667,7 +671,7 @@ internal fun CaptureWorkspaceScreen(
                     onOpenSequence = onSequence,
                     onOpenSolarScan = onSolarScan,
                     onOpenSolarReconstruction = onSolarReconstruction,
-                    onFindSolarRoi = if (hasSpectralRoi) ::findSolarRoi else null,
+                    onFindSolarRoi = if (canFindSolarRoi) ::findSolarRoi else null,
                     findingSolarRoi = findingSolarRoi,
                     mountConnected = mountConnected,
                     showMountPad = showMountPad,
@@ -755,7 +759,7 @@ internal fun CaptureWorkspaceScreen(
                         onRoiChange = ::updateDraftRoi,
                         onResetRoi = { updateDraftRoi(RoiEditing.fullFrame(roiLimits)) },
                         onApplyRoi = ::applyDraftRoi,
-                        roiApplying = roiApplying || (roiBusy && (hasSolarDraft || viewModel.planetTracking.enabled)),
+                        roiApplying = roiApplying || (roiBusy && (hasSolarDraft || viewModel.planetTrackingEnabled)),
                         onAutoStretchToggle = { viewModel.setAutoStretch(it) },
                         onAutoExposureModeChange = { viewModel.setAutoExposureMode(it) },
                         awbMode = awbMode.ordinal,
@@ -812,7 +816,7 @@ internal fun CaptureWorkspaceScreen(
             }
         }, landscapeCapture = if (!portrait && connectionState is ConnectionState.Connected) recordControls else null)
 
-        if (hasSpectralRoi && (findingSolarRoi || solarRoiFeedback != null || hasSolarDraft)) {
+        if (canFindSolarRoi && (findingSolarRoi || solarRoiFeedback != null || hasSolarDraft)) {
             Surface(color = MaterialTheme.colorScheme.surfaceVariant) {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -983,8 +987,8 @@ private fun DisconnectedOverlay(
 
 @Composable
 private fun DevicePickerDialog(
-    devices: List<DeviceEntry>,
-    onSelect: (DeviceEntry) -> Unit,
+    devices: List<CameraDeviceChoice>,
+    onSelect: (CameraDeviceChoice) -> Unit,
     onDismiss: () -> Unit,
     emptyMessage: String
 ) {
@@ -1126,7 +1130,7 @@ private fun MainPreviewImage(
     focusPanelModifier: Modifier
 ) {
     val frame by viewModel.capturePreviewFrame.collectAsStateWithPageLifecycle()
-    val tracking by viewModel.planetTracking.ui.collectAsStateWithPageLifecycle()
+    val tracking by viewModel.planetTrackingUi.collectAsStateWithPageLifecycle()
     val geometryMatches = frame?.sourceWidth == tracking.width && frame?.sourceHeight == tracking.height
     val width = frame?.sourceWidth ?: 0
     val height = frame?.sourceHeight ?: 0

@@ -49,7 +49,7 @@ fun CalibrationWizardScreen(viewModel: CameraViewModel, onBack: () -> Unit,
     val relations by repository.relationships.collectAsStateWithPageLifecycle()
     val mainConnection by viewModel.connectionState.collectAsStateWithPageLifecycle()
     val auxConnection by viewModel.guideConnectionState.collectAsStateWithPageLifecycle()
-    val devices by viewModel.guideDevices.collectAsStateWithPageLifecycle()
+    val availableGuideCameras by viewModel.availableGuideCameras.collectAsStateWithPageLifecycle()
     val guiding by viewModel.guideRunning.collectAsStateWithPageLifecycle()
     val guideCalibrating by viewModel.guideCalibrating.collectAsStateWithPageLifecycle()
     val guideStarting by viewModel.guideAutoStarting.collectAsStateWithPageLifecycle()
@@ -533,9 +533,8 @@ fun CalibrationWizardScreen(viewModel: CameraViewModel, onBack: () -> Unit,
     if (showDevices) AlertDialog(onDismissRequest = { showDevices = false; viewModel.hideGuideDevicePicker() },
         title = { Text(stringResource(R.string.select_guide_camera)) }, text = { Column {
             MountMotionStopBanner(motion, viewModel::stopMountMotion)
-            val available = viewModel.camerasAvailableToGuide(devices)
-            if (available.isEmpty()) Text(stringResource(if (devices.isEmpty()) R.string.no_camera_found else R.string.select_different_guide_camera))
-            Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) { available.forEach { device ->
+            if (availableGuideCameras.isEmpty()) Text(stringResource(R.string.no_guide_camera_found))
+            Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) { availableGuideCameras.forEach { device ->
                 TextButton(onClick = { viewModel.connectGuideCameraBySn(device.serialNumber); viewModel.hideGuideDevicePicker(); showDevices = false }) { Text("${device.name}\n${device.serialNumber}") }
             } }
         } }, confirmButton = { TextButton(onClick = { showDevices = false; viewModel.hideGuideDevicePicker() }) { Text(stringResource(R.string.back)) } })

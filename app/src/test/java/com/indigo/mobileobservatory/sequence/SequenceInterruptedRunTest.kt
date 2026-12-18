@@ -158,10 +158,15 @@ class SequenceInterruptedRunTest {
         val manifest = JSONObject(sessions.listFiles()!!.single().resolve("session.json").readText())
         assertEquals("Interrupted", manifest.getString("phase"))
         val reopened = SequenceRuntime(temporary.root, sessions, this, hardware)
+        assertEquals(
+            sessions.listFiles()!!.single().canonicalPath,
+            reopened.activeSessionDirectory()?.canonicalPath
+        )
         assertTrue(reopened.restoreInterruptedSession())
         assertEquals(runtime.remainingDraft.value, reopened.remainingDraft.value)
         assertEquals(state.message, reopened.state.value.message)
         assertTrue(runtime.prepareRemainingDraft())
+        assertNull(runtime.activeSessionDirectory())
         assertEquals(SequencePhase.Idle, runtime.state.value.phase)
     }
 
@@ -176,6 +181,35 @@ class SequenceInterruptedRunTest {
         runtime.start()
         withTimeout(8_000) { runtime.state.first { it.phase == SequencePhase.Stopped } }
         assertFalse(SequenceRuntime(temporary.root, sessions, this, virtual).restoreInterruptedSession())
+    }
+
+    @Test fun activeSessionDirectoryFindsRecoverableSessionBeforeRestore() = runBlocking {
+        val sessions = temporary.newFolder("recoverable-before-restore")
+        fun writeSession(directory: File, phase: String): File {
+            directory.mkdirs()
+            return directory.resolve("session.json").apply {
+                writeText(JSONObject()
+                    .put("phase", phase)
+                    .put("sequence", JSONObject(emptyAdvancedSequence("Recovery").toJson()))
+                    .put("frames", JSONArray())
+                    .put("autofocus", JSONArray())
+                    .toString())
+            }
+        }
+        val interrupted = sessions.resolve("M42-100-901").apply { mkdirs() }
+        writeSession(interrupted, "Interrupted")
+        val runtime = SequenceRuntime(temporary.root, sessions, this, VirtualSequenceHardware())
+
+        assertEquals(interrupted.canonicalPath, runtime.activeSessionDirectory()?.canonicalPath)
+        assertTrue(runtime.restoreInterruptedSession())
+        assertEquals(interrupted.canonicalPath, runtime.activeSessionDirectory()?.canonicalPath)
+        // This synthetic manifest has no dispatch ledger, so no follow-up draft is proposed.
+        assertFalse(runtime.prepareRemainingDraft())
+
+        val completed = sessions.resolve("M42-200-902").apply { mkdirs() }
+        writeSession(completed, "Completed")
+        assertNull(SequenceRuntime(temporary.root, sessions, this, VirtualSequenceHardware())
+            .activeSessionDirectory())
     }
 
     @Test fun leaseDecisionUsesTheFrozenPlanIncludingEnabledChildrenAndTriggerRunners() = runBlocking {

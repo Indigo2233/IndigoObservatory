@@ -3,6 +3,7 @@
 package com.indigo.mobileobservatory.ui.screens
 
 import android.graphics.Bitmap
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -42,6 +43,7 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
@@ -50,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import com.indigo.mobileobservatory.R
 import com.indigo.mobileobservatory.recording.SerEndianConvention
 import com.indigo.mobileobservatory.recording.MediaLibrary
+import com.indigo.mobileobservatory.remote.RemoteFileEntry
 import com.indigo.mobileobservatory.camera.AutoExposureMode
 import com.indigo.mobileobservatory.stacking.*
 import com.indigo.mobileobservatory.ui.components.NoticeTone
@@ -58,6 +61,7 @@ import com.indigo.mobileobservatory.ui.viewmodel.CameraViewModel
 import kotlin.math.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -72,18 +76,40 @@ fun StackingScreen(viewModel: CameraViewModel, mode: StackMode, onBack: () -> Un
     val sourcePreview by coordinator.sourcePreview.collectAsStateWithPageLifecycle()
     val localCameraFrame by viewModel.previewBitmap.collectAsStateWithPageLifecycle()
     val remoteClient by viewModel.remoteClient.state.collectAsStateWithPageLifecycle()
-    val remoteActive by viewModel.remoteSessionActive.collectAsStateWithPageLifecycle()
     val remoteFrame by viewModel.remoteClient.previewFrame.collectAsStateWithPageLifecycle()
     val cameraFrame = if (remoteClient.isRemoteActive) remoteFrame?.bitmap else localCameraFrame
     val showStack by coordinator.showLiveStack.collectAsStateWithPageLifecycle()
     val parameters by coordinator.processing.collectAsStateWithPageLifecycle()
     val backgroundWarning by coordinator.backgroundWarning.collectAsStateWithPageLifecycle()
-    val liveTarget by coordinator.liveTarget.collectAsStateWithPageLifecycle()
+    val liveTarget by viewModel.stackLiveTarget.collectAsStateWithPageLifecycle()
     val offlineTarget by coordinator.offlineTarget.collectAsStateWithPageLifecycle()
     val target = if (mode == StackMode.LIVE) liveTarget else offlineTarget
+    val remoteLive = mode == StackMode.LIVE && remoteClient.isRemoteActive
+    val localHasResult = coordinator.hasResult(mode) && !remoteLive
     val calibrationState by coordinator.calibration.state.collectAsStateWithPageLifecycle()
     val targetSelectionEnabled = !calibrationState.busy && task.phase != StackTaskPhase.EXPORTING &&
         !(mode == StackMode.LIVE && task.busy)
+    val remoteDownloads = remember { mutableStateListOf<List<File>>() }
+    fun releaseRemoteDownloads(keepActive: Boolean) {
+        val active = if (keepActive) {
+            task.source?.file?.let { runCatching { it.canonicalFile }.getOrNull() }
+        } else null
+        val iterator = remoteDownloads.iterator()
+        while (iterator.hasNext()) {
+            val group = iterator.next()
+            val inUse = active != null && group.any { file ->
+                runCatching { file.canonicalFile == active }.getOrDefault(false)
+            }
+            if (!inUse) {
+                viewModel.remoteClient.releaseDownloadedFiles(group)
+                iterator.remove()
+            }
+        }
+    }
+    LaunchedEffect(task.busy, task.phase, task.source?.file?.absolutePath) {
+        if (!task.busy) releaseRemoteDownloads(keepActive = true)
+    }
+    DisposableEffect(Unit) { onDispose { releaseRemoteDownloads(keepActive = false) } }
     var previousTarget by rememberSaveable(mode) { mutableStateOf(target) }
     var pendingTarget by rememberSaveable(mode) { mutableStateOf<StackTarget?>(null) }
     var drawRoi by rememberSaveable { mutableStateOf(false) }
@@ -99,7 +125,10 @@ fun StackingScreen(viewModel: CameraViewModel, mode: StackMode, onBack: () -> Un
     }
     pendingDiscard?.let { action ->
         StackDiscardDialog(live = false, enabled = !task.busy && !calibrationState.busy,
-            onCancel = { pendingDiscard = null }, onConfirm = { pendingDiscard = null; action() })
+            onCancel = {
+                pendingDiscard = null
+                releaseRemoteDownloads(keepActive = true)
+            }, onConfirm = { pendingDiscard = null; action() })
     }
     LaunchedEffect(task.source?.identity) {
         drawRoi = false; drawnRoi = null; selectedRegion = null
@@ -153,6 +182,7 @@ fun StackingScreen(viewModel: CameraViewModel, mode: StackMode, onBack: () -> Un
         fitsChoices = mode == StackMode.PLANETARY && target == StackTarget.DEEP_SKY)
     if (browseRecordings) AppRecordingPicker(viewModel,
         onDismiss = { browseRecordings = false },
+        onRemoteDownloaded = { files -> remoteDownloads += files },
         onSelect = { file ->
             browseRecordings = false
             if (coordinator.shouldConfirmReplacement(file)) pendingDiscard = { viewModel.openPlanetaryStack(file) }
@@ -162,8 +192,8 @@ fun StackingScreen(viewModel: CameraViewModel, mode: StackMode, onBack: () -> Un
         onSelectFits = { files -> browseRecordings = false; confirmDiscard { coordinator.loadFitsFiles(files) } },
         deepSkyLights = target == StackTarget.DEEP_SKY)
 
-    val bitmap = if (mode == StackMode.LIVE && (!showStack || rendered == null)) cameraFrame
-        else if (mode == StackMode.PLANETARY && (drawRoi || offlineResultStale || !coordinator.hasResult(mode))) sourcePreview else rendered
+    val bitmap = if (mode == StackMode.LIVE && (remoteLive || !showStack || rendered == null)) cameraFrame
+        else if (mode == StackMode.PLANETARY && (drawRoi || offlineResultStale || !localHasResult)) sourcePreview else rendered
     if (editBackground) BackgroundEditor(rendered, parameters.background,
         onDismiss = { editBackground = false },
         onApply = { background ->
@@ -172,7 +202,7 @@ fun StackingScreen(viewModel: CameraViewModel, mode: StackMode, onBack: () -> Un
         })
     // The controls keep one composition position; adaptation is only a measurement change.
     val controls: @Composable () -> Unit = {
-        if (mode == StackMode.LIVE) CalibrationEntry(viewModel, onOpen = { editCalibration = true })
+        if (mode == StackMode.LIVE && !remoteLive) CalibrationEntry(viewModel, onOpen = { editCalibration = true })
         if (offlineResultStale && !drawRoi) Text(stringResource(R.string.stack_offline_stale_result),
             color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.bodyMedium)
         if (task.exportedFiles.isNotEmpty()) {
@@ -194,11 +224,6 @@ fun StackingScreen(viewModel: CameraViewModel, mode: StackMode, onBack: () -> Un
         }
         if (mode == StackMode.LIVE) {
             LiveStackControls(viewModel, live, showStack, target, onCamera)
-        } else if (remoteActive) {
-            Text(
-                stringResource(R.string.remote_offline_stack_unavailable),
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
         } else {
             Text(stringResource(if (target == StackTarget.PLANETARY) R.string.stack_planetary_steps else R.string.stack_deep_sky_steps), style = MaterialTheme.typography.bodySmall)
             OfflineStackControls(coordinator, task, drawnRoi, target,
@@ -226,7 +251,7 @@ fun StackingScreen(viewModel: CameraViewModel, mode: StackMode, onBack: () -> Un
             LinearProgressIndicator(Modifier.fillMaxWidth())
             OutlinedButton(onClick = coordinator::cancelRendering, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.cancel)) }
         }
-        if (coordinator.hasResult(mode)) {
+        if (localHasResult) {
             ProcessingControls(coordinator, parameters, onBackground = { editBackground = true })
             if (backgroundWarning.isNotEmpty() && backgroundWarning != "DISABLED") {
                 Text(stringResource(R.string.stack_bg_warning, stackMessage(backgroundWarning)), color = MaterialTheme.colorScheme.tertiary)
@@ -248,14 +273,16 @@ fun StackingScreen(viewModel: CameraViewModel, mode: StackMode, onBack: () -> Un
             IconButton(onClick = navigateBack) { Icon(Icons.Default.ArrowBack, stringResource(R.string.back)) }
             Text(stringResource(if (mode == StackMode.LIVE) R.string.stack_live else R.string.stack_offline_title),
                 style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-            TextButton(onClick = coordinator::export, enabled = coordinator.hasResult(mode) && !task.busy) {
+            TextButton(onClick = coordinator::export, enabled = localHasResult && !task.busy) {
                 Icon(Icons.Default.Save, null); Spacer(Modifier.width(4.dp))
                 Text(stringResource(if (offlineResultStale) R.string.stack_save_last else R.string.stack_export))
             }
         }
         StackTargetTabs(target, enabled = targetSelectionEnabled) { choice ->
             if (choice != target) {
-                if (coordinator.targetChangeNeedsReset(mode)) pendingTarget = choice
+                val needsReset = if (remoteLive) live.phase != LiveStackPhase.EMPTY
+                else coordinator.targetChangeNeedsReset(mode)
+                if (needsReset) pendingTarget = choice
                 else {
                     if (mode == StackMode.LIVE) viewModel.setLiveStackTarget(choice)
                     else coordinator.setTarget(mode, choice)
@@ -264,7 +291,7 @@ fun StackingScreen(viewModel: CameraViewModel, mode: StackMode, onBack: () -> Un
         }
         if (mode == StackMode.LIVE) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(if (rendered == null || !showStack) stringResource(R.string.stack_eaa_single_hint)
+                Text(if (remoteLive || rendered == null || !showStack) stringResource(R.string.stack_eaa_single_hint)
                     else stringResource(R.string.stack_eaa_summary, live.accepted, live.exposureSeconds), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
                 TextButton(onClick = { observingOnly = !observingOnly }) {
                     Text(stringResource(if (observingOnly) R.string.stack_show_controls else R.string.stack_observe_large))
@@ -384,7 +411,7 @@ private fun LiveLimitActions(vm: CameraViewModel, state: LiveStackState) {
 private fun LiveStackControls(vm: CameraViewModel, state: LiveStackState, showStack: Boolean, target: StackTarget, onCamera: () -> Unit) {
     var confirmReset by remember(state.generation) { mutableStateOf(false) }
     if (confirmReset) StackDiscardDialog(live = true, enabled = true,
-        onCancel = { confirmReset = false }, onConfirm = { confirmReset = false; vm.stacking.resetLive() })
+        onCancel = { confirmReset = false }, onConfirm = { confirmReset = false; vm.resetLiveStack() })
     var roiPlanner by rememberSaveable { mutableStateOf(false) }
     if (roiPlanner) com.indigo.mobileobservatory.ui.components.StackRoiDialog(vm) { roiPlanner = false }
     val c = vm.stacking
@@ -465,7 +492,7 @@ private fun LiveStackControls(vm: CameraViewModel, state: LiveStackState, showSt
             FilterChip(selected = showStack, onClick = { if (!showStack) c.toggleLiveDisplay() },
                 label = { Text(stringResource(R.string.stack_accumulated), maxLines = 1, overflow = TextOverflow.Ellipsis) })
             if (state.phase != LiveStackPhase.EMPTY) OutlinedButton(onClick = {
-                if (state.accepted > 0 || c.hasResult(StackMode.LIVE)) confirmReset = true else c.resetLive()
+                if (state.accepted > 0 || c.hasResult(StackMode.LIVE)) confirmReset = true else vm.resetLiveStack()
             },
                 modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 10.dp)) {
                 Text(stringResource(R.string.stack_reset), maxLines = 1)
@@ -855,16 +882,31 @@ private fun ProcessingControls(c: StackingCoordinator, p: StackProcessingParamet
 @Composable
 internal fun AppRecordingPicker(vm: CameraViewModel, onDismiss: () -> Unit,
     onSelect: (File) -> Unit, onCamera: () -> Unit, onSelectFits: ((List<File>) -> Unit)? = null,
+    onRemoteDownloaded: ((List<File>) -> Unit)? = null,
     fitsOnly: Boolean = false, deepSkyLights: Boolean = false) {
     var refresh by remember { mutableIntStateOf(0) }
+    val remoteActive by vm.remoteSessionActive.collectAsStateWithPageLifecycle()
+    val remoteFiles by vm.remoteClient.fileList.collectAsStateWithPageLifecycle()
     val recording by vm.isRecording.collectAsStateWithPageLifecycle()
     val finalizing by vm.recordingFinalizing.collectAsStateWithPageLifecycle()
     val recordings = vm.getRecordingsDir()
     val captures = vm.getCapturesDir()
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var loading by remember { mutableStateOf(true) }
+    var remoteDownloading by remember { mutableStateOf(false) }
     var chooseStills by rememberSaveable { mutableStateOf(deepSkyLights) }
     var selectedPaths by rememberSaveable { mutableStateOf(emptyList<String>()) }
-    val files by produceState(emptyList<VideoFileInfo>(), refresh, recording, finalizing, chooseStills, onSelectFits != null, fitsOnly) {
+    val remoteScope = if (chooseStills || fitsOnly) null else "recordings"
+    LaunchedEffect(remoteActive, remoteScope, refresh) {
+        if (remoteActive) vm.remoteClient.refreshFileList(remoteScope, "", 0, 200)
+    }
+    val files by produceState(emptyList<VideoFileInfo>(), refresh, recording, finalizing, chooseStills, onSelectFits != null, fitsOnly, remoteActive) {
+        if (remoteActive) {
+            loading = false
+            value = emptyList()
+            return@produceState
+        }
         loading = true
         value = withContext(Dispatchers.IO) {
             val excluded = vm.getActiveRecordingFile()
@@ -879,6 +921,51 @@ internal fun AppRecordingPicker(vm: CameraViewModel, onDismiss: () -> Unit,
             }
         }
         loading = false
+    }
+    val remoteChoices = remember(remoteActive, remoteFiles.files, chooseStills, fitsOnly) {
+        if (!remoteActive) emptyList()
+        else remoteFiles.files.filter { entry ->
+            val kind = entry.kind.uppercase()
+            if (chooseStills || fitsOnly) kind == "FITS" || kind == "FIT"
+            else kind == "SER" || kind == "PSER"
+        }
+    }
+    val remoteByPath = remember(remoteChoices) {
+        remoteChoices.associateBy { File("indigo-remote", it.id).absolutePath }
+    }
+    val displayFiles = if (remoteActive) {
+        remoteChoices.map { entry ->
+            VideoFileInfo(
+                file = File("indigo-remote", entry.id),
+                name = entry.name,
+                size = entry.size,
+                format = entry.kind.uppercase(),
+                modifiedMs = entry.modifiedMs
+            )
+        }
+    } else files
+    val shownLoading = if (remoteActive) {
+        (remoteFiles.loading && !remoteFiles.loaded) || remoteDownloading
+    } else loading
+    fun downloadRemote(entries: List<RemoteFileEntry>, onDone: (List<File>) -> Unit) {
+        if (remoteDownloading || entries.isEmpty()) return
+        remoteDownloading = true
+        scope.launch {
+            val result = vm.remoteClient.downloadFiles(entries)
+            val downloaded = result.getOrNull()
+            remoteDownloading = false
+            if (downloaded == null) {
+                Toast.makeText(
+                    context,
+                    result.exceptionOrNull()?.message
+                        ?: context.getString(R.string.remote_file_download_failed),
+                    Toast.LENGTH_LONG
+                ).show()
+            } else {
+                onRemoteDownloaded?.invoke(downloaded)
+                onDone(downloaded)
+            }
+        }
     }
     AlertDialog(onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.stack_local_files)) },
@@ -896,8 +983,8 @@ internal fun AppRecordingPicker(vm: CameraViewModel, onDismiss: () -> Unit,
                         label = { Text(stringResource(R.string.stack_fits_files)) })
                 }
                 if (recording || finalizing) Text(stringResource(R.string.stack_recording_excluded), color = MaterialTheme.colorScheme.tertiary)
-                if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-                else if (files.isEmpty()) {
+                if (shownLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                else if (displayFiles.isEmpty()) {
                     Text(stringResource(when {
                         chooseStills || fitsOnly -> R.string.stack_fits_empty
                         deepSkyLights -> R.string.stack_light_sequences_empty
@@ -910,11 +997,18 @@ internal fun AppRecordingPicker(vm: CameraViewModel, onDismiss: () -> Unit,
                         Text(stringResource(R.string.stack_prepare_ser))
                     }
                 } else LazyColumn(Modifier.fillMaxWidth().heightIn(max = 340.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(files, key = { it.file.absolutePath }) { entry ->
+                    items(displayFiles, key = { it.file.absolutePath }) { entry ->
                         val path = entry.file.absolutePath
                         OutlinedButton(onClick = {
-                            if (chooseStills) selectedPaths = if (path in selectedPaths) selectedPaths - path else selectedPaths + path
-                            else onSelect(entry.file)
+                            if (chooseStills) {
+                                selectedPaths = if (path in selectedPaths) selectedPaths - path else selectedPaths + path
+                            } else if (remoteActive) {
+                                remoteByPath[path]?.let { remoteEntry ->
+                                    downloadRemote(listOf(remoteEntry)) { files ->
+                                        files.firstOrNull()?.let(onSelect)
+                                    }
+                                }
+                            } else onSelect(entry.file)
                         }, modifier = Modifier.fillMaxWidth()) {
                             if (chooseStills) Checkbox(checked = path in selectedPaths, onCheckedChange = null)
                             Column(Modifier.fillMaxWidth()) {
@@ -928,8 +1022,17 @@ internal fun AppRecordingPicker(vm: CameraViewModel, onDismiss: () -> Unit,
         },
         confirmButton = {
             if (chooseStills && onSelectFits != null) {
-                val selected = files.filter { it.file.absolutePath in selectedPaths }.map { it.file }
-                TextButton(onClick = { onSelectFits(selected) }, enabled = !loading && selected.isNotEmpty()) {
+                val selected = displayFiles.filter { it.file.absolutePath in selectedPaths }
+                TextButton(onClick = {
+                    if (remoteActive) {
+                        val entries = selected.mapNotNull { remoteByPath[it.file.absolutePath] }
+                        downloadRemote(entries) { downloaded ->
+                            if (downloaded.isNotEmpty()) onSelectFits(downloaded)
+                        }
+                    } else {
+                        onSelectFits(selected.map { it.file })
+                    }
+                }, enabled = !shownLoading && !remoteDownloading && selected.isNotEmpty()) {
                     Text(stringResource(R.string.stack_load_fits_files, selected.size))
                 }
             } else TextButton(onClick = { refresh++ }) { Text(stringResource(R.string.stack_refresh_library)) }

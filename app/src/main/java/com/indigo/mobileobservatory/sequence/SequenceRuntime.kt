@@ -152,7 +152,13 @@ class SequenceRuntime(
     private val world: SequenceWorld = SequenceWorld.System,
     private val runLifetime: suspend (suspend () -> Unit) -> Unit = { it() }
 ) : SequenceDevicePort {
+    @Volatile
     private var sessionDir: File? = null
+    @Volatile
+    private var recoveryCandidate: File? = null
+    @Volatile
+    private var recoveryCandidateScanned = false
+    private val recoveryScanLock = Any()
     private var runRoot: NinaNode? = null
     private var exposureLedger: ExposureDispatchLedger? = null
     private val _remainingDraft = MutableStateFlow<SimpleSequenceDraft?>(null)
@@ -459,6 +465,8 @@ class SequenceRuntime(
         val root = currentDocument()
         runRoot = root
         sessionDir = null
+        recoveryCandidate = null
+        recoveryCandidateScanned = true
         val wasLocked = _locked.value
         control.reset()
         setLocalState(SequenceRunState(SequencePhase.Running))
@@ -534,16 +542,12 @@ class SequenceRuntime(
         if (remote() != null) return false
         if (!canRestoreAutomatically()) return false
         val saved = withContext(Dispatchers.IO) {
-            val latest = sessionsDir.listFiles()?.asSequence()?.filter { it.isDirectory }
-                ?.map { File(it, "session.json") }?.filter { it.isFile }
-                // Oreo can report the same whole-second mtime for successive runs.
-                // Break ties using the start time in <title>-<epochMillis>-<random>.
-                ?.maxWithOrNull(compareBy<File> { it.lastModified() }.thenBy {
-                    it.parentFile?.name?.substringBeforeLast('-', "")
-                        ?.substringAfterLast('-', "")?.toLongOrNull() ?: 0L
-                })
-                ?: return@withContext null
-            readInterruptedManifest(latest)
+            val latest = latestSessionManifest() ?: return@withContext null
+            val recovered = readInterruptedManifest(latest) ?: return@withContext null
+            sessionDir = latest.parentFile
+            recoveryCandidate = latest.parentFile
+            recoveryCandidateScanned = true
+            recovered
         } ?: return false
         if (!canRestoreAutomatically()) return false
         showInterruptedSession(saved)
@@ -597,6 +601,8 @@ class SequenceRuntime(
         _frames.value = emptyList()
         _autofocus.value = emptyList()
         _generation.value++
+        recoveryCandidate = null
+        recoveryCandidateScanned = true
         setLocalState(SequenceRunState(SequencePhase.Idle))
         return true
     }
@@ -622,6 +628,45 @@ class SequenceRuntime(
         val phase = remote()?.state?.value?.phase ?: _state.value.phase
         return phase == SequencePhase.Running || phase == SequencePhase.Paused
     }
+
+    /**
+     * Directory containing frames and manifests that still belong to the
+     * running or resumable sequence. Completed sessions remain ordinary media.
+     */
+    fun activeSessionDirectory(): File? {
+        val phase = _state.value.phase
+        if (phase == SequencePhase.Running ||
+            phase == SequencePhase.Paused ||
+            phase == SequencePhase.Interrupted
+        ) return sessionDir
+        if (phase != SequencePhase.Idle) return null
+        if (!recoveryCandidateScanned) {
+            synchronized(recoveryScanLock) {
+                if (!recoveryCandidateScanned) {
+                    recoveryCandidate = runCatching {
+                        latestSessionManifest()?.let { manifest ->
+                            val phaseName = JSONObject(manifest.readText()).optString("phase")
+                            manifest.parentFile.takeIf {
+                                phaseName in setOf("Running", "Paused", "Interrupted")
+                            }
+                        }
+                    }.getOrNull()
+                    recoveryCandidateScanned = true
+                }
+            }
+        }
+        return recoveryCandidate
+    }
+
+    private fun latestSessionManifest(): File? =
+        sessionsDir.listFiles()?.asSequence()?.filter { it.isDirectory }
+            ?.map { File(it, "session.json") }?.filter { it.isFile }
+            // Oreo can report the same whole-second mtime for successive runs.
+            // Break ties using the start time in <title>-<epochMillis>-<random>.
+            ?.maxWithOrNull(compareBy<File> { it.lastModified() }.thenBy {
+                it.parentFile?.name?.substringBeforeLast('-', "")
+                    ?.substringAfterLast('-', "")?.toLongOrNull() ?: 0L
+            })
 
     internal fun runRequiresEquipment(): Boolean {
         fun requiresEquipment(node: NinaNode): Boolean {

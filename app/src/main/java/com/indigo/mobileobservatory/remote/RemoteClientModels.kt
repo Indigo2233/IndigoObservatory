@@ -53,6 +53,15 @@ data class RemoteNativeReadoutMode(
     val displayName: String
 )
 
+data class RemoteCameraDefaultsTelemetry(
+    val readoutMode: String? = null,
+    val nativeReadoutModeId: String? = null,
+    val gain: Float? = null,
+    val offset: Float? = null,
+    val pixelFormat: String? = null,
+    val includeOverscan: Boolean = false
+)
+
 data class RemoteCameraTelemetry(
     val state: String? = null,
     val name: String? = null,
@@ -101,14 +110,121 @@ data class RemoteCameraTelemetry(
     val fps: Float = 0f,
     val sensorTemperatureC: Double? = null,
     val sensorTempTenths: Int? = null,
+    val roiSensorScale: Int = 1,
+    val cfa: String? = null,
+    val simulated: Boolean = false,
+    val solarRoiAvailable: Boolean = false,
+    val defaults: RemoteCameraDefaultsTelemetry? = null,
     val coolerOn: Boolean = false,
     val coolingInfo: RemoteCoolingInfo? = null,
     val targetTempTenths: Int? = null,
     val coolingPowerPct: Float? = null,
-    val rampStatus: String? = null
+    val rampStatus: String? = null,
+    val autoExposureMode: String = "OFF",
+    val awbMode: String = "OFF"
 ) {
     val isConnected: Boolean get() = state == "connected"
 }
+
+data class RemoteRecordingTelemetry(
+    val active: Boolean = false,
+    val finalizing: Boolean = false,
+    val format: String? = null,
+    val limitType: String = "NONE",
+    val limitValue: Int = 0,
+    val frameCount: Int = 0,
+    val durationMs: Long = 0L,
+    val bytes: Long = 0L
+)
+
+data class RemoteSolveCaptureTelemetry(
+    val sequence: Long = 0L,
+    val status: String = "IDLE",
+    val message: String? = null,
+    val fileId: String? = null,
+    val name: String? = null,
+    val kind: String = "FITS",
+    val size: Long = 0L,
+    val modifiedMs: Long = 0L
+)
+
+data class RemoteFileRenameResult(
+    val id: String,
+    val name: String
+)
+
+data class RemotePlanetPointTelemetry(
+    val x: Double,
+    val y: Double
+)
+
+data class RemotePlanetObservationTelemetry(
+    val x: Double,
+    val y: Double,
+    val radius: Double,
+    val halfWidth: Double = radius,
+    val halfHeight: Double = radius
+)
+
+data class RemotePlanetDiagnosticsTelemetry(
+    val axis: String? = null,
+    val step: Int = 0,
+    val destination: RemotePlanetPointTelemetry? = null,
+    val corrections: Int = 0,
+    val beforePx: Double? = null,
+    val afterPx: Double? = null
+)
+
+data class RemotePlanetTrackingTelemetry(
+    val mode: String = "OFF",
+    val fraction: Double = 0.5,
+    val phase: String = "OFF",
+    val width: Int = 0,
+    val height: Int = 0,
+    val target: RemotePlanetObservationTelemetry? = null,
+    val crop: RemoteRoiTelemetry? = null,
+    val detail: String = "",
+    val diagnostics: RemotePlanetDiagnosticsTelemetry = RemotePlanetDiagnosticsTelemetry(),
+    val detectionIntervalMs: Int = 200,
+    val outputBin: Int = 1,
+    val hasFreshMountTarget: Boolean = false,
+    val mountAvailable: Boolean = false
+)
+
+data class RemoteAutofocusMeasurementTelemetry(
+    val hfr: Double = 0.0,
+    val uncertainty: Double = 0.0,
+    val stars: Int = 0
+)
+
+data class RemoteAutofocusSampleTelemetry(
+    val position: Int,
+    val hfr: Double,
+    val uncertainty: Double,
+    val stars: Int
+)
+
+data class RemoteAutofocusFitTelemetry(
+    val center: Double,
+    val scale: Double,
+    val a: Double,
+    val b: Double,
+    val c: Double
+)
+
+data class RemoteAutofocusTelemetry(
+    val phase: String = "IDLE",
+    val samples: List<RemoteAutofocusSampleTelemetry> = emptyList(),
+    val baseline: RemoteAutofocusMeasurementTelemetry? = null,
+    val fit: RemoteAutofocusFitTelemetry? = null,
+    val target: Int? = null,
+    val validation: RemoteAutofocusMeasurementTelemetry? = null,
+    val sampledPositions: Int = 0,
+    val plannedPositions: Int = 0,
+    val positionRestored: Boolean = false,
+    val issue: String? = null,
+    val detail: String? = null
+)
 
 data class RemoteMountCapabilities(
     val readCoordinates: Boolean = false,
@@ -123,7 +239,31 @@ data class RemoteMountCapabilities(
     val readSite: Boolean = false,
     val writeSite: Boolean = false,
     val readTime: Boolean = false,
-    val writeTime: Boolean = false
+    val writeTime: Boolean = false,
+    val siteUsesLocalConfiguration: Boolean = false
+)
+
+data class RemoteMountUsbDeviceTelemetry(
+    val deviceId: Int,
+    val label: String,
+    val vendorId: Int = 0,
+    val productId: Int = 0
+)
+
+data class RemoteMountBluetoothDeviceTelemetry(
+    val address: String,
+    val label: String
+)
+
+data class RemotePrecisionGotoTelemetry(
+    val phase: String = "IDLE",
+    val targetName: String = "",
+    val iteration: Int = 0,
+    val maxIterations: Int = 5,
+    val errorArcmin: Double? = null,
+    val solvedRaHours: Double? = null,
+    val solvedDecDeg: Double? = null,
+    val message: String = ""
 )
 
 data class RemoteMountTelemetry(
@@ -140,6 +280,22 @@ data class RemoteMountTelemetry(
     val decDegrees: Double? = null,
     val siteLatitudeDeg: Double? = null,
     val siteLongitudeDeg: Double? = null,
+    val host: String? = null,
+    val port: String? = null,
+    val transport: String? = null,
+    val protocol: String? = null,
+    val accessMode: String? = null,
+    val synScanHost: String? = null,
+    val synScanPort: String? = null,
+    val skyWatcherMode: String? = null,
+    val usbDeviceId: Int? = null,
+    val baudRate: String? = null,
+    val bluetoothAddress: String? = null,
+    val detectedInfo: String? = null,
+    val timeEpochMillis: Long? = null,
+    val usbDevices: List<RemoteMountUsbDeviceTelemetry> = emptyList(),
+    val bluetoothDevices: List<RemoteMountBluetoothDeviceTelemetry> = emptyList(),
+    val precisionGoto: RemotePrecisionGotoTelemetry = RemotePrecisionGotoTelemetry(),
     val capabilities: RemoteMountCapabilities? = null
 ) {
     val isConnected: Boolean get() = state == "connected"
@@ -163,7 +319,17 @@ data class RemoteFocuserTelemetry(
     val position: Int? = null,
     val moving: Boolean = false,
     val temperatureC: Float? = null,
-    val info: RemoteFocuserInfoTelemetry? = null
+    val info: RemoteFocuserInfoTelemetry? = null,
+    val defaults: RemoteFocuserDefaultsTelemetry? = null
+)
+
+data class RemoteFocuserDefaultsTelemetry(
+    val fineStep: Int = 10,
+    val coarseStep: Int = 50,
+    val maxStep: Int? = null,
+    val direction: Int = 0,
+    val backlashSteps: Int = 0,
+    val backlashDirection: Int = 0
 )
 
 data class RemoteSequenceRowTelemetry(
@@ -232,6 +398,7 @@ data class RemoteSequenceTelemetry(
 
 data class RemoteStackTelemetry(
     val phase: String = "empty",
+    val target: String = "DEEP_SKY",
     val received: Long = 0,
     val accepted: Long = 0,
     val rejected: Long = 0,
@@ -278,6 +445,27 @@ data class RemoteGuideCalibrationTelemetry(
     val advisories: List<String> = emptyList()
 )
 
+data class RemoteGuideFilterParametersTelemetry(
+    val hysteresis: Double = 0.1,
+    val slopeWeight: Double = 5.0,
+    val fastSwitch: Boolean = true,
+    val predictionGain: Double = 0.5,
+    val periodSeconds: Double = 200.0,
+    val estimatePeriod: Boolean = true,
+    val exposureFactor: Double = 2.0
+)
+
+data class RemoteGuideGeometryTelemetry(
+    val pixelSizeUm: Float,
+    val widthPx: Int,
+    val heightPx: Int,
+    val binning: Int = 1,
+    val deviceId: String = "",
+    val axisPixelX: Double? = null,
+    val axisPixelY: Double? = null,
+    val axisKnown: Boolean = false
+)
+
 data class RemoteGuideTelemetry(
     val connected: Boolean = false,
     val running: Boolean = false,
@@ -291,6 +479,28 @@ data class RemoteGuideTelemetry(
     val gainCapability: RemoteGainCapabilityState? = null,
     val pixelFormat: String? = null,
     val supportedPixelFormats: List<String> = emptyList(),
+    val readoutMode: String = "NORMAL",
+    val supportedReadoutModes: List<String> = emptyList(),
+    val nativeReadoutModes: List<RemoteNativeReadoutMode> = emptyList(),
+    val nativeReadoutModeId: String? = null,
+    val calibrationSteps: Int = 12,
+    val calibrationDistancePx: Float = 25f,
+    val calibrationPulseMs: Int = 1200,
+    val rateSidereal: Float = 0.5f,
+    val backlashEnabled: Boolean = true,
+    val focalLengthMm: Float = 0f,
+    val algorithm: String = "HYSTERESIS",
+    val decAlgorithm: String = "RESIST_SWITCH",
+    val raAggressiveness: Float = 0.7f,
+    val decAggressiveness: Float = 1f,
+    val minMovePx: Float = 0.2f,
+    val decMinMovePx: Float = 0.2f,
+    val filterParameters: RemoteGuideFilterParametersTelemetry = RemoteGuideFilterParametersTelemetry(),
+    val decFilterParameters: RemoteGuideFilterParametersTelemetry = RemoteGuideFilterParametersTelemetry(),
+    val multiStarEnabled: Boolean = true,
+    val reverseRa: Boolean = false,
+    val reverseDec: Boolean = false,
+    val geometry: RemoteGuideGeometryTelemetry? = null,
     val calibrationState: String = "IDLE",
     val calibration: RemoteGuideCalibrationTelemetry? = null,
     val stars: List<RemoteGuideStarTelemetry> = emptyList(),
@@ -318,7 +528,15 @@ data class RemoteCoverTelemetry(
     val coverState: String = "NOT_PRESENT",
     val calibratorState: String = "NOT_PRESENT",
     val brightness: Int = 0,
-    val maxBrightness: Int = 0
+    val maxBrightness: Int = 0,
+    val defaults: RemoteCoverDefaultsTelemetry? = null
+)
+
+data class RemoteCoverDefaultsTelemetry(
+    val openAngle: Int = 180,
+    val closedAngle: Int = 0,
+    val workingAngle: Int = 180,
+    val brightness: Int? = null
 )
 
 data class RemoteRotatorTelemetry(
@@ -416,6 +634,27 @@ data class RemoteCaptureTelemetry(
     val recordFormat: String = "MP4"
 )
 
+data class RemoteCameraDeviceTelemetry(
+    val index: Int,
+    val name: String,
+    val serialNumber: String,
+    val brand: String = "TOUPCAM"
+)
+
+data class RemoteAccessoryDeviceTelemetry(
+    val name: String,
+    val type: String,
+    val usbDeviceId: Int,
+    val serialRoles: List<String>? = null,
+    val probing: Boolean = false
+)
+
+data class RemoteDevicesTelemetry(
+    val mainCameras: List<RemoteCameraDeviceTelemetry> = emptyList(),
+    val guideCameras: List<RemoteCameraDeviceTelemetry> = emptyList(),
+    val accessories: List<RemoteAccessoryDeviceTelemetry> = emptyList()
+)
+
 data class RemoteFileEntry(
     val id: String,
     val name: String,
@@ -491,8 +730,13 @@ data class RemoteClientState(
     val stack: RemoteStackTelemetry = RemoteStackTelemetry(),
     val accessories: RemoteAccessoriesTelemetry = RemoteAccessoriesTelemetry(),
     val capture: RemoteCaptureTelemetry = RemoteCaptureTelemetry(),
+    val recording: RemoteRecordingTelemetry = RemoteRecordingTelemetry(),
+    val autofocus: RemoteAutofocusTelemetry = RemoteAutofocusTelemetry(),
+    val planetTracking: RemotePlanetTrackingTelemetry = RemotePlanetTrackingTelemetry(),
+    val solveCapture: RemoteSolveCaptureTelemetry = RemoteSolveCaptureTelemetry(),
     val power: RemotePowerTelemetry = RemotePowerTelemetry(),
     val frames: RemoteFramesTelemetry = RemoteFramesTelemetry(),
+    val devices: RemoteDevicesTelemetry = RemoteDevicesTelemetry(),
     val statusMessage: String? = null,
     val message: String? = null,
     val lastUpdatedAtMs: Long? = null

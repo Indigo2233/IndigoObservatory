@@ -3,34 +3,66 @@ package com.indigo.mobileobservatory.ui.viewmodel
 import com.indigo.mobileobservatory.accessories.cover.CalibratorState
 import com.indigo.mobileobservatory.accessories.cover.CoverState
 import com.indigo.mobileobservatory.accessories.power.DewHeaterMode
+import com.indigo.mobileobservatory.accessories.SerialAccessoryRole
+import com.indigo.mobileobservatory.accessories.focuser.AutofocusIssue
+import com.indigo.mobileobservatory.accessories.focuser.AutofocusPhase
+import com.indigo.mobileobservatory.camera.AccessoryType
+import com.indigo.mobileobservatory.camera.AutoExposureMode
 import com.indigo.mobileobservatory.camera.ConnectionState
+import com.indigo.mobileobservatory.camera.FrameProcessor
 import com.indigo.mobileobservatory.camera.PixelFormat
 import com.indigo.mobileobservatory.camera.ReadoutMode
 import com.indigo.mobileobservatory.guide.GuideCalibrationAdvisory
 import com.indigo.mobileobservatory.guide.GuideCalibrationState
+import com.indigo.mobileobservatory.guide.GuideAlgorithm
+import com.indigo.mobileobservatory.mount.MountAccessMode
 import com.indigo.mobileobservatory.mount.MountConnectionState
 import com.indigo.mobileobservatory.mount.MountMotionType
+import com.indigo.mobileobservatory.mount.MountProtocolType
+import com.indigo.mobileobservatory.mount.MountTransportType
+import com.indigo.mobileobservatory.mount.PrecisionGotoPhase
+import com.indigo.mobileobservatory.mount.SkyWatcherMountMode
 import com.indigo.mobileobservatory.remote.RemoteAccessoriesTelemetry
+import com.indigo.mobileobservatory.remote.RemoteAccessoryDeviceTelemetry
+import com.indigo.mobileobservatory.remote.RemoteAutofocusFitTelemetry
+import com.indigo.mobileobservatory.remote.RemoteAutofocusMeasurementTelemetry
+import com.indigo.mobileobservatory.remote.RemoteAutofocusSampleTelemetry
+import com.indigo.mobileobservatory.remote.RemoteAutofocusTelemetry
 import com.indigo.mobileobservatory.remote.RemoteCameraTelemetry
+import com.indigo.mobileobservatory.remote.RemoteCameraDeviceTelemetry
+import com.indigo.mobileobservatory.remote.RemoteCameraDefaultsTelemetry
 import com.indigo.mobileobservatory.remote.RemoteCaptureTelemetry
 import com.indigo.mobileobservatory.remote.RemoteClientPhase
 import com.indigo.mobileobservatory.remote.RemoteClientState
 import com.indigo.mobileobservatory.remote.RemoteCoolingInfo
 import com.indigo.mobileobservatory.remote.RemoteCoverTelemetry
+import com.indigo.mobileobservatory.remote.RemoteCoverDefaultsTelemetry
+import com.indigo.mobileobservatory.remote.RemoteDevicesTelemetry
 import com.indigo.mobileobservatory.remote.RemoteDewHeaterCapabilityTelemetry
 import com.indigo.mobileobservatory.remote.RemoteDewHeaterStateTelemetry
 import com.indigo.mobileobservatory.remote.RemoteFilterWheelTelemetry
 import com.indigo.mobileobservatory.remote.RemoteFocuserTelemetry
+import com.indigo.mobileobservatory.remote.RemoteFocuserDefaultsTelemetry
 import com.indigo.mobileobservatory.remote.RemoteGuideCalibrationTelemetry
+import com.indigo.mobileobservatory.remote.RemoteGuideFilterParametersTelemetry
+import com.indigo.mobileobservatory.remote.RemoteGuideGeometryTelemetry
 import com.indigo.mobileobservatory.remote.RemoteGuideStarTelemetry
 import com.indigo.mobileobservatory.remote.RemoteGuideTelemetry
+import com.indigo.mobileobservatory.remote.RemoteMountBluetoothDeviceTelemetry
 import com.indigo.mobileobservatory.remote.RemoteMountCapabilities
 import com.indigo.mobileobservatory.remote.RemoteMountTelemetry
+import com.indigo.mobileobservatory.remote.RemoteMountUsbDeviceTelemetry
 import com.indigo.mobileobservatory.remote.RemoteNativeReadoutMode
+import com.indigo.mobileobservatory.remote.RemotePlanetDiagnosticsTelemetry
+import com.indigo.mobileobservatory.remote.RemotePlanetObservationTelemetry
+import com.indigo.mobileobservatory.remote.RemotePlanetPointTelemetry
+import com.indigo.mobileobservatory.remote.RemotePlanetTrackingTelemetry
+import com.indigo.mobileobservatory.remote.RemotePrecisionGotoTelemetry
 import com.indigo.mobileobservatory.remote.RemotePowerBoxCapabilitiesTelemetry
 import com.indigo.mobileobservatory.remote.RemotePowerBoxTelemetry
 import com.indigo.mobileobservatory.remote.RemotePowerBoxTelemetryState
 import com.indigo.mobileobservatory.remote.RemotePowerOutputTelemetry
+import com.indigo.mobileobservatory.remote.RemoteRecordingTelemetry
 import com.indigo.mobileobservatory.remote.RemoteRoiTelemetry
 import com.indigo.mobileobservatory.remote.RemoteRotatorTelemetry
 import com.indigo.mobileobservatory.remote.RemoteSequenceRowTelemetry
@@ -40,6 +72,8 @@ import com.indigo.mobileobservatory.remote.RemoteStackTelemetry
 import com.indigo.mobileobservatory.sequence.SequencePhase
 import com.indigo.mobileobservatory.stacking.LiveStackPhase
 import com.indigo.mobileobservatory.stacking.CalibrationType
+import com.indigo.mobileobservatory.stacking.SerCfaInterpretation
+import com.indigo.mobileobservatory.ui.components.RecordLimitType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -56,7 +90,11 @@ class RemoteSessionMirrorTest {
         sequence: RemoteSequenceTelemetry = RemoteSequenceTelemetry(),
         stack: RemoteStackTelemetry = RemoteStackTelemetry(),
         accessories: RemoteAccessoriesTelemetry = RemoteAccessoriesTelemetry(),
-        capture: RemoteCaptureTelemetry = RemoteCaptureTelemetry()
+        capture: RemoteCaptureTelemetry = RemoteCaptureTelemetry(),
+        devices: RemoteDevicesTelemetry = RemoteDevicesTelemetry(),
+        recording: RemoteRecordingTelemetry = RemoteRecordingTelemetry(),
+        autofocus: RemoteAutofocusTelemetry = RemoteAutofocusTelemetry(),
+        planetTracking: RemotePlanetTrackingTelemetry = RemotePlanetTrackingTelemetry()
     ): RemoteClientState = RemoteClientState(
         phase = RemoteClientPhase.CONNECTED,
         camera = camera,
@@ -66,7 +104,11 @@ class RemoteSessionMirrorTest {
         sequence = sequence,
         stack = stack,
         accessories = accessories,
-        capture = capture
+        capture = capture,
+        devices = devices,
+        recording = recording,
+        autofocus = autofocus,
+        planetTracking = planetTracking
     )
 
     @Test
@@ -106,7 +148,8 @@ class RemoteSessionMirrorTest {
                 targetTempTenths = -50,
                 sensorTempTenths = 15,
                 coolingPowerPct = 60f,
-                rampStatus = "cooling"
+                rampStatus = "cooling",
+                cfa = "RGGB"
             )
         )
         assertTrue(state.isRemoteActive)
@@ -123,6 +166,7 @@ class RemoteSessionMirrorTest {
             remoteSupportedPixelFormats(state)
         )
         assertEquals(ReadoutMode.HCG, remoteReadoutMode(state))
+        assertEquals(SerCfaInterpretation.RGGB, remoteCameraCfa(state))
         assertEquals(listOf(ReadoutMode.NORMAL, ReadoutMode.HCG), remoteSupportedReadoutModes(state))
         assertEquals("Mode 1", remoteNativeReadoutModes(state).single().displayName)
         assertEquals(45, remoteUsbBandwidth(state))
@@ -204,6 +248,274 @@ class RemoteSessionMirrorTest {
     }
 
     @Test
+    fun guideConfigurationAndGeometryMapIntoNativeSettings() {
+        val state = connectedState(
+            guide = RemoteGuideTelemetry(
+                readoutMode = "HCG",
+                supportedReadoutModes = listOf("NORMAL", "HCG"),
+                nativeReadoutModes = listOf(RemoteNativeReadoutMode("g-mode", "Guide Mode")),
+                nativeReadoutModeId = "g-mode",
+                calibrationSteps = 15,
+                calibrationDistancePx = 30f,
+                calibrationPulseMs = 900,
+                rateSidereal = 0.75f,
+                backlashEnabled = false,
+                focalLengthMm = 180f,
+                algorithm = "LOW_PASS",
+                decAlgorithm = "HYSTERESIS",
+                raAggressiveness = 0.6f,
+                decAggressiveness = 0.8f,
+                minMovePx = 0.3f,
+                decMinMovePx = 0.25f,
+                filterParameters = RemoteGuideFilterParametersTelemetry(
+                    hysteresis = 0.2,
+                    slopeWeight = 7.0,
+                    fastSwitch = false,
+                    predictionGain = 0.4,
+                    periodSeconds = 300.0,
+                    estimatePeriod = false,
+                    exposureFactor = 3.0
+                ),
+                decFilterParameters = RemoteGuideFilterParametersTelemetry(
+                    hysteresis = 0.15,
+                    slopeWeight = 4.0,
+                    fastSwitch = true,
+                    predictionGain = 0.6,
+                    periodSeconds = 150.0,
+                    estimatePeriod = true,
+                    exposureFactor = 2.5
+                ),
+                multiStarEnabled = false,
+                reverseRa = true,
+                reverseDec = true,
+                geometry = RemoteGuideGeometryTelemetry(
+                    pixelSizeUm = 3.76f,
+                    widthPx = 1920,
+                    heightPx = 1080,
+                    binning = 2,
+                    deviceId = "guide-device",
+                    axisPixelX = 960.0,
+                    axisPixelY = 540.0,
+                    axisKnown = true
+                )
+            )
+        )
+        assertEquals(ReadoutMode.HCG, remoteGuideReadoutMode(state))
+        assertEquals(listOf(ReadoutMode.NORMAL, ReadoutMode.HCG), remoteGuideReadoutModes(state))
+        assertEquals("Guide Mode", remoteGuideNativeReadoutModes(state).single().displayName)
+        assertEquals("g-mode", remoteGuideNativeReadoutId(state))
+        assertEquals(GuideAlgorithm.LOW_PASS, remoteGuideAlgorithm(state, dec = false))
+        assertEquals(GuideAlgorithm.HYSTERESIS, remoteGuideAlgorithm(state, dec = true))
+        val filter = remoteGuideFilterParameters(state.guide.filterParameters)
+        assertEquals(0.2, filter.hysteresis, 0.0001)
+        assertEquals(7.0, filter.slopeWeight, 0.0001)
+        assertFalse(filter.fastSwitch)
+        assertEquals(0.4, filter.predictionGain, 0.0001)
+        assertEquals(300.0, filter.periodSeconds, 0.0001)
+        assertFalse(filter.estimatePeriod)
+        assertEquals(3.0, filter.exposureFactor, 0.0001)
+        val decFilter = remoteGuideFilterParameters(state.guide.decFilterParameters)
+        assertEquals(2.5, decFilter.exposureFactor, 0.0001)
+        val geometry = remoteGuideGeometry(state)
+        assertNotNull(geometry)
+        assertEquals(3.76f, geometry!!.pixelSizeUm)
+        assertEquals(1920, geometry.widthPx)
+        assertEquals(1080, geometry.heightPx)
+        assertEquals(2, geometry.binning)
+        assertEquals("guide-device", geometry.deviceId)
+        assertTrue(geometry.axisKnown)
+        assertEquals(960.0, geometry.axisPixelX ?: 0.0, 0.0001)
+        assertEquals(540.0, geometry.axisPixelY ?: 0.0, 0.0001)
+    }
+
+    @Test
+    fun mountConfigurationAndPrecisionGotoMapIntoNativeState() {
+        val state = connectedState(
+            camera = RemoteCameraTelemetry(
+                state = "connected",
+                roiSensorScale = 2,
+                exposureMinUs = 1_000f,
+                exposureMaxUs = 3_600_000_000f
+            ),
+            mount = RemoteMountTelemetry(
+                state = "connected",
+                host = "192.168.1.50",
+                port = "4030",
+                transport = "SYNSCAN_WIFI",
+                protocol = "SKYWATCHER",
+                accessMode = "READ_ONLY",
+                synScanHost = "192.168.1.40",
+                synScanPort = "11880",
+                skyWatcherMode = "ALTAZ",
+                usbDeviceId = 12,
+                baudRate = "115200",
+                bluetoothAddress = "AA:BB:CC:DD:EE:FF",
+                detectedInfo = "SynScan Wi-Fi",
+                timeEpochMillis = 1_700_000_000_000L,
+                usbDevices = listOf(RemoteMountUsbDeviceTelemetry(12, "USB-Serial", 1, 2)),
+                bluetoothDevices = listOf(RemoteMountBluetoothDeviceTelemetry(
+                    "AA:BB:CC:DD:EE:FF", "EQ6-R"
+                )),
+                precisionGoto = RemotePrecisionGotoTelemetry(
+                    phase = "CORRECTING",
+                    targetName = "M31",
+                    iteration = 2,
+                    maxIterations = 5,
+                    errorArcmin = 0.8,
+                    solvedRaHours = 0.71,
+                    solvedDecDeg = 41.26,
+                    message = "Centering"
+                ),
+                capabilities = RemoteMountCapabilities(
+                    readCoordinates = true,
+                    goto = true,
+                    readTime = true,
+                    writeTime = true,
+                    siteUsesLocalConfiguration = true
+                )
+            )
+        )
+        assertEquals(MountTransportType.SYNSCAN_WIFI, remoteMountTransport(state))
+        assertEquals(MountProtocolType.SKYWATCHER, remoteMountProtocol(state))
+        assertEquals(MountAccessMode.READ_ONLY, remoteMountAccessMode(state))
+        assertEquals(SkyWatcherMountMode.ALTAZ, remoteSkyWatcherMountMode(state))
+        assertEquals("USB-Serial", remoteMountUsbDevices(state).single().label)
+        assertEquals(1, remoteMountUsbDevices(state).single().vendorId)
+        assertEquals("EQ6-R", remoteMountBluetoothDevices(state).single().label)
+        assertEquals(1_700_000_000_000L, remoteMountTime(state)?.epochMillis)
+        val capabilities = remoteMountCapabilities(state)
+        assertTrue(capabilities.siteUsesLocalConfiguration)
+        assertTrue(capabilities.readTime)
+        val progress = remotePrecisionGotoProgress(state)
+        assertEquals(PrecisionGotoPhase.CORRECTING, progress.phase)
+        assertEquals("M31", progress.targetName)
+        assertEquals(2, progress.iteration)
+        assertEquals(5, progress.maxIterations)
+        assertEquals(0.8, progress.errorArcmin ?: 0.0, 0.0001)
+        assertEquals(0.71, progress.solvedRaHours ?: 0.0, 0.0001)
+        assertEquals(41.26, progress.solvedDecDeg ?: 0.0, 0.0001)
+        assertEquals("Centering", progress.message)
+        assertEquals(2, state.camera.roiSensorScale)
+    }
+
+    @Test
+    fun deviceDefaultsMapIntoNativeSettings() {
+        val state = connectedState(
+            camera = RemoteCameraTelemetry(
+                state = "connected",
+                defaults = RemoteCameraDefaultsTelemetry(
+                    readoutMode = "HCG",
+                    nativeReadoutModeId = "mode-a",
+                    gain = 120f,
+                    offset = 20f,
+                    pixelFormat = "MONO16",
+                    includeOverscan = true
+                )
+            ),
+            focuser = RemoteFocuserTelemetry(
+                connected = true,
+                defaults = RemoteFocuserDefaultsTelemetry(
+                    fineStep = 10,
+                    coarseStep = 50,
+                    maxStep = 2000,
+                    direction = 1,
+                    backlashSteps = 15,
+                    backlashDirection = 1
+                )
+            ),
+            accessories = RemoteAccessoriesTelemetry(
+                cover = RemoteCoverTelemetry(
+                    connected = true,
+                    defaults = RemoteCoverDefaultsTelemetry(
+                        openAngle = 180,
+                        closedAngle = 0,
+                        workingAngle = 180,
+                        brightness = 64
+                    )
+                )
+            )
+        )
+        val camera = remoteCameraDefaults(state.camera.defaults)
+        assertNotNull(camera)
+        assertEquals(ReadoutMode.HCG, camera!!.readoutMode)
+        assertEquals("mode-a", camera.nativeReadoutModeId)
+        assertEquals(120f, camera.gain)
+        assertEquals(20f, camera.offset)
+        assertEquals(PixelFormat.MONO16, camera.pixelFormat)
+        assertTrue(camera.includeOverscan)
+        val focuser = remoteFocuserDefaults(state.focuser.defaults)
+        assertNotNull(focuser)
+        assertEquals(10, focuser!!.fineStep)
+        assertEquals(50, focuser.coarseStep)
+        assertEquals(2000, focuser.maxStep)
+        assertEquals(1, focuser.direction)
+        assertEquals(15, focuser.backlashSteps)
+        assertEquals(1, focuser.backlashDirection)
+        val cover = remoteCoverDefaults(state.accessories.cover.defaults)
+        assertNotNull(cover)
+        assertEquals(180, cover!!.openAngle)
+        assertEquals(0, cover.closedAngle)
+        assertEquals(180, cover.workingAngle)
+        assertEquals(64, cover.brightness)
+    }
+
+    @Test
+    fun planetTrackingTelemetryMapsIntoNativeUiState() {
+        val state = connectedState(
+            planetTracking = RemotePlanetTrackingTelemetry(
+                mode = "CONTINUOUS",
+                fraction = 0.5,
+                phase = "READY",
+                width = 1920,
+                height = 1080,
+                target = RemotePlanetObservationTelemetry(
+                    x = 960.0,
+                    y = 540.0,
+                    radius = 12.0,
+                    halfWidth = 14.0,
+                    halfHeight = 13.0
+                ),
+                crop = com.indigo.mobileobservatory.remote.RemoteRoiTelemetry(480, 270, 960, 540),
+                detail = "tracking",
+                diagnostics = RemotePlanetDiagnosticsTelemetry(
+                    axis = "WEST",
+                    step = 2,
+                    destination = RemotePlanetPointTelemetry(30.0, -12.0),
+                    corrections = 3,
+                    beforePx = 4.5,
+                    afterPx = 0.8
+                ),
+                detectionIntervalMs = 100,
+                outputBin = 2,
+                hasFreshMountTarget = true,
+                mountAvailable = true
+            )
+        )
+        val ui = remotePlanetCaptureUi(state)
+        assertEquals(com.indigo.mobileobservatory.planet.PlanetTrackingMode.CONTINUOUS, ui.mode)
+        assertEquals(0.5, ui.fraction, 0.0001)
+        assertEquals(PlanetPhase.READY, ui.phase)
+        assertEquals(1920, ui.width)
+        assertEquals(1080, ui.height)
+        assertEquals(960.0, ui.target?.x ?: 0.0, 0.0001)
+        assertEquals(14.0, ui.target?.halfWidth ?: 0.0, 0.0001)
+        assertEquals(480, ui.crop?.x)
+        assertEquals(960, ui.crop?.width)
+        assertEquals("tracking", ui.detail)
+        assertEquals(com.indigo.mobileobservatory.guide.GuideCalibrationPhase.WEST, ui.diagnostics.axis)
+        assertEquals(2, ui.diagnostics.step)
+        assertEquals(30.0, ui.diagnostics.destination?.x ?: 0.0, 0.0001)
+        assertEquals(-12.0, ui.diagnostics.destination?.y ?: 0.0, 0.0001)
+        assertEquals(3, ui.diagnostics.corrections)
+        assertEquals(4.5, ui.diagnostics.beforePx ?: 0.0, 0.0001)
+        assertEquals(0.8, ui.diagnostics.afterPx ?: 0.0, 0.0001)
+        assertEquals(100, ui.detectionIntervalMs)
+        assertEquals(2, ui.outputBin)
+        assertTrue(ui.hasFreshMountTarget)
+        assertTrue(state.planetTracking.mountAvailable)
+    }
+
+    @Test
     fun mountFocuserSequenceAndStackMapIntoNativeState() {
         val state = connectedState(
             mount = RemoteMountTelemetry(
@@ -248,6 +560,7 @@ class RemoteSessionMirrorTest {
             ),
             stack = RemoteStackTelemetry(
                 phase = "running",
+                target = "PLANETARY",
                 received = 10,
                 accepted = 8,
                 rejected = 1,
@@ -289,6 +602,7 @@ class RemoteSessionMirrorTest {
         assertEquals(8L, live.accepted)
         assertEquals(1L, live.rejected)
         assertEquals(120, live.stars)
+        assertEquals(com.indigo.mobileobservatory.stacking.StackTarget.PLANETARY, remoteStackTarget(state))
     }
 
     @Test
@@ -472,5 +786,150 @@ class RemoteSessionMirrorTest {
         assertFalse(target.enabled)
         assertEquals(3, target.mosaicColumns)
         assertEquals("Orion", target.mosaicPlanName)
+    }
+
+    @Test
+    fun deviceDiscoveryTelemetryMapsToNativeChoices() {
+        val state = connectedState(
+            devices = RemoteDevicesTelemetry(
+                mainCameras = listOf(
+                    RemoteCameraDeviceTelemetry(
+                        index = 0,
+                        name = "Uranus-C PRO",
+                        serialNumber = "SN-MAIN",
+                        brand = "ZWO"
+                    )
+                ),
+                guideCameras = listOf(
+                    RemoteCameraDeviceTelemetry(
+                        index = 1,
+                        name = "Guide Camera",
+                        serialNumber = "SN-GUIDE",
+                        brand = "TOUPCAM"
+                    )
+                ),
+                accessories = listOf(
+                    RemoteAccessoryDeviceTelemetry(
+                        name = "EFW",
+                        type = "FILTER_WHEEL",
+                        usbDeviceId = 42,
+                        serialRoles = listOf("FOCUSER"),
+                        probing = false
+                    ),
+                    RemoteAccessoryDeviceTelemetry(
+                        name = "Unknown",
+                        type = "BOGUS",
+                        usbDeviceId = 43,
+                        serialRoles = null,
+                        probing = true
+                    ),
+                    RemoteAccessoryDeviceTelemetry(
+                        name = "Serial Box",
+                        type = "SERIAL_DEVICE",
+                        usbDeviceId = 44,
+                        serialRoles = null,
+                        probing = true
+                    )
+                )
+            )
+        )
+
+        assertEquals("SN-MAIN", remoteMainCameraChoices(state).single().serialNumber)
+        assertEquals("ZWO", remoteMainCameraChoices(state).single().brand)
+        assertEquals("SN-GUIDE", remoteGuideCameraChoices(state).single().serialNumber)
+        val accessories = remoteAccessoryChoices(state)
+        assertEquals(2, accessories.size)
+        val filterWheel = accessories.first()
+        assertEquals(AccessoryType.FILTER_WHEEL, filterWheel.type)
+        assertEquals(42, filterWheel.usbDeviceId)
+        assertEquals(setOf(SerialAccessoryRole.FOCUSER), filterWheel.serialRoles)
+        assertFalse(filterWheel.probing)
+        val serial = accessories.last()
+        assertEquals(AccessoryType.SERIAL_DEVICE, serial.type)
+        assertNull(serial.serialRoles)
+        assertTrue(serial.probing)
+    }
+
+    @Test
+    fun recordingAutofocusAndCameraModeTelemetryMapToNativeState() {
+        val state = connectedState(
+            camera = RemoteCameraTelemetry(
+                autoExposureMode = "CONTINUOUS",
+                awbMode = "ONCE"
+            ),
+            recording = RemoteRecordingTelemetry(
+                active = true,
+                finalizing = true,
+                format = "SER",
+                limitType = "FRAMES",
+                limitValue = 500,
+                frameCount = 12,
+                durationMs = 3_500L,
+                bytes = 1_024L
+            ),
+            autofocus = RemoteAutofocusTelemetry(
+                phase = "FAILED",
+                samples = listOf(
+                    RemoteAutofocusSampleTelemetry(
+                        position = 1500,
+                        hfr = 2.5,
+                        uncertainty = 0.05,
+                        stars = 40
+                    )
+                ),
+                baseline = RemoteAutofocusMeasurementTelemetry(2.8, 0.06, 38),
+                fit = RemoteAutofocusFitTelemetry(1450.0, 100.0, 0.2, -0.1, 2.4),
+                target = 1460,
+                validation = RemoteAutofocusMeasurementTelemetry(2.4, 0.04, 42),
+                sampledPositions = 4,
+                plannedPositions = 9,
+                positionRestored = true,
+                issue = "POOR_FIT",
+                detail = "curve"
+            )
+        )
+
+        assertEquals(AutoExposureMode.CONTINUOUS, remoteAutoExposureMode(state))
+        assertEquals(FrameProcessor.AwbMode.ONCE, remoteAwbMode(state))
+        assertTrue(state.recording.active)
+        assertTrue(state.recording.finalizing)
+        assertEquals(12, state.recording.frameCount)
+        assertEquals(3_500L, state.recording.durationMs)
+        assertEquals(1_024L, state.recording.bytes)
+        assertEquals(RecordFormat.SER, remoteRecordFormat(state))
+        val limit = remoteRecordLimit(state)
+        assertEquals(RecordLimitType.FRAMES, limit.type)
+        assertEquals(500, limit.value)
+        val autofocus = remoteAutofocusProgress(state)
+        assertEquals(AutofocusPhase.FAILED, autofocus.phase)
+        assertEquals(1500, autofocus.samples.single().position)
+        assertEquals(2.5, autofocus.samples.single().measurement.hfr, 0.0001)
+        assertEquals(2.8, autofocus.baseline?.hfr ?: 0.0, 0.0001)
+        assertEquals(0.2, autofocus.fit?.a ?: 0.0, 0.0001)
+        assertEquals(1460, autofocus.target)
+        assertEquals(2.4, autofocus.validation?.hfr ?: 0.0, 0.0001)
+        assertEquals(4, autofocus.sampledPositions)
+        assertEquals(9, autofocus.plannedPositions)
+        assertTrue(autofocus.positionRestored)
+        assertEquals(AutofocusIssue.POOR_FIT, autofocus.issue)
+        assertEquals("curve", autofocus.detail)
+    }
+
+    @Test
+    fun missingRecordingFormatFallsBackToCaptureFormat() {
+        val ser = connectedState(
+            capture = RemoteCaptureTelemetry(recordFormat = "SER"),
+            recording = RemoteRecordingTelemetry(format = null)
+        )
+        assertNull(ser.recording.format)
+        assertEquals(RecordFormat.SER, remoteRecordFormat(ser))
+
+        val fits = connectedState(
+            capture = RemoteCaptureTelemetry(recordFormat = "FITS"),
+            recording = RemoteRecordingTelemetry(format = "FITS")
+        )
+        assertEquals(RecordFormat.FITS, remoteRecordFormat(fits))
+
+        assertEquals(RecordFormat.MP4, remoteRecordFormat(connectedState()))
     }
 }

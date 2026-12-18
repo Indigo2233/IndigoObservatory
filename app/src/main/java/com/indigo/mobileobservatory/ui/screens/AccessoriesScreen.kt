@@ -63,7 +63,6 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.indigo.mobileobservatory.R
-import com.indigo.mobileobservatory.camera.AccessoryDeviceEntry
 import com.indigo.mobileobservatory.camera.AccessoryType
 import com.indigo.mobileobservatory.camera.ConnectionState
 import com.indigo.mobileobservatory.mount.MountConnectionState
@@ -72,7 +71,9 @@ import com.indigo.mobileobservatory.ui.components.PowerBoxPanel
 import com.indigo.mobileobservatory.ui.components.rememberSettingsExitState
 import com.indigo.mobileobservatory.ui.devices.DeviceConnectionRules
 import com.indigo.mobileobservatory.ui.devices.DeviceControlDestination
+import com.indigo.mobileobservatory.ui.viewmodel.AccessoryDeviceChoice
 import com.indigo.mobileobservatory.ui.viewmodel.CameraViewModel
+import com.indigo.mobileobservatory.ui.viewmodel.CameraDeviceChoice
 import com.indigo.mobileobservatory.util.FileLogger
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
@@ -288,19 +289,11 @@ private fun EquipmentList(viewModel: CameraViewModel, onOpen: (DeviceControlDest
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(stringResource(R.string.wf_equipment_title), style = MaterialTheme.typography.titleLarge)
-            IconButton(onClick = viewModel::scanAccessories, enabled = !remoteActive) {
+            IconButton(onClick = viewModel::scanAccessories) {
                 Icon(Icons.Default.Refresh, stringResource(R.string.scan))
             }
         }
-        if (remoteActive) {
-            Text(
-                stringResource(R.string.remote_device_managed_by_host),
-                Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-        Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) { VirtualObservationEntry(viewModel) }
+        if (!remoteActive) Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) { VirtualObservationEntry(viewModel) }
         DeviceControlDestination.equipment.forEach { destination ->
             val summary = deviceSummary(viewModel, destination)
             Row(
@@ -354,7 +347,6 @@ private fun DeviceDetailContent(
 private fun AccessoryDeviceContent(viewModel: CameraViewModel, destination: DeviceControlDestination, onSettings: (() -> Unit)?) {
     val summary = deviceSummary(viewModel, destination)
     val autofocus by viewModel.autofocusProgress.collectAsStateWithPageLifecycle()
-    val remoteActive by viewModel.remoteSessionActive.collectAsStateWithPageLifecycle()
     if (summary.connected) {
             DeviceIdentity(summary)
             when (destination) {
@@ -367,27 +359,18 @@ private fun AccessoryDeviceContent(viewModel: CameraViewModel, destination: Devi
             }
             if (destination != DeviceControlDestination.POWER) onSettings?.let { TextButton(onClick = it) { Text(stringResource(R.string.wf_device_settings)) } }
             // Connection is secondary; opening/closing a page never disconnects the device.
-            if (remoteActive) {
-                Text(stringResource(R.string.remote_device_managed_by_host), style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-            } else {
-                TextButton(enabled = destination != DeviceControlDestination.FOCUSER || !autofocus.running, onClick = {
-                    when (destination) {
-                        DeviceControlDestination.FILTER -> viewModel.disconnectFilterWheel()
-                        DeviceControlDestination.FOCUSER -> viewModel.disconnectEaf()
-                        DeviceControlDestination.COVER -> viewModel.disconnectCover()
-                        DeviceControlDestination.POWER -> viewModel.disconnectPowerBox()
-                        DeviceControlDestination.ROTATOR -> viewModel.disconnectRotator()
-                        else -> Unit
-                    }
-                }) { Text(stringResource(R.string.disconnect)) }
-            }
+            TextButton(enabled = destination != DeviceControlDestination.FOCUSER || !autofocus.running, onClick = {
+                when (destination) {
+                    DeviceControlDestination.FILTER -> viewModel.disconnectFilterWheel()
+                    DeviceControlDestination.FOCUSER -> viewModel.disconnectEaf()
+                    DeviceControlDestination.COVER -> viewModel.disconnectCover()
+                    DeviceControlDestination.POWER -> viewModel.disconnectPowerBox()
+                    DeviceControlDestination.ROTATOR -> viewModel.disconnectRotator()
+                    else -> Unit
+                }
+            }) { Text(stringResource(R.string.disconnect)) }
     } else {
-        if (remoteActive) {
-            Text(stringResource(R.string.remote_device_managed_by_host), color = MaterialTheme.colorScheme.onSurfaceVariant)
-        } else {
-            TargetedAccessoryConnection(viewModel, destination)
-        }
+        TargetedAccessoryConnection(viewModel, destination)
     }
 }
 
@@ -405,17 +388,10 @@ private fun DeviceIdentity(summary: DeviceSummary) {
 
 @Composable
 private fun TargetedAccessoryConnection(viewModel: CameraViewModel, destination: DeviceControlDestination) {
-    val devices by viewModel.accessoryDevices.collectAsStateWithPageLifecycle()
+    val devices by viewModel.availableAccessoryDevices.collectAsStateWithPageLifecycle()
     val scanError by viewModel.accessoryScanError.collectAsStateWithPageLifecycle()
-    val filterId by viewModel.activeFilterWheelDeviceId.collectAsStateWithPageLifecycle()
-    val focuserId by viewModel.activeFocuserDeviceId.collectAsStateWithPageLifecycle()
-    val coverId by viewModel.activeCoverDeviceId.collectAsStateWithPageLifecycle()
-    val rotatorId by viewModel.activeRotatorDeviceId.collectAsStateWithPageLifecycle()
-    val powerId by viewModel.activePowerBoxDeviceId.collectAsStateWithPageLifecycle()
-    val occupiedIds = listOfNotNull(filterId, focuserId, coverId, rotatorId, powerId).toSet()
     val candidates = devices.filter {
-        it.usbDevice.deviceId !in occupiedIds &&
-            DeviceConnectionRules.accepts(destination, it.type, it.serialRoles)
+        DeviceConnectionRules.accepts(destination, it.type, it.serialRoles)
     }
     LaunchedEffect(destination) { viewModel.scanAccessories() }
     Row(
@@ -433,28 +409,19 @@ private fun TargetedAccessoryConnection(viewModel: CameraViewModel, destination:
     }
     candidates.forEach { device ->
         TargetedConnectionCard(device) {
-            when (destination) {
-                DeviceControlDestination.FILTER -> viewModel.connectAccessory(device)
-                DeviceControlDestination.FOCUSER -> if (device.type == AccessoryType.FOCUSER) {
-                    viewModel.connectAccessory(device)
-                } else viewModel.connectEfucoser(device)
-                DeviceControlDestination.COVER -> viewModel.connectCover(device)
-                DeviceControlDestination.ROTATOR -> viewModel.connectRotator(device)
-                DeviceControlDestination.POWER -> viewModel.connectPowerBox(device)
-                else -> Unit
-            }
+            viewModel.connectAccessoryDevice(destination, device)
         }
     }
     scanError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
 }
 
 @Composable
-private fun TargetedConnectionCard(device: AccessoryDeviceEntry, onConnect: () -> Unit) {
+private fun TargetedConnectionCard(device: AccessoryDeviceChoice, onConnect: () -> Unit) {
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(device.name, style = MaterialTheme.typography.titleSmall)
             Text(
-                stringResource(R.string.wf_device_usb_identity, device.usbDevice.deviceId),
+                stringResource(R.string.wf_device_usb_identity, device.usbDeviceId),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -476,10 +443,11 @@ private fun TargetedConnectionCard(device: AccessoryDeviceEntry, onConnect: () -
 @Composable
 private fun CameraDeviceContent(viewModel: CameraViewModel, onOpenCamera: () -> Unit, onSettings: (() -> Unit)?) {
     val state by viewModel.connectionState.collectAsStateWithPageLifecycle()
-    val allDevices by viewModel.devices.collectAsStateWithPageLifecycle()
+    val availableCameras by viewModel.availableMainCameras.collectAsStateWithPageLifecycle()
     val remoteActive by viewModel.remoteSessionActive.collectAsStateWithPageLifecycle()
     LaunchedEffect(Unit) {
-        if (!remoteActive && state !is ConnectionState.Connected) viewModel.cameraManager.enumerateDevices()
+        if (remoteActive) viewModel.scanMainCameras()
+        else if (state !is ConnectionState.Connected) viewModel.cameraManager.enumerateDevices()
     }
     val connected = state as? ConnectionState.Connected
     if (connected != null) {
@@ -491,12 +459,7 @@ private fun CameraDeviceContent(viewModel: CameraViewModel, onOpenCamera: () -> 
         CameraEnvironmentControls(viewModel)
         onSettings?.let { TextButton(onClick = it) { Text(stringResource(R.string.wf_device_settings)) } }
         Button(onClick = onOpenCamera) { Text(stringResource(R.string.wf_device_open_capture)) }
-        if (remoteActive) {
-            Text(stringResource(R.string.remote_device_managed_by_host), style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-        } else {
-            TextButton(onClick = viewModel::disconnectCamera) { Text(stringResource(R.string.disconnect)) }
-        }
+        TextButton(onClick = viewModel::disconnectCamera) { Text(stringResource(R.string.disconnect)) }
     } else {
         val connecting = state is ConnectionState.Connecting || state is ConnectionState.Enumerating
         Row(
@@ -504,32 +467,25 @@ private fun CameraDeviceContent(viewModel: CameraViewModel, onOpenCamera: () -> 
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(stringResource(if (connecting) R.string.connecting else R.string.not_connected))
-            if (!remoteActive) {
-                OutlinedButton(
-                    onClick = { viewModel.cameraManager.enumerateDevices() }, enabled = !connecting
-                ) { Text(stringResource(R.string.scan)) }
-            }
+            OutlinedButton(
+                onClick = viewModel::scanMainCameras, enabled = !connecting
+            ) { Text(stringResource(R.string.scan)) }
         }
-        if (remoteActive) {
-            Text(stringResource(R.string.remote_device_managed_by_host), color = MaterialTheme.colorScheme.onSurfaceVariant)
-        } else {
-            val candidates = viewModel.camerasAvailableToMain(allDevices)
-            if (candidates.isEmpty() && !connecting) {
-                Text(stringResource(if (allDevices.isNotEmpty()) R.string.camera_in_use_as_guide else R.string.no_camera_found))
-            }
-            candidates.forEach { camera ->
-                Card(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(camera.name, style = MaterialTheme.typography.titleSmall)
-                        Text(stringResource(R.string.sn_label, camera.serialNumber), style = MaterialTheme.typography.bodySmall)
-                        Button(
-                            onClick = { viewModel.connectCameraBySn(camera.serialNumber) }, enabled = !connecting
-                        ) { Text(stringResource(R.string.connect)) }
-                    }
+        if (availableCameras.isEmpty() && !connecting) {
+            Text(stringResource(R.string.no_camera_found))
+        }
+        availableCameras.forEach { camera ->
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(camera.name, style = MaterialTheme.typography.titleSmall)
+                    Text(stringResource(R.string.sn_label, camera.serialNumber), style = MaterialTheme.typography.bodySmall)
+                    Button(
+                        onClick = { viewModel.connectCameraBySn(camera.serialNumber) }, enabled = !connecting
+                    ) { Text(stringResource(R.string.connect)) }
                 }
             }
-            (state as? ConnectionState.Error)?.let { Text(it.message, color = MaterialTheme.colorScheme.error) }
         }
+        (state as? ConnectionState.Error)?.let { Text(it.message, color = MaterialTheme.colorScheme.error) }
     }
 }
 

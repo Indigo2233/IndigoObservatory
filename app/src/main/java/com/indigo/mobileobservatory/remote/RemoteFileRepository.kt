@@ -12,7 +12,7 @@ import org.json.JSONObject
 internal class RemoteFileRepository(
     private val capturesDir: File?,
     private val recordingsDir: File?,
-    private val excludedFile: () -> File? = { null }
+    private val excludedFiles: () -> List<File> = { emptyList() }
 ) {
     data class Entry(
         val id: String,
@@ -35,6 +35,10 @@ internal class RemoteFileRepository(
     private val lock = Any()
     private var cachedAtMs = 0L
     private var cached = emptyList<Entry>()
+    private val transientLock = Any()
+    private val transientEntries = LinkedHashMap<String, TransientEntry>()
+
+    private data class TransientEntry(val entry: Entry, val expiresAtMs: Long)
 
     fun list(
         scope: String?,
@@ -44,7 +48,7 @@ internal class RemoteFileRepository(
         nowMs: Long = System.currentTimeMillis()
     ): Page {
         val entries = snapshot(nowMs)
-        val excluded = excludedPath()
+        val excluded = excludedPaths()
         val normalizedScope = scope?.trim()?.lowercase().orEmpty()
         val needle = query?.trim()?.lowercase().orEmpty()
         val filtered = entries.asSequence().filter { entry ->
@@ -74,20 +78,106 @@ internal class RemoteFileRepository(
 
     fun find(id: String, nowMs: Long = System.currentTimeMillis()): Entry? {
         if (id.isBlank()) return null
-        val excluded = excludedPath()
+        transientEntry(id, nowMs)?.let { entry ->
+            if (entry.file.isFile) return entry
+        }
+        val excluded = excludedPaths()
         return snapshot(nowMs).firstOrNull {
             it.id == id && it.file.isFile && !isExcluded(it.file, excluded)
         }
     }
 
-    private fun excludedPath(): String? =
-        runCatching { excludedFile()?.canonicalPath }.getOrNull()
+    fun isExcluded(file: File): Boolean = isExcluded(file, excludedPaths())
 
-    private fun isExcluded(file: File, excluded: String?): Boolean {
-        if (excluded == null) return false
-        if (file.path == excluded) return true
-        val prefix = if (excluded.endsWith(File.separator)) excluded else excluded + File.separator
-        return file.path.startsWith(prefix)
+    fun invalidate() {
+        synchronized(lock) {
+            cachedAtMs = 0
+            cached = emptyList()
+        }
+    }
+
+    fun findByFile(file: File, scope: String): Entry? {
+        val root = when (scope) {
+            "captures" -> capturesDir
+            "recordings" -> recordingsDir
+            else -> null
+        } ?: return null
+        val base = runCatching { root.canonicalFile }.getOrNull() ?: return null
+        val canonical = runCatching { file.canonicalFile }.getOrNull() ?: return null
+        if (!canonical.isFile || !canonical.path.startsWith(base.path + File.separator)) return null
+        val relative = canonical.relativeTo(base).invariantSeparatorsPath
+        return Entry(
+            id = stableId(scope, relative),
+            file = canonical,
+            name = canonical.name,
+            relativePath = relative,
+            scope = scope,
+            kind = canonical.extension.uppercase(),
+            size = canonical.length(),
+            modifiedMs = canonical.lastModified()
+        )
+    }
+
+    /**
+     * Registers one short-lived solved frame for authenticated download.
+     * Transient entries are never included in the file browser listing.
+     */
+    fun registerTransient(
+        file: File,
+        scope: String = "solve",
+        nowMs: Long = System.currentTimeMillis()
+    ): Entry? {
+        val canonical = runCatching { file.canonicalFile }.getOrNull() ?: return null
+        if (!canonical.isFile) return null
+        val extension = canonical.extension.uppercase().ifBlank { "FITS" }
+        val id = "t-" + java.util.UUID.randomUUID().toString().replace("-", "").take(24)
+        val entry = Entry(
+            id = id,
+            file = canonical,
+            name = canonical.name,
+            relativePath = "$scope/${canonical.name}",
+            scope = scope,
+            kind = extension,
+            size = canonical.length(),
+            modifiedMs = canonical.lastModified()
+        )
+        synchronized(transientLock) {
+            pruneTransient(nowMs)
+            transientEntries[id] = TransientEntry(entry, nowMs + TRANSIENT_TTL_MS)
+        }
+        return entry
+    }
+
+    private fun transientEntry(id: String, nowMs: Long): Entry? = synchronized(transientLock) {
+        pruneTransient(nowMs)
+        transientEntries[id]?.entry
+    }
+
+    private fun pruneTransient(nowMs: Long) {
+        val expired = transientEntries.values.filter { it.expiresAtMs <= nowMs }
+        expired.forEach { item ->
+            transientEntries.remove(item.entry.id)
+            runCatching { item.entry.file.delete() }
+        }
+    }
+
+    private fun excludedPaths(): List<String> =
+        excludedFiles().mapNotNull { file ->
+            runCatching { file.canonicalPath }.getOrNull()
+        }
+
+    private fun isExcluded(file: File, excluded: List<String>): Boolean {
+        if (excluded.isEmpty()) return false
+        val path = runCatching { file.canonicalPath }.getOrNull() ?: file.path
+        return excluded.any { protectedPath ->
+            if (path == protectedPath) return@any true
+            val prefix = if (protectedPath.endsWith(File.separator)) {
+                protectedPath
+            } else {
+                protectedPath + File.separator
+            }
+            path.startsWith(prefix)
+        }
     }
 
     private fun snapshot(nowMs: Long): List<Entry> = synchronized(lock) {
@@ -131,6 +221,7 @@ internal class RemoteFileRepository(
 
     companion object {
         private const val CACHE_TTL_MS = 2_000L
+        private const val TRANSIENT_TTL_MS = 10 * 60_000L
         private val ALLOWED_EXTENSIONS = setOf(
             "jpg", "jpeg", "png", "fit", "fits", "ser", "pser", "mp4"
         )

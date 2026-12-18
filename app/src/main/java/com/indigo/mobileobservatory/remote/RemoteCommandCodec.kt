@@ -3,6 +3,7 @@ package com.indigo.mobileobservatory.remote
 import com.indigo.mobileobservatory.camera.PixelFormat
 import com.indigo.mobileobservatory.camera.ReadoutMode
 import com.indigo.mobileobservatory.accessories.power.DewHeaterMode
+import com.indigo.mobileobservatory.guide.GuideAlgorithm
 import com.indigo.mobileobservatory.mount.MountDirection
 import com.indigo.mobileobservatory.mount.MountSlewRate
 import com.indigo.mobileobservatory.mount.MountTrackingRate
@@ -89,6 +90,7 @@ sealed interface RemoteCommand {
     data object SkipSequenceToEnd : RemoteCommand
     data object StartLiveStack : RemoteCommand
     data object PauseLiveStack : RemoteCommand
+    data class SetLiveStackTarget(val target: String, val resetConfirmed: Boolean) : RemoteCommand
     data class SetGuideExposureRunning(val enabled: Boolean) : RemoteCommand
     data object StartGuiding : RemoteCommand
     data class SetGuideRunning(val enabled: Boolean) : RemoteCommand
@@ -104,6 +106,11 @@ sealed interface RemoteCommand {
     data class SetFilterWheelSlotName(val index: Int, val name: String) : RemoteCommand
     data class SetFilterWheelSlotCount(val count: Int) : RemoteCommand
     data class SetFilterWheelBidirectional(val enabled: Boolean) : RemoteCommand
+    data class ConfigureFilterWheel(
+        val count: Int,
+        val bidirectional: Boolean,
+        val slotNames: List<String>
+    ) : RemoteCommand
     data object OpenCover : RemoteCommand
     data object CloseCover : RemoteCommand
     data object HaltCover : RemoteCommand
@@ -114,6 +121,9 @@ sealed interface RemoteCommand {
     data object HaltRotator : RemoteCommand
     data object HomeRotator : RemoteCommand
     data object ZeroRotator : RemoteCommand
+    data class SetRotatorReversed(val reversed: Boolean) : RemoteCommand
+    data class SetRotatorHold(val enabled: Boolean) : RemoteCommand
+    data class SetRotatorStepsPerDegree(val value: Int) : RemoteCommand
     data class SetPowerBoxDcOutput(val index: Int, val enabled: Boolean) : RemoteCommand
     data class SetPowerBoxUsbOutput(val index: Int, val enabled: Boolean) : RemoteCommand
     data class SetPowerBoxUsbMaster(val enabled: Boolean) : RemoteCommand
@@ -121,6 +131,142 @@ sealed interface RemoteCommand {
     data class SetPowerBoxDewMode(val index: Int, val mode: String) : RemoteCommand
     data class SetPowerBoxDewPower(val index: Int, val value: Int) : RemoteCommand
     data class SetPowerBoxInterfaceNames(val names: Map<String, String>) : RemoteCommand
+    data object ScanMainCameras : RemoteCommand
+    data class ConnectMainCamera(val serialNumber: String) : RemoteCommand
+    data class SwitchMainCamera(val serialNumber: String) : RemoteCommand
+    data object DisconnectMainCamera : RemoteCommand
+    data object StartSimulatedCamera : RemoteCommand
+    data object StopSimulatedCamera : RemoteCommand
+    data object ScanGuideCameras : RemoteCommand
+    data class ConnectGuideCamera(val serialNumber: String) : RemoteCommand
+    data object DisconnectGuideCamera : RemoteCommand
+    data object ScanAccessories : RemoteCommand
+    data class ConnectAccessory(
+        val destination: String,
+        val usbDeviceId: Int,
+        val name: String? = null
+    ) : RemoteCommand
+    data class DisconnectAccessory(val destination: String) : RemoteCommand
+    data object ConnectMount : RemoteCommand
+    data object DisconnectMount : RemoteCommand
+    data object CancelMountConnection : RemoteCommand
+    data class SetMountHost(val host: String) : RemoteCommand
+    data class SetMountPort(val port: String) : RemoteCommand
+    data class SetMountAccessMode(val mode: String) : RemoteCommand
+    data class SetSynScanHost(val host: String) : RemoteCommand
+    data class SetSynScanPort(val port: String) : RemoteCommand
+    data class SetSkyWatcherMountMode(val mode: String) : RemoteCommand
+    data class SetMountTransport(val transport: String) : RemoteCommand
+    data class SetMountProtocol(val protocol: String) : RemoteCommand
+    data class SetMountUsbDevice(val deviceId: Int) : RemoteCommand
+    data class SetMountBaudRate(val baudRate: String) : RemoteCommand
+    data class SetMountBluetoothDevice(val address: String) : RemoteCommand
+    data object ScanMountUsbDevices : RemoteCommand
+    data object ScanMountBluetoothDevices : RemoteCommand
+    data object ReadMountCoordinates : RemoteCommand
+    data object ReadMountTime : RemoteCommand
+    data object SyncMountTime : RemoteCommand
+    data class MoveMountRaBy(
+        val distanceDeg: Double,
+        val east: Boolean,
+        val rateDegPerSec: Double
+    ) : RemoteCommand
+    data object StopMountRaMove : RemoteCommand
+    data object EnsureMountTracking : RemoteCommand
+    data class StartPrecisionGoto(
+        val name: String,
+        val raHours: Double,
+        val decDegrees: Double,
+        val frame: String,
+        val toleranceArcmin: Double
+    ) : RemoteCommand
+    data class CaptureTempFitsForPlateSolve(
+        val exposureUs: Float? = null,
+        val gain: Float? = null,
+        val focalLengthMm: Float? = null,
+        val preferFullFrame: Boolean = false,
+        val restoreQhySettings: Boolean = false
+    ) : RemoteCommand
+    data class SetAutoExposureMode(val mode: String) : RemoteCommand
+    data class SetAwbMode(val mode: String) : RemoteCommand
+    data class SetCameraCfa(val mode: String, val resetLiveStack: Boolean = false) : RemoteCommand
+    data object RecommendSolarRoi : RemoteCommand
+    data object StartRecording : RemoteCommand
+    data object StopRecording : RemoteCommand
+    data class SetRecordFormat(val format: String) : RemoteCommand
+    data class SetRecordLimit(val type: String, val value: Int) : RemoteCommand
+    data class DeleteRemoteFile(val fileId: String) : RemoteCommand
+    data class RenameRemoteFile(val fileId: String, val stem: String) : RemoteCommand
+    data class StartAutofocus(
+        val exposureSeconds: Double,
+        val stepSize: Int,
+        val offsetSteps: Int,
+        val framesPerPosition: Int
+    ) : RemoteCommand
+    data object StopAutofocus : RemoteCommand
+    data class ConfigurePlanetTracking(
+        val mode: String,
+        val fraction: Double,
+        val detectionIntervalMs: Int
+    ) : RemoteCommand
+    data object ArmPlanetTracking : RemoteCommand
+    data object SetFocuserZero : RemoteCommand
+    data class SetFocuserDirection(val direction: Int) : RemoteCommand
+    data class SetFocuserFineStep(val step: Int) : RemoteCommand
+    data class SetFocuserCoarseStep(val step: Int) : RemoteCommand
+    data class SetFocuserMaxStep(val step: Int) : RemoteCommand
+    data class SetFocuserBacklash(val steps: Int, val direction: Int) : RemoteCommand
+    data object ContinueLiveStack : RemoteCommand
+    data object ResetLiveStack : RemoteCommand
+    data class SaveCameraDefaults(
+        val readoutMode: String? = null,
+        val nativeReadoutModeId: String? = null,
+        val gain: Float? = null,
+        val offset: Float? = null,
+        val pixelFormat: String? = null,
+        val includeOverscan: Boolean = false
+    ) : RemoteCommand
+    data class SaveFocuserDefaults(
+        val fineStep: Int,
+        val coarseStep: Int,
+        val maxStep: Int? = null,
+        val direction: Int = 0,
+        val backlashSteps: Int = 0,
+        val backlashDirection: Int = 0
+    ) : RemoteCommand
+    data class SaveCoverDefaults(
+        val openAngle: Int,
+        val closedAngle: Int,
+        val workingAngle: Int,
+        val brightness: Int? = null
+    ) : RemoteCommand
+    data class SetGuideReadoutMode(val mode: String) : RemoteCommand
+    data class SetGuideNativeReadoutMode(val id: String) : RemoteCommand
+    data class SetGuideCalibrationSteps(val value: Int) : RemoteCommand
+    data class SetGuideCalibrationDistance(val value: Float) : RemoteCommand
+    data class SetGuideCalibrationPulseMs(val value: Int) : RemoteCommand
+    data class SetGuideRateSidereal(val value: Float) : RemoteCommand
+    data class SetGuideBacklashEnabled(val enabled: Boolean) : RemoteCommand
+    data class SetGuideFocalLength(val value: Float) : RemoteCommand
+    data class SetGuideAlgorithm(val algorithm: String) : RemoteCommand
+    data class SetGuideDecAlgorithm(val algorithm: String) : RemoteCommand
+    data class SetGuideRaAggressiveness(val value: Float) : RemoteCommand
+    data class SetGuideDecAggressiveness(val value: Float) : RemoteCommand
+    data class SetGuideMinMovePx(val value: Float) : RemoteCommand
+    data class SetGuideDecMinMovePx(val value: Float) : RemoteCommand
+    data class SetGuideFilterParameters(
+        val dec: Boolean,
+        val hysteresis: Double,
+        val slopeWeight: Double,
+        val fastSwitch: Boolean,
+        val predictionGain: Double,
+        val periodSeconds: Double,
+        val estimatePeriod: Boolean,
+        val exposureFactor: Double
+    ) : RemoteCommand
+    data class SetGuideMultiStarEnabled(val enabled: Boolean) : RemoteCommand
+    data class SetGuideReverseRa(val enabled: Boolean) : RemoteCommand
+    data class SetGuideReverseDec(val enabled: Boolean) : RemoteCommand
 }
 
 data class RemoteCommandEnvelope(
@@ -327,6 +473,11 @@ internal object RemoteCommandCodec {
             "sequence.skipToEnd" -> RemoteCommand.SkipSequenceToEnd
             "stack.start" -> RemoteCommand.StartLiveStack
             "stack.pause" -> RemoteCommand.PauseLiveStack
+            "stack.target.set" -> {
+                val target = root.requireString("target", 1, 24).uppercase()
+                if (target !in STACK_TARGETS) throw RemoteCommandException("unsupported stack target")
+                RemoteCommand.SetLiveStackTarget(target, root.optBoolean("resetConfirmed", false))
+            }
             "guide.exposure.setRunning" ->
                 RemoteCommand.SetGuideExposureRunning(root.requireBoolean("enabled"))
             "guide.start" -> RemoteCommand.StartGuiding
@@ -343,6 +494,54 @@ internal object RemoteCommandCodec {
             "guide.gain.set" -> RemoteCommand.SetGuideGain(root.requireFloat("value", -10_000f, 10_000f))
             "guide.pixelFormat.set" ->
                 RemoteCommand.SetGuidePixelFormat(parsePixelFormat(root.requireString("format", 1, 24)))
+            "guide.readoutMode.set" ->
+                RemoteCommand.SetGuideReadoutMode(parseReadoutMode(root.requireString("mode", 1, 24)))
+            "guide.nativeReadoutMode.set" ->
+                RemoteCommand.SetGuideNativeReadoutMode(root.requireString("id", 1, 128))
+            "guide.calibrationSteps.set" ->
+                RemoteCommand.SetGuideCalibrationSteps(root.requireInt("value", 5, 20))
+            "guide.calibrationDistance.set" ->
+                RemoteCommand.SetGuideCalibrationDistance(root.requireFloat("value", 10f, 50f))
+            "guide.calibrationPulseMs.set" ->
+                RemoteCommand.SetGuideCalibrationPulseMs(root.requireInt("value", 300, 5000))
+            "guide.rateSidereal.set" ->
+                RemoteCommand.SetGuideRateSidereal(root.requireFloat("value", 0.1f, 1f))
+            "guide.backlashEnabled.set" ->
+                RemoteCommand.SetGuideBacklashEnabled(root.requireBoolean("enabled"))
+            "guide.focalLength.set" ->
+                RemoteCommand.SetGuideFocalLength(root.requireFloat("value", 0f, 10_000f))
+            "guide.algorithm.set" ->
+                RemoteCommand.SetGuideAlgorithm(
+                    parseGuideAlgorithm(root.requireString("algorithm", 1, 24))
+                )
+            "guide.decAlgorithm.set" ->
+                RemoteCommand.SetGuideDecAlgorithm(
+                    parseGuideAlgorithm(root.requireString("algorithm", 1, 24), allowPredictive = false)
+                )
+            "guide.raAggressiveness.set" ->
+                RemoteCommand.SetGuideRaAggressiveness(root.requireFloat("value", 0.1f, 1f))
+            "guide.decAggressiveness.set" ->
+                RemoteCommand.SetGuideDecAggressiveness(root.requireFloat("value", 0.1f, 1f))
+            "guide.minMove.set" ->
+                RemoteCommand.SetGuideMinMovePx(root.requireFloat("value", 0.05f, 1f))
+            "guide.decMinMove.set" ->
+                RemoteCommand.SetGuideDecMinMovePx(root.requireFloat("value", 0.05f, 1f))
+            "guide.filter.set" -> RemoteCommand.SetGuideFilterParameters(
+                dec = root.optBoolean("dec", false),
+                hysteresis = root.requireDouble("hysteresis", 0.0, 0.99),
+                slopeWeight = root.requireDouble("slopeWeight", 0.0, 20.0),
+                fastSwitch = root.requireBoolean("fastSwitch"),
+                predictionGain = root.requireDouble("predictionGain", 0.0, 1.0),
+                periodSeconds = root.requireDouble("periodSeconds", 10.0, 2000.0),
+                estimatePeriod = root.requireBoolean("estimatePeriod"),
+                exposureFactor = root.requireDouble("exposureFactor", 1.0, 20.0)
+            )
+            "guide.multiStar.set" ->
+                RemoteCommand.SetGuideMultiStarEnabled(root.requireBoolean("enabled"))
+            "guide.reverseRa.set" ->
+                RemoteCommand.SetGuideReverseRa(root.requireBoolean("enabled"))
+            "guide.reverseDec.set" ->
+                RemoteCommand.SetGuideReverseDec(root.requireBoolean("enabled"))
             "filterWheel.position.set" ->
                 RemoteCommand.SetFilterWheelPosition(root.requireInt("position", 0, 64))
             "filterWheel.reset" -> RemoteCommand.ResetFilterWheel
@@ -358,6 +557,23 @@ internal object RemoteCommandCodec {
                 RemoteCommand.SetFilterWheelSlotCount(root.requireInt("count", 1, 16))
             "filterWheel.bidirectional.set" ->
                 RemoteCommand.SetFilterWheelBidirectional(root.requireBoolean("enabled"))
+            "filterWheel.configure" -> {
+                val count = root.requireInt("count", 1, 16)
+                val namesArray = root.optJSONArray("slotNames")
+                val names = (0 until (namesArray?.length() ?: 0)).map { index ->
+                    val name = namesArray!!.optString(index).trim()
+                    if (name.length > 64) {
+                        throw RemoteCommandException("filter slot name is too long")
+                    }
+                    name
+                }
+                if (names.size > 16) throw RemoteCommandException("too many filter slot names")
+                RemoteCommand.ConfigureFilterWheel(
+                    count = count,
+                    bidirectional = root.requireBoolean("bidirectional"),
+                    slotNames = names
+                )
+            }
             "cover.open" -> RemoteCommand.OpenCover
             "cover.close" -> RemoteCommand.CloseCover
             "cover.halt" -> RemoteCommand.HaltCover
@@ -373,6 +589,10 @@ internal object RemoteCommandCodec {
             "rotator.halt" -> RemoteCommand.HaltRotator
             "rotator.home" -> RemoteCommand.HomeRotator
             "rotator.zero" -> RemoteCommand.ZeroRotator
+            "rotator.reversed.set" -> RemoteCommand.SetRotatorReversed(root.requireBoolean("reversed"))
+            "rotator.hold.set" -> RemoteCommand.SetRotatorHold(root.requireBoolean("enabled"))
+            "rotator.stepsPerDegree.set" ->
+                RemoteCommand.SetRotatorStepsPerDegree(root.requireInt("value", 1, 100_000))
             "powerBox.dc.set" -> RemoteCommand.SetPowerBoxDcOutput(
                 index = root.requireInt("index", 0, 64),
                 enabled = root.requireBoolean("enabled")
@@ -397,6 +617,216 @@ internal object RemoteCommandCodec {
             )
             "powerBox.interfaceNames.set" ->
                 RemoteCommand.SetPowerBoxInterfaceNames(parseInterfaceNames(root.optJSONObject("names")))
+            "camera.main.scan" -> RemoteCommand.ScanMainCameras
+            "camera.main.connect" -> RemoteCommand.ConnectMainCamera(
+                serialNumber = root.requireString("serialNumber", 1, 80).trim().also {
+                    if (it.isEmpty()) throw RemoteCommandException("serialNumber is invalid")
+                }
+            )
+            "camera.main.switch" -> RemoteCommand.SwitchMainCamera(
+                serialNumber = root.requireString("serialNumber", 1, 80).trim().also {
+                    if (it.isEmpty()) throw RemoteCommandException("serialNumber is invalid")
+                }
+            )
+            "camera.main.disconnect" -> RemoteCommand.DisconnectMainCamera
+            "camera.simulated.start" -> RemoteCommand.StartSimulatedCamera
+            "camera.simulated.stop" -> RemoteCommand.StopSimulatedCamera
+            "guide.camera.scan" -> RemoteCommand.ScanGuideCameras
+            "guide.camera.connect" -> RemoteCommand.ConnectGuideCamera(
+                serialNumber = root.requireString("serialNumber", 1, 80).trim().also {
+                    if (it.isEmpty()) throw RemoteCommandException("serialNumber is invalid")
+                }
+            )
+            "guide.camera.disconnect" -> RemoteCommand.DisconnectGuideCamera
+            "accessory.scan" -> RemoteCommand.ScanAccessories
+            "accessory.connect" -> RemoteCommand.ConnectAccessory(
+                destination = parseAccessoryDestination(root.requireString("destination", 1, 24)),
+                usbDeviceId = root.requireInt("usbDeviceId", 0, 100_000),
+                name = root.requireOptionalString("name", 128)
+            )
+            "accessory.disconnect" -> RemoteCommand.DisconnectAccessory(
+                destination = parseAccessoryDestination(root.requireString("destination", 1, 24))
+            )
+            "mount.connect" -> RemoteCommand.ConnectMount
+            "mount.disconnect" -> RemoteCommand.DisconnectMount
+            "mount.cancel" -> RemoteCommand.CancelMountConnection
+            "mount.host.set" -> RemoteCommand.SetMountHost(
+                root.requireEditableString("host", 255)
+            )
+            "mount.port.set" -> RemoteCommand.SetMountPort(
+                root.requireDigits("port", 5)
+            )
+            "mount.accessMode.set" -> {
+                val mode = root.requireString("mode", 1, 24).uppercase()
+                if (mode != "READ_WRITE" && mode != "READ_ONLY") {
+                    throw RemoteCommandException("unsupported mount access mode")
+                }
+                RemoteCommand.SetMountAccessMode(mode)
+            }
+            "mount.synScanHost.set" -> RemoteCommand.SetSynScanHost(
+                root.requireEditableString("host", 255)
+            )
+            "mount.synScanPort.set" -> RemoteCommand.SetSynScanPort(
+                root.requireDigits("port", 5)
+            )
+            "mount.skyWatcherMode.set" -> {
+                val mode = root.requireString("mode", 1, 24).uppercase()
+                if (mode != "EQUATORIAL" && mode != "ALTAZ") {
+                    throw RemoteCommandException("unsupported SkyWatcher mount mode")
+                }
+                RemoteCommand.SetSkyWatcherMountMode(mode)
+            }
+            "mount.transport.set" -> {
+                val transport = root.requireString("transport", 1, 24).uppercase()
+                if (transport !in MOUNT_TRANSPORTS) {
+                    throw RemoteCommandException("unsupported mount transport")
+                }
+                RemoteCommand.SetMountTransport(transport)
+            }
+            "mount.protocol.set" -> {
+                val protocol = root.requireString("protocol", 1, 24).uppercase()
+                if (protocol !in MOUNT_PROTOCOLS) {
+                    throw RemoteCommandException("unsupported mount protocol")
+                }
+                RemoteCommand.SetMountProtocol(protocol)
+            }
+            "mount.usbDevice.set" ->
+                RemoteCommand.SetMountUsbDevice(root.requireInt("deviceId", 0, 100_000))
+            "mount.baudRate.set" -> RemoteCommand.SetMountBaudRate(
+                root.requireDigits("baudRate", 7)
+            )
+            "mount.bluetoothAddress.set" -> RemoteCommand.SetMountBluetoothDevice(
+                root.requireEditableString("address", 64)
+            )
+            "mount.usb.scan" -> RemoteCommand.ScanMountUsbDevices
+            "mount.bluetooth.scan" -> RemoteCommand.ScanMountBluetoothDevices
+            "mount.coordinates.read" -> RemoteCommand.ReadMountCoordinates
+            "mount.time.read" -> RemoteCommand.ReadMountTime
+            "mount.time.sync" -> RemoteCommand.SyncMountTime
+            "mount.ra.move" -> RemoteCommand.MoveMountRaBy(
+                distanceDeg = root.requireDouble("distanceDeg", 0.1, 90.0),
+                east = root.requireBoolean("east"),
+                rateDegPerSec = root.requireDouble("rateDegPerSec", 0.1, 20.0)
+            )
+            "mount.ra.stop" -> RemoteCommand.StopMountRaMove
+            "mount.tracking.ensure" -> RemoteCommand.EnsureMountTracking
+            "mount.precisionGoto.start" -> {
+                val frame = root.optString("frame", "JNOW").uppercase()
+                if (frame != "J2000" && frame != "JNOW") {
+                    throw RemoteCommandException("unsupported coordinate frame")
+                }
+                RemoteCommand.StartPrecisionGoto(
+                    name = root.requireString("name", 1, 80),
+                    raHours = root.requireDouble("raHours", 0.0, 24.0),
+                    decDegrees = root.requireDouble("decDegrees", -90.0, 90.0),
+                    frame = frame,
+                    toleranceArcmin = root.requireDouble("toleranceArcmin", 1.0, 30.0)
+                )
+            }
+            "camera.solveFits.capture" -> RemoteCommand.CaptureTempFitsForPlateSolve(
+                exposureUs = root.requireOptionalFloat("exposureUs", 1f, 86_400_000_000f),
+                gain = root.requireOptionalFloat("gain", -10_000f, 10_000f),
+                focalLengthMm = root.requireOptionalFloat("focalLengthMm", 0f, 1_000_000f),
+                preferFullFrame = root.optBoolean("preferFullFrame", false),
+                restoreQhySettings = root.optBoolean("restoreQhySettings", false)
+            )
+            "camera.autoExposure.set" -> {
+                val mode = root.requireString("mode", 1, 24).uppercase()
+                if (mode !in AUTO_EXPOSURE_MODES) throw RemoteCommandException("unsupported auto exposure mode")
+                RemoteCommand.SetAutoExposureMode(mode)
+            }
+            "camera.awb.set" -> {
+                val mode = root.requireString("mode", 1, 16).uppercase()
+                if (mode !in AWB_MODES) throw RemoteCommandException("unsupported AWB mode")
+                RemoteCommand.SetAwbMode(mode)
+            }
+            "camera.cfa.set" -> {
+                val mode = root.requireString("mode", 1, 16).uppercase()
+                if (mode !in CFA_INTERPRETATIONS) {
+                    throw RemoteCommandException("unsupported camera CFA mode")
+                }
+                RemoteCommand.SetCameraCfa(mode, root.optBoolean("resetLiveStack", false))
+            }
+            "solarRoi.recommend" -> RemoteCommand.RecommendSolarRoi
+            "camera.recording.start" -> RemoteCommand.StartRecording
+            "camera.recording.stop" -> RemoteCommand.StopRecording
+            "camera.recordFormat.set" -> {
+                val format = root.requireString("format", 1, 16).uppercase()
+                if (format !in RECORD_FORMATS) throw RemoteCommandException("unsupported record format")
+                RemoteCommand.SetRecordFormat(format)
+            }
+            "camera.recordLimit.set" -> {
+                val type = root.requireString("limitType", 1, 16).uppercase()
+                if (type !in RECORD_LIMIT_TYPES) throw RemoteCommandException("unsupported record limit type")
+                val value = root.requireInt("value", 0, 2_000_000_000)
+                if (type != "NONE" && value < 1) throw RemoteCommandException("record limit value is invalid")
+                RemoteCommand.SetRecordLimit(type, value)
+            }
+            "file.delete" -> RemoteCommand.DeleteRemoteFile(
+                fileId = root.requireFileId("fileId")
+            )
+            "file.rename" -> RemoteCommand.RenameRemoteFile(
+                fileId = root.requireFileId("fileId"),
+                stem = root.requireString("stem", 1, 96)
+            )
+            "focuser.autofocus.start" -> RemoteCommand.StartAutofocus(
+                exposureSeconds = root.requireDouble("exposureSeconds", 0.001, 120.0),
+                stepSize = root.requireInt("stepSize", 1, 100_000),
+                offsetSteps = root.requireInt("offsetSteps", 2, 8),
+                framesPerPosition = root.requireInt("framesPerPosition", 1, 5)
+            )
+            "focuser.autofocus.stop" -> RemoteCommand.StopAutofocus
+            "planetTracking.configure" -> {
+                val mode = root.requireString("mode", 1, 24).uppercase()
+                if (mode !in PLANET_TRACKING_MODES) {
+                    throw RemoteCommandException("unsupported planet tracking mode")
+                }
+                RemoteCommand.ConfigurePlanetTracking(
+                    mode = mode,
+                    fraction = root.requireDouble("fraction", 1.0 / 3.0, 1.0),
+                    detectionIntervalMs = root.requireInt("detectionIntervalMs", 100, 500)
+                )
+            }
+            "planetTracking.arm" -> RemoteCommand.ArmPlanetTracking
+            "focuser.zero" -> RemoteCommand.SetFocuserZero
+            "focuser.direction.set" ->
+                RemoteCommand.SetFocuserDirection(root.requireInt("direction", 0, 1))
+            "focuser.fineStep.set" ->
+                RemoteCommand.SetFocuserFineStep(root.requireInt("step", 1, 1_000_000))
+            "focuser.coarseStep.set" ->
+                RemoteCommand.SetFocuserCoarseStep(root.requireInt("step", 1, 1_000_000))
+            "focuser.maxStep.set" ->
+                RemoteCommand.SetFocuserMaxStep(root.requireInt("step", 100, 1_000_000))
+            "focuser.backlash.set" -> RemoteCommand.SetFocuserBacklash(
+                steps = root.requireInt("steps", 0, 1_000_000),
+                direction = root.requireInt("direction", 0, 1)
+            )
+            "device.cameraDefaults.save" -> RemoteCommand.SaveCameraDefaults(
+                readoutMode = root.requireOptionalString("readoutMode", 24)
+                    ?.let { parseReadoutMode(it) },
+                nativeReadoutModeId = root.requireOptionalString("nativeReadoutModeId", 128),
+                gain = root.requireOptionalFloat("gain", -10_000f, 10_000f),
+                offset = root.requireOptionalFloat("offset", -1_000_000f, 1_000_000f),
+                pixelFormat = root.requireOptionalString("pixelFormat", 24)
+                    ?.let { parsePixelFormat(it) },
+                includeOverscan = root.optBoolean("includeOverscan", false)
+            )
+            "device.focuserDefaults.save" -> RemoteCommand.SaveFocuserDefaults(
+                fineStep = root.requireInt("fineStep", 1, 1_000_000),
+                coarseStep = root.requireInt("coarseStep", 1, 1_000_000),
+                maxStep = root.requireOptionalInt("maxStep", 1, 1_000_000),
+                direction = root.requireInt("direction", 0, 1),
+                backlashSteps = root.requireInt("backlashSteps", 0, 1_000_000),
+                backlashDirection = root.requireInt("backlashDirection", 0, 1)
+            )
+            "device.coverDefaults.save" -> RemoteCommand.SaveCoverDefaults(
+                openAngle = root.requireInt("openAngle", 0, 360),
+                closedAngle = root.requireInt("closedAngle", 0, 360),
+                workingAngle = root.requireInt("workingAngle", 0, 360),
+                brightness = root.requireOptionalInt("brightness", 0, 100_000)
+            )
+            "stack.continue" -> RemoteCommand.ContinueLiveStack
+            "stack.reset" -> RemoteCommand.ResetLiveStack
             else -> throw RemoteCommandException("unsupported command: $type")
         }
     }
@@ -406,6 +836,16 @@ internal object RemoteCommandCodec {
         .put("message", message)
         .apply { if (commandId != null) put("commandId", commandId) }
         .toString()
+
+    fun accepted(message: String, commandId: String? = null, result: JSONObject?): String =
+        JSONObject()
+            .put("ok", true)
+            .put("message", message)
+            .apply {
+                if (commandId != null) put("commandId", commandId)
+                if (result != null) put("result", result)
+            }
+            .toString()
 
     fun failure(message: String): String = JSONObject()
         .put("ok", false)
@@ -621,6 +1061,10 @@ internal object RemoteCommandCodec {
             .put("type", "stack.start")
         RemoteCommand.PauseLiveStack -> JSONObject()
             .put("type", "stack.pause")
+        is RemoteCommand.SetLiveStackTarget -> JSONObject()
+            .put("type", "stack.target.set")
+            .put("target", command.target)
+            .put("resetConfirmed", command.resetConfirmed)
         is RemoteCommand.SetGuideExposureRunning -> JSONObject()
             .put("type", "guide.exposure.setRunning")
             .put("enabled", command.enabled)
@@ -648,6 +1092,67 @@ internal object RemoteCommandCodec {
         is RemoteCommand.SetGuidePixelFormat -> JSONObject()
             .put("type", "guide.pixelFormat.set")
             .put("format", command.format)
+        is RemoteCommand.SetGuideReadoutMode -> JSONObject()
+            .put("type", "guide.readoutMode.set")
+            .put("mode", command.mode)
+        is RemoteCommand.SetGuideNativeReadoutMode -> JSONObject()
+            .put("type", "guide.nativeReadoutMode.set")
+            .put("id", command.id)
+        is RemoteCommand.SetGuideCalibrationSteps -> JSONObject()
+            .put("type", "guide.calibrationSteps.set")
+            .put("value", command.value)
+        is RemoteCommand.SetGuideCalibrationDistance -> JSONObject()
+            .put("type", "guide.calibrationDistance.set")
+            .put("value", command.value.toDouble())
+        is RemoteCommand.SetGuideCalibrationPulseMs -> JSONObject()
+            .put("type", "guide.calibrationPulseMs.set")
+            .put("value", command.value)
+        is RemoteCommand.SetGuideRateSidereal -> JSONObject()
+            .put("type", "guide.rateSidereal.set")
+            .put("value", command.value.toDouble())
+        is RemoteCommand.SetGuideBacklashEnabled -> JSONObject()
+            .put("type", "guide.backlashEnabled.set")
+            .put("enabled", command.enabled)
+        is RemoteCommand.SetGuideFocalLength -> JSONObject()
+            .put("type", "guide.focalLength.set")
+            .put("value", command.value.toDouble())
+        is RemoteCommand.SetGuideAlgorithm -> JSONObject()
+            .put("type", "guide.algorithm.set")
+            .put("algorithm", command.algorithm)
+        is RemoteCommand.SetGuideDecAlgorithm -> JSONObject()
+            .put("type", "guide.decAlgorithm.set")
+            .put("algorithm", command.algorithm)
+        is RemoteCommand.SetGuideRaAggressiveness -> JSONObject()
+            .put("type", "guide.raAggressiveness.set")
+            .put("value", command.value.toDouble())
+        is RemoteCommand.SetGuideDecAggressiveness -> JSONObject()
+            .put("type", "guide.decAggressiveness.set")
+            .put("value", command.value.toDouble())
+        is RemoteCommand.SetGuideMinMovePx -> JSONObject()
+            .put("type", "guide.minMove.set")
+            .put("value", command.value.toDouble())
+        is RemoteCommand.SetGuideDecMinMovePx -> JSONObject()
+            .put("type", "guide.decMinMove.set")
+            .put("value", command.value.toDouble())
+        is RemoteCommand.SetGuideFilterParameters -> JSONObject()
+            .put("type", "guide.filter.set")
+            .put("dec", command.dec)
+            .put("hysteresis", command.hysteresis)
+            .put("slopeWeight", command.slopeWeight)
+            .put("fastSwitch", command.fastSwitch)
+            .put("predictionGain", command.predictionGain)
+            .put("periodSeconds", command.periodSeconds)
+            .put("estimatePeriod", command.estimatePeriod)
+            .put("exposureFactor", command.exposureFactor)
+        is RemoteCommand.SetGuideMultiStarEnabled -> JSONObject()
+            .put("type", "guide.multiStar.set")
+            .put("enabled", command.enabled)
+        is RemoteCommand.SetGuideReverseRa -> JSONObject()
+            .put("type", "guide.reverseRa.set")
+            .put("enabled", command.enabled)
+        is RemoteCommand.SetGuideReverseDec -> JSONObject()
+            .put("type", "guide.reverseDec.set")
+            .put("enabled", command.enabled)
         is RemoteCommand.SetFilterWheelPosition -> JSONObject()
             .put("type", "filterWheel.position.set")
             .put("position", command.position)
@@ -663,6 +1168,11 @@ internal object RemoteCommandCodec {
         is RemoteCommand.SetFilterWheelBidirectional -> JSONObject()
             .put("type", "filterWheel.bidirectional.set")
             .put("enabled", command.enabled)
+        is RemoteCommand.ConfigureFilterWheel -> JSONObject()
+            .put("type", "filterWheel.configure")
+            .put("count", command.count)
+            .put("bidirectional", command.bidirectional)
+            .put("slotNames", org.json.JSONArray(command.slotNames))
         RemoteCommand.OpenCover -> JSONObject()
             .put("type", "cover.open")
         RemoteCommand.CloseCover -> JSONObject()
@@ -686,6 +1196,15 @@ internal object RemoteCommandCodec {
             .put("type", "rotator.home")
         RemoteCommand.ZeroRotator -> JSONObject()
             .put("type", "rotator.zero")
+        is RemoteCommand.SetRotatorReversed -> JSONObject()
+            .put("type", "rotator.reversed.set")
+            .put("reversed", command.reversed)
+        is RemoteCommand.SetRotatorHold -> JSONObject()
+            .put("type", "rotator.hold.set")
+            .put("enabled", command.enabled)
+        is RemoteCommand.SetRotatorStepsPerDegree -> JSONObject()
+            .put("type", "rotator.stepsPerDegree.set")
+            .put("value", command.value)
         is RemoteCommand.SetPowerBoxDcOutput -> JSONObject()
             .put("type", "powerBox.dc.set")
             .put("index", command.index)
@@ -712,6 +1231,198 @@ internal object RemoteCommandCodec {
         is RemoteCommand.SetPowerBoxInterfaceNames -> JSONObject()
             .put("type", "powerBox.interfaceNames.set")
             .put("names", JSONObject(command.names))
+        RemoteCommand.ScanMainCameras -> JSONObject()
+            .put("type", "camera.main.scan")
+        is RemoteCommand.ConnectMainCamera -> JSONObject()
+            .put("type", "camera.main.connect")
+            .put("serialNumber", command.serialNumber)
+        is RemoteCommand.SwitchMainCamera -> JSONObject()
+            .put("type", "camera.main.switch")
+            .put("serialNumber", command.serialNumber)
+        RemoteCommand.DisconnectMainCamera -> JSONObject()
+            .put("type", "camera.main.disconnect")
+        RemoteCommand.StartSimulatedCamera -> JSONObject()
+            .put("type", "camera.simulated.start")
+        RemoteCommand.StopSimulatedCamera -> JSONObject()
+            .put("type", "camera.simulated.stop")
+        RemoteCommand.ScanGuideCameras -> JSONObject()
+            .put("type", "guide.camera.scan")
+        is RemoteCommand.ConnectGuideCamera -> JSONObject()
+            .put("type", "guide.camera.connect")
+            .put("serialNumber", command.serialNumber)
+        RemoteCommand.DisconnectGuideCamera -> JSONObject()
+            .put("type", "guide.camera.disconnect")
+        RemoteCommand.ScanAccessories -> JSONObject()
+            .put("type", "accessory.scan")
+        is RemoteCommand.ConnectAccessory -> JSONObject()
+            .put("type", "accessory.connect")
+            .put("destination", command.destination)
+            .put("usbDeviceId", command.usbDeviceId)
+            .put("name", command.name ?: JSONObject.NULL)
+        is RemoteCommand.DisconnectAccessory -> JSONObject()
+            .put("type", "accessory.disconnect")
+            .put("destination", command.destination)
+        RemoteCommand.ConnectMount -> JSONObject()
+            .put("type", "mount.connect")
+        RemoteCommand.DisconnectMount -> JSONObject()
+            .put("type", "mount.disconnect")
+        RemoteCommand.CancelMountConnection -> JSONObject()
+            .put("type", "mount.cancel")
+        is RemoteCommand.SetMountHost -> JSONObject()
+            .put("type", "mount.host.set")
+            .put("host", command.host)
+        is RemoteCommand.SetMountPort -> JSONObject()
+            .put("type", "mount.port.set")
+            .put("port", command.port)
+        is RemoteCommand.SetMountAccessMode -> JSONObject()
+            .put("type", "mount.accessMode.set")
+            .put("mode", command.mode)
+        is RemoteCommand.SetSynScanHost -> JSONObject()
+            .put("type", "mount.synScanHost.set")
+            .put("host", command.host)
+        is RemoteCommand.SetSynScanPort -> JSONObject()
+            .put("type", "mount.synScanPort.set")
+            .put("port", command.port)
+        is RemoteCommand.SetSkyWatcherMountMode -> JSONObject()
+            .put("type", "mount.skyWatcherMode.set")
+            .put("mode", command.mode)
+        is RemoteCommand.SetMountTransport -> JSONObject()
+            .put("type", "mount.transport.set")
+            .put("transport", command.transport)
+        is RemoteCommand.SetMountProtocol -> JSONObject()
+            .put("type", "mount.protocol.set")
+            .put("protocol", command.protocol)
+        is RemoteCommand.SetMountUsbDevice -> JSONObject()
+            .put("type", "mount.usbDevice.set")
+            .put("deviceId", command.deviceId)
+        is RemoteCommand.SetMountBaudRate -> JSONObject()
+            .put("type", "mount.baudRate.set")
+            .put("baudRate", command.baudRate)
+        is RemoteCommand.SetMountBluetoothDevice -> JSONObject()
+            .put("type", "mount.bluetoothAddress.set")
+            .put("address", command.address)
+        RemoteCommand.ScanMountUsbDevices -> JSONObject()
+            .put("type", "mount.usb.scan")
+        RemoteCommand.ScanMountBluetoothDevices -> JSONObject()
+            .put("type", "mount.bluetooth.scan")
+        RemoteCommand.ReadMountCoordinates -> JSONObject()
+            .put("type", "mount.coordinates.read")
+        RemoteCommand.ReadMountTime -> JSONObject()
+            .put("type", "mount.time.read")
+        RemoteCommand.SyncMountTime -> JSONObject()
+            .put("type", "mount.time.sync")
+        is RemoteCommand.MoveMountRaBy -> JSONObject()
+            .put("type", "mount.ra.move")
+            .put("distanceDeg", command.distanceDeg)
+            .put("east", command.east)
+            .put("rateDegPerSec", command.rateDegPerSec)
+        RemoteCommand.StopMountRaMove -> JSONObject()
+            .put("type", "mount.ra.stop")
+        RemoteCommand.EnsureMountTracking -> JSONObject()
+            .put("type", "mount.tracking.ensure")
+        is RemoteCommand.StartPrecisionGoto -> JSONObject()
+            .put("type", "mount.precisionGoto.start")
+            .put("name", command.name)
+            .put("raHours", command.raHours)
+            .put("decDegrees", command.decDegrees)
+            .put("frame", command.frame)
+            .put("toleranceArcmin", command.toleranceArcmin)
+        is RemoteCommand.CaptureTempFitsForPlateSolve -> JSONObject()
+            .put("type", "camera.solveFits.capture")
+            .put("exposureUs", command.exposureUs?.toDouble() ?: JSONObject.NULL)
+            .put("gain", command.gain?.toDouble() ?: JSONObject.NULL)
+            .put("focalLengthMm", command.focalLengthMm?.toDouble() ?: JSONObject.NULL)
+            .put("preferFullFrame", command.preferFullFrame)
+            .put("restoreQhySettings", command.restoreQhySettings)
+        is RemoteCommand.SetAutoExposureMode -> JSONObject()
+            .put("type", "camera.autoExposure.set")
+            .put("mode", command.mode)
+        is RemoteCommand.SetAwbMode -> JSONObject()
+            .put("type", "camera.awb.set")
+            .put("mode", command.mode)
+        is RemoteCommand.SetCameraCfa -> JSONObject()
+            .put("type", "camera.cfa.set")
+            .put("mode", command.mode)
+            .put("resetLiveStack", command.resetLiveStack)
+        RemoteCommand.RecommendSolarRoi -> JSONObject()
+            .put("type", "solarRoi.recommend")
+        RemoteCommand.StartRecording -> JSONObject()
+            .put("type", "camera.recording.start")
+        RemoteCommand.StopRecording -> JSONObject()
+            .put("type", "camera.recording.stop")
+        is RemoteCommand.SetRecordFormat -> JSONObject()
+            .put("type", "camera.recordFormat.set")
+            .put("format", command.format)
+        is RemoteCommand.SetRecordLimit -> JSONObject()
+            .put("type", "camera.recordLimit.set")
+            .put("limitType", command.type)
+            .put("value", command.value)
+        is RemoteCommand.DeleteRemoteFile -> JSONObject()
+            .put("type", "file.delete")
+            .put("fileId", command.fileId)
+        is RemoteCommand.RenameRemoteFile -> JSONObject()
+            .put("type", "file.rename")
+            .put("fileId", command.fileId)
+            .put("stem", command.stem)
+        is RemoteCommand.StartAutofocus -> JSONObject()
+            .put("type", "focuser.autofocus.start")
+            .put("exposureSeconds", command.exposureSeconds)
+            .put("stepSize", command.stepSize)
+            .put("offsetSteps", command.offsetSteps)
+            .put("framesPerPosition", command.framesPerPosition)
+        RemoteCommand.StopAutofocus -> JSONObject()
+            .put("type", "focuser.autofocus.stop")
+        is RemoteCommand.ConfigurePlanetTracking -> JSONObject()
+            .put("type", "planetTracking.configure")
+            .put("mode", command.mode)
+            .put("fraction", command.fraction)
+            .put("detectionIntervalMs", command.detectionIntervalMs)
+        RemoteCommand.ArmPlanetTracking -> JSONObject()
+            .put("type", "planetTracking.arm")
+        RemoteCommand.SetFocuserZero -> JSONObject()
+            .put("type", "focuser.zero")
+        is RemoteCommand.SetFocuserDirection -> JSONObject()
+            .put("type", "focuser.direction.set")
+            .put("direction", command.direction)
+        is RemoteCommand.SetFocuserFineStep -> JSONObject()
+            .put("type", "focuser.fineStep.set")
+            .put("step", command.step)
+        is RemoteCommand.SetFocuserCoarseStep -> JSONObject()
+            .put("type", "focuser.coarseStep.set")
+            .put("step", command.step)
+        is RemoteCommand.SetFocuserMaxStep -> JSONObject()
+            .put("type", "focuser.maxStep.set")
+            .put("step", command.step)
+        is RemoteCommand.SetFocuserBacklash -> JSONObject()
+            .put("type", "focuser.backlash.set")
+            .put("steps", command.steps)
+            .put("direction", command.direction)
+        RemoteCommand.ContinueLiveStack -> JSONObject()
+            .put("type", "stack.continue")
+        RemoteCommand.ResetLiveStack -> JSONObject()
+            .put("type", "stack.reset")
+        is RemoteCommand.SaveCameraDefaults -> JSONObject()
+            .put("type", "device.cameraDefaults.save")
+            .put("readoutMode", command.readoutMode ?: JSONObject.NULL)
+            .put("nativeReadoutModeId", command.nativeReadoutModeId ?: JSONObject.NULL)
+            .put("gain", command.gain?.toDouble() ?: JSONObject.NULL)
+            .put("offset", command.offset?.toDouble() ?: JSONObject.NULL)
+            .put("pixelFormat", command.pixelFormat ?: JSONObject.NULL)
+            .put("includeOverscan", command.includeOverscan)
+        is RemoteCommand.SaveFocuserDefaults -> JSONObject()
+            .put("type", "device.focuserDefaults.save")
+            .put("fineStep", command.fineStep)
+            .put("coarseStep", command.coarseStep)
+            .put("maxStep", command.maxStep ?: JSONObject.NULL)
+            .put("direction", command.direction)
+            .put("backlashSteps", command.backlashSteps)
+            .put("backlashDirection", command.backlashDirection)
+        is RemoteCommand.SaveCoverDefaults -> JSONObject()
+            .put("type", "device.coverDefaults.save")
+            .put("openAngle", command.openAngle)
+            .put("closedAngle", command.closedAngle)
+            .put("workingAngle", command.workingAngle)
+            .put("brightness", command.brightness ?: JSONObject.NULL)
     }
 
     private fun parseDirection(value: String): MountDirection {
@@ -742,6 +1453,15 @@ internal object RemoteCommandCodec {
         val normalized = value.trim().uppercase()
         return ReadoutMode.entries.firstOrNull { it.name == normalized }?.name
             ?: throw RemoteCommandException("unsupported readout mode")
+    }
+
+    private fun parseGuideAlgorithm(value: String, allowPredictive: Boolean = true): String {
+        val normalized = value.trim().uppercase()
+        val algorithm = GuideAlgorithm.entries.firstOrNull { it.name == normalized }
+        if (algorithm == null || (!allowPredictive && algorithm == GuideAlgorithm.PREDICTIVE_RA)) {
+            throw RemoteCommandException("unsupported guide algorithm")
+        }
+        return algorithm.name
     }
 
     private fun parseDewMode(value: String): String {
@@ -828,6 +1548,25 @@ internal object RemoteCommandCodec {
         return value
     }
 
+    private fun JSONObject.requireEditableString(key: String, max: Int): String {
+        if (!has(key)) throw RemoteCommandException("$key is required")
+        val value = optString(key)
+        if (value.length > max) throw RemoteCommandException("$key is too long")
+        return value
+    }
+
+    private fun JSONObject.requireFileId(key: String): String {
+        val value = requireString(key, 1, 80)
+        if (!FILE_ID_PATTERN.matches(value)) throw RemoteCommandException("$key is invalid")
+        return value
+    }
+
+    private fun JSONObject.requireDigits(key: String, maxLength: Int): String {
+        val value = requireEditableString(key, maxLength)
+        if (value.any { !it.isDigit() }) throw RemoteCommandException("$key must contain digits")
+        return value
+    }
+
     private fun JSONObject.requireBoolean(key: String): Boolean {
         if (!has(key)) throw RemoteCommandException("$key is required")
         return getBoolean(key)
@@ -850,6 +1589,9 @@ internal object RemoteCommandCodec {
         }
         return value
     }
+
+    private fun JSONObject.requireOptionalFloat(key: String, min: Float, max: Float): Float? =
+        if (has(key) && !isNull(key)) requireFloat(key, min, max) else null
 
     private fun JSONObject.requireDouble(key: String, min: Double, max: Double): Double {
         if (!has(key)) throw RemoteCommandException("$key is required")
@@ -876,4 +1618,23 @@ internal object RemoteCommandCodec {
     private val COMMAND_ID_PATTERN = Regex("[A-Za-z0-9._:-]+")
     private val INTERFACE_NAME_KEY = Regex("^(dc|usb-master|usb|dew):\\d+$")
     private val IMAGE_TYPES = setOf("LIGHT", "FLAT", "DARK", "BIAS", "SNAPSHOT")
+    private val ACCESSORY_DESTINATIONS = setOf("FILTER", "FOCUSER", "COVER", "ROTATOR", "POWER")
+    private val AUTO_EXPOSURE_MODES = setOf("OFF", "CONTINUOUS", "SINGLE_SHOT")
+    private val AWB_MODES = setOf("OFF", "ONCE", "CONTINUOUS")
+    private val CFA_INTERPRETATIONS = setOf("AUTO", "MONO", "RGGB", "BGGR", "GRBG", "GBRG")
+    private val RECORD_FORMATS = setOf("SER", "PSER", "MP4", "FITS")
+    private val RECORD_LIMIT_TYPES = setOf("NONE", "FRAMES", "TIME")
+    private val MOUNT_TRANSPORTS = setOf("TCP", "USB_SERIAL", "BLUETOOTH", "SYNSCAN_WIFI")
+    private val MOUNT_PROTOCOLS = setOf("AUTO", "LX200_ONSTEP", "IOPTRON", "SKYWATCHER")
+    private val PLANET_TRACKING_MODES = setOf("OFF", "SOFTWARE", "CONTINUOUS")
+    private val STACK_TARGETS = setOf("DEEP_SKY", "PLANETARY")
+    private val FILE_ID_PATTERN = Regex("[A-Za-z0-9_-]{1,80}")
+
+    private fun parseAccessoryDestination(value: String): String {
+        val normalized = value.trim().uppercase()
+        if (normalized !in ACCESSORY_DESTINATIONS) {
+            throw RemoteCommandException("unsupported accessory destination")
+        }
+        return normalized
+    }
 }
