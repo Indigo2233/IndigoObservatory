@@ -1,6 +1,8 @@
 package com.indigo.mobileobservatory.remote
 
+import com.indigo.mobileobservatory.media.MediaTrash
 import java.io.File
+import java.io.InputStream
 import java.security.MessageDigest
 import org.json.JSONArray
 import org.json.JSONObject
@@ -27,6 +29,23 @@ internal class RemoteFileRepository(
 
     data class Page(
         val files: List<Entry>,
+        val total: Int,
+        val offset: Int,
+        val limit: Int
+    )
+
+    data class TrashEntry(
+        val id: String,
+        val file: File,
+        val name: String,
+        val kind: String,
+        val size: Long,
+        val modifiedMs: Long,
+        val expiresAtMs: Long?
+    )
+
+    data class TrashPage(
+        val files: List<TrashEntry>,
         val total: Int,
         val offset: Int,
         val limit: Int
@@ -88,6 +107,26 @@ internal class RemoteFileRepository(
     }
 
     fun isExcluded(file: File): Boolean = isExcluded(file, excludedPaths())
+
+    fun listTrash(offset: Int, limit: Int, query: String?): TrashPage {
+        val entries = trashSnapshot()
+        val needle = query?.trim()?.lowercase().orEmpty()
+        val filtered = entries.asSequence()
+            .filter { needle.isEmpty() || it.name.lowercase().contains(needle) }
+            .sortedWith(compareByDescending<TrashEntry> { it.modifiedMs }.thenBy { it.name })
+            .toList()
+        val safeOffset = offset.coerceAtLeast(0)
+        val safeLimit = limit.coerceIn(1, 200)
+        return TrashPage(
+            files = filtered.drop(safeOffset).take(safeLimit),
+            total = filtered.size,
+            offset = safeOffset,
+            limit = safeLimit
+        )
+    }
+
+    fun findTrash(id: String): TrashEntry? =
+        trashSnapshot().firstOrNull { it.id == id && it.file.exists() }
 
     fun invalidate() {
         synchronized(lock) {
@@ -219,6 +258,29 @@ internal class RemoteFileRepository(
             }
     }
 
+    private fun trashSnapshot(): List<TrashEntry> {
+        val trash = recordingsDir?.resolve(".trash") ?: return emptyList()
+        if (!trash.isDirectory) return emptyList()
+        val base = runCatching { trash.canonicalFile }.getOrNull() ?: return emptyList()
+        val basePrefix = base.path + File.separator
+        return base.listFiles().orEmpty().mapNotNull { file ->
+            if (file.name.startsWith('.') || file.extension.equals("json", true) ||
+                file.name.endsWith(".fits.hdr", true)
+            ) return@mapNotNull null
+            val canonical = runCatching { file.canonicalFile }.getOrNull() ?: return@mapNotNull null
+            if (!canonical.path.startsWith(basePrefix)) return@mapNotNull null
+            TrashEntry(
+                id = stableId("trash", canonical.name),
+                file = canonical,
+                name = canonical.name,
+                kind = if (canonical.isDirectory) "FITS" else canonical.extension.uppercase(),
+                size = canonical.length(),
+                modifiedMs = canonical.lastModified(),
+                expiresAtMs = MediaTrash.expiresAtUtcMs(canonical)
+            )
+        }
+    }
+
     companion object {
         private const val CACHE_TTL_MS = 2_000L
         private const val TRANSIENT_TTL_MS = 10 * 60_000L
@@ -263,6 +325,28 @@ internal class RemoteFileRepository(
                 .put("files", files)
                 .toString()
         }
+
+        fun trashPageJson(page: TrashPage): String {
+            val files = JSONArray()
+            page.files.forEach { entry ->
+                files.put(JSONObject()
+                    .put("id", entry.id)
+                    .put("name", entry.name)
+                    .put("relativePath", entry.name)
+                    .put("scope", "trash")
+                    .put("kind", entry.kind)
+                    .put("size", entry.size)
+                    .put("modifiedMs", entry.modifiedMs)
+                    .put("expiresAtMs", entry.expiresAtMs ?: JSONObject.NULL))
+            }
+            return JSONObject()
+                .put("ok", true)
+                .put("total", page.total)
+                .put("offset", page.offset)
+                .put("limit", page.limit)
+                .put("files", files)
+                .toString()
+        }
     }
 }
 
@@ -282,4 +366,19 @@ internal interface RemoteFilePort {
     ): String
 
     fun openRemoteFile(context: RemoteRequestContext, id: String): RemoteFileDownload?
+}
+
+data class RemoteImportResult(
+    val status: Int,
+    val json: String
+)
+
+interface RemoteMediaImportPort {
+    fun importRemoteMedia(
+        context: RemoteRequestContext,
+        name: String,
+        mime: String?,
+        length: Long,
+        input: InputStream
+    ): RemoteImportResult
 }

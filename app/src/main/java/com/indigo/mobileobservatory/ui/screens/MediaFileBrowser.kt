@@ -40,6 +40,8 @@ import com.indigo.mobileobservatory.media.MediaRename
 import com.indigo.mobileobservatory.media.MediaTrash
 import com.indigo.mobileobservatory.media.StillFitsMetadata
 import com.indigo.mobileobservatory.recording.MediaLibrary
+import com.indigo.mobileobservatory.remote.RemoteFileEntry
+import com.indigo.mobileobservatory.remote.RemoteFileListState
 import com.indigo.mobileobservatory.util.ImageUtils
 import java.io.File
 import java.text.DateFormat
@@ -50,7 +52,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private val libraryCategories = listOf(MediaCategory.RECENT, MediaCategory.PHOTOS, MediaCategory.VIDEOS, MediaCategory.STACK_RESULTS)
-private data class TrashFileEntry(val info: VideoFileInfo, val expiresAtUtcMs: Long?)
+private data class TrashFileEntry(
+    val info: VideoFileInfo,
+    val expiresAtUtcMs: Long?,
+    val remote: RemoteFileEntry? = null
+)
 
 private fun categoryLabel(category: MediaCategory) = when (category) {
     MediaCategory.RECENT -> R.string.wf_recent
@@ -154,6 +160,10 @@ internal fun MediaFileBrowser(
     onCancelImport: () -> Unit,
     onRemoteDelete: (suspend (List<VideoFileInfo>) -> Boolean)? = null,
     remoteMode: Boolean = false,
+    remoteTrash: RemoteFileListState? = null,
+    onRefreshRemoteTrash: (() -> Unit)? = null,
+    onRemoteRestoreTrash: (suspend (List<RemoteFileEntry>) -> Int)? = null,
+    onRemoteDeleteTrash: (suspend (List<RemoteFileEntry>) -> Int)? = null,
     onRefresh: (Set<File>) -> Unit
 ) {
     val context = LocalContext.current
@@ -168,7 +178,7 @@ internal fun MediaFileBrowser(
     var showTrash by rememberSaveable { mutableStateOf(false) }
     val trashListState = rememberLazyListState()
     var trashRevision by remember { mutableIntStateOf(0) }
-    val trashEntries by produceState(emptyList<TrashFileEntry>(), trashDir, showTrash, trashRevision) {
+    val localTrashEntries by produceState(emptyList<TrashFileEntry>(), trashDir, showTrash, trashRevision) {
         if (showTrash) value = withContext(Dispatchers.IO) {
             trashDir?.listFiles().orEmpty()
                 .filter {
@@ -190,9 +200,30 @@ internal fun MediaFileBrowser(
                 }
         }
     }
+    val remoteTrashEntries = remember(remoteMode, remoteTrash?.files) {
+        if (!remoteMode) emptyList() else remoteTrash?.files.orEmpty().map { entry ->
+            TrashFileEntry(
+                info = VideoFileInfo(
+                    file = File("indigo-remote-trash", entry.id),
+                    name = entry.name,
+                    size = entry.size,
+                    format = entry.kind.uppercase(),
+                    modifiedMs = entry.modifiedMs
+                ),
+                expiresAtUtcMs = entry.expiresAtMs,
+                remote = entry
+            )
+        }
+    }
+    val trashEntries = if (remoteMode) remoteTrashEntries else localTrashEntries
     val trashFiles = trashEntries.map { it.info }
     val trashExpiryByPath = remember(trashEntries) {
         trashEntries.associate { it.info.file.absolutePath to it.expiresAtUtcMs }
+    }
+    val remoteTrashByPath = remember(trashEntries) {
+        trashEntries.mapNotNull { entry ->
+            entry.remote?.let { remote -> entry.info.file.absolutePath to remote }
+        }.toMap()
     }
     var selecting by rememberSaveable(selectedCategory) { mutableStateOf(false) }
     var selectedPaths by rememberSaveable(selectedCategory) { mutableStateOf(emptyList<String>()) }
@@ -283,6 +314,34 @@ internal fun MediaFileBrowser(
 
     fun changeTrash(items: List<VideoFileInfo>, permanently: Boolean) {
         if (blocked || items.isEmpty()) return
+        if (remoteMode) {
+            val entries = items.mapNotNull { remoteTrashByPath[it.file.absolutePath] }
+            val action = if (permanently) onRemoteDeleteTrash else onRemoteRestoreTrash
+            if (entries.size != items.size || action == null) {
+                scope.launch {
+                    notification.showSnackbar(context.getString(R.string.media_trash_failed))
+                }
+                return
+            }
+            mutating = true
+            scope.launch {
+                val failures = try {
+                    action(entries)
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Throwable) {
+                    entries.size
+                } finally {
+                    mutating = false
+                    onRefresh(emptySet())
+                    onRefreshRemoteTrash?.invoke()
+                }
+                if (failures > 0) {
+                    notification.showSnackbar(context.getString(R.string.media_trash_partial, failures))
+                }
+            }
+            return
+        }
         mutating = true
         scope.launch {
             val failures = try {
@@ -452,9 +511,16 @@ internal fun MediaFileBrowser(
                                 DropdownMenuItem(text = { Text(stringResource(R.string.plate_solve)) },
                                     onClick = { close(); solve() }, modifier = Modifier.testTag("media-plate-solve"))
                             }
-                            DropdownMenuItem(text = { Text(stringResource(R.string.trash)) }, enabled = trashDir != null,
-                                onClick = { close(); showTrash = true })
                         }
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.trash)) },
+                            enabled = if (remoteMode) onRefreshRemoteTrash != null else trashDir != null,
+                            onClick = {
+                                close()
+                                showTrash = true
+                                if (remoteMode) onRefreshRemoteTrash?.invoke()
+                            }
+                        )
                     }
                 }
             }
@@ -567,6 +633,7 @@ internal fun MediaFileBrowser(
                 Column(Modifier.align(Alignment.Center).verticalScroll(rememberScrollState()).padding(16.dp),
                     horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(stringResource(when {
+                        showTrash && remoteMode && remoteTrash?.loading == true -> R.string.media_loading
                         showTrash -> R.string.trash_empty
                         loading -> R.string.media_loading
                         else -> emptyHint(selectedCategory)

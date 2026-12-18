@@ -895,8 +895,47 @@ class SolarScanViewModel(application: Application) : AndroidViewModel(applicatio
     fun reconstructSelected() {
         val current = _state.value
         val file = current.selectedFile ?: return
-        if (current.busy || operation?.isCompleted == false) return
-        if (!checkReconstructionSettings(current.reconstructionSettings)) return
+        startReconstruction(
+            file = file,
+            settings = current.reconstructionSettings,
+            lineSeed = current.lineSeed,
+            existingAnalysis = current.analysis,
+            configuration = current.configuration,
+            sourceHeight = current.sourceHeight
+        )
+    }
+
+    /**
+     * Shared Host entry point for reconstructions requested over the remote
+     * protocol. The source file and physical flat are already resolved by the
+     * caller through the Host file repository; no Client path is accepted.
+     */
+    internal fun startHostReconstruction(
+        file: File,
+        settings: SolarReconstructionSettings,
+        onCommitted: () -> Unit = {}
+    ): Boolean = startReconstruction(
+        file = file,
+        settings = settings,
+        lineSeed = null,
+        existingAnalysis = null,
+        configuration = null,
+        sourceHeight = 0,
+        onCommitted = onCommitted
+    )
+
+    private fun startReconstruction(
+        file: File,
+        settings: SolarReconstructionSettings,
+        lineSeed: SolarLineSeed?,
+        existingAnalysis: SolarSpectrumAnalysis?,
+        configuration: SolarScanConfiguration?,
+        sourceHeight: Int,
+        onCommitted: () -> Unit = {}
+    ): Boolean {
+        val current = _state.value
+        if (current.busy || operation?.isCompleted == false) return false
+        if (!checkReconstructionSettings(settings)) return false
         val repository = repository ?: run {
             _state.update {
                 it.copy(
@@ -905,13 +944,18 @@ class SolarScanViewModel(application: Application) : AndroidViewModel(applicatio
                     )
                 )
             }
-            return
+            return false
         }
+        val baseConfiguration = configuration ?: current.configuration
+        val publishSourceState = configuration != null
         _state.update {
             it.copy(
                 busy = true,
                 progress = 0f,
                 phase = SolarScanPhase.RECONSTRUCTING,
+                reconstructionSettings = settings,
+                configuration = baseConfiguration.copy(products = settings.products),
+                lineSeed = if (publishSourceState) lineSeed else it.lineSeed,
                 lastReconstruction = null,
                 currentLeg = 0,
                 totalLegs = 0,
@@ -928,28 +972,33 @@ class SolarScanViewModel(application: Application) : AndroidViewModel(applicatio
                 startupMaintenance.join()
                 sourceLease = MediaUsageRegistry.acquire(file, waitForExclusive = false)
                 val identity = SolarSourceIdentity.of(file)
-                val analysis = current.analysis ?: SolarScanNative.analyze(
-                    file, operationObserver(operationJob) { }, current.lineSeed
+                val effectiveHeight = sourceHeight.takeIf { it > 0 } ?: runCatching {
+                    SERReader(file).use { reader ->
+                        if (reader.open()) reader.header?.height ?: 0 else 0
+                    }
+                }.getOrDefault(0)
+                val analysis = existingAnalysis ?: SolarScanNative.analyze(
+                    file, operationObserver(operationJob) { }, lineSeed
                 ).toDomain()
-                reconstructionSettingsSession.markUsed(current.reconstructionSettings)
+                reconstructionSettingsSession.markUsed(settings)
                 staging = repository.createStaging(taskId)
                 val output = File(staging, "products").apply { mkdirs() }
                 val memoryTrace = ReconstructionMemoryTrace(::readSystemMemoryHeadroom)
                 val native = SolarScanNative.reconstruct(
                     source = file,
                     outputDirectory = output,
-                    settings = current.reconstructionSettings,
+                    settings = settings,
                     memoryHeadroomBytes = memoryTrace.nativeHeadroomBytes(),
                     chinese = useChineseWarnings(),
                     observer = operationObserver(operationJob) { value ->
                         memoryTrace.sampleFromProgress()
                         _state.update { it.copy(progress = value) }
                     },
-                    seed = current.lineSeed
+                    seed = lineSeed
                 )
                 val summary = native.toDomain(
                     file,
-                    current.reconstructionSettings,
+                    settings,
                     memoryTrace.summary()
                 )
                 ensureActive(operationJob, "Solar reconstruction cancelled.")
@@ -958,11 +1007,14 @@ class SolarScanViewModel(application: Application) : AndroidViewModel(applicatio
                     createdAtUtc = Instant.now().toString(),
                     completedAtUtc = Instant.now().toString(),
                     title = file.nameWithoutExtension,
-                    configuration = current.configuration.copy(
-                        roi = SolarRoi(width = analysis.trace.width, height = current.sourceHeight.coerceAtLeast(analysis.suggestedRoi.bottom))
+                    configuration = baseConfiguration.copy(
+                        roi = SolarRoi(
+                            width = analysis.trace.width,
+                            height = effectiveHeight.coerceAtLeast(analysis.suggestedRoi.bottom)
+                        )
                     ),
                     analysis = analysis,
-                    reconstructionSettings = current.reconstructionSettings,
+                    reconstructionSettings = settings,
                     legs = listOf(
                         SolarScanLegRecord(
                             number = 1,
@@ -973,8 +1025,8 @@ class SolarScanViewModel(application: Application) : AndroidViewModel(applicatio
                             reconstruction = summary,
                             sourceDisposition = SolarSourceDispositionState.KEPT,
                             analysis = analysis,
-                            reconstructionSettings = current.reconstructionSettings,
-                            lineSeed = current.lineSeed
+                            reconstructionSettings = settings,
+                            lineSeed = lineSeed
                         )
                     ),
                     sourcePolicy = SolarSourcePolicy.KEEP,
@@ -985,13 +1037,14 @@ class SolarScanViewModel(application: Application) : AndroidViewModel(applicatio
                 _state.update { it.copy(phase = SolarScanPhase.COMMITTING) }
                 val committed = repository.commit(staging, taskId, record)
                 staging = null
+                onCommitted()
                 refreshInternal()
                 _state.update { it.copy(lastReconstruction = committed.record) }
                 val galleryFailures = exportCommittedPngs(committed.record)
                 _state.update {
                     it.copy(
                         busy = false,
-                        analysis = analysis,
+                        analysis = if (publishSourceState) analysis else it.analysis,
                         progress = 1f,
                         phase = SolarScanPhase.COMPLETED,
                         message = reconstructionSavedMessage(galleryFailures),
@@ -1039,6 +1092,7 @@ class SolarScanViewModel(application: Application) : AndroidViewModel(applicatio
                 staging?.deleteRecursively()
             }
         }
+        return true
     }
 
     private fun checkReconstructionSettings(settings: SolarReconstructionSettings): Boolean {

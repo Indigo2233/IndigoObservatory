@@ -115,6 +115,7 @@ import com.indigo.mobileobservatory.solar.SolarDisplayTone
 import com.indigo.mobileobservatory.solar.SolarLineSeed
 import com.indigo.mobileobservatory.solar.SolarBandingAxis
 import com.indigo.mobileobservatory.solar.SolarReconstructionSettings
+import com.indigo.mobileobservatory.solar.SolarReconstructionSettingsCodec
 import com.indigo.mobileobservatory.solar.SolarScanPhase
 import com.indigo.mobileobservatory.solar.SolarSlitMode
 import com.indigo.mobileobservatory.solar.SolarScanTaskRecord
@@ -127,7 +128,10 @@ import com.indigo.mobileobservatory.ui.viewmodel.toSolarHardwareViewState
 import com.indigo.mobileobservatory.ui.viewmodel.CameraViewModel
 import com.indigo.mobileobservatory.recording.VideoFileInfo
 import com.indigo.mobileobservatory.remote.RemoteCommand
+import com.indigo.mobileobservatory.remote.RemoteClientState
 import com.indigo.mobileobservatory.remote.RemoteFileEntry
+import com.indigo.mobileobservatory.remote.RemoteSessionRole
+import com.indigo.mobileobservatory.remote.RemoteSolarReconstructionFileTelemetry
 import com.indigo.mobileobservatory.ui.components.LivePreview
 import com.indigo.mobileobservatory.ui.components.CaptureMountPad
 import com.indigo.mobileobservatory.util.ImageUtils
@@ -171,13 +175,11 @@ internal fun SolarScanScreen(
         if (remoteActive) remoteSolarHardwareState(remoteState)
         else localState.toSolarHardwareViewState(localTrials)
     }
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var remoteTrialDownloading by remember { mutableStateOf(false) }
-    val downloadFailedMessage = stringResource(R.string.remote_file_download_failed)
     var demonstration by rememberSaveable { mutableStateOf(false) }
     var demoPhase by rememberSaveable { mutableStateOf(SolarDemoPhase.READY) }
     var chosenTab by rememberSaveable(selectedTab) { mutableStateOf(selectedTab) }
+    var remoteSourceId by rememberSaveable { mutableStateOf<String?>(null) }
+    var remoteSourceName by rememberSaveable { mutableStateOf<String?>(null) }
     val selectTab: (SolarTab) -> Unit = {
         if (it != SolarTab.HARDWARE) demoPhase = SolarDemoPhase.READY
         chosenTab = it
@@ -213,34 +215,19 @@ internal fun SolarScanScreen(
         val current = camera.remoteClient.state.value
         val scan = current.host.solarScan
         val id = scan.lastManualTrialFileId
-        if (current.isRemoteActive && id != null && !remoteTrialDownloading) {
-            val name = scan.lastManualTrialName ?: "solar-trial.ser"
-            val entry = RemoteFileEntry(
-                id = id,
-                name = name,
-                relativePath = name,
-                scope = "recordings",
-                kind = "SER",
-                size = scan.lastManualTrialSize,
-                modifiedMs = scan.lastManualTrialModifiedMs
-            )
-            remoteTrialDownloading = true
-            scope.launch {
-                val result = camera.remoteClient.downloadFile(entry)
-                remoteTrialDownloading = false
-                result.onSuccess { file ->
-                    viewModel.selectSource(file)
-                    chosenTab = SolarTab.RECONSTRUCT
-                    onTabSelected(SolarTab.RECONSTRUCT)
-                }.onFailure { failure ->
-                    Toast.makeText(
-                        context,
-                        failure.message?.takeIf(String::isNotBlank) ?: downloadFailedMessage,
-                        Toast.LENGTH_LONG
-                    ).show()
-                }
-            }
+        if (current.isRemoteActive && id != null) {
+            remoteSourceId = id
+            remoteSourceName = scan.lastManualTrialName ?: "solar-trial.ser"
+            chosenTab = SolarTab.RECONSTRUCT
+            onTabSelected(SolarTab.RECONSTRUCT)
         }
+    }
+    DisposableEffect(remoteActive) {
+        if (!remoteActive) {
+            remoteSourceId = null
+            remoteSourceName = null
+        }
+        onDispose { }
     }
     DisposableEffect(viewModel, camera) {
         onDispose {
@@ -316,7 +303,6 @@ internal fun SolarScanScreen(
                         camera = camera,
                         remoteActive = remoteActive,
                         remoteCanSolarSweep = remoteState.mount.canSolarSweep,
-                        remoteTrialDownloading = remoteTrialDownloading,
                         onRemoteReconstruct = reconstructRemoteTrial,
                         demonstration = demonstration,
                         demoPhase = demoPhase,
@@ -329,7 +315,21 @@ internal fun SolarScanScreen(
                         viewModel.selectSource(file)
                         selectTab(SolarTab.RECONSTRUCT)
                     }
-                    SolarTab.RECONSTRUCT -> ReconstructionTab(localState, viewModel, onOpenResult, busySource)
+                    SolarTab.RECONSTRUCT -> if (remoteActive) {
+                        RemoteReconstructionTab(
+                            remoteState = remoteState,
+                            remoteClient = camera.remoteClient,
+                            localState = localState,
+                            viewModel = viewModel,
+                            selectedSourceId = remoteSourceId ?: remoteState.host.solarScan.lastManualTrialFileId,
+                            selectedSourceName = remoteSourceName ?: remoteState.host.solarScan.lastManualTrialName,
+                            onSelectSource = { id, name ->
+                                remoteSourceId = id
+                                remoteSourceName = name
+                            },
+                            onOpenResult = onOpenResult
+                        )
+                    } else ReconstructionTab(localState, viewModel, onOpenResult, busySource)
                     SolarTab.HISTORY -> SolarHistoryTab(
                         localState, onOpenResult = onOpenResult, onUpdate = viewModel::updateHistory
                     )
@@ -349,7 +349,6 @@ private fun HardwareScanTab(
     camera: CameraViewModel,
     remoteActive: Boolean,
     remoteCanSolarSweep: Boolean,
-    remoteTrialDownloading: Boolean,
     onRemoteReconstruct: () -> Unit,
     demonstration: Boolean,
     demoPhase: SolarDemoPhase,
@@ -626,7 +625,7 @@ private fun HardwareScanTab(
                     if (remoteActive) {
                         if (state.lastManualTrialFileId != null) {
                             TextButton(onClick = onRemoteReconstruct,
-                                enabled = !state.busy && !remoteTrialDownloading) {
+                                enabled = !state.busy) {
                                 Text(stringResource(R.string.solar_trial_reconstruct_recording))
                             }
                         }
@@ -1184,6 +1183,296 @@ private fun ReconstructionTab(
     }
 }
 
+private enum class SolarSerPickTarget { SOURCE, FLAT }
+
+@Composable
+private fun RemoteReconstructionTab(
+    remoteState: RemoteClientState,
+    remoteClient: com.indigo.mobileobservatory.remote.RemoteClientController,
+    localState: SolarScanUiState,
+    viewModel: SolarScanViewModel,
+    selectedSourceId: String?,
+    selectedSourceName: String?,
+    onSelectSource: (String?, String?) -> Unit,
+    onOpenResult: (File) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val scan = remoteState.host.solarScan
+    val filePage by remoteClient.fileList.collectAsStateWithPageLifecycle()
+    val downloadFailedMessage = stringResource(R.string.remote_file_download_failed)
+    var pickTargetName by rememberSaveable { mutableStateOf<String?>(null) }
+    val pickTarget = pickTargetName?.let { name ->
+        SolarSerPickTarget.entries.firstOrNull { it.name == name }
+    }
+    var remoteFlatId by rememberSaveable { mutableStateOf<String?>(null) }
+    var remoteFlatName by rememberSaveable { mutableStateOf<String?>(null) }
+    var downloadingFileId by remember { mutableStateOf<String?>(null) }
+    val settings = localState.reconstructionSettings
+    val reconstructing = scan.busy && !scan.hardwareActive
+    val remotePhase = SolarScanPhase.entries.firstOrNull { it.name == scan.phase } ?: SolarScanPhase.IDLE
+    val isController = remoteState.role == RemoteSessionRole.CONTROL && remoteState.isController
+    val supportsReconstruct = "solar.reconstruct" in remoteState.capabilities
+    val canControl = isController && supportsReconstruct
+    val canStart = selectedSourceId != null && !scan.busy &&
+        settings.hasRequiredDispersion && canControl
+    val status = when {
+        scan.message != null -> scan.message
+        scan.busy -> stringResource(solarPhaseLabel(remotePhase))
+        selectedSourceId == null -> stringResource(R.string.solar_choose_ser)
+        else -> null
+    }
+    val pickerFiles = filePage.files.filter {
+        it.scope == "recordings" && it.kind.equals("SER", true)
+    }
+    val recordingListingReady = filePage.scope == "recordings"
+    LaunchedEffect(pickTargetName) {
+        if (pickTargetName != null) remoteClient.refreshFileList("recordings", "", 0, 200)
+    }
+    fun startDownload(output: RemoteSolarReconstructionFileTelemetry) {
+        if (downloadingFileId != null || output.fileId.isBlank()) return
+        downloadingFileId = output.fileId
+        scope.launch {
+            val result = remoteClient.downloadFile(RemoteFileEntry(
+                id = output.fileId,
+                name = output.name.ifBlank { "solar-result" },
+                relativePath = output.name,
+                scope = output.scope,
+                kind = output.kind,
+                size = output.size,
+                modifiedMs = output.modifiedMs
+            ))
+            downloadingFileId = null
+            result.onSuccess(onOpenResult).onFailure { failure ->
+                Toast.makeText(
+                    context,
+                    failure.message?.takeIf(String::isNotBlank) ?: downloadFailedMessage,
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+    Column(Modifier.fillMaxSize()) {
+        Column(
+            Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        selectedSourceName ?: stringResource(R.string.solar_scan_source),
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        stringResource(R.string.solar_remote_reconstruct_host),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                TextButton(
+                    enabled = !scan.busy,
+                    onClick = { pickTargetName = SolarSerPickTarget.SOURCE.name }
+                ) {
+                    Text(stringResource(R.string.solar_choose_ser))
+                }
+            }
+            ReconstructionSettingsCard(
+                state = localState,
+                viewModel = viewModel,
+                settings = settings,
+                busy = scan.busy,
+                remoteFlatName = remoteFlatName,
+                onChooseRemoteFlat = { pickTargetName = SolarSerPickTarget.FLAT.name }
+            )
+            if (!settings.hasRequiredDispersion) {
+                Text(
+                    stringResource(R.string.solar_reconstruct_doppler_hint),
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+            scan.lastReconstruction?.let { record ->
+                Text(stringResource(R.string.solar_scan_products), style = MaterialTheme.typography.titleSmall)
+                if (record.files.isEmpty()) {
+                    Text(stringResource(R.string.solar_scan_message_saved), style = MaterialTheme.typography.bodySmall)
+                }
+                record.files.forEach { output ->
+                    val product = SolarOutputProduct.entries.firstOrNull { it.name == output.product }
+                    val label = if (product != null) stringResource(solarProductLabel(product)) else output.name
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                        TextButton(
+                            enabled = downloadingFileId == null,
+                            onClick = { startDownload(output) }
+                        ) {
+                            Text(stringResource(
+                                if (downloadingFileId == output.fileId) R.string.media_loading
+                                else R.string.solar_scan_open_result
+                            ))
+                        }
+                    }
+                }
+            }
+        }
+        Surface(tonalElevation = 3.dp) {
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                LinearProgressIndicator(
+                    progress = if (reconstructing) scan.progress.coerceIn(0f, 1f) else 0f,
+                    modifier = Modifier.fillMaxWidth().height(2.dp),
+                    color = if (reconstructing) MaterialTheme.colorScheme.primary else Color.Transparent,
+                    trackColor = Color.Transparent
+                )
+                if (status != null) {
+                    Text(
+                        status,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                    )
+                }
+                if (reconstructing) {
+                    Button(
+                        onClick = { remoteClient.submit(RemoteCommand.SolarCancel) },
+                        enabled = canControl,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.Stop, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(R.string.solar_scan_stop))
+                    }
+                } else {
+                    Button(
+                        onClick = {
+                            val sourceId = selectedSourceId ?: return@Button
+                            val flatId = if (settings.flat.synthetic) null else remoteFlatId
+                            val sanitized = settings.copy(
+                                flat = settings.flat.copy(physicalSourcePath = null)
+                            )
+                            remoteClient.submit(RemoteCommand.SolarReconstruct(
+                                fileId = sourceId,
+                                settingsJson = SolarReconstructionSettingsCodec.encode(sanitized).toString(),
+                                flatFileId = flatId
+                            ))
+                        },
+                        enabled = canStart,
+                        modifier = Modifier.fillMaxWidth().testTag("solar-reconstruct-action")
+                    ) {
+                        Icon(Icons.Default.Image, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(R.string.solar_scan_reconstruct_action))
+                    }
+                }
+                if (!isController) {
+                    Text(
+                        stringResource(R.string.solar_remote_control_required),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                } else if (!supportsReconstruct) {
+                    Text(
+                        stringResource(R.string.remote_feature_unavailable),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        }
+    }
+    if (pickTarget != null) {
+        AlertDialog(
+            onDismissRequest = { pickTargetName = null },
+            title = {
+                Text(stringResource(
+                    if (pickTarget == SolarSerPickTarget.SOURCE) R.string.solar_choose_ser
+                    else R.string.solar_scan_physical_flat
+                ))
+            },
+            text = {
+                when {
+                    (!recordingListingReady || filePage.loading) && pickerFiles.isEmpty() ->
+                        Text(stringResource(R.string.media_loading))
+                    recordingListingReady && filePage.error != null && pickerFiles.isEmpty() ->
+                        Text(filePage.error.orEmpty())
+                    pickerFiles.isEmpty() && pickTarget == SolarSerPickTarget.SOURCE ->
+                        Text(stringResource(R.string.solar_scan_no_sources))
+                    else -> LazyColumn(Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
+                        if (pickTarget == SolarSerPickTarget.FLAT) {
+                            item(key = "solar-flat-none") {
+                                Surface(
+                                    color = if (remoteFlatId == null)
+                                        MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier.fillMaxWidth().clickable {
+                                        remoteFlatId = null
+                                        remoteFlatName = null
+                                        pickTargetName = null
+                                    }
+                                ) {
+                                    Text(
+                                        stringResource(R.string.solar_scan_flat_none),
+                                        Modifier.padding(10.dp),
+                                        style = MaterialTheme.typography.bodyMedium
+                                    )
+                                }
+                            }
+                        }
+                        items(pickerFiles, key = { it.id }) { entry ->
+                            val active = if (pickTarget == SolarSerPickTarget.SOURCE) {
+                                entry.id == selectedSourceId
+                            } else {
+                                entry.id == remoteFlatId
+                            }
+                            Surface(
+                                color = if (active)
+                                    MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.fillMaxWidth().clickable {
+                                    if (pickTarget == SolarSerPickTarget.SOURCE) {
+                                        onSelectSource(entry.id, entry.name)
+                                        if (remoteFlatId == entry.id) {
+                                            remoteFlatId = null
+                                            remoteFlatName = null
+                                        }
+                                    } else {
+                                        remoteFlatId = entry.id
+                                        remoteFlatName = entry.name
+                                        viewModel.updateReconstruction {
+                                            it.copy(flat = it.flat.copy(synthetic = false))
+                                        }
+                                    }
+                                    pickTargetName = null
+                                }
+                            ) {
+                                Column(Modifier.padding(10.dp)) {
+                                    Text(
+                                        entry.name,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        ImageUtils.formatFileSize(entry.size),
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { pickTargetName = null }) {
+                    Text(stringResource(R.string.close))
+                }
+            }
+        )
+    }
+}
+
 private enum class ReconstructionPanel { SOURCE, OPTIONS, RESULT, STATUS }
 
 @Composable
@@ -1314,10 +1603,13 @@ internal fun spectrumSourceAt(
 @OptIn(ExperimentalMaterial3Api::class)
 private fun ReconstructionSettingsCard(
     state: SolarScanUiState,
-    viewModel: SolarScanViewModel
+    viewModel: SolarScanViewModel,
+    settings: SolarReconstructionSettings = state.reconstructionSettings,
+    busy: Boolean = state.busy,
+    remoteFlatName: String? = null,
+    onChooseRemoteFlat: (() -> Unit)? = null
 ) {
-    val settings = state.reconstructionSettings
-    val enabled = !state.busy
+    val enabled = !busy
     var advanced by rememberSaveable { mutableStateOf(false) }
     var calibration by rememberSaveable { mutableStateOf(false) }
     Card {
@@ -1599,12 +1891,20 @@ private fun ReconstructionSettingsCard(
                         }
                     }
                 }
-                PhysicalFlatPicker(
-                    state = state,
-                    settings = settings,
-                    enabled = enabled,
-                    viewModel = viewModel
-                )
+                if (onChooseRemoteFlat != null) {
+                    RemotePhysicalFlatPicker(
+                        remoteFlatName = if (settings.flat.synthetic) null else remoteFlatName,
+                        enabled = enabled,
+                        onChoose = onChooseRemoteFlat
+                    )
+                } else {
+                    PhysicalFlatPicker(
+                        files = state.files,
+                        settings = settings,
+                        enabled = enabled,
+                        viewModel = viewModel
+                    )
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(
                         checked = settings.flipHorizontal,
@@ -1632,7 +1932,7 @@ private fun ReconstructionSettingsCard(
 
 @Composable
 private fun PhysicalFlatPicker(
-    state: SolarScanUiState,
+    files: List<VideoFileInfo>,
     settings: SolarReconstructionSettings,
     enabled: Boolean,
     viewModel: SolarScanViewModel
@@ -1669,7 +1969,7 @@ private fun PhysicalFlatPicker(
                         }
                     }
                 )
-                state.files.forEach { info ->
+                files.forEach { info ->
                     DropdownMenuItem(
                         text = { Text(info.name) },
                         onClick = {
@@ -1686,6 +1986,33 @@ private fun PhysicalFlatPicker(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun RemotePhysicalFlatPicker(
+    remoteFlatName: String?,
+    enabled: Boolean,
+    onChoose: () -> Unit
+) {
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(stringResource(R.string.solar_scan_physical_flat))
+            Text(
+                remoteFlatName ?: stringResource(R.string.solar_scan_flat_none),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.outline,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        TextButton(onClick = onChoose, enabled = enabled) {
+            Text(stringResource(R.string.solar_scan_choose_flat))
         }
     }
 }

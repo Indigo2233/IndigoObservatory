@@ -605,6 +605,8 @@ class SequenceRuntimeHardwareMappingTest {
             override val state: StateFlow<SequenceRunState> = remoteState
             override val plannedFrames: StateFlow<Int?> = MutableStateFlow(12)
             override val requiresSkip: StateFlow<Boolean> = remoteRequiresSkip
+            override val templateCatalog: StateFlow<SequenceTemplateCatalog> =
+                MutableStateFlow(SequenceTemplateCatalog())
             override fun start(
                 draft: SimpleSequenceDraft,
                 mode: SequenceEditorMode,
@@ -624,6 +626,12 @@ class SequenceRuntimeHardwareMappingTest {
             override fun skipToEnd() {
                 skipToEndCalls += 1
             }
+            override fun saveTemplate(kind: SequenceTemplateKind, name: String, json: String) = Unit
+            override fun loadTemplate(
+                kind: SequenceTemplateKind,
+                name: String,
+                onLoaded: (Result<String>) -> Unit
+            ) = Unit
         }
 
         runtime.attachRemote(session)
@@ -641,6 +649,78 @@ class SequenceRuntimeHardwareMappingTest {
 
         runtime.attachRemote(null)
         assertFalse(runtime.requiresSkip())
+    }
+
+    @Test
+    fun remoteSequenceTemplatesUseHostCatalogAndDocument() = runTest {
+        val runtime = SequenceRuntime(
+            templatesDir = Files.createTempDirectory("sequence-templates").toFile(),
+            sessionsDir = Files.createTempDirectory("sequence-sessions").toFile(),
+            scope = this,
+            hardware = RecordingSequenceHardware()
+        )
+        val catalog = MutableStateFlow(
+            SequenceTemplateCatalog(
+                templates = listOf("Host Plan"),
+                setTemplates = listOf("Host Set"),
+                savedTargets = listOf("M42")
+            )
+        )
+        val saves = mutableListOf<Triple<SequenceTemplateKind, String, String>>()
+        val loads = mutableListOf<Pair<SequenceTemplateKind, String>>()
+        var templateResponse: String? = null
+        val session = object : SequenceRemoteSession {
+            override val state: StateFlow<SequenceRunState> =
+                MutableStateFlow(SequenceRunState(SequencePhase.Idle))
+            override val plannedFrames: StateFlow<Int?> = MutableStateFlow(null)
+            override val requiresSkip: StateFlow<Boolean> = MutableStateFlow(false)
+            override val templateCatalog: StateFlow<SequenceTemplateCatalog> = catalog
+            override fun start(
+                draft: SimpleSequenceDraft,
+                mode: SequenceEditorMode,
+                documentJson: String?,
+                confirmRestart: Boolean
+            ) = Unit
+            override fun pause() = Unit
+            override fun resume() = Unit
+            override fun stop() = Unit
+            override fun skip() = Unit
+            override fun skipToEnd() = Unit
+            override fun saveTemplate(kind: SequenceTemplateKind, name: String, json: String) {
+                saves += Triple(kind, name, json)
+            }
+            override fun loadTemplate(
+                kind: SequenceTemplateKind,
+                name: String,
+                onLoaded: (Result<String>) -> Unit
+            ) {
+                loads += kind to name
+                val response = templateResponse
+                if (response != null) onLoaded(Result.success(response))
+            }
+        }
+
+        runtime.attachRemote(session)
+        assertEquals(listOf("Host Plan"), runtime.templateNames())
+        assertEquals(listOf("Host Set"), runtime.setTemplateNames())
+        assertEquals(listOf("M42"), runtime.savedTargetNames())
+
+        runtime.updateDraft(runtime.draft.value.copy(title = "M31 Plan"))
+        runtime.save("M31 Plan")
+        assertEquals(1, saves.size)
+        assertEquals(SequenceTemplateKind.SEQUENCE, saves.single().first)
+        assertEquals("M31 Plan", saves.single().second)
+        assertEquals("SequenceRootContainer", parseNinaSequence(saves.single().third).className)
+
+        templateResponse = emptyAdvancedSequence("Host Loaded").toJson()
+        runtime.load("Host Plan")
+        testScheduler.advanceUntilIdle()
+        assertEquals(SequenceTemplateKind.SEQUENCE to "Host Plan", loads.single())
+        assertEquals(SequenceEditorMode.Advanced, runtime.mode.value)
+        assertEquals("Host Loaded", runtime.document.value?.textField("Name"))
+
+        runtime.attachRemote(null)
+        assertTrue(runtime.templateNames().isEmpty())
     }
 }
 

@@ -848,7 +848,8 @@ class ObservingUiWiringTest {
     @Test
     fun solarTasksWaitForStartupMaintenanceBeforeTouchingTaskFiles() {
         val viewModel = read("src/main/java/com/indigo/mobileobservatory/ui/viewmodel/SolarScanViewModel.kt")
-        val manual = viewModel.substringAfter("fun reconstructSelected()").substringBefore("\n    fun ")
+        val manual = viewModel.substringAfter("private fun startReconstruction(")
+            .substringBefore("private fun checkReconstructionSettings(")
         val manualWait = manual.indexOf("startupMaintenance.join()")
         assertTrue(manualWait in 0 until manual.indexOf("SolarSourceIdentity.of("))
         assertTrue(manualWait < manual.indexOf("repository.createStaging("))

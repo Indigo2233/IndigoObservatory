@@ -37,6 +37,23 @@ data class RemoteSolarTrialTelemetry(
     val sweepControl: String = "APP"
 )
 
+data class RemoteSolarReconstructionFileTelemetry(
+    val fileId: String,
+    val name: String,
+    val product: String,
+    val scope: String = "captures",
+    val kind: String = "",
+    val size: Long = 0L,
+    val modifiedMs: Long = 0L
+)
+
+data class RemoteSolarReconstructionTelemetry(
+    val id: String,
+    val title: String = "",
+    val completedAtUtc: String? = null,
+    val files: List<RemoteSolarReconstructionFileTelemetry> = emptyList()
+)
+
 data class RemoteSolarScanTelemetry(
     val hardwareActive: Boolean = false,
     val manualTrialPreparing: Boolean = false,
@@ -68,7 +85,8 @@ data class RemoteSolarScanTelemetry(
     val pairOffsetNorthArcsec: Double? = null,
     val weakFrames: Int = 0,
     val hasRequiredDispersion: Boolean = false,
-    val hasRuns: Boolean = false
+    val hasRuns: Boolean = false,
+    val lastReconstruction: RemoteSolarReconstructionTelemetry? = null
 )
 
 data class RemoteCoolingInfo(
@@ -446,7 +464,10 @@ data class RemoteSequenceTelemetry(
     val endStopTracking: Boolean = false,
     val endGoHome: Boolean = false,
     val endCloseCover: Boolean = false,
-    val targets: List<RemoteSequenceTargetTelemetry> = emptyList()
+    val targets: List<RemoteSequenceTargetTelemetry> = emptyList(),
+    val templates: List<String> = emptyList(),
+    val setTemplates: List<String> = emptyList(),
+    val savedTargets: List<String> = emptyList()
 )
 
 data class RemoteStackTelemetry(
@@ -715,7 +736,15 @@ data class RemoteFileEntry(
     val scope: String,
     val kind: String,
     val size: Long,
-    val modifiedMs: Long
+    val modifiedMs: Long,
+    val expiresAtMs: Long? = null
+)
+
+data class RemoteMediaImportResult(
+    val fileId: String?,
+    val name: String,
+    val scope: String,
+    val size: Long
 )
 
 data class RemoteFileListState(

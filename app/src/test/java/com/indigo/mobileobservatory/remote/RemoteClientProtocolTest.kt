@@ -1,6 +1,8 @@
 package com.indigo.mobileobservatory.remote
 
+import com.indigo.mobileobservatory.media.ExternalMediaImportError
 import com.indigo.mobileobservatory.mount.MountDirection
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
@@ -446,7 +448,10 @@ class RemoteClientProtocolTest {
                             .put("mosaicTraversal", "ROW_MAJOR")
                             .put("mosaicStartCorner", "TOP_LEFT")
                             .put("mosaicCenterRaHours", 5.6)
-                            .put("mosaicCenterDecDeg", -5.4))))
+                            .put("mosaicCenterDecDeg", -5.4)))
+                    .put("templates", JSONArray().put("M42 Plan"))
+                    .put("setTemplates", JSONArray().put("Host Set"))
+                    .put("savedTargets", JSONArray().put("Orion")))
                 .put("devices", JSONObject()
                     .put("mainCameras", JSONArray().put(JSONObject()
                         .put("index", 0)
@@ -585,6 +590,9 @@ class RemoteClientProtocolTest {
                 assertTrue(state.capabilities.contains("files.browse"))
                 assertTrue(state.sequence.requiresSkip)
                 assertEquals("Mosaic run", state.sequence.title)
+                assertEquals(listOf("M42 Plan"), state.sequence.templates)
+                assertEquals(listOf("Host Set"), state.sequence.setTemplates)
+                assertEquals(listOf("Orion"), state.sequence.savedTargets)
                 assertEquals(15.5, state.sequence.positionAngleDeg, 0.0001)
                 assertEquals(-10.0, state.sequence.coolToC ?: 0.0, 0.0001)
                 val sequenceRow = state.sequence.rows.single()
@@ -919,6 +927,107 @@ class RemoteClientProtocolTest {
     }
 
     @Test
+    fun mediaUploadStreamsBytesAndMapsHostRejectionReason() {
+        var received = ByteArray(0)
+        var receiverName: String? = null
+        var rejectTooLarge = false
+        val host = object : RemoteHostPort, RemoteMediaImportPort {
+            override fun statusJson(context: RemoteRequestContext, clients: Int): String = JSONObject()
+                .put("ok", true)
+                .put("role", context.role.name.lowercase())
+                .put("protocol", JSONObject().put("version", 2))
+                .put("control", JSONObject().put("held", true).put("isController", true))
+                .toString()
+
+            override fun frame(kind: String): EncodedRemoteFrame? = null
+            override fun execute(context: RemoteRequestContext, command: RemoteCommandEnvelope): String =
+                RemoteCommandCodec.accepted("accepted", command.commandId)
+            override fun clientsChanged(clients: Int) = Unit
+
+            override fun importRemoteMedia(
+                context: RemoteRequestContext,
+                name: String,
+                mime: String?,
+                length: Long,
+                input: InputStream
+            ): RemoteImportResult {
+                if (rejectTooLarge) {
+                    return RemoteImportResult(
+                        400,
+                        JSONObject()
+                            .put("ok", false)
+                            .put("reason", ExternalMediaImportError.TOO_LARGE.name)
+                            .put("message", "too large")
+                            .toString()
+                    )
+                }
+                receiverName = name
+                val bytes = ByteArray(length.toInt())
+                var offset = 0
+                while (offset < bytes.size) {
+                    val read = input.read(bytes, offset, bytes.size - offset)
+                    if (read < 0) break
+                    offset += read
+                }
+                received = bytes.copyOf(offset)
+                return RemoteImportResult(
+                    200,
+                    JSONObject()
+                        .put("ok", true)
+                        .put("fileId", "f-222222222222222222222222")
+                        .put("name", name)
+                        .put("scope", "captures")
+                        .put("size", received.size.toLong())
+                        .toString()
+                )
+            }
+        }
+        val server = RemoteHttpServer(
+            0,
+            RemoteCredentials("control-token", "view-token"),
+            host,
+            "<!doctype html><title>host</title>"
+        )
+        server.start(1_000, true)
+        try {
+            val session = RemoteClientHttpSession.open(
+                "http://127.0.0.1:${server.listeningPort}/session?token=control-token"
+            )
+            try {
+                val payload = "hello".toByteArray()
+                val response = session.uploadFile(
+                    "photo.jpg",
+                    "image/jpeg",
+                    payload.size.toLong(),
+                    ByteArrayInputStream(payload)
+                )
+                assertTrue(response.optBoolean("ok"))
+                assertEquals("photo.jpg", receiverName)
+                assertEquals("hello", received.toString(Charsets.UTF_8))
+
+                rejectTooLarge = true
+                val failure = runCatching {
+                    session.uploadFile(
+                        "big.ser",
+                        "application/x-ser",
+                        payload.size.toLong(),
+                        ByteArrayInputStream(payload)
+                    )
+                }.exceptionOrNull()
+                assertTrue(failure is RemoteMediaImportException)
+                assertEquals(
+                    ExternalMediaImportError.TOO_LARGE,
+                    (failure as RemoteMediaImportException).reason
+                )
+            } finally {
+                session.close()
+            }
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test
     fun solarScanTelemetryParsesHostSolarStateAndCapability() = runBlocking {
         val host = object : RemoteHostPort {
             override fun statusJson(context: RemoteRequestContext, clients: Int): String = JSONObject()
@@ -990,7 +1099,21 @@ class RemoteClientProtocolTest {
                         .put("pairOffsetNorthArcsec", -4.0)
                         .put("weakFrames", 2)
                         .put("hasRequiredDispersion", true)
-                        .put("hasRuns", true)))
+                        .put("hasRuns", true)
+                        .put("lastReconstruction", JSONObject()
+                            .put("id", "solar-20261218-test")
+                            .put("title", "manual")
+                            .put("completedAtUtc", "2026-12-18T10:00:00Z")
+                            .put("files", JSONArray()
+                                .put(JSONObject()
+                                    .put("fileId", "f-result0001")
+                                    .put("name", "solar-display.png")
+                                    .put("product", "DISPLAY_PNG")
+                                    .put("scope", "captures")
+                                    .put("kind", "PNG")
+                                    .put("size", 4_096L)
+                                    .put("modifiedMs", 1_700_000_100_000L)
+                                    .put("ignored", "extra"))))))
                 .put("mount", JSONObject().put("state", "connected").put("canSolarSweep", true))
                 .toString()
 
@@ -1050,6 +1173,17 @@ class RemoteClientProtocolTest {
                 assertEquals(2, scan.weakFrames)
                 assertTrue(scan.hasRequiredDispersion)
                 assertTrue(scan.hasRuns)
+                val reconstruction = scan.lastReconstruction
+                assertNotNull(reconstruction)
+                assertEquals("solar-20261218-test", reconstruction?.id)
+                assertEquals("manual", reconstruction?.title)
+                assertEquals("2026-12-18T10:00:00Z", reconstruction?.completedAtUtc)
+                val output = reconstruction?.files?.single()
+                assertNotNull(output)
+                assertEquals("f-result0001", output?.fileId)
+                assertEquals("DISPLAY_PNG", output?.product)
+                assertEquals("PNG", output?.kind)
+                assertEquals(4_096L, output?.size)
             } finally {
                 client.close()
             }
@@ -1120,6 +1254,85 @@ class RemoteClientProtocolTest {
                     commands.filterIsInstance<RemoteCommand.SolarReleaseManualMove>().single()
                 }
                 assertEquals(holds.first().token, release.token)
+            } finally {
+                client.close()
+            }
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test
+    fun remoteTrashListingAndRestoreDeleteCommandsWork() = runBlocking {
+        val commands = Collections.synchronizedList(mutableListOf<RemoteCommand>())
+        val host = object : RemoteHostPort, RemoteFilePort {
+            override fun statusJson(context: RemoteRequestContext, clients: Int): String = JSONObject()
+                .put("ok", true)
+                .put("role", context.role.name.lowercase())
+                .put("protocol", JSONObject().put("version", 2))
+                .put("control", JSONObject().put("held", true).put("isController", true))
+                .toString()
+
+            override fun frame(kind: String): EncodedRemoteFrame? = null
+            override fun execute(context: RemoteRequestContext, command: RemoteCommandEnvelope): String {
+                commands += command.command
+                return RemoteCommandCodec.accepted("accepted", command.commandId)
+            }
+            override fun clientsChanged(clients: Int) = Unit
+            override fun listRemoteFiles(
+                context: RemoteRequestContext,
+                scope: String?,
+                offset: Int,
+                limit: Int,
+                query: String?
+            ): String = JSONObject()
+                .put("ok", true)
+                .put("total", 1)
+                .put("offset", 0)
+                .put("limit", 200)
+                .put("files", JSONArray().put(JSONObject()
+                    .put("id", "f-111111111111111111111111")
+                    .put("name", "old.jpg")
+                    .put("relativePath", "old.jpg")
+                    .put("scope", "trash")
+                    .put("kind", "JPG")
+                    .put("size", 123L)
+                    .put("modifiedMs", 456L)
+                    .put("expiresAtMs", 789L)))
+                .toString()
+
+            override fun openRemoteFile(context: RemoteRequestContext, id: String): RemoteFileDownload? = null
+        }
+        val server = RemoteHttpServer(
+            0,
+            RemoteCredentials("control-token", "view-token"),
+            host,
+            "<!doctype html><title>host</title>"
+        )
+        server.start(1_000, true)
+        try {
+            val client = RemoteClientController()
+            try {
+                client.connect("http://127.0.0.1:${server.listeningPort}/session?token=control-token")
+                withTimeout(5_000) { client.state.first { it.phase == RemoteClientPhase.CONNECTED } }
+                client.refreshTrashList()
+                val list = withTimeout(4_000) {
+                    client.trashList.first { it.loaded && it.files.isNotEmpty() }
+                }
+                assertEquals("trash", list.scope)
+                val entry = list.files.single()
+                assertEquals("old.jpg", entry.name)
+                assertEquals(789L, entry.expiresAtMs)
+                client.restoreRemoteFile(entry.id)
+                client.deleteRemoteTrashFile(entry.id)
+                val recorded = synchronized(commands) { commands.toList() }
+                assertEquals(
+                    listOf(
+                        RemoteCommand.RestoreRemoteFile(entry.id),
+                        RemoteCommand.DeleteRemoteTrashFile(entry.id)
+                    ),
+                    recorded
+                )
             } finally {
                 client.close()
             }

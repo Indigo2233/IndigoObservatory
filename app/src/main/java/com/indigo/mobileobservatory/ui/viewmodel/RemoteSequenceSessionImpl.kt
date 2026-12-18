@@ -7,12 +7,15 @@ import com.indigo.mobileobservatory.remote.RemoteSequenceTargetSpec
 import com.indigo.mobileobservatory.sequence.SequenceEditorMode
 import com.indigo.mobileobservatory.sequence.SequenceRemoteSession
 import com.indigo.mobileobservatory.sequence.SequenceRunState
+import com.indigo.mobileobservatory.sequence.SequenceTemplateCatalog
+import com.indigo.mobileobservatory.sequence.SequenceTemplateKind
 import com.indigo.mobileobservatory.sequence.SimpleSequenceDraft
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 
 /**
  * Adapts the native sequence editor to the Host-owned sequence. The Client
@@ -21,7 +24,7 @@ import kotlinx.coroutines.flow.stateIn
  */
 internal class RemoteSequenceSessionImpl(
     private val client: RemoteClientController,
-    scope: CoroutineScope
+    private val scope: CoroutineScope
 ) : SequenceRemoteSession {
     override val state: StateFlow<SequenceRunState> = client.state
         .map { remoteSequenceRunState(it) }
@@ -34,6 +37,24 @@ internal class RemoteSequenceSessionImpl(
     override val requiresSkip: StateFlow<Boolean> = client.state
         .map { it.sequence.requiresSkip }
         .stateIn(scope, SharingStarted.Eagerly, client.state.value.sequence.requiresSkip)
+
+    override val templateCatalog: StateFlow<SequenceTemplateCatalog> = client.state
+        .map {
+            SequenceTemplateCatalog(
+                templates = it.sequence.templates,
+                setTemplates = it.sequence.setTemplates,
+                savedTargets = it.sequence.savedTargets
+            )
+        }
+        .stateIn(
+            scope,
+            SharingStarted.Eagerly,
+            SequenceTemplateCatalog(
+                templates = client.state.value.sequence.templates,
+                setTemplates = client.state.value.sequence.setTemplates,
+                savedTargets = client.state.value.sequence.savedTargets
+            )
+        )
 
     override fun start(
         draft: SimpleSequenceDraft,
@@ -75,6 +96,28 @@ internal class RemoteSequenceSessionImpl(
 
     override fun skipToEnd() {
         client.submit(RemoteCommand.SkipSequenceToEnd)
+    }
+
+    override fun saveTemplate(kind: SequenceTemplateKind, name: String, json: String) {
+        client.submit(RemoteCommand.SaveSequenceTemplate(kind.wireName, name, json))
+    }
+
+    override fun loadTemplate(
+        kind: SequenceTemplateKind,
+        name: String,
+        onLoaded: (Result<String>) -> Unit
+    ) {
+        scope.launch {
+            val result = runCatching {
+                val response = client.executeJsonAndWait(
+                    RemoteCommand.LoadSequenceTemplate(kind.wireName, name)
+                )
+                val json = response.optJSONObject("result")?.optString("json").orEmpty()
+                check(json.isNotBlank()) { "Host returned no sequence template content" }
+                json
+            }
+            onLoaded(result)
+        }
     }
 }
 

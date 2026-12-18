@@ -39,6 +39,8 @@ internal class RemoteHttpServer(
                     authenticated(session) { _, _ -> frame(session) }
                 session.method == Method.GET && session.uri == "/api/v1/files" ->
                     authenticated(session) { context, _ -> listFiles(session, context) }
+                session.method == Method.POST && session.uri == "/api/v1/files/import" ->
+                    authenticated(session) { context, _ -> importFile(session, context) }
                 session.method == Method.GET && session.uri.startsWith("/api/v1/files/") ->
                     authenticated(session) { context, _ -> downloadFile(session, context) }
                 session.method == Method.POST && session.uri == "/api/v1/command" ->
@@ -157,6 +159,42 @@ internal class RemoteHttpServer(
         }))
     }
 
+    private fun importFile(session: IHTTPSession, context: RemoteRequestContext): Response {
+        if (context.role != RemoteSessionRole.CONTROL) return forbidden("control session required")
+        if (!context.control.isController) {
+            return conflict("another control client currently owns the host")
+        }
+        if (!requestHasSameOrigin(session)) return forbidden("cross-origin upload rejected")
+        if (!requestHasBinaryContent(session)) return badRequest("application/octet-stream is required")
+        val port = host as? RemoteMediaImportPort ?: return notFound()
+        val name = session.parameters["name"]?.firstOrNull()?.trim().orEmpty()
+        if (name.isEmpty() || name.length > 255 || name.any { it.isISOControl() || it in "/\\:*?\"<>|" }) {
+            return badRequest("file name is invalid")
+        }
+        val mime = session.parameters["mime"]?.firstOrNull()?.trim()?.takeIf(String::isNotEmpty)
+        val length = header(session, "content-length")?.toLongOrNull()
+            ?: return badRequest("content-length is required")
+        if (length <= 0L) return badRequest("file is empty")
+        if (length > MAX_UPLOAD_BYTES) return badRequest("file exceeds upload limit")
+        val result = port.importRemoteMedia(context, name, mime, length, session.inputStream)
+        val status = when (result.status) {
+            200 -> Response.Status.OK
+            401 -> Response.Status.UNAUTHORIZED
+            403 -> Response.Status.FORBIDDEN
+            404 -> Response.Status.NOT_FOUND
+            409 -> Response.Status.CONFLICT
+            413 -> Response.Status.PAYLOAD_TOO_LARGE
+            415 -> Response.Status.UNSUPPORTED_MEDIA_TYPE
+            in 400..499 -> Response.Status.BAD_REQUEST
+            else -> Response.Status.INTERNAL_ERROR
+        }
+        return secure(noStore(newFixedLengthResponse(
+            status,
+            "application/json; charset=utf-8",
+            result.json
+        )))
+    }
+
     private inline fun authenticated(
         session: IHTTPSession,
         block: (RemoteRequestContext, Int) -> Response
@@ -188,6 +226,12 @@ internal class RemoteHttpServer(
             ?.substringBefore(';')
             ?.trim()
             ?.equals("application/json", ignoreCase = true) == true
+
+    private fun requestHasBinaryContent(session: IHTTPSession): Boolean =
+        header(session, "content-type")
+            ?.substringBefore(';')
+            ?.trim()
+            ?.equals("application/octet-stream", ignoreCase = true) == true
 
     private fun requestHasSameOrigin(session: IHTTPSession): Boolean {
         val origin = header(session, "origin") ?: return true
@@ -249,5 +293,6 @@ internal class RemoteHttpServer(
 
     private companion object {
         const val COOKIE_NAME = "indigo_remote"
+        const val MAX_UPLOAD_BYTES = 8L * 1024L * 1024L * 1024L
     }
 }

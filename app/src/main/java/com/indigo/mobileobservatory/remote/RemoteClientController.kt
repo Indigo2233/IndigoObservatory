@@ -1,11 +1,16 @@
 package com.indigo.mobileobservatory.remote
 
 import android.graphics.BitmapFactory
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import com.indigo.mobileobservatory.media.ExternalMediaImportError
 import com.indigo.mobileobservatory.mount.MountDirection
 import java.io.Closeable
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.Inet6Address
 import java.net.InetAddress
@@ -59,6 +64,9 @@ class RemoteClientController(
     private val _fileList = MutableStateFlow(RemoteFileListState())
     val fileList: StateFlow<RemoteFileListState> = _fileList.asStateFlow()
 
+    private val _trashList = MutableStateFlow(RemoteFileListState())
+    val trashList: StateFlow<RemoteFileListState> = _trashList.asStateFlow()
+
     private val _fileTransfers = MutableStateFlow<Map<String, RemoteFileTransfer>>(emptyMap())
     val fileTransfers: StateFlow<Map<String, RemoteFileTransfer>> = _fileTransfers.asStateFlow()
 
@@ -85,6 +93,7 @@ class RemoteClientController(
     private var pendingPreviewFrames: RemoteFramesTelemetry? = null
 
     private var fileListJob: Job? = null
+    private var trashListJob: Job? = null
     private val downloadMutexLock = Any()
     private val downloadMutexes = mutableMapOf<String, Mutex>()
     private val protectedCacheLock = Any()
@@ -692,6 +701,65 @@ class RemoteClientController(
         return target.takeIf { it.isFile && it.length() == entry.size }
     }
 
+    fun refreshTrashList(query: String = "", offset: Int = 0, limit: Int = 200) {
+        val current = session
+        if (current == null || !_state.value.isRemoteActive) {
+            _trashList.value = RemoteFileListState(
+                loaded = true,
+                error = "未连接 Host",
+                scope = "trash",
+                query = query
+            )
+            return
+        }
+        trashListJob?.cancel()
+        _trashList.value = RemoteFileListState(
+            loading = true,
+            scope = "trash",
+            query = query,
+            offset = offset,
+            limit = limit
+        )
+        trashListJob = scope.launch {
+            val self = coroutineContext[Job]
+            try {
+                val page = withContext(Dispatchers.IO) {
+                    current.listFiles(
+                        "trash",
+                        offset.coerceAtLeast(0),
+                        limit.coerceIn(1, 200),
+                        query.trim().takeIf(String::isNotBlank)
+                    )
+                }
+                if (trashListJob !== self) return@launch
+                if (_state.value.isRemoteActive) {
+                    _trashList.value = RemoteFileListState(
+                        loading = false,
+                        loaded = true,
+                        scope = "trash",
+                        query = query,
+                        offset = page.offset,
+                        limit = page.limit,
+                        total = page.total,
+                        files = page.files
+                    )
+                }
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: Throwable) {
+                if (trashListJob !== self) return@launch
+                if (failure is RemoteClientHttpException && failure.requiresNewSession) {
+                    expireSession(current, failure.message ?: "Host 会话已失效，请重新连接")
+                }
+                _trashList.value = _trashList.value.copy(
+                    loading = false,
+                    loaded = true,
+                    error = failure.message?.takeIf(String::isNotBlank) ?: "无法读取 Host 回收站"
+                )
+            }
+        }
+    }
+
     suspend fun downloadFile(entry: RemoteFileEntry): Result<File> {
         val current = session
         if (current == null || !_state.value.isRemoteActive) {
@@ -811,6 +879,111 @@ class RemoteClientController(
         executeJsonAndWait(RemoteCommand.DeleteRemoteFile(fileId))
     }
 
+    suspend fun importMedia(context: Context, uri: Uri): Result<RemoteMediaImportResult> {
+        val current = session ?: return Result.failure(IllegalStateException("未连接 Host"))
+        if (!_state.value.isRemoteActive) return Result.failure(IllegalStateException("未连接 Host"))
+        if (_state.value.role != RemoteSessionRole.CONTROL) {
+            return Result.failure(
+                RemoteMediaImportException(
+                    ExternalMediaImportError.COPY_FAILED,
+                    "当前为只读会话，请扫描 Host 控制二维码"
+                )
+            )
+        }
+        return withContext(Dispatchers.IO) {
+            var temporary: File? = null
+            try {
+                val resolver = context.contentResolver
+                var displayName: String? = null
+                var reportedSize: Long? = null
+                runCatching {
+                    resolver.query(
+                        uri,
+                        arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                        null,
+                        null,
+                        null
+                    )?.use { cursor ->
+                        if (cursor.moveToFirst()) {
+                            val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                            val sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE)
+                            if (nameIndex >= 0 && !cursor.isNull(nameIndex)) {
+                                displayName = cursor.getString(nameIndex)
+                            }
+                            if (sizeIndex >= 0 && !cursor.isNull(sizeIndex)) {
+                                reportedSize = cursor.getLong(sizeIndex).takeIf { it > 0L }
+                            }
+                        }
+                    }
+                }
+                val mime = resolver.getType(uri)
+                val name = displayName?.takeIf(String::isNotBlank)?.take(255)
+                    ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf(String::isNotBlank)?.take(255)
+                    ?: "upload.bin"
+                val descriptorSize = runCatching {
+                    resolver.openFileDescriptor(uri, "r")?.use { it.statSize }
+                }.getOrNull()?.takeIf { it > 0L }
+                var length = reportedSize ?: descriptorSize
+                if (length == null) {
+                    val uploadDirectory = File(cacheRoot(), "remote-uploads").apply {
+                        check(isDirectory || mkdirs()) { "无法创建上传缓存目录" }
+                    }
+                    val target = File(uploadDirectory, "upload-${UUID.randomUUID()}.partial")
+                    temporary = target
+                    resolver.openInputStream(uri)?.use { input ->
+                        FileOutputStream(target).use { output ->
+                            val buffer = ByteArray(64 * 1024)
+                            var copied = 0L
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read < 0) break
+                                if (read == 0) continue
+                                copied += read
+                                check(copied <= MAX_UPLOAD_BYTES) { "文件超过 Host 上传上限" }
+                                output.write(buffer, 0, read)
+                            }
+                        }
+                    } ?: throw IOException("无法读取所选文件")
+                    length = target.length()
+                }
+                check(length > 0L) { "文件为空" }
+                check(length <= MAX_UPLOAD_BYTES) { "文件超过 Host 上传上限" }
+                val localTemp = temporary
+                val source = if (localTemp != null) {
+                    localTemp.inputStream()
+                } else {
+                    resolver.openInputStream(uri) ?: throw IOException("无法读取所选文件")
+                }
+                source.use { input ->
+                    val response = current.uploadFile(name, mime, length, input)
+                    refreshSignal.trySend(Unit)
+                    Result.success(
+                        RemoteMediaImportResult(
+                            fileId = response.optString("fileId").takeIf(String::isNotBlank),
+                            name = response.optString("name").takeIf(String::isNotBlank) ?: name,
+                            scope = response.optString("scope").takeIf(String::isNotBlank) ?: "captures",
+                            size = response.optLong("size", length)
+                        )
+                    )
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Throwable) {
+                Result.failure(failure)
+            } finally {
+                temporary?.delete()
+            }
+        }
+    }
+
+    suspend fun restoreRemoteFile(fileId: String) {
+        executeJsonAndWait(RemoteCommand.RestoreRemoteFile(fileId))
+    }
+
+    suspend fun deleteRemoteTrashFile(fileId: String) {
+        executeJsonAndWait(RemoteCommand.DeleteRemoteTrashFile(fileId))
+    }
+
     suspend fun renameRemoteFile(fileId: String, stem: String): RemoteFileRenameResult {
         val response = executeJsonAndWait(RemoteCommand.RenameRemoteFile(fileId, stem))
         val result = response.optJSONObject("result")
@@ -921,7 +1094,10 @@ class RemoteClientController(
     private fun clearFiles() {
         fileListJob?.cancel()
         fileListJob = null
+        trashListJob?.cancel()
+        trashListJob = null
         _fileList.value = RemoteFileListState()
+        _trashList.value = RemoteFileListState()
         _fileTransfers.value = emptyMap()
         synchronized(retainedCacheLock) {
             retainedCachePaths.clear()
@@ -1083,6 +1259,8 @@ class RemoteClientController(
         is RemoteCommand.ConfigureSequence -> "sequence.configure"
         is RemoteCommand.StartSequence -> "sequence.start"
         is RemoteCommand.SetSequenceDocument -> "sequence.document.set"
+        is RemoteCommand.SaveSequenceTemplate -> "sequence.template.save"
+        is RemoteCommand.LoadSequenceTemplate -> "sequence.template.load"
         RemoteCommand.PauseSequence -> "sequence.pause"
         RemoteCommand.ResumeSequence -> "sequence.resume"
         RemoteCommand.StopSequence -> "sequence.stop"
@@ -1170,6 +1348,7 @@ class RemoteClientController(
         RemoteCommand.SolarStartManualRecording -> "solar.manual.record"
         RemoteCommand.SolarFinishManualTrial -> "solar.manual.finish"
         is RemoteCommand.SolarStartReciprocating -> "solar.reciprocating.start"
+        is RemoteCommand.SolarReconstruct -> "solar.reconstruct"
         RemoteCommand.SolarCancel -> "solar.cancel"
         RemoteCommand.SolarCancelHardware -> "solar.cancelHardware"
         RemoteCommand.ScanGuideCameras -> "guide.camera.scan"
@@ -1211,6 +1390,8 @@ class RemoteClientController(
         is RemoteCommand.SetRecordFormat -> "camera.recordFormat.set"
         is RemoteCommand.SetRecordLimit -> "camera.recordLimit.set"
         is RemoteCommand.DeleteRemoteFile -> "file.delete"
+        is RemoteCommand.RestoreRemoteFile -> "file.restore"
+        is RemoteCommand.DeleteRemoteTrashFile -> "file.trash.delete"
         is RemoteCommand.RenameRemoteFile -> "file.rename"
         is RemoteCommand.StartAutofocus -> "focuser.autofocus.start"
         RemoteCommand.StopAutofocus -> "focuser.autofocus.stop"
@@ -1234,6 +1415,7 @@ class RemoteClientController(
         const val MAX_RETRY_DELAY_MS = 8_000L
         const val MANUAL_LEASE_MS = 1_200
         const val MANUAL_RENEW_INTERVAL_MS = 400L
+        const val MAX_UPLOAD_BYTES = 8L * 1024L * 1024L * 1024L
         const val MAX_DOWNLOAD_BYTES = 2L * 1024L * 1024L * 1024L
         const val MAX_CACHE_BYTES = 512L * 1024L * 1024L
         private const val MIN_FREE_SPACE_BYTES = 32L * 1024L * 1024L
@@ -1412,7 +1594,8 @@ internal class RemoteClientHttpSession private constructor(
                 scope = entry.optString("scope"),
                 kind = entry.optString("kind").uppercase(),
                 size = entry.optLong("size", 0L),
-                modifiedMs = entry.optLong("modifiedMs", 0L)
+                modifiedMs = entry.optLong("modifiedMs", 0L),
+                expiresAtMs = entry.optLongOrNull("expiresAtMs")
             )
         }
         return RemoteFilePage(
@@ -1421,6 +1604,65 @@ internal class RemoteClientHttpSession private constructor(
             offset = root.optInt("offset", offset),
             limit = root.optInt("limit", limit)
         )
+    }
+
+    fun uploadFile(name: String, mime: String?, length: Long, input: InputStream): JSONObject {
+        val query = buildString {
+            append("name=").append(urlEncode(name))
+            if (!mime.isNullOrBlank()) append("&mime=").append(urlEncode(mime))
+        }
+        val connection = URL(baseUrl, "api/v1/files/import?$query").openConnection() as HttpURLConnection
+        connection.requestMethod = "POST"
+        connection.instanceFollowRedirects = false
+        connection.connectTimeout = 6_000
+        connection.readTimeout = 120_000
+        connection.doOutput = true
+        connection.setRequestProperty("Accept", "application/json")
+        connection.setRequestProperty("Content-Type", "application/octet-stream")
+        connection.setRequestProperty("Cookie", cookie)
+        connection.setRequestProperty("Connection", "close")
+        connection.setFixedLengthStreamingMode(length)
+        try {
+            connection.outputStream.use { output ->
+                val buffer = ByteArray(64 * 1024)
+                var remaining = length
+                while (remaining > 0L) {
+                    val read = input.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
+                    if (read < 0) throw IOException("文件在读取过程中发生变化")
+                    if (read == 0) continue
+                    output.write(buffer, 0, read)
+                    remaining -= read
+                }
+                output.flush()
+            }
+            val code = connection.responseCode
+            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+            val body = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            val root = runCatching { JSONObject(body) }.getOrNull()
+            if (code in 200..299) {
+                if (root == null || !root.optBoolean("ok", false)) {
+                    throw RemoteClientHttpException(
+                        code,
+                        root?.optString("message")?.takeIf(String::isNotBlank)
+                            ?: "Host rejected file import",
+                        false
+                    )
+                }
+                return root
+            }
+            val reasonName = root?.optString("reason").orEmpty()
+            val reason = ExternalMediaImportError.entries.firstOrNull { it.name == reasonName }
+            val message = root?.optString("message")?.takeIf(String::isNotBlank)
+                ?: "Host returned HTTP $code"
+            if (reason != null) throw RemoteMediaImportException(reason, message)
+            throw RemoteClientHttpException(
+                code,
+                message,
+                requiresNewSession = code == HttpURLConnection.HTTP_UNAUTHORIZED
+            )
+        } finally {
+            connection.disconnect()
+        }
     }
 
     fun downloadFile(id: String, target: File, onProgress: (Long, Long?) -> Unit) {
@@ -1985,7 +2227,10 @@ internal class RemoteClientHttpSession private constructor(
                     endStopTracking = sequence?.optBoolean("endStopTracking", false) ?: false,
                     endGoHome = sequence?.optBoolean("endGoHome", false) ?: false,
                     endCloseCover = sequence?.optBoolean("endCloseCover", false) ?: false,
-                    targets = sequenceTargets
+                    targets = sequenceTargets,
+                    templates = sequence?.optJSONArray("templates").strings(),
+                    setTemplates = sequence?.optJSONArray("setTemplates").strings(),
+                    savedTargets = sequence?.optJSONArray("savedTargets").strings()
                 ),
                 stack = RemoteStackTelemetry(
                     phase = stack?.optString("phase")?.takeIf(String::isNotBlank) ?: "empty",
@@ -2109,6 +2354,11 @@ internal class RemoteClientHttpException(
     val statusCode: Int,
     message: String,
     val requiresNewSession: Boolean
+) : IllegalStateException(message)
+
+class RemoteMediaImportException(
+    val reason: ExternalMediaImportError,
+    message: String
 ) : IllegalStateException(message)
 
 private fun org.json.JSONArray?.strings(): List<String> {
@@ -2257,7 +2507,25 @@ private fun parseSolarScan(obj: JSONObject?): RemoteSolarScanTelemetry {
         pairOffsetNorthArcsec = obj.optDoubleOrNull("pairOffsetNorthArcsec"),
         weakFrames = obj.optInt("weakFrames", 0).coerceAtLeast(0),
         hasRequiredDispersion = obj.optBoolean("hasRequiredDispersion", false),
-        hasRuns = obj.optBoolean("hasRuns", false)
+        hasRuns = obj.optBoolean("hasRuns", false),
+        lastReconstruction = obj.optJSONObject("lastReconstruction")?.let { record ->
+            RemoteSolarReconstructionTelemetry(
+                id = record.optString("id"),
+                title = record.optString("title"),
+                completedAtUtc = record.optStringOrNull("completedAtUtc"),
+                files = record.optJSONArray("files").objects().map { file ->
+                    RemoteSolarReconstructionFileTelemetry(
+                        fileId = file.optString("fileId"),
+                        name = file.optString("name"),
+                        product = file.optString("product"),
+                        scope = file.optString("scope").takeIf(String::isNotBlank) ?: "captures",
+                        kind = file.optString("kind").uppercase(),
+                        size = file.optLong("size", 0L).coerceAtLeast(0L),
+                        modifiedMs = file.optLong("modifiedMs", 0L).coerceAtLeast(0L)
+                    )
+                }
+            )
+        }
     )
 }
 

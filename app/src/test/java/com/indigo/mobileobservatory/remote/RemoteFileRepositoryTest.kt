@@ -179,6 +179,30 @@ class RemoteFileRepositoryTest {
         assertTrue(!frame.exists())
     }
 
+    @Test
+    fun trashEntriesAreListedByOpaqueIdAndExcludeSidecars() {
+        val trash = File(recordings, ".trash").apply { mkdirs() }
+        write(File(trash, "old.jpg"), "old")
+        write(File(trash, "clip.mp4"), "clip")
+        write(File(trash, ".entry-secret.json"), "{}")
+        write(File(trash, "old.jpg.capture.json"), "{}")
+        write(File(trash, "frame.fits.hdr"), "hdr")
+        val repository = RemoteFileRepository(captures, recordings)
+
+        val page = repository.listTrash(0, 10, null)
+        assertEquals(setOf("old.jpg", "clip.mp4"), page.files.map { it.name }.toSet())
+        val entry = page.files.first { it.name == "old.jpg" }
+        assertTrue(entry.id.matches(Regex("f-[0-9a-f]{24}")))
+        assertEquals("JPG", entry.kind)
+        assertEquals(entry.file.canonicalPath, repository.findTrash(entry.id)?.file?.canonicalPath)
+        assertNull(repository.findTrash("f-000000000000000000000000"))
+        assertEquals(0, repository.listTrash(0, 10, "missing").total)
+        val json = org.json.JSONObject(RemoteFileRepository.trashPageJson(page))
+        val first = json.getJSONArray("files").getJSONObject(0)
+        assertEquals("trash", first.getString("scope"))
+        assertTrue(first.has("expiresAtMs"))
+    }
+
     private fun write(file: File, text: String) {
         file.parentFile?.mkdirs()
         file.writeText(text)

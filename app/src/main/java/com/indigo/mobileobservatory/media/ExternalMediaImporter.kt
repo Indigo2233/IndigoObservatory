@@ -10,6 +10,7 @@ import com.indigo.mobileobservatory.recording.SERReader
 import com.indigo.mobileobservatory.util.FitsHeaderParser
 import java.io.File
 import java.io.FileOutputStream
+import java.io.InputStream
 import java.io.RandomAccessFile
 import java.util.UUID
 import kotlinx.coroutines.currentCoroutineContext
@@ -44,6 +45,79 @@ object ExternalMediaImporter {
     internal suspend fun importFitsFrame(context: Context, uri: Uri, directory: File): File =
         copyIntoLibrary(context, Intent(Intent.ACTION_VIEW, uri), directory)
 
+    /** Host-side streaming import used by authenticated remote uploads. */
+    suspend fun importStream(
+        context: Context,
+        displayName: String,
+        mime: String?,
+        length: Long,
+        input: InputStream
+    ): File {
+        val extension = supportedExtension(displayName, mime)
+            ?: throw ExternalMediaImportException(ExternalMediaImportError.UNSUPPORTED)
+        val limit = when (extension) {
+            "ser", "pser" -> MAX_SER_BYTES
+            "fit", "fits" -> MAX_FITS_BYTES
+            else -> MAX_IMAGE_BYTES
+        }
+        if (length <= 0L) throw ExternalMediaImportException(ExternalMediaImportError.MISSING_FILE)
+        if (length > limit) throw ExternalMediaImportException(ExternalMediaImportError.TOO_LARGE)
+        val root = context.getExternalFilesDir(if (extension in setOf("ser", "pser")) "recordings" else "captures")
+            ?: throw ExternalMediaImportException(ExternalMediaImportError.NO_SPACE)
+        val directory = File(root, when (extension) {
+            "ser" -> "SER"
+            "pser" -> "PSER"
+            "fit", "fits" -> "FITS"
+            else -> "JPG"
+        })
+        if (!directory.isDirectory && !directory.mkdirs()) {
+            throw ExternalMediaImportException(ExternalMediaImportError.NO_SPACE)
+        }
+        val budget = minOf(limit, (directory.usableSpace - RESERVE_BYTES).coerceAtLeast(0))
+        if (budget < length) {
+            throw ExternalMediaImportException(
+                if (budget < limit) ExternalMediaImportError.NO_SPACE else ExternalMediaImportError.TOO_LARGE
+            )
+        }
+        val stem = importStem(displayName)
+        val token = UUID.randomUUID().toString()
+        val partial = File(directory, ".partial-import-$token")
+        val result = File(directory, "$stem-import-$token.$extension")
+        val coroutine = currentCoroutineContext()
+        try {
+            FileOutputStream(partial).use { output ->
+                val buffer = ByteArray(64 * 1024)
+                var count = 0L
+                while (count < length) {
+                    coroutine.ensureActive()
+                    val wanted = minOf(buffer.size.toLong(), length - count).toInt()
+                    val read = input.read(buffer, 0, wanted)
+                    if (read < 0) throw ExternalMediaImportException(ExternalMediaImportError.INVALID_FILE)
+                    if (read == 0) continue
+                    count += read
+                    if (directory.usableSpace < RESERVE_BYTES + read) {
+                        throw ExternalMediaImportException(ExternalMediaImportError.NO_SPACE)
+                    }
+                    output.write(buffer, 0, read)
+                }
+                output.fd.sync()
+            }
+            coroutine.ensureActive()
+            validateContent(partial, extension)
+            coroutine.ensureActive()
+            if (!partial.renameTo(result)) throw ExternalMediaImportException(ExternalMediaImportError.COPY_FAILED)
+            return result
+        } finally {
+            if (partial.exists()) partial.delete()
+        }
+    }
+
+    private fun importStem(displayName: String?): String =
+        (displayName ?: "file").substringBeforeLast('.').map { character ->
+            if (character.isISOControl() || character in "/\\:*?\"<>|") '_' else character
+        }.joinToString("").replace(Regex("\\.partial", RegexOption.IGNORE_CASE), "_partial")
+            .trim(' ', '.', '_').take(70).ifBlank { "file" }
+
     private suspend fun copyIntoLibrary(context: Context, intent: Intent, fitsDirectory: File?): File {
         val uri = contentUri(intent) ?: throw ExternalMediaImportException(ExternalMediaImportError.MISSING_FILE)
         val resolver = context.contentResolver
@@ -76,10 +150,7 @@ object ExternalMediaImporter {
             if (!directory.isDirectory && !directory.mkdirs()) throw ExternalMediaImportException(ExternalMediaImportError.NO_SPACE)
             val budget = minOf(limit, (directory.usableSpace - RESERVE_BYTES).coerceAtLeast(0))
             if (budget <= 0 || reportedSize?.let { it > budget } == true) throw ExternalMediaImportException(ExternalMediaImportError.NO_SPACE)
-            val stem = (displayName ?: "file").substringBeforeLast('.').map { character ->
-                if (character.isISOControl() || character in "/\\:*?\"<>|") '_' else character
-            }.joinToString("").replace(Regex("\\.partial", RegexOption.IGNORE_CASE), "_partial")
-                .trim(' ', '.', '_').take(70).ifBlank { "file" }
+            val stem = importStem(displayName)
             val token = UUID.randomUUID().toString()
             val partial = File(directory, ".partial-import-$token")
             val result = File(directory, "$stem-import-$token.$extension")

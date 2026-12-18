@@ -113,6 +113,10 @@ fun SequenceAdvancedEditor(
     val canRedo by runtime.canRedo.collectAsStateWithPageLifecycle()
     val locked by runtime.locked.collectAsStateWithPageLifecycle()
     val runState by runtime.state.collectAsStateWithPageLifecycle()
+    val remoteCatalog by runtime.templateCatalog.collectAsStateWithPageLifecycle()
+    val templateNames = remoteCatalog?.templates ?: runtime.templateNames()
+    val setTemplateNames = remoteCatalog?.setTemplates ?: runtime.setTemplateNames()
+    val savedTargetNames = remoteCatalog?.savedTargets ?: runtime.savedTargetNames()
     val editing = enabled && !locked
     if (root == null || generation < 0) return
     drag.gapPx = with(density) { 8.dp.toPx() }
@@ -283,7 +287,7 @@ fun SequenceAdvancedEditor(
                         SequenceAddPanel(
                             slot = adding?.slot ?: SequenceSlot.Item,
                             chinese = chinese,
-                            templates = runtime.templateNames(),
+                            templates = templateNames,
                             onPickInstruction = { entry ->
                                 val parent = adding?.parentId ?: start?.id
                                 if (parent != null && editing) {
@@ -302,8 +306,8 @@ fun SequenceAdvancedEditor(
                                     )
                                 }
                             },
-                            setTemplates = runtime.setTemplateNames(),
-                            savedTargets = runtime.savedTargetNames(),
+                            setTemplates = setTemplateNames,
+                            savedTargets = savedTargetNames,
                             onInsertTemplate = { name ->
                                 val parent = adding?.parentId ?: start?.id
                                 if (parent != null && editing) fileAction { runtime.insertSetTemplate(parent, name) }
@@ -356,7 +360,7 @@ fun SequenceAdvancedEditor(
             SequenceAddPanel(
                 slot = request.slot,
                 chinese = chinese,
-                templates = runtime.templateNames(),
+                templates = templateNames,
                 onPickInstruction = { entry ->
                     if (editing) runtime.editSequence { addSequenceNode(it, request.parentId, entry.id) }
                     adding = null
@@ -377,8 +381,8 @@ fun SequenceAdvancedEditor(
                     }
                     adding = null
                 },
-                setTemplates = runtime.setTemplateNames(),
-                savedTargets = runtime.savedTargetNames(),
+                setTemplates = setTemplateNames,
+                savedTargets = savedTargetNames,
                 onInsertTemplate = { name ->
                     if (editing) fileAction { runtime.insertSetTemplate(request.parentId, name) }
                     adding = null

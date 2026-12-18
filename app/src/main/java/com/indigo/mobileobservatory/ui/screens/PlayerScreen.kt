@@ -50,6 +50,8 @@ import androidx.compose.ui.window.DialogProperties
 import android.graphics.BitmapFactory
 import com.indigo.mobileobservatory.R
 import com.indigo.mobileobservatory.media.LibraryImportViewModel
+import com.indigo.mobileobservatory.media.LibraryImportState
+import com.indigo.mobileobservatory.media.ExternalMediaImportError
 import com.indigo.mobileobservatory.media.StillFitsInspection
 import com.indigo.mobileobservatory.media.StillFitsMetadata
 import com.indigo.mobileobservatory.media.MediaImageEditSettings
@@ -73,6 +75,7 @@ import com.indigo.mobileobservatory.remote.RemoteClientState
 import com.indigo.mobileobservatory.remote.RemoteFileEntry
 import com.indigo.mobileobservatory.remote.RemoteFileListState
 import com.indigo.mobileobservatory.remote.RemoteFileTransfer
+import com.indigo.mobileobservatory.remote.RemoteMediaImportException
 import androidx.core.content.FileProvider
 import android.widget.Toast
 import com.indigo.mobileobservatory.stacking.StackBitmap
@@ -224,14 +227,46 @@ fun PlayerScreen(
     var showFilePicker by rememberSaveable { mutableStateOf(true) }
     val emptyRemoteState = remember { MutableStateFlow(RemoteClientState()) }
     val emptyRemoteFiles = remember { MutableStateFlow(RemoteFileListState()) }
+    val emptyRemoteTrash = remember { MutableStateFlow(RemoteFileListState()) }
     val emptyRemoteTransfers = remember { MutableStateFlow(emptyMap<String, RemoteFileTransfer>()) }
     val remoteState by (remoteClient?.state ?: emptyRemoteState).collectAsStateWithPageLifecycle()
     val remoteActive = remoteState.isRemoteActive
     val remoteFiles by (remoteClient?.fileList ?: emptyRemoteFiles).collectAsStateWithPageLifecycle()
+    val remoteTrash by (remoteClient?.trashList ?: emptyRemoteTrash).collectAsStateWithPageLifecycle()
     val remoteTransfers by (remoteClient?.fileTransfers ?: emptyRemoteTransfers)
         .collectAsStateWithPageLifecycle()
     var pendingRemoteEntry by remember { mutableStateOf<RemoteFileEntry?>(null) }
     var selectedRemoteEntry by remember { mutableStateOf<RemoteFileEntry?>(null) }
+    val remoteRestoreTrash: (suspend (List<RemoteFileEntry>) -> Int)? = if (remoteActive) {
+        { entries ->
+            var failures = 0
+            for (entry in entries) {
+                try {
+                    remoteClient?.restoreRemoteFile(entry.id) ?: error("未连接 Host")
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Throwable) {
+                    failures++
+                }
+            }
+            failures
+        }
+    } else null
+    val remoteDeleteTrash: (suspend (List<RemoteFileEntry>) -> Int)? = if (remoteActive) {
+        { entries ->
+            var failures = 0
+            for (entry in entries) {
+                try {
+                    remoteClient?.deleteRemoteTrashFile(entry.id) ?: error("未连接 Host")
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Throwable) {
+                    failures++
+                }
+            }
+            failures
+        }
+    } else null
     com.indigo.mobileobservatory.ui.components.ReportObservatoryImmersion(selectedFile != null && !showFilePicker)
     var refreshTrigger by remember { mutableIntStateOf(0) }
     val importer: LibraryImportViewModel = androidx.lifecycle.viewmodel.compose.viewModel(key = "library-import")
@@ -239,6 +274,38 @@ fun PlayerScreen(
     var lastImportCompletion by rememberSaveable { mutableStateOf<String?>(null) }
     val importPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) importer.importFile(uri)
+    }
+    var remoteImporting by remember { mutableStateOf(false) }
+    var remoteImportError by remember { mutableStateOf<ExternalMediaImportError?>(null) }
+    var remoteImportRevision by remember { mutableLongStateOf(0L) }
+    var remoteImportJob by remember { mutableStateOf<Job?>(null) }
+    val remoteImportPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null && remoteActive) {
+            remoteImporting = true
+            remoteImportError = null
+            remoteImportJob = scope.launch {
+                val result = remoteClient?.importMedia(context, uri)
+                    ?: Result.failure(IllegalStateException("未连接 Host"))
+                remoteImporting = false
+                remoteImportJob = null
+                result.onSuccess {
+                    remoteImportRevision++
+                    selectedCategory = MediaCategory.RECENT
+                    refreshTrigger++
+                    if (showFilePicker && selectedFile == null) listState.scrollToItem(0)
+                }.onFailure { failure ->
+                    remoteImportError = (failure as? RemoteMediaImportException)?.reason
+                        ?: ExternalMediaImportError.COPY_FAILED
+                }
+            }
+        }
+    }
+    LaunchedEffect(remoteActive) {
+        if (!remoteActive) {
+            remoteImportJob?.cancel()
+            remoteImportJob = null
+            remoteImporting = false
+        }
     }
     LaunchedEffect(importState.completionId) {
         if (isWorkspace && importState.completionId != null && importState.completionId != lastImportCompletion) {
@@ -483,11 +550,23 @@ fun PlayerScreen(
                 }
             },
             isWorkspace = isWorkspace, onCamera = onCamera,
-            onImport = if (remoteActive) null else onImport ?: if (isWorkspace) ({ importPicker.launch(arrayOf("*/*")) }) else null,
+            onImport = if (remoteActive) {
+                if (remoteState.isController && "files.import" in remoteState.capabilities) {
+                    { remoteImportPicker.launch(arrayOf("*/*")) }
+                } else null
+            } else onImport ?: if (isWorkspace) ({ importPicker.launch(arrayOf("*/*")) }) else null,
             onPostStack = if (remoteActive) null else onPostStack,
             onPlateSolve = if (remoteActive) null else onPlateSolve,
-            importState = if (isWorkspace && !remoteActive) importState else null,
-            onCancelImport = importer::cancel,
+            importState = if (remoteActive) {
+                LibraryImportState(
+                    busy = remoteImporting,
+                    revision = remoteImportRevision,
+                    error = remoteImportError
+                )
+            } else if (isWorkspace) importState else null,
+            onCancelImport = if (remoteActive) {
+                { remoteImportJob?.cancel(); remoteImportJob = null; remoteImporting = false }
+            } else importer::cancel,
             onRemoteDelete = if (remoteActive) {
                 { targets ->
                     val client = remoteClient
@@ -514,6 +593,12 @@ fun PlayerScreen(
                 }
             } else null,
             remoteMode = remoteActive,
+            remoteTrash = if (remoteActive) remoteTrash else null,
+            onRefreshRemoteTrash = if (remoteActive) {
+                { remoteClient?.refreshTrashList() }
+            } else null,
+            onRemoteRestoreTrash = remoteRestoreTrash,
+            onRemoteDeleteTrash = remoteDeleteTrash,
             onRefresh = ::refreshLibrary
         )
     } else {

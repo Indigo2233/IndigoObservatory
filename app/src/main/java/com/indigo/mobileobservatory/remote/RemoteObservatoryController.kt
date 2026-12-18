@@ -30,14 +30,20 @@ import com.indigo.mobileobservatory.mount.MountMotionType
 import com.indigo.mobileobservatory.mount.MountTrackingRate
 import com.indigo.mobileobservatory.mount.SolarSweepControl
 import com.indigo.mobileobservatory.mount.SolarSweepRate
+import com.indigo.mobileobservatory.solar.SolarOutputProduct
 import com.indigo.mobileobservatory.solar.SOLAR_REPEAT_SWEEP_COUNTS
+import com.indigo.mobileobservatory.solar.SolarReconstructionSettingsCodec
 import com.indigo.mobileobservatory.solar.SolarSlitMode
 import com.indigo.mobileobservatory.media.MediaRename
+import com.indigo.mobileobservatory.media.ExternalMediaImporter
+import com.indigo.mobileobservatory.media.ExternalMediaImportError
+import com.indigo.mobileobservatory.media.ExternalMediaImportException
 import com.indigo.mobileobservatory.media.MediaTrash
 import com.indigo.mobileobservatory.recording.MediaCategory
 import com.indigo.mobileobservatory.recording.MediaLibrary
 import com.indigo.mobileobservatory.sequence.SequenceEditorMode
 import com.indigo.mobileobservatory.sequence.SequenceFeature
+import com.indigo.mobileobservatory.sequence.SequenceTemplateKind
 import com.indigo.mobileobservatory.sequence.SimpleExposureRow
 import com.indigo.mobileobservatory.sequence.SimpleSequenceDraft
 import com.indigo.mobileobservatory.sequence.SimpleSequenceTarget
@@ -54,6 +60,8 @@ import com.indigo.mobileobservatory.ui.viewmodel.CameraViewModel
 import com.indigo.mobileobservatory.ui.viewmodel.SolarScanViewModel
 import com.indigo.mobileobservatory.ui.viewmodel.toRemoteJson
 import java.io.Closeable
+import java.io.File
+import java.io.InputStream
 import java.security.SecureRandom
 import java.time.Instant
 import java.util.Base64
@@ -81,7 +89,7 @@ import org.json.JSONObject
 class RemoteObservatoryController internal constructor(
     private val context: Context,
     private val viewModel: CameraViewModel
-) : RemoteHostPort, RemoteFilePort, Closeable {
+) : RemoteHostPort, RemoteFilePort, RemoteMediaImportPort, Closeable {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val _state = MutableStateFlow(RemoteObservatoryState())
     val state: StateFlow<RemoteObservatoryState> = _state.asStateFlow()
@@ -780,6 +788,9 @@ class RemoteObservatoryController internal constructor(
                 .put("mosaicCenterRaHours", target.mosaicCenterRaHours ?: JSONObject.NULL)
                 .put("mosaicCenterDecDeg", target.mosaicCenterDecDeg ?: JSONObject.NULL)
         }))
+        sequenceObject.put("templates", JSONArray(sequence.templateNames()))
+            .put("setTemplates", JSONArray(sequence.setTemplateNames()))
+            .put("savedTargets", JSONArray(sequence.savedTargetNames()))
 
         val stackObject = JSONObject()
             .put("phase", stack.phase.name.lowercase())
@@ -899,6 +910,10 @@ class RemoteObservatoryController internal constructor(
         query: String?
     ): String {
         require(context.role == RemoteSessionRole.CONTROL) { "control session required" }
+        if (scope?.trim()?.equals("trash", ignoreCase = true) == true) {
+            val page = fileRepository.listTrash(offset, limit, query)
+            return RemoteFileRepository.trashPageJson(page)
+        }
         val page = fileRepository.list(scope, offset, limit, query)
         return RemoteFileRepository.pageJson(page)
     }
@@ -917,12 +932,72 @@ class RemoteObservatoryController internal constructor(
         )
     }
 
+    override fun importRemoteMedia(
+        context: RemoteRequestContext,
+        name: String,
+        mime: String?,
+        length: Long,
+        input: InputStream
+    ): RemoteImportResult {
+        require(context.role == RemoteSessionRole.CONTROL) { "control session required" }
+        val result = runCatching {
+            runBlocking {
+                withContext(Dispatchers.IO) {
+                    ExternalMediaImporter.importStream(
+                        this@RemoteObservatoryController.context,
+                        name,
+                        mime,
+                        length,
+                        input
+                    )
+                }
+            }
+        }
+        return result.fold(
+            onSuccess = { file ->
+                fileRepository.invalidate()
+                val scope = if (file.extension.lowercase() in setOf("ser", "pser")) "recordings" else "captures"
+                val entry = fileRepository.findByFile(file, scope)
+                RemoteImportResult(
+                    200,
+                    JSONObject()
+                        .put("ok", true)
+                        .put("fileId", entry?.id ?: JSONObject.NULL)
+                        .put("name", file.name)
+                        .put("scope", scope)
+                        .put("size", file.length())
+                        .toString()
+                )
+            },
+            onFailure = { failure ->
+                val reason = (failure as? ExternalMediaImportException)?.reason
+                    ?: ExternalMediaImportError.COPY_FAILED
+                val status = when (reason) {
+                    ExternalMediaImportError.UNSUPPORTED -> 415
+                    ExternalMediaImportError.TOO_LARGE -> 413
+                    ExternalMediaImportError.NO_SPACE -> 507
+                    else -> 400
+                }
+                RemoteImportResult(
+                    status,
+                    JSONObject()
+                        .put("ok", false)
+                        .put("reason", reason.name)
+                        .put("message", failure.message ?: reason.name)
+                        .toString()
+                )
+            }
+        )
+    }
+
     private suspend fun executeOnMain(command: RemoteCommand): JSONObject? {
         var result: JSONObject? = null
         require(_state.value.phase == RemoteHostPhase.RUNNING) { "remote host is not running" }
         val sequenceCommand = command is RemoteCommand.ConfigureSequence ||
             command is RemoteCommand.StartSequence ||
             command is RemoteCommand.SetSequenceDocument ||
+            command is RemoteCommand.SaveSequenceTemplate ||
+            command is RemoteCommand.LoadSequenceTemplate ||
             command == RemoteCommand.PauseSequence ||
             command == RemoteCommand.ResumeSequence ||
             command == RemoteCommand.StopSequence
@@ -1095,6 +1170,15 @@ class RemoteObservatoryController internal constructor(
                 confirmRestart = command.confirmRestart
             )
             is RemoteCommand.SetSequenceDocument -> setSequenceDocument(command)
+            is RemoteCommand.SaveSequenceTemplate -> saveSequenceTemplate(command)
+            is RemoteCommand.LoadSequenceTemplate -> {
+                val kind = SequenceTemplateKind.fromWire(command.kind)
+                    ?: error("unsupported sequence template kind")
+                result = JSONObject().put(
+                    "json",
+                    viewModel.sequenceRuntime.readTemplateLibraryEntry(kind, command.name)
+                )
+            }
             RemoteCommand.PauseSequence -> viewModel.sequenceRuntime.pause()
             RemoteCommand.ResumeSequence -> viewModel.sequenceRuntime.resume()
             RemoteCommand.StopSequence -> viewModel.sequenceRuntime.stop()
@@ -1468,6 +1552,7 @@ class RemoteObservatoryController internal constructor(
                 solar.startReciprocating(viewModel, command.count, command.deleteSerAfterReconstruction)
                 check(solar.state.value.hardwareActive) { "solar reciprocating scan did not start" }
             }
+            is RemoteCommand.SolarReconstruct -> startSolarReconstruction(command)
             RemoteCommand.SolarCancel -> {
                 releaseSolarManualLease()
                 viewModel.solarScanViewModel.cancel()
@@ -1675,6 +1760,30 @@ class RemoteObservatoryController internal constructor(
                     .put("fileId", renamedEntry?.id ?: entry.id)
                     .put("fileName", renamed.name)
             }
+            is RemoteCommand.RestoreRemoteFile -> {
+                val entry = fileRepository.findTrash(command.fileId) ?: error("trash file not found")
+                val recordings = viewModel.getRecordingsDir()
+                val captures = viewModel.getCapturesDir()
+                val fallback = when (entry.kind.uppercase()) {
+                    "SER", "PSER", "MP4" -> recordings?.resolve(entry.kind.uppercase())
+                    "FIT", "FITS" -> {
+                        val root = if (entry.name.startsWith("stack-", ignoreCase = true)) captures else recordings
+                        root?.resolve("FITS")
+                    }
+                    else -> captures?.resolve("JPG")
+                } ?: error("storage unavailable")
+                val restored = withContext(Dispatchers.IO) {
+                    MediaTrash.restore(entry.file, fallback, listOfNotNull(recordings, captures))
+                }
+                check(restored) { "restore failed" }
+                fileRepository.invalidate()
+            }
+            is RemoteCommand.DeleteRemoteTrashFile -> {
+                val entry = fileRepository.findTrash(command.fileId) ?: error("trash file not found")
+                val deleted = withContext(Dispatchers.IO) { MediaTrash.delete(entry.file) }
+                check(deleted) { "trash delete failed" }
+                fileRepository.invalidate()
+            }
             is RemoteCommand.StartAutofocus -> {
                 requireFocuser()
                 viewModel.startStandaloneAutofocus(AutofocusSettings(
@@ -1880,6 +1989,42 @@ class RemoteObservatoryController internal constructor(
         val runtime = viewModel.sequenceRuntime
         require(!runtime.running() && !runtime.locked.value) { "sequence is running or locked" }
         runtime.importUnsavedDocument(command.json)
+    }
+
+    private fun saveSequenceTemplate(command: RemoteCommand.SaveSequenceTemplate) {
+        val kind = SequenceTemplateKind.fromWire(command.kind)
+            ?: error("unsupported sequence template kind")
+        viewModel.sequenceRuntime.saveTemplateLibraryEntry(kind, command.name, command.json)
+    }
+
+    private fun startSolarReconstruction(command: RemoteCommand.SolarReconstruct) {
+        val solar = viewModel.solarScanViewModel
+        requireSolarIdle(solar)
+        val source = fileRepository.find(command.fileId)
+            ?.takeIf { it.scope == "recordings" && it.kind == "SER" && it.file.isFile }
+            ?: error("solar source SER not found")
+        val flatFile = command.flatFileId?.let { id ->
+            val entry = fileRepository.find(id)
+                ?.takeIf { it.scope == "recordings" && it.kind == "SER" && it.file.isFile }
+                ?: error("solar flat SER not found")
+            entry.file
+        }
+        val settings = SolarReconstructionSettingsCodec.decode(JSONObject(command.settingsJson))
+        require(settings.flat.physicalSourcePath == null) {
+            "physical flat must be supplied as a Host file id"
+        }
+        require(!(settings.flat.synthetic && flatFile != null)) {
+            "synthetic and physical flat correction are mutually exclusive"
+        }
+        val effective = if (flatFile == null) settings else settings.copy(
+            flat = settings.flat.copy(physicalSourcePath = flatFile.canonicalPath)
+        )
+        val started = solar.startHostReconstruction(
+            file = source.file,
+            settings = effective,
+            onCommitted = { fileRepository.invalidate() }
+        )
+        check(started) { "solar reconstruction could not start" }
     }
 
     private fun connectAccessory(command: RemoteCommand.ConnectAccessory) {
@@ -2452,6 +2597,32 @@ class RemoteObservatoryController internal constructor(
         val lastManualEntry = state.lastManualTrialFile?.let { file ->
             fileRepository.findByFile(file, "recordings") ?: fileRepository.findByFile(file, "captures")
         }
+        val lastReconstruction = state.lastReconstruction
+        val reconstructionFiles = JSONArray()
+        lastReconstruction?.legs?.forEach { leg ->
+            val summary = leg.reconstruction ?: return@forEach
+            for (product in SolarOutputProduct.entries) {
+                val path = summary.pathFor(product) ?: continue
+                val entry = fileRepository.findByFile(File(path), "captures")
+                    ?: fileRepository.findByFile(File(path), "recordings")
+                    ?: continue
+                reconstructionFiles.put(JSONObject()
+                    .put("fileId", entry.id)
+                    .put("name", entry.name)
+                    .put("product", product.name)
+                    .put("scope", entry.scope)
+                    .put("kind", entry.kind)
+                    .put("size", entry.size)
+                    .put("modifiedMs", entry.modifiedMs))
+            }
+        }
+        val lastReconstructionObject = lastReconstruction?.let { record ->
+            JSONObject()
+                .put("id", record.id)
+                .put("title", record.title)
+                .put("completedAtUtc", record.completedAtUtc ?: JSONObject.NULL)
+                .put("files", reconstructionFiles)
+        } ?: JSONObject.NULL
         return JSONObject()
             .put("hardwareActive", state.hardwareActive)
             .put("manualTrialPreparing", state.manualTrialPreparing)
@@ -2492,6 +2663,7 @@ class RemoteObservatoryController internal constructor(
             .put("weakFrames", trials.sumOf { it.coverage.weakFrames })
             .put("hasRequiredDispersion", state.reconstructionSettings.hasRequiredDispersion)
             .put("hasRuns", state.runs.isNotEmpty())
+            .put("lastReconstruction", lastReconstructionObject)
     }
 
     private fun generateCredentials(): RemoteCredentials {

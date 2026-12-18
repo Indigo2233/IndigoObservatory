@@ -1433,4 +1433,7 @@
     <string name="remote_file_download_failed">Host file download failed</string>
     <string name="remote_file_manage_on_host">Host file operation failed</string>
     <string name="remote_client_view_only">View-only session. Scan the host control QR code to operate devices.</string>
+    <string name="solar_remote_reconstruct_host">Reconstruction runs on the Host. Only selected result files are downloaded.</string>
+    <string name="solar_remote_control_required">View-only session. Scan the Host control QR code to start a reconstruction.</string>
+    <string name="remote_feature_unavailable">The connected Host does not advertise this feature. Update the Host app.</string>
 </resources>

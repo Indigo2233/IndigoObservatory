@@ -28,6 +28,23 @@ internal class SequenceRunInterrupted(message: String) : IllegalStateException(m
 
 enum class SequenceEditorMode { Simple, Advanced }
 
+enum class SequenceTemplateKind(val wireName: String) {
+    SEQUENCE("sequence"),
+    SET("set"),
+    TARGET("target");
+
+    companion object {
+        fun fromWire(value: String): SequenceTemplateKind? =
+            entries.firstOrNull { it.wireName.equals(value, ignoreCase = true) }
+    }
+}
+
+data class SequenceTemplateCatalog(
+    val templates: List<String> = emptyList(),
+    val setTemplates: List<String> = emptyList(),
+    val savedTargets: List<String> = emptyList()
+)
+
 /**
  * Bridge to a remote Host-owned sequence. The Client edits its own draft and
  * submits it for execution; the Host remains the source of run state while the
@@ -48,7 +65,12 @@ interface SequenceRemoteSession {
     fun stop()
     fun skip()
     fun skipToEnd()
+    val templateCatalog: StateFlow<SequenceTemplateCatalog>
+    fun saveTemplate(kind: SequenceTemplateKind, name: String, json: String)
+    fun loadTemplate(kind: SequenceTemplateKind, name: String, onLoaded: (Result<String>) -> Unit)
 }
+
+private const val MAX_SEQUENCE_TEMPLATE_BYTES = 400_000L
 
 internal enum class SequenceDraftOpen { Opened, NeedsConfirmation, Busy }
 
@@ -174,17 +196,27 @@ class SequenceRuntime(
     private val _displayState = MutableStateFlow(SequenceRunState(SequencePhase.Idle))
     val state: StateFlow<SequenceRunState> = _displayState.asStateFlow()
     private var remoteStateJob: Job? = null
+    private var remoteTemplateJob: Job? = null
+    private val _remoteTemplateCatalog = MutableStateFlow<SequenceTemplateCatalog?>(null)
+    val templateCatalog: StateFlow<SequenceTemplateCatalog?> = _remoteTemplateCatalog.asStateFlow()
 
     fun attachRemote(session: SequenceRemoteSession?) {
         remoteStateJob?.cancel()
         remoteStateJob = null
+        remoteTemplateJob?.cancel()
+        remoteTemplateJob = null
         remoteSession.value = session
         if (session == null) {
             _displayState.value = _state.value
+            _remoteTemplateCatalog.value = null
         } else {
             _displayState.value = session.state.value
             remoteStateJob = scope.launch {
                 session.state.collect { _displayState.value = it }
+            }
+            _remoteTemplateCatalog.value = session.templateCatalog.value
+            remoteTemplateJob = scope.launch {
+                session.templateCatalog.collect { _remoteTemplateCatalog.value = it }
             }
         }
     }
@@ -314,7 +346,7 @@ class SequenceRuntime(
 
     internal fun savedDraftShown() { _showSavedDraft.value = false }
 
-    fun templateNames(): List<String> {
+    private fun localTemplateNames(): List<String> {
         templatesDir.mkdirs()
         return templatesDir.listFiles { file -> file.isFile && file.extension == "json" }
             ?.map { it.nameWithoutExtension }
@@ -322,11 +354,23 @@ class SequenceRuntime(
             ?: emptyList()
     }
 
-    fun setTemplateNames(): List<String> = listSnippetNames(File(templatesDir, "templates"), ".template.json")
+    fun templateNames(): List<String> = remote()?.let {
+        _remoteTemplateCatalog.value?.templates.orEmpty()
+    } ?: localTemplateNames()
 
-    fun savedTargetNames(): List<String> = listSnippetNames(File(templatesDir, "targets"), ".json")
+    fun setTemplateNames(): List<String> = remote()?.let {
+        _remoteTemplateCatalog.value?.setTemplates.orEmpty()
+    } ?: listSnippetNames(File(templatesDir, "templates"), ".template.json")
+
+    fun savedTargetNames(): List<String> = remote()?.let {
+        _remoteTemplateCatalog.value?.savedTargets.orEmpty()
+    } ?: listSnippetNames(File(templatesDir, "targets"), ".json")
 
     fun save(name: String) {
+        remote()?.let { session ->
+            session.saveTemplate(SequenceTemplateKind.SEQUENCE, name, exportJson())
+            return
+        }
         templatesDir.mkdirs()
         val root = currentDocument()
         synchronized(SavedSequences) { File(templatesDir, "${sequenceFileStem(name)}.json").writeSequenceJson(root.toJson()) }
@@ -385,6 +429,10 @@ class SequenceRuntime(
         val node = findSequenceNode(currentDocument(), id) ?: return false
         if (sequenceStructural(node)) return false
         val name = sequenceFileStem(node.textField("Name") ?: node.className)
+        remote()?.let { session ->
+            session.saveTemplate(SequenceTemplateKind.SET, name, node.toJson())
+            return true
+        }
         val dir = File(templatesDir, "templates")
         dir.mkdirs()
         File(dir, "$name.template.json").writeSequenceJson(node.toJson())
@@ -396,6 +444,10 @@ class SequenceRuntime(
         val node = findSequenceNode(currentDocument(), id) ?: return false
         if (node.className != "DeepSkyObjectContainer") return false
         val name = sequenceFileStem(dsoTargetName(node) ?: node.textField("Name") ?: "target")
+        remote()?.let { session ->
+            session.saveTemplate(SequenceTemplateKind.TARGET, name, node.toJson())
+            return true
+        }
         val dir = File(templatesDir, "targets")
         dir.mkdirs()
         File(dir, "$name.json").writeSequenceJson(node.toJson())
@@ -404,6 +456,16 @@ class SequenceRuntime(
     }
 
     fun insertSetTemplate(parentId: String, name: String): Boolean {
+        remote()?.let { session ->
+            session.loadTemplate(SequenceTemplateKind.SET, name) { result ->
+                scope.launch {
+                    result.onSuccess { json ->
+                        editSequence { root -> insertSequenceSnippet(root, parentId, json) }
+                    }
+                }
+            }
+            return true
+        }
         val file = File(File(templatesDir, "templates"), "$name.template.json")
         if (!file.isFile) return false
         var ok = false
@@ -415,6 +477,16 @@ class SequenceRuntime(
     }
 
     fun insertSavedTarget(parentId: String, name: String): Boolean {
+        remote()?.let { session ->
+            session.loadTemplate(SequenceTemplateKind.TARGET, name) { result ->
+                scope.launch {
+                    result.onSuccess { json ->
+                        editSequence { root -> insertSequenceSnippet(root, parentId, json, "Items") }
+                    }
+                }
+            }
+            return true
+        }
         val file = File(File(templatesDir, "targets"), "$name.json")
         if (!file.isFile) return false
         var ok = false
@@ -437,12 +509,59 @@ class SequenceRuntime(
 
     fun load(name: String) {
         if (running()) return
+        remote()?.let { session ->
+            session.loadTemplate(SequenceTemplateKind.SEQUENCE, name) { result ->
+                scope.launch {
+                    result.onSuccess { json ->
+                        if (!running()) {
+                            runCatching { publishLoadedDocument(parseNinaSequence(json)) }
+                        }
+                    }
+                }
+            }
+            return
+        }
         val root = parseNinaSequence(File(templatesDir, "$name.json").readText())
+        publishLoadedDocument(root)
+    }
+
+    private fun publishLoadedDocument(root: NinaNode) {
         _document.value = root
         _mode.value = SequenceEditorMode.Advanced
         history.clear()
         publishHistory()
         _generation.value = _generation.value + 1
+    }
+
+    /** Host-side storage used by the authenticated Client template library. */
+    fun saveTemplateLibraryEntry(kind: SequenceTemplateKind, name: String, json: String) {
+        check(!running()) { "Sequence is running" }
+        val node = parseNinaSequence(json)
+        when (kind) {
+            SequenceTemplateKind.SEQUENCE ->
+                require(node.className == "SequenceRootContainer") { "Expected a NINA sequence root" }
+            SequenceTemplateKind.SET ->
+                require(!sequenceStructural(node)) { "Structural sequence nodes cannot be saved as templates" }
+            SequenceTemplateKind.TARGET ->
+                require(node.className == "DeepSkyObjectContainer") { "Expected a DeepSkyObjectContainer template" }
+        }
+        val file = templateLibraryFile(kind, sequenceFileStem(name))
+        file.parentFile?.mkdirs()
+        synchronized(SavedSequences) { file.writeSequenceJson(node.toJson()) }
+        _generation.value = _generation.value + 1
+    }
+
+    fun readTemplateLibraryEntry(kind: SequenceTemplateKind, name: String): String {
+        val file = templateLibraryFile(kind, sequenceFileStem(name))
+        check(file.isFile) { "Sequence template not found" }
+        check(file.length() <= MAX_SEQUENCE_TEMPLATE_BYTES) { "Sequence template is too large" }
+        return file.readText()
+    }
+
+    private fun templateLibraryFile(kind: SequenceTemplateKind, stem: String): File = when (kind) {
+        SequenceTemplateKind.SEQUENCE -> File(templatesDir, "$stem.json")
+        SequenceTemplateKind.SET -> File(File(templatesDir, "templates"), "$stem.template.json")
+        SequenceTemplateKind.TARGET -> File(File(templatesDir, "targets"), "$stem.json")
     }
 
     fun start(settings: SequenceSettings = SequenceSettings(), confirmRestart: Boolean = false) {

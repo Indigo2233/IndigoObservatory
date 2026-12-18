@@ -1,6 +1,8 @@
 package com.indigo.mobileobservatory.remote
 
 import com.indigo.mobileobservatory.mount.MountDirection
+import com.indigo.mobileobservatory.solar.SolarReconstructionSettings
+import com.indigo.mobileobservatory.solar.SolarReconstructionSettingsCodec
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -133,6 +135,9 @@ class RemoteProtocolTest {
 
     @Test
     fun cameraGuideAndAccessoryCommandsRoundTrip() {
+        val solarSettings = SolarReconstructionSettingsCodec.encode(
+            SolarReconstructionSettings(frameStride = 2)
+        ).toString()
         val commands = listOf(
             RemoteCommand.SetPixelFormat("MONO16"),
             RemoteCommand.SetReadoutMode("HCG"),
@@ -229,6 +234,13 @@ class RemoteProtocolTest {
             RemoteCommand.SetPowerBoxInterfaceNames(mapOf("dc:2" to "Camera", "dew:1" to "Guide dew")),
             RemoteCommand.StartSequence(confirmRestart = true),
             RemoteCommand.SetSequenceDocument("""{"schema":"indigo-sequence-1"}"""),
+            RemoteCommand.SaveSequenceTemplate(
+                "sequence",
+                "M42 Plan",
+                """{"${'$'}type":"NINA.Sequencer.Container.SequenceRootContainer, NINA.Sequencer"}"""
+            ),
+            RemoteCommand.LoadSequenceTemplate("set", "Host Set"),
+            RemoteCommand.LoadSequenceTemplate("target", "M42"),
             RemoteCommand.SkipSequence,
             RemoteCommand.SkipSequenceToEnd,
             RemoteCommand.ScanMainCameras,
@@ -256,6 +268,7 @@ class RemoteProtocolTest {
             RemoteCommand.SolarStartManualRecording,
             RemoteCommand.SolarFinishManualTrial,
             RemoteCommand.SolarStartReciprocating(4, true),
+            RemoteCommand.SolarReconstruct("f-abcdef012345", solarSettings, "f-abcdef012346"),
             RemoteCommand.SolarCancel,
             RemoteCommand.SolarCancelHardware,
             RemoteCommand.ScanGuideCameras,
@@ -297,6 +310,8 @@ class RemoteProtocolTest {
             RemoteCommand.SetRecordFormat("SER"),
             RemoteCommand.SetRecordLimit("FRAMES", 500),
             RemoteCommand.DeleteRemoteFile("f-abcdef012345"),
+            RemoteCommand.RestoreRemoteFile("f-abcdef012345"),
+            RemoteCommand.DeleteRemoteTrashFile("f-abcdef012345"),
             RemoteCommand.RenameRemoteFile("f-abcdef012345", "M42-Light-1"),
             RemoteCommand.StartAutofocus(
                 exposureSeconds = 2.0,
@@ -517,6 +532,41 @@ class RemoteProtocolTest {
         }.isFailure)
         assertTrue(runCatching {
             RemoteCommandCodec.parse(
+                """{"type":"solar.reconstruct","fileId":"f-abcdef012345"}"""
+            )
+        }.isFailure)
+        assertTrue(runCatching {
+            RemoteCommandCodec.parse(
+                """{"type":"solar.reconstruct","fileId":"../escape","settings":${SolarReconstructionSettingsCodec.encode(SolarReconstructionSettings())}}"""
+            )
+        }.isFailure)
+        assertTrue(runCatching {
+            RemoteCommandCodec.parse(
+                """{"type":"solar.reconstruct","fileId":"f-abcdef012345","flatFileId":"bad id","settings":${SolarReconstructionSettingsCodec.encode(SolarReconstructionSettings())}}"""
+            )
+        }.isFailure)
+        assertTrue(runCatching {
+            RemoteCommandCodec.parse(
+                """{"type":"solar.reconstruct","fileId":"f-abcdef012345","settings":{"products":["UNKNOWN"]}}"""
+            )
+        }.isFailure)
+        assertTrue(runCatching {
+            RemoteCommandCodec.parse(
+                """{"type":"sequence.template.save","kind":"bogus","name":"Plan","json":"{}"}"""
+            )
+        }.isFailure)
+        assertTrue(runCatching {
+            RemoteCommandCodec.parse(
+                """{"type":"sequence.template.save","kind":"sequence","name":"  ","json":"{}"}"""
+            )
+        }.isFailure)
+        assertTrue(runCatching {
+            RemoteCommandCodec.parse(
+                """{"type":"sequence.template.load","kind":"sequence","name":""}"""
+            )
+        }.isFailure)
+        assertTrue(runCatching {
+            RemoteCommandCodec.parse(
                 """{"type":"camera.recordLimit.set","limitType":"TIME","value":0}"""
             )
         }.isFailure)
@@ -548,6 +598,12 @@ class RemoteProtocolTest {
         }.isFailure)
         assertTrue(runCatching {
             RemoteCommandCodec.parse("""{"type":"file.delete","fileId":"../escape"}""")
+        }.isFailure)
+        assertTrue(runCatching {
+            RemoteCommandCodec.parse("""{"type":"file.restore","fileId":"../escape"}""")
+        }.isFailure)
+        assertTrue(runCatching {
+            RemoteCommandCodec.parse("""{"type":"file.trash.delete","fileId":"../escape"}""")
         }.isFailure)
         assertTrue(runCatching {
             RemoteCommandCodec.parse("""{"type":"rotator.stepsPerDegree.set","value":0}""")

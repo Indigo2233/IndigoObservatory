@@ -115,6 +115,94 @@ class RemoteHttpServerTest {
     }
 
     @Test
+    fun fileUploadRequiresControllerAndBinaryContentType() {
+        var called = false
+        var received = ""
+        val host = object : RemoteHostPort, RemoteMediaImportPort {
+            override fun statusJson(context: RemoteRequestContext, clients: Int): String =
+                JSONObject()
+                    .put("ok", true)
+                    .put("role", context.role.name.lowercase())
+                    .put("control", JSONObject()
+                        .put("held", true)
+                        .put("isController", context.control.isController))
+                    .toString()
+
+            override fun frame(kind: String): EncodedRemoteFrame? = null
+            override fun execute(context: RemoteRequestContext, command: RemoteCommandEnvelope): String =
+                RemoteCommandCodec.accepted("accepted", command.commandId)
+            override fun clientsChanged(clients: Int) = Unit
+            override fun importRemoteMedia(
+                context: RemoteRequestContext,
+                name: String,
+                mime: String?,
+                length: Long,
+                input: java.io.InputStream
+            ): RemoteImportResult {
+                called = true
+                val bytes = ByteArray(length.toInt())
+                var offset = 0
+                while (offset < bytes.size) {
+                    val read = input.read(bytes, offset, bytes.size - offset)
+                    if (read < 0) break
+                    offset += read
+                }
+                received = bytes.copyOf(offset).toString(Charsets.UTF_8)
+                return RemoteImportResult(
+                    200,
+                    JSONObject().put("ok", true).put("name", name).put("size", length).toString()
+                )
+            }
+        }
+        val server = RemoteHttpServer(
+            0,
+            RemoteCredentials("control-token", "view-token"),
+            host,
+            "<!doctype html><title>remote</title>"
+        )
+        server.start(1_000, true)
+        try {
+            val base = "http://127.0.0.1:${server.listeningPort}"
+            val viewCookie = request("$base/session?token=view-token", followRedirects = false)
+                .second["Set-Cookie"]!!.singleOrNull().orEmpty()
+            val controlCookie = request("$base/session?token=control-token", followRedirects = false)
+                .second["Set-Cookie"]!!.singleOrNull().orEmpty()
+
+            val viewer = request(
+                "$base/api/v1/files/import?name=photo.jpg",
+                method = "POST",
+                cookie = viewCookie,
+                body = "hello",
+                contentType = "application/octet-stream"
+            )
+            assertEquals(403, viewer.first)
+            assertFalse(called)
+
+            val wrongType = request(
+                "$base/api/v1/files/import?name=photo.jpg",
+                method = "POST",
+                cookie = controlCookie,
+                body = "hello"
+            )
+            assertEquals(400, wrongType.first)
+            assertFalse(called)
+
+            val uploaded = request(
+                "$base/api/v1/files/import?name=photo.jpg",
+                method = "POST",
+                cookie = controlCookie,
+                body = "hello",
+                contentType = "application/octet-stream"
+            )
+            assertEquals(200, uploaded.first)
+            assertTrue(called)
+            assertEquals("hello", received)
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test
     fun fileListAndDownloadRequireControlSessionAndOpaqueIds() {
         val root = Files.createTempDirectory("indigo-http-files").toFile()
         val captures = File(root, "captures").apply { mkdirs() }
@@ -199,6 +287,7 @@ class RemoteHttpServerTest {
         method: String = "GET",
         cookie: String? = null,
         body: String? = null,
+        contentType: String = "application/json",
         followRedirects: Boolean = true
     ): Pair<Int, ResponseData> {
         val connection = URI(url).toURL().openConnection() as HttpURLConnection
@@ -210,7 +299,7 @@ class RemoteHttpServerTest {
         cookie?.let { connection.setRequestProperty("Cookie", it.substringBefore(';')) }
         if (body != null) {
             connection.doOutput = true
-            connection.setRequestProperty("Content-Type", "application/json")
+            connection.setRequestProperty("Content-Type", contentType)
             connection.outputStream.use { it.write(body.toByteArray()) }
         }
         val code = connection.responseCode

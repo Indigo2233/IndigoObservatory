@@ -7,6 +7,7 @@ import com.indigo.mobileobservatory.guide.GuideAlgorithm
 import com.indigo.mobileobservatory.mount.MountDirection
 import com.indigo.mobileobservatory.mount.MountSlewRate
 import com.indigo.mobileobservatory.mount.MountTrackingRate
+import com.indigo.mobileobservatory.solar.SolarReconstructionSettingsCodec
 import com.indigo.mobileobservatory.stacking.CalibrationType
 import org.json.JSONObject
 
@@ -83,6 +84,8 @@ sealed interface RemoteCommand {
     ) : RemoteCommand
     data class StartSequence(val confirmRestart: Boolean = false) : RemoteCommand
     data class SetSequenceDocument(val json: String) : RemoteCommand
+    data class SaveSequenceTemplate(val kind: String, val name: String, val json: String) : RemoteCommand
+    data class LoadSequenceTemplate(val kind: String, val name: String) : RemoteCommand
     data object PauseSequence : RemoteCommand
     data object ResumeSequence : RemoteCommand
     data object StopSequence : RemoteCommand
@@ -163,6 +166,11 @@ sealed interface RemoteCommand {
         val count: Int,
         val deleteSerAfterReconstruction: Boolean
     ) : RemoteCommand
+    data class SolarReconstruct(
+        val fileId: String,
+        val settingsJson: String,
+        val flatFileId: String? = null
+    ) : RemoteCommand
     data object SolarCancel : RemoteCommand
     data object SolarCancelHardware : RemoteCommand
     data object ScanGuideCameras : RemoteCommand
@@ -224,6 +232,8 @@ sealed interface RemoteCommand {
     data class SetRecordFormat(val format: String) : RemoteCommand
     data class SetRecordLimit(val type: String, val value: Int) : RemoteCommand
     data class DeleteRemoteFile(val fileId: String) : RemoteCommand
+    data class RestoreRemoteFile(val fileId: String) : RemoteCommand
+    data class DeleteRemoteTrashFile(val fileId: String) : RemoteCommand
     data class RenameRemoteFile(val fileId: String, val stem: String) : RemoteCommand
     data class StartAutofocus(
         val exposureSeconds: Double,
@@ -494,6 +504,15 @@ internal object RemoteCommandCodec {
             "sequence.document.set" -> RemoteCommand.SetSequenceDocument(
                 json = root.requireString("json", 1, 400_000)
             )
+            "sequence.template.save" -> RemoteCommand.SaveSequenceTemplate(
+                kind = parseSequenceTemplateKind(root.requireString("kind", 1, 16)),
+                name = parseSequenceTemplateName(root.requireString("name", 1, 160)),
+                json = root.requireString("json", 1, 400_000)
+            )
+            "sequence.template.load" -> RemoteCommand.LoadSequenceTemplate(
+                kind = parseSequenceTemplateKind(root.requireString("kind", 1, 16)),
+                name = parseSequenceTemplateName(root.requireString("name", 1, 160))
+            )
             "sequence.pause" -> RemoteCommand.PauseSequence
             "sequence.resume" -> RemoteCommand.ResumeSequence
             "sequence.stop" -> RemoteCommand.StopSequence
@@ -717,6 +736,18 @@ internal object RemoteCommandCodec {
                 count = root.requireInt("count", 2, 200),
                 deleteSerAfterReconstruction = root.requireBoolean("deleteSerAfterReconstruction")
             )
+            "solar.reconstruct" -> {
+                val settings = root.optJSONObject("settings")
+                    ?: throw RemoteCommandException("settings is required")
+                val decoded = runCatching {
+                    SolarReconstructionSettingsCodec.decode(settings)
+                }.getOrElse { throw RemoteCommandException("invalid solar reconstruction settings") }
+                RemoteCommand.SolarReconstruct(
+                    fileId = root.requireFileId("fileId"),
+                    settingsJson = SolarReconstructionSettingsCodec.encode(decoded).toString(),
+                    flatFileId = root.requireOptionalFileId("flatFileId")
+                )
+            }
             "solar.cancel" -> RemoteCommand.SolarCancel
             "solar.cancelHardware" -> RemoteCommand.SolarCancelHardware
             "guide.camera.scan" -> RemoteCommand.ScanGuideCameras
@@ -851,6 +882,12 @@ internal object RemoteCommandCodec {
                 RemoteCommand.SetRecordLimit(type, value)
             }
             "file.delete" -> RemoteCommand.DeleteRemoteFile(
+                fileId = root.requireFileId("fileId")
+            )
+            "file.restore" -> RemoteCommand.RestoreRemoteFile(
+                fileId = root.requireFileId("fileId")
+            )
+            "file.trash.delete" -> RemoteCommand.DeleteRemoteTrashFile(
                 fileId = root.requireFileId("fileId")
             )
             "file.rename" -> RemoteCommand.RenameRemoteFile(
@@ -1135,6 +1172,15 @@ internal object RemoteCommandCodec {
         is RemoteCommand.SetSequenceDocument -> JSONObject()
             .put("type", "sequence.document.set")
             .put("json", command.json)
+        is RemoteCommand.SaveSequenceTemplate -> JSONObject()
+            .put("type", "sequence.template.save")
+            .put("kind", command.kind)
+            .put("name", command.name)
+            .put("json", command.json)
+        is RemoteCommand.LoadSequenceTemplate -> JSONObject()
+            .put("type", "sequence.template.load")
+            .put("kind", command.kind)
+            .put("name", command.name)
         RemoteCommand.PauseSequence -> JSONObject()
             .put("type", "sequence.pause")
         RemoteCommand.ResumeSequence -> JSONObject()
@@ -1386,6 +1432,13 @@ internal object RemoteCommandCodec {
             .put("type", "solar.reciprocating.start")
             .put("count", command.count)
             .put("deleteSerAfterReconstruction", command.deleteSerAfterReconstruction)
+        is RemoteCommand.SolarReconstruct -> JSONObject()
+            .put("type", "solar.reconstruct")
+            .put("fileId", command.fileId)
+            .put("settings", JSONObject(command.settingsJson))
+            .apply {
+                command.flatFileId?.let { put("flatFileId", it) }
+            }
         RemoteCommand.SolarCancel -> JSONObject()
             .put("type", "solar.cancel")
         RemoteCommand.SolarCancelHardware -> JSONObject()
@@ -1504,6 +1557,12 @@ internal object RemoteCommandCodec {
             .put("value", command.value)
         is RemoteCommand.DeleteRemoteFile -> JSONObject()
             .put("type", "file.delete")
+            .put("fileId", command.fileId)
+        is RemoteCommand.RestoreRemoteFile -> JSONObject()
+            .put("type", "file.restore")
+            .put("fileId", command.fileId)
+        is RemoteCommand.DeleteRemoteTrashFile -> JSONObject()
+            .put("type", "file.trash.delete")
             .put("fileId", command.fileId)
         is RemoteCommand.RenameRemoteFile -> JSONObject()
             .put("type", "file.rename")
@@ -1706,6 +1765,9 @@ internal object RemoteCommandCodec {
         return value
     }
 
+    private fun JSONObject.requireOptionalFileId(key: String): String? =
+        if (!has(key) || isNull(key)) null else requireFileId(key)
+
     private fun JSONObject.requireDigits(key: String, maxLength: Int): String {
         val value = requireEditableString(key, maxLength)
         if (value.any { !it.isDigit() }) throw RemoteCommandException("$key must contain digits")
@@ -1771,12 +1833,27 @@ internal object RemoteCommandCodec {
     private val SOLAR_SLIT_MODES = setOf("OFF", "MONITOR", "AUTO")
     private val SOLAR_TRIAL_DIRECTIONS = setOf("WEST", "EAST")
     private val SOLAR_MOVE_DIRECTIONS = setOf("WEST", "EAST", "NORTH", "SOUTH")
+    private val SEQUENCE_TEMPLATE_KINDS = setOf("sequence", "set", "target")
     private val RECORD_LIMIT_TYPES = setOf("NONE", "FRAMES", "TIME")
     private val MOUNT_TRANSPORTS = setOf("TCP", "USB_SERIAL", "BLUETOOTH", "SYNSCAN_WIFI")
     private val MOUNT_PROTOCOLS = setOf("AUTO", "LX200_ONSTEP", "IOPTRON", "SKYWATCHER")
     private val PLANET_TRACKING_MODES = setOf("OFF", "SOFTWARE", "CONTINUOUS")
     private val STACK_TARGETS = setOf("DEEP_SKY", "PLANETARY")
     private val FILE_ID_PATTERN = Regex("[A-Za-z0-9_-]{1,80}")
+
+    private fun parseSequenceTemplateKind(value: String): String {
+        val kind = value.trim().lowercase()
+        if (kind !in SEQUENCE_TEMPLATE_KINDS) {
+            throw RemoteCommandException("unsupported sequence template kind")
+        }
+        return kind
+    }
+
+    private fun parseSequenceTemplateName(value: String): String {
+        val name = value.trim()
+        if (name.isEmpty()) throw RemoteCommandException("sequence template name is invalid")
+        return name
+    }
 
     private fun parseAccessoryDestination(value: String): String {
         val normalized = value.trim().uppercase()

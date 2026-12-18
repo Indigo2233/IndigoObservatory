@@ -761,7 +761,7 @@ class SolarScanRepository(
         record.analysis?.let { analysis ->
             put("analysis", analysisJson(analysis))
         }
-        put("reconstructionSettings", reconstructionSettingsJson(record.reconstructionSettings))
+        put("reconstructionSettings", SolarReconstructionSettingsCodec.encode(record.reconstructionSettings))
         put("sourcePolicy", record.sourcePolicy.name)
         put("warnings", JSONArray(record.warnings))
         put("legs", JSONArray().apply {
@@ -783,7 +783,7 @@ class SolarScanRepository(
                         put("lineSeed", JSONObject().put("column", seed.column).put("row", seed.row))
                     }
                     leg.reconstructionSettings?.let {
-                        put("reconstructionSettings", reconstructionSettingsJson(it))
+                        put("reconstructionSettings", SolarReconstructionSettingsCodec.encode(it))
                     }
                     leg.coverage?.let { coverage ->
                         put("coverage", JSONObject().apply {
@@ -874,7 +874,7 @@ class SolarScanRepository(
         require(json.getString("schema") == SCHEMA)
         val config = parseConfiguration(json.getJSONObject("configuration"))
         val analysis = json.optJSONObject("analysis")?.let(::parseAnalysis)
-        val settings = parseReconstructionSettings(json.getJSONObject("reconstructionSettings"))
+        val settings = SolarReconstructionSettingsCodec.decode(json.getJSONObject("reconstructionSettings"))
         val legs = json.getJSONArray("legs").let { array ->
             List(array.length()) { index ->
                 val leg = array.getJSONObject(index)
@@ -952,7 +952,7 @@ class SolarScanRepository(
                         SolarLineSeed(it.getInt("column"), it.getInt("row"))
                     },
                     reconstructionSettings = leg.optJSONObject("reconstructionSettings")
-                        ?.let(::parseReconstructionSettings)
+                        ?.let(SolarReconstructionSettingsCodec::decode)
                 )
             }
         }
@@ -973,83 +973,6 @@ class SolarScanRepository(
             warnings = json.getJSONArray("warnings").toStringList(),
             resultDirectory = storedRoot,
             batchId = json.optNullableString("batchId")
-        )
-    }
-
-    private fun reconstructionSettingsJson(settings: SolarReconstructionSettings): JSONObject =
-        JSONObject().apply {
-            put("lineShiftPixels", settings.lineShiftPixels)
-            put("flipHorizontal", settings.flipHorizontal)
-            put("flipVertical", settings.flipVertical)
-            put("rotationDegrees", settings.rotationDegrees)
-            put("frameStride", settings.frameStride)
-            put("correctDisk", settings.correctDisk)
-            put("invertProminences", settings.invertProminences)
-            put("prominenceStrength", settings.prominenceStrength)
-            put("wavelengthAngstrom", settings.wavelengthAngstrom)
-            put("dispersionAngstromPerPixel", settings.dispersionAngstromPerPixel)
-            put("wingOffsetPixels", settings.wingOffsetPixels)
-            put("claheStrength", settings.claheStrength)
-            put("displayTone", settings.displayTone.name)
-            settings.cropFactor?.let { put("cropFactor", it) }
-            put("products", JSONArray(settings.products.map { it.name }))
-            put("scanCorrection", JSONObject().apply {
-                put("bandingAxis", settings.scanCorrection.bandingAxis.name)
-                settings.scanCorrection.bandingWidthPixels?.let {
-                    put("bandingWidthPixels", it)
-                }
-                put("alignScanRows", settings.scanCorrection.alignScanRows)
-                put("correctPeriodicOscillation", settings.scanCorrection.correctPeriodicOscillation)
-            })
-            put("flat", JSONObject().apply {
-                put("synthetic", settings.flat.synthetic)
-                put("syntheticStrength", settings.flat.syntheticStrength)
-                settings.flat.physicalSourcePath?.let { put("physicalSourcePath", it) }
-            })
-        }
-
-    private fun parseReconstructionSettings(json: JSONObject): SolarReconstructionSettings {
-        val scan = json.optJSONObject("scanCorrection")
-        val flat = json.optJSONObject("flat")
-        return SolarReconstructionSettings(
-            lineShiftPixels = json.getDouble("lineShiftPixels"),
-            flipHorizontal = json.getBoolean("flipHorizontal"),
-            flipVertical = json.getBoolean("flipVertical"),
-            rotationDegrees = json.getInt("rotationDegrees"),
-            frameStride = json.getInt("frameStride"),
-            correctDisk = json.optBoolean("correctDisk", true),
-            invertProminences = json.optBoolean("invertProminences", false),
-            prominenceStrength = json.optInt("prominenceStrength", 100),
-            wavelengthAngstrom = json.optDouble("wavelengthAngstrom", 0.0),
-            dispersionAngstromPerPixel = json.optDouble("dispersionAngstromPerPixel", 0.0),
-            wingOffsetPixels = json.optDouble("wingOffsetPixels", 2.0),
-            // Older manifests describe images rendered with the full upstream CLAHE blend.
-            claheStrength = json.optInt("claheStrength", 100).coerceIn(0, 100),
-            displayTone = SolarDisplayTone.entries.find { it.name == json.optString("displayTone") }
-                ?: SolarDisplayTone.STANDARD,
-            cropFactor = json.optNullableDouble("cropFactor"),
-            scanCorrection = scan?.let {
-                SolarScanCorrectionSettings(
-                    bandingAxis = runCatching {
-                        SolarBandingAxis.valueOf(it.optString("bandingAxis", SolarBandingAxis.OFF.name))
-                    }.getOrDefault(SolarBandingAxis.OFF),
-                    bandingWidthPixels = it.optInt("bandingWidthPixels", 0).takeIf { width -> width > 0 },
-                    alignScanRows = it.optBoolean("alignScanRows", false),
-                    correctPeriodicOscillation = it.optBoolean(
-                        "correctPeriodicOscillation",
-                        false
-                    )
-                )
-            } ?: SolarScanCorrectionSettings(),
-            flat = flat?.let {
-                SolarFlatSettings(
-                    synthetic = it.optBoolean("synthetic", false),
-                    syntheticStrength = it.optInt("syntheticStrength", 100),
-                    physicalSourcePath = it.optNullableString("physicalSourcePath")
-                )
-            } ?: SolarFlatSettings(),
-            products = json.getJSONArray("products").toStringList()
-                .map(SolarOutputProduct::valueOf).toSet()
         )
     }
 
