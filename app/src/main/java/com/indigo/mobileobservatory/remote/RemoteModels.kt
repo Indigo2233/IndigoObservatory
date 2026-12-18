@@ -77,6 +77,7 @@ internal enum class RemoteCapability(val wireName: String) {
     ACCESSORY_CONNECT("accessory.connect"),
     SEQUENCE_SIMPLE("sequence.simple"),
     LIVE_STACK_CONTROL("stack.control"),
+    SOLAR_SCAN("solar.scan"),
     FILE_BROWSING("files.browse")
 }
 

@@ -26,6 +26,12 @@ import com.indigo.mobileobservatory.guide.GuideFilterParameters
 import com.indigo.mobileobservatory.guide.GuideStar
 import com.indigo.mobileobservatory.mount.MountConnectionState
 import com.indigo.mobileobservatory.mount.MountDirection
+import com.indigo.mobileobservatory.mount.MountMotionType
+import com.indigo.mobileobservatory.mount.MountTrackingRate
+import com.indigo.mobileobservatory.mount.SolarSweepControl
+import com.indigo.mobileobservatory.mount.SolarSweepRate
+import com.indigo.mobileobservatory.solar.SOLAR_REPEAT_SWEEP_COUNTS
+import com.indigo.mobileobservatory.solar.SolarSlitMode
 import com.indigo.mobileobservatory.media.MediaRename
 import com.indigo.mobileobservatory.media.MediaTrash
 import com.indigo.mobileobservatory.recording.MediaCategory
@@ -45,6 +51,8 @@ import com.indigo.mobileobservatory.stacking.StackTarget
 import com.indigo.mobileobservatory.ui.components.RecordLimit
 import com.indigo.mobileobservatory.ui.components.RecordLimitType
 import com.indigo.mobileobservatory.ui.viewmodel.CameraViewModel
+import com.indigo.mobileobservatory.ui.viewmodel.SolarScanViewModel
+import com.indigo.mobileobservatory.ui.viewmodel.toRemoteJson
 import java.io.Closeable
 import java.security.SecureRandom
 import java.time.Instant
@@ -66,6 +74,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -106,6 +115,8 @@ class RemoteObservatoryController internal constructor(
     private val frameJobs = mutableListOf<Job>()
     private var mountLease: MountLease? = null
     private var mountLeaseJob: Job? = null
+    private var solarManualLease: SolarManualLease? = null
+    private var solarManualLeaseJob: Job? = null
     private data class SolveCaptureState(
         val sequence: Long = 0L,
         val status: String = "IDLE",
@@ -174,11 +185,14 @@ class RemoteObservatoryController internal constructor(
     }
 
     internal fun onServiceStopRequested() {
+        releaseMountLease()
+        releaseSolarManualLease()
         _state.update { it.copy(phase = RemoteHostPhase.STOPPING) }
     }
 
     internal fun onServiceStopped() {
         releaseMountLease()
+        releaseSolarManualLease()
         solveCaptureJob?.cancel()
         solveCaptureJob = null
         solveCapture = SolveCaptureState()
@@ -402,6 +416,7 @@ class RemoteObservatoryController internal constructor(
                     .put("address", device.address)
                     .put("label", device.label)
             }))
+            .put("canSolarSweep", viewModel.canSolarSweep)
         val precisionGoto = viewModel.precisionGotoProgress.value
         mountObject.put("precisionGoto", JSONObject()
             .put("phase", precisionGoto.phase.name)
@@ -826,6 +841,7 @@ class RemoteObservatoryController internal constructor(
                         .put("modifiedMs", entry.modifiedMs)
                 }
             }
+        val solarScanObject = solarScanJson(viewModel.solarScanViewModel)
 
         return JSONObject()
             .put("ok", true)
@@ -855,7 +871,8 @@ class RemoteObservatoryController internal constructor(
                 .put("virtualFailedSolvesRemaining",
                     viewModel.virtualObservation.value?.model?.failedSolvesRemaining ?: 0)
                 .put("virtualDecBacklashMs",
-                    viewModel.virtualObservation.value?.model?.decBacklashMs ?: 1800))
+                    viewModel.virtualObservation.value?.model?.decBacklashMs ?: 1800)
+                .put("solarScan", solarScanObject))
             .put("power", powerObject)
             .put("camera", cameraObject)
             .put("focuser", focuserObject)
@@ -888,7 +905,10 @@ class RemoteObservatoryController internal constructor(
 
     override fun openRemoteFile(context: RemoteRequestContext, id: String): RemoteFileDownload? {
         require(context.role == RemoteSessionRole.CONTROL) { "control session required" }
-        val entry = fileRepository.find(id) ?: return null
+        val entry = fileRepository.find(id) ?: run {
+            fileRepository.invalidate()
+            fileRepository.find(id)
+        } ?: return null
         if (!entry.file.isFile) return null
         return RemoteFileDownload(
             file = entry.file,
@@ -1017,7 +1037,11 @@ class RemoteObservatoryController internal constructor(
                 }
                 viewModel.gotoMountTarget(command.name, command.raHours, command.decDegrees, command.frame)
             }
-            RemoteCommand.StopMount -> viewModel.stopMountMotion()
+            RemoteCommand.StopMount -> {
+                releaseMountLease()
+                releaseSolarManualLease()
+                viewModel.stopMountMotion()
+            }
             RemoteCommand.GoMountHome -> {
                 require(viewModel.mountConnectionState.value == MountConnectionState.Connected) {
                     "mount is not connected"
@@ -1318,6 +1342,139 @@ class RemoteObservatoryController internal constructor(
             }
             is RemoteCommand.SetVirtualDecBacklash -> {
                 requireVirtualObservatory().model.decBacklashMs = command.milliseconds
+            }
+            is RemoteCommand.SolarSetSlitMode -> {
+                val solar = viewModel.solarScanViewModel
+                val state = solar.state.value
+                require(!state.busy && !state.hardwareActive) { "solar scan is busy" }
+                val mode = SolarSlitMode.entries.firstOrNull { it.name == command.mode }
+                    ?: error("unsupported solar slit mode")
+                solar.setSlitMode(mode)
+                check(solar.state.value.slitMode == mode) { "solar slit mode was rejected" }
+            }
+            is RemoteCommand.SolarStartTrial -> {
+                val solar = viewModel.solarScanViewModel
+                requireSolarCameraAndMount()
+                requireSolarIdle(solar)
+                requireSolarCameraReady()
+                require(!viewModel.mountBusy.value && !viewModel.mountMotionState.value.isActive) {
+                    "mount is moving"
+                }
+                val direction = MountDirection.entries.firstOrNull {
+                    it.name == command.direction && (it == MountDirection.WEST || it == MountDirection.EAST)
+                } ?: error("unsupported solar trial direction")
+                solar.startTrial(viewModel, direction)
+                check(solar.state.value.hardwareActive) { "solar trial did not start" }
+            }
+            is RemoteCommand.SolarTestMountMotion -> {
+                val solar = viewModel.solarScanViewModel
+                requireSolarMountReady()
+                requireSolarIdle(solar)
+                require(!viewModel.mountBusy.value && !viewModel.mountMotionState.value.isActive) {
+                    "mount is moving"
+                }
+                val direction = MountDirection.entries.firstOrNull {
+                    it.name == command.direction && (it == MountDirection.WEST || it == MountDirection.EAST)
+                } ?: error("unsupported solar mount test direction")
+                solar.testMountMotion(viewModel, direction)
+                check(solar.state.value.hardwareActive) { "solar mount test did not start" }
+            }
+            RemoteCommand.SolarCenterSun -> {
+                val solar = viewModel.solarScanViewModel
+                requireSolarCameraAndMount()
+                requireSolarIdle(solar)
+                requireSolarCameraReady()
+                require(!viewModel.mountBusy.value && !viewModel.mountMotionState.value.isActive) {
+                    "mount is moving"
+                }
+                require(viewModel.mountPointingCapabilities.value?.sync == true) {
+                    "mount does not support SYNC"
+                }
+                solar.centerSun(viewModel)
+                check(solar.state.value.hardwareActive) { "solar centering did not start" }
+            }
+            RemoteCommand.SolarFinishTrial -> {
+                val solar = viewModel.solarScanViewModel
+                require(solar.state.value.trialMoving) { "solar trial is not moving" }
+                solar.finishTrial()
+            }
+            RemoteCommand.SolarPrepareManualTrial -> {
+                val solar = viewModel.solarScanViewModel
+                requireCamera()
+                requireSolarIdle(solar)
+                requireSolarCameraReady()
+                solar.prepareManualTrial()
+                check(solar.state.value.manualTrialPreparing) { "solar manual preparation did not start" }
+            }
+            RemoteCommand.SolarLeaveManualPreparation -> {
+                releaseSolarManualLease()
+                viewModel.solarScanViewModel.leaveManualTrialPreparation()
+            }
+            is RemoteCommand.SolarHoldManualMove -> {
+                val direction = MountDirection.entries.firstOrNull { it.name == command.direction }
+                    ?: error("unsupported solar move direction")
+                startSolarManualHold(command.token, direction, command.manual)
+            }
+            is RemoteCommand.SolarReleaseManualMove -> releaseSolarManualLease(command.token)
+            RemoteCommand.SolarStartManualRecording -> {
+                val solar = viewModel.solarScanViewModel
+                requireCamera()
+                requireSolarCameraReady()
+                val state = solar.state.value
+                require(state.manualTrialPreparing && !state.manualTrialRecording &&
+                    !state.busy && !state.hardwareActive) {
+                    "solar manual trial is not prepared"
+                }
+                require(!viewModel.mountBusy.value && !viewModel.mountMotionState.value.isActive) {
+                    "mount is moving"
+                }
+                solar.startManualTrialRecording(viewModel)
+                check(solar.state.value.hardwareActive) { "solar manual recording did not start" }
+            }
+            RemoteCommand.SolarFinishManualTrial -> {
+                val solar = viewModel.solarScanViewModel
+                require(solar.state.value.manualTrialRecording) { "solar manual recording is not active" }
+                releaseSolarManualLease()
+                solar.finishManualTrial()
+            }
+            is RemoteCommand.SolarStartReciprocating -> {
+                val solar = viewModel.solarScanViewModel
+                requireSolarCameraAndMount()
+                requireSolarIdle(solar)
+                requireSolarCameraReady()
+                require(!viewModel.mountBusy.value && !viewModel.mountMotionState.value.isActive) {
+                    "mount is moving"
+                }
+                val state = solar.state.value
+                val trials = solar.trials.value
+                val pairOffset = if (trials.size == 2) trials[0].motion.pairOffset(trials[1].motion) else null
+                val paired = pairOffset != null && trials[0].motion.pairsWith(trials[1].motion)
+                require(paired) { "solar sweep calibration pair is required" }
+                require(command.count in SOLAR_REPEAT_SWEEP_COUNTS) {
+                    "unsupported solar sweep count"
+                }
+                require(state.reconstructionSettings.hasRequiredDispersion) {
+                    "solar Doppler dispersion is required"
+                }
+                val appTimed = trials.first().sweepControl == SolarSweepControl.APP
+                require(!(appTimed && state.slitMode == SolarSlitMode.AUTO)) {
+                    "app-timed repeat cannot use auto slit correction"
+                }
+                require(state.slitMode == SolarSlitMode.AUTO ||
+                    (trials[0].motion.canReturnTo(trials[1].motion) &&
+                        trials[1].motion.canReturnTo(trials[0].motion))) {
+                    "solar pair return time exceeds the limit"
+                }
+                solar.startReciprocating(viewModel, command.count, command.deleteSerAfterReconstruction)
+                check(solar.state.value.hardwareActive) { "solar reciprocating scan did not start" }
+            }
+            RemoteCommand.SolarCancel -> {
+                releaseSolarManualLease()
+                viewModel.solarScanViewModel.cancel()
+            }
+            RemoteCommand.SolarCancelHardware -> {
+                releaseSolarManualLease()
+                viewModel.solarScanViewModel.cancelHardware()
             }
             RemoteCommand.ScanGuideCameras -> viewModel.guideCameraManager.enumerateDevices()
             is RemoteCommand.ConnectGuideCamera -> viewModel.connectGuideCameraBySn(command.serialNumber)
@@ -1761,12 +1918,18 @@ class RemoteObservatoryController internal constructor(
         else -> null
     }
 
-    private fun startMountLease(owner: String, direction: MountDirection, durationMs: Int) {
+    private suspend fun startMountLease(owner: String, direction: MountDirection, durationMs: Int) {
         require(viewModel.mountConnectionState.value == MountConnectionState.Connected) {
             "mount is not connected"
         }
         val existing = mountLease
         require(existing == null || existing.owner == owner) { "another remote controller owns mount motion" }
+        if (solarManualLease != null) {
+            releaseSolarManualLease()
+            withTimeoutOrNull(600L) {
+                while (viewModel.mountMotionState.value.isActive) delay(20L)
+            }
+        }
         viewModel.startRemoteMountManualMove(direction, owner)
         extendMountLease(owner, direction, durationMs)
     }
@@ -1802,6 +1965,107 @@ class RemoteObservatoryController internal constructor(
         mountLeaseJob = null
         mountLease = null
         viewModel.releaseRemoteMountManualMove(lease.owner)
+    }
+
+    private fun requireSolarCameraAndMount() {
+        requireCamera()
+        requireSolarMountReady()
+    }
+
+    private fun requireSolarMountReady() {
+        require(viewModel.mountConnectionState.value == MountConnectionState.Connected) {
+            "mount is not connected"
+        }
+        require(viewModel.canSolarSweep) { "mount does not support solar sweep" }
+        require(viewModel.mountTrackingRate.value == MountTrackingRate.SOLAR) {
+            "mount must track at solar rate"
+        }
+        require(SolarSweepRate.entries.any { it.mountRate == viewModel.mountSlewRate.value }) {
+            "unsupported solar sweep rate"
+        }
+    }
+
+    private fun requireSolarIdle(solar: SolarScanViewModel) {
+        val state = solar.state.value
+        require(!state.busy && !state.hardwareActive && !state.manualTrialPreparing) {
+            "solar scan is busy"
+        }
+    }
+
+    private fun requireSolarCameraReady() {
+        require(!viewModel.previewPaused.value) { "camera preview is paused" }
+        require(!viewModel.isRecording.value && !viewModel.recordingFinalizing.value) {
+            "camera is busy"
+        }
+    }
+
+    private suspend fun startSolarManualHold(owner: String, direction: MountDirection, manual: Boolean) {
+        val solar = viewModel.solarScanViewModel
+        val existing = solarManualLease
+        val motion = viewModel.mountMotionState.value
+        if (existing != null && existing.owner == owner && existing.direction == direction &&
+            existing.manual == manual && motion.type == MountMotionType.MANUAL && motion.ownerToken == owner
+        ) {
+            extendSolarManualLease(existing)
+            return
+        }
+        val hadPreviousMotion = existing != null || mountLease != null ||
+            (motion.isActive && motion.ownerToken != null)
+        releaseSolarManualLease()
+        releaseMountLease()
+        if (hadPreviousMotion) {
+            withTimeoutOrNull(600L) {
+                while (viewModel.mountMotionState.value.isActive) delay(20L)
+            }
+        }
+        requireSolarMountReady()
+        val state = solar.state.value
+        val allowed = if (manual) state.manualTrialPreparing || state.manualTrialRecording
+        else !state.busy && !state.manualTrialPreparing
+        require(allowed) { "solar manual move is not available in the current state" }
+        if (manual && state.manualTrialRecording) {
+            require(direction == MountDirection.WEST || direction == MountDirection.EAST) {
+                "manual recording only allows RA movement"
+            }
+        }
+        require(!viewModel.mountBusy.value && !viewModel.mountMotionState.value.isActive) {
+            "mount is moving"
+        }
+        solar.holdTrialMove(viewModel, direction, owner, manual)
+        val started = viewModel.mountMotionState.value
+        require(started.type == MountMotionType.MANUAL && started.ownerToken == owner) {
+            "solar manual move did not start"
+        }
+        val expiresAt = System.currentTimeMillis() + SOLAR_MANUAL_LEASE_MS
+        solarManualLease = SolarManualLease(owner, direction, manual, expiresAt)
+        solarManualLeaseJob?.cancel()
+        solarManualLeaseJob = scope.launch {
+            delay(SOLAR_MANUAL_LEASE_MS + 100L)
+            if (solarManualLease?.owner == owner && solarManualLease?.expiresAtMs == expiresAt) {
+                releaseSolarManualLease()
+            }
+        }
+    }
+
+    private fun extendSolarManualLease(lease: SolarManualLease) {
+        val expiresAt = System.currentTimeMillis() + SOLAR_MANUAL_LEASE_MS
+        solarManualLease = lease.copy(expiresAtMs = expiresAt)
+        solarManualLeaseJob?.cancel()
+        solarManualLeaseJob = scope.launch {
+            delay(SOLAR_MANUAL_LEASE_MS + 100L)
+            if (solarManualLease?.owner == lease.owner && solarManualLease?.expiresAtMs == expiresAt) {
+                releaseSolarManualLease()
+            }
+        }
+    }
+
+    private fun releaseSolarManualLease(owner: String? = null) {
+        val lease = solarManualLease ?: return
+        if (owner != null && lease.owner != owner) return
+        solarManualLeaseJob?.cancel()
+        solarManualLeaseJob = null
+        solarManualLease = null
+        runCatching { viewModel.releaseSolarManualMove(lease.owner) }
     }
 
     private fun startServer() {
@@ -1971,6 +2235,8 @@ class RemoteObservatoryController internal constructor(
     override fun close() {
         if (closed) return
         closed = true
+        releaseMountLease()
+        releaseSolarManualLease()
         stop()
         if (_state.value.phase == RemoteHostPhase.ERROR) {
             onServiceStopped()
@@ -2173,6 +2439,61 @@ class RemoteObservatoryController internal constructor(
         .put("outputCurrentA", telemetry.outputCurrentA ?: JSONObject.NULL)
         .put("outputPowerW", telemetry.outputPowerW ?: JSONObject.NULL)
 
+    private fun solarScanJson(solar: SolarScanViewModel): JSONObject {
+        val state = solar.state.value
+        val trials = solar.trials.value
+        val pairOffset = if (trials.size == 2) trials[0].motion.pairOffset(trials[1].motion) else null
+        val paired = pairOffset != null && trials[0].motion.pairsWith(trials[1].motion)
+        val appTimedRepeat = paired && trials.first().sweepControl == SolarSweepControl.APP
+        val slitModeBlocksRepeat = appTimedRepeat && state.slitMode == SolarSlitMode.AUTO
+        val returnExceedsTime = paired && state.slitMode != SolarSlitMode.AUTO &&
+            (!trials[0].motion.canReturnTo(trials[1].motion) ||
+                !trials[1].motion.canReturnTo(trials[0].motion))
+        val lastManualEntry = state.lastManualTrialFile?.let { file ->
+            fileRepository.findByFile(file, "recordings") ?: fileRepository.findByFile(file, "captures")
+        }
+        return JSONObject()
+            .put("hardwareActive", state.hardwareActive)
+            .put("manualTrialPreparing", state.manualTrialPreparing)
+            .put("manualTrialRecording", state.manualTrialRecording)
+            .put("trialMoving", state.trialMoving)
+            .put("mountTesting", state.mountTesting)
+            .put("busy", state.busy)
+            .put("phase", state.phase.name)
+            .put("progress", state.progress.toDouble())
+            .put("currentLeg", state.currentLeg)
+            .put("totalLegs", state.totalLegs)
+            .put("completedLegs", state.completedLegs)
+            .put("currentDirection", state.currentDirection?.name ?: JSONObject.NULL)
+            .put("appTimedSweep", state.appTimedSweep)
+            .put("slitMode", state.slitMode.name)
+            .put("slitTracking", state.slitTracking?.toRemoteJson() ?: JSONObject.NULL)
+            .put("slitHistory", JSONArray(state.slitHistory.map { it.json() }))
+            .put("message", state.message ?: JSONObject.NULL)
+            .put("lastManualTrialFileId", lastManualEntry?.id ?: JSONObject.NULL)
+            .put("lastManualTrialName", lastManualEntry?.name ?: JSONObject.NULL)
+            .put("lastManualTrialSize", lastManualEntry?.size ?: 0L)
+            .put("lastManualTrialModifiedMs", lastManualEntry?.modifiedMs ?: 0L)
+            .put("trials", JSONArray(trials.map { trial ->
+                JSONObject()
+                    .put("direction", trial.motion.direction.name)
+                    .put("motionMs", trial.motion.motionMs)
+                    .put("leftMargin", trial.coverage.leftMargin)
+                    .put("rightMargin", trial.coverage.rightMargin)
+                    .put("weakFrames", trial.coverage.weakFrames)
+                    .put("sweepControl", trial.sweepControl.name)
+            }))
+            .put("paired", paired)
+            .put("appTimedRepeat", appTimedRepeat)
+            .put("slitModeBlocksRepeat", slitModeBlocksRepeat)
+            .put("returnExceedsTime", returnExceedsTime)
+            .put("pairOffsetWestArcsec", pairOffset?.west ?: JSONObject.NULL)
+            .put("pairOffsetNorthArcsec", pairOffset?.north ?: JSONObject.NULL)
+            .put("weakFrames", trials.sumOf { it.coverage.weakFrames })
+            .put("hasRequiredDispersion", state.reconstructionSettings.hasRequiredDispersion)
+            .put("hasRuns", state.runs.isNotEmpty())
+    }
+
     private fun generateCredentials(): RemoteCredentials {
         val random = SecureRandom()
         fun token(): String {
@@ -2192,8 +2513,16 @@ class RemoteObservatoryController internal constructor(
         val expiresAtMs: Long
     )
 
+    private data class SolarManualLease(
+        val owner: String,
+        val direction: MountDirection,
+        val manual: Boolean,
+        val expiresAtMs: Long
+    )
+
     private companion object {
         const val PORT_START = 37_821
         const val PORT_END = 37_830
+        const val SOLAR_MANUAL_LEASE_MS = 1_500L
     }
 }

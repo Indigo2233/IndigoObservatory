@@ -300,7 +300,6 @@ internal fun CaptureWorkspaceScreen(
             activeCamera?.recordsLiveViewAsScience == true && !simulated &&
             activeCamera !is com.indigo.mobileobservatory.simulation.VirtualCamera
     }
-    val canFindSolarRoi = hasSpectralRoi
     val roiBusy = isRecording || recordingFinalizing || roiApplying
     if (planetDialog && captureForeground && connectionState is ConnectionState.Connected) {
         val tracking by viewModel.planetTrackingUi.collectAsStateWithPageLifecycle()
@@ -671,7 +670,7 @@ internal fun CaptureWorkspaceScreen(
                     onOpenSequence = onSequence,
                     onOpenSolarScan = onSolarScan,
                     onOpenSolarReconstruction = onSolarReconstruction,
-                    onFindSolarRoi = if (canFindSolarRoi) ::findSolarRoi else null,
+                    onFindSolarRoi = if (hasSpectralRoi) ::findSolarRoi else null,
                     findingSolarRoi = findingSolarRoi,
                     mountConnected = mountConnected,
                     showMountPad = showMountPad,
@@ -816,7 +815,7 @@ internal fun CaptureWorkspaceScreen(
             }
         }, landscapeCapture = if (!portrait && connectionState is ConnectionState.Connected) recordControls else null)
 
-        if (canFindSolarRoi && (findingSolarRoi || solarRoiFeedback != null || hasSolarDraft)) {
+        if (hasSpectralRoi && (findingSolarRoi || solarRoiFeedback != null || hasSolarDraft)) {
             Surface(color = MaterialTheme.colorScheme.surfaceVariant) {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {

@@ -41,6 +41,7 @@ import com.indigo.mobileobservatory.astro.EquatorialEpoch
 import com.indigo.mobileobservatory.astro.EquatorialCoordinates
 import com.indigo.mobileobservatory.camera.ConnectionState
 import com.indigo.mobileobservatory.remote.RemoteHostPhase
+import com.indigo.mobileobservatory.remote.RemoteCommand
 import com.indigo.mobileobservatory.pointing.PointingCameraSource
 import com.indigo.mobileobservatory.sequence.SequenceFeature
 import com.indigo.mobileobservatory.sequence.SequenceDraftOpen
@@ -131,7 +132,7 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
     val remoteState by viewModel.remoteObservatory.state.collectAsStateWithPageLifecycle()
     val remoteKeepsHostRunning = remoteState.phase == RemoteHostPhase.STARTING ||
         remoteState.phase == RemoteHostPhase.RUNNING
-    val solarScanViewModel: com.indigo.mobileobservatory.ui.viewmodel.SolarScanViewModel = viewModel()
+    val solarScanViewModel = viewModel.solarScanViewModel
     LaunchedEffect(remoteKeepsHostRunning) {
         if (!remoteKeepsHostRunning &&
             !lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
@@ -350,7 +351,7 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
                         onDevice = { key -> if (key == "guide") open(ObservatoryDestination.GUIDE) else quickDevice = key })
                 }
                 ObservatorySequenceSummary(viewModel, navigation.current, open)
-                SolarScanSummary(solarScanViewModel, navigation.current, open)
+                SolarScanSummary(viewModel, solarScanViewModel, navigation.current, open)
                 if (navigation.workspace != ObservatoryWorkspace.CAPTURE || navigation.current != null) {
                     VirtualObservationBar(viewModel)
                 }
@@ -919,12 +920,19 @@ internal fun sequenceFrameProgress(done: Int, planned: Int?): String =
 
 @Composable
 private fun SolarScanSummary(
-    vm: com.indigo.mobileobservatory.ui.viewmodel.SolarScanViewModel,
+    vm: CameraViewModel,
+    solarVm: com.indigo.mobileobservatory.ui.viewmodel.SolarScanViewModel,
     current: ObservatoryDestination?,
     open: (ObservatoryDestination) -> Unit
 ) {
-    val state by vm.state.collectAsStateWithPageLifecycle()
-    if (!state.busy || current == ObservatoryDestination.SOLAR_SCAN) return
+    val state by solarVm.state.collectAsStateWithPageLifecycle()
+    val remote by vm.remoteClient.state.collectAsStateWithPageLifecycle()
+    if (current == ObservatoryDestination.SOLAR_SCAN) return
+    val remoteActive = remote.isRemoteActive
+    val busy = if (remoteActive) remote.host.solarScan.busy else state.busy
+    if (!busy) return
+    val currentLeg = if (remoteActive) remote.host.solarScan.currentLeg else state.currentLeg
+    val totalLegs = if (remoteActive) remote.host.solarScan.totalLegs else state.totalLegs
     Surface(
         color = MaterialTheme.colorScheme.secondaryContainer,
         modifier = Modifier.fillMaxWidth()
@@ -937,13 +945,19 @@ private fun SolarScanSummary(
                 Text(
                     stringResource(
                         R.string.solar_scan_global_status,
-                        state.currentLeg.coerceAtLeast(1),
-                        state.totalLegs.coerceAtLeast(1)
+                        currentLeg.coerceAtLeast(1),
+                        totalLegs.coerceAtLeast(1)
                     )
                 )
             }
             Spacer(Modifier.weight(1f))
-            TextButton(onClick = vm::cancel) { Text(stringResource(R.string.solar_scan_stop)) }
+            TextButton(onClick = {
+                if (remoteActive) {
+                    vm.remoteClient.submit(RemoteCommand.SolarCancel)
+                } else {
+                    solarVm.cancel()
+                }
+            }) { Text(stringResource(R.string.solar_scan_stop)) }
         }
     }
 }

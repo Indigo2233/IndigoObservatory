@@ -919,6 +919,216 @@ class RemoteClientProtocolTest {
     }
 
     @Test
+    fun solarScanTelemetryParsesHostSolarStateAndCapability() = runBlocking {
+        val host = object : RemoteHostPort {
+            override fun statusJson(context: RemoteRequestContext, clients: Int): String = JSONObject()
+                .put("ok", true)
+                .put("role", context.role.name.lowercase())
+                .put("protocol", JSONObject()
+                    .put("version", 2)
+                    .put("capabilities", JSONArray().put("solar.scan")))
+                .put("control", JSONObject().put("held", true).put("isController", true))
+                .put("host", JSONObject()
+                    .put("phase", "running")
+                    .put("clients", clients)
+                    .put("solarScan", JSONObject()
+                        .put("hardwareActive", true)
+                        .put("manualTrialPreparing", false)
+                        .put("manualTrialRecording", false)
+                        .put("trialMoving", true)
+                        .put("mountTesting", false)
+                        .put("busy", true)
+                        .put("phase", "RECORDING")
+                        .put("progress", 0.5)
+                        .put("currentLeg", 2)
+                        .put("totalLegs", 4)
+                        .put("completedLegs", 1)
+                        .put("currentDirection", "B_TO_A")
+                        .put("appTimedSweep", true)
+                        .put("slitMode", "AUTO")
+                        .put("slitTracking", JSONObject()
+                            .put("requested", "AUTO")
+                            .put("effective", "MONITOR")
+                            .put("downgradedAtLeg", 2)
+                            .put("downgradeReason", "RESPONSE_UNCERTAIN"))
+                        .put("slitHistory", JSONArray()
+                            .put(JSONObject()
+                                .put("leg", 2)
+                                .put("direction", "B_TO_A")
+                                .put("status", "MONITORING")
+                                .put("offsetPx", -0.5)
+                                .put("samples", 7)
+                                .put("northArcsec", -3.0)
+                                .put("referencePx", JSONArray().put(1.0).put(2.0))
+                                .put("measuredPx", JSONArray().put(0.5).put(1.5))
+                                .put("sourceName", "solar-2.ser")))
+                        .put("message", "recording")
+                        .put("lastManualTrialFileId", "f-1234567890ab")
+                        .put("lastManualTrialName", "manual.ser")
+                        .put("lastManualTrialSize", 2_048L)
+                        .put("lastManualTrialModifiedMs", 1_700_000_000_000L)
+                        .put("trials", JSONArray()
+                            .put(JSONObject()
+                                .put("direction", "WEST")
+                                .put("motionMs", 8_000L)
+                                .put("leftMargin", 10)
+                                .put("rightMargin", 12)
+                                .put("weakFrames", 0)
+                                .put("sweepControl", "APP"))
+                            .put(JSONObject()
+                                .put("direction", "EAST")
+                                .put("motionMs", 8_100L)
+                                .put("leftMargin", 11)
+                                .put("rightMargin", 13)
+                                .put("weakFrames", 2)
+                                .put("sweepControl", "FIRMWARE")))
+                        .put("paired", true)
+                        .put("appTimedRepeat", true)
+                        .put("slitModeBlocksRepeat", true)
+                        .put("returnExceedsTime", false)
+                        .put("pairOffsetWestArcsec", 12.5)
+                        .put("pairOffsetNorthArcsec", -4.0)
+                        .put("weakFrames", 2)
+                        .put("hasRequiredDispersion", true)
+                        .put("hasRuns", true)))
+                .put("mount", JSONObject().put("state", "connected").put("canSolarSweep", true))
+                .toString()
+
+            override fun frame(kind: String): EncodedRemoteFrame? = null
+            override fun execute(context: RemoteRequestContext, command: RemoteCommandEnvelope): String =
+                RemoteCommandCodec.accepted("accepted", command.commandId)
+            override fun clientsChanged(clients: Int) = Unit
+        }
+        val server = RemoteHttpServer(
+            0,
+            RemoteCredentials("control-token", "view-token"),
+            host,
+            "<!doctype html><title>host</title>"
+        )
+        server.start(1_000, true)
+        try {
+            val client = RemoteClientController()
+            try {
+                client.connect("http://127.0.0.1:${server.listeningPort}/session?token=control-token")
+                val state = withTimeout(5_000) {
+                    client.state.first {
+                        it.phase == RemoteClientPhase.CONNECTED && it.host.solarScan.hardwareActive
+                    }
+                }
+                assertTrue(state.capabilities.contains("solar.scan"))
+                assertTrue(state.mount.canSolarSweep)
+                val scan = state.host.solarScan
+                assertTrue(scan.hardwareActive)
+                assertFalse(scan.manualTrialPreparing)
+                assertFalse(scan.manualTrialRecording)
+                assertTrue(scan.trialMoving)
+                assertFalse(scan.mountTesting)
+                assertTrue(scan.busy)
+                assertEquals("RECORDING", scan.phase)
+                assertEquals(0.5f, scan.progress)
+                assertEquals(2, scan.currentLeg)
+                assertEquals(4, scan.totalLegs)
+                assertEquals(1, scan.completedLegs)
+                assertEquals("B_TO_A", scan.currentDirection)
+                assertTrue(scan.appTimedSweep)
+                assertEquals("AUTO", scan.slitMode)
+                assertNotNull(scan.slitTrackingJson)
+                assertNotNull(scan.slitHistoryJson)
+                assertEquals("recording", scan.message)
+                assertEquals("f-1234567890ab", scan.lastManualTrialFileId)
+                assertEquals("manual.ser", scan.lastManualTrialName)
+                assertEquals(2_048L, scan.lastManualTrialSize)
+                assertEquals(1_700_000_000_000L, scan.lastManualTrialModifiedMs)
+                assertEquals(2, scan.trials.size)
+                assertEquals("FIRMWARE", scan.trials[1].sweepControl)
+                assertTrue(scan.paired)
+                assertTrue(scan.appTimedRepeat)
+                assertTrue(scan.slitModeBlocksRepeat)
+                assertFalse(scan.returnExceedsTime)
+                assertEquals(12.5, scan.pairOffsetWestArcsec ?: 0.0, 0.0001)
+                assertEquals(-4.0, scan.pairOffsetNorthArcsec ?: 0.0, 0.0001)
+                assertEquals(2, scan.weakFrames)
+                assertTrue(scan.hasRequiredDispersion)
+                assertTrue(scan.hasRuns)
+            } finally {
+                client.close()
+            }
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test
+    fun solarManualMoveLeaseRenewsAndStopsThroughClient() = runBlocking {
+        val commands = Collections.synchronizedList(mutableListOf<RemoteCommand>())
+        val host = object : RemoteHostPort {
+            override fun statusJson(context: RemoteRequestContext, clients: Int): String = JSONObject()
+                .put("ok", true)
+                .put("role", context.role.name.lowercase())
+                .put("protocol", JSONObject().put("version", 2))
+                .put("control", JSONObject().put("held", true).put("isController", true))
+                .toString()
+
+            override fun frame(kind: String): EncodedRemoteFrame? = null
+            override fun execute(context: RemoteRequestContext, command: RemoteCommandEnvelope): String {
+                commands += command.command
+                return RemoteCommandCodec.accepted("accepted", command.commandId)
+            }
+            override fun clientsChanged(clients: Int) = Unit
+        }
+        val server = RemoteHttpServer(
+            0,
+            RemoteCredentials("control-token", "view-token"),
+            host,
+            "<!doctype html><title>host</title>"
+        )
+        server.start(1_000, true)
+        try {
+            val client = RemoteClientController()
+            try {
+                client.connect("http://127.0.0.1:${server.listeningPort}/session?token=control-token")
+                withTimeout(5_000) { client.state.first { it.phase == RemoteClientPhase.CONNECTED } }
+                client.startSolarManualMove(MountDirection.WEST, manual = true)
+                withTimeout(4_000) {
+                    while (true) {
+                        val holds = synchronized(commands) {
+                            commands.filterIsInstance<RemoteCommand.SolarHoldManualMove>()
+                        }
+                        if (holds.size >= 2) return@withTimeout
+                        delay(50)
+                    }
+                }
+                val holds = synchronized(commands) {
+                    commands.filterIsInstance<RemoteCommand.SolarHoldManualMove>()
+                }
+                assertTrue(holds.all { it.direction == "WEST" && it.manual })
+                assertEquals(holds.first().token, holds.last().token)
+
+                client.stopSolarManualMove(MountDirection.EAST)
+                delay(100)
+                assertTrue(synchronized(commands) {
+                    commands.none { it is RemoteCommand.SolarReleaseManualMove }
+                })
+
+                client.stopSolarManualMove(MountDirection.WEST)
+                withTimeout(4_000) {
+                    while (synchronized(commands) {
+                        commands.none { it is RemoteCommand.SolarReleaseManualMove }
+                    }) delay(50)
+                }
+                val release = synchronized(commands) {
+                    commands.filterIsInstance<RemoteCommand.SolarReleaseManualMove>().single()
+                }
+                assertEquals(holds.first().token, release.token)
+            } finally {
+                client.close()
+            }
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test
     fun manualMoveLeaseRenewsAndStopsThroughClient() = runBlocking {
         val commands = Collections.synchronizedList(mutableListOf<RemoteCommand>())
         val host = object : RemoteHostPort {

@@ -24,7 +24,51 @@ data class RemoteHostTelemetry(
     val virtualPoleUpDeg: Double? = null,
     val virtualStarsVisible: Boolean = true,
     val virtualFailedSolvesRemaining: Int = 0,
-    val virtualDecBacklashMs: Int = 1800
+    val virtualDecBacklashMs: Int = 1800,
+    val solarScan: RemoteSolarScanTelemetry = RemoteSolarScanTelemetry()
+)
+
+data class RemoteSolarTrialTelemetry(
+    val direction: String = "",
+    val motionMs: Long = 0L,
+    val leftMargin: Int = 0,
+    val rightMargin: Int = 0,
+    val weakFrames: Int = 0,
+    val sweepControl: String = "APP"
+)
+
+data class RemoteSolarScanTelemetry(
+    val hardwareActive: Boolean = false,
+    val manualTrialPreparing: Boolean = false,
+    val manualTrialRecording: Boolean = false,
+    val trialMoving: Boolean = false,
+    val mountTesting: Boolean = false,
+    val busy: Boolean = false,
+    val phase: String = "IDLE",
+    val progress: Float = 0f,
+    val currentLeg: Int = 0,
+    val totalLegs: Int = 0,
+    val completedLegs: Int = 0,
+    val currentDirection: String? = null,
+    val appTimedSweep: Boolean = false,
+    val slitMode: String = "OFF",
+    val slitTrackingJson: String? = null,
+    val slitHistoryJson: String? = null,
+    val message: String? = null,
+    val lastManualTrialFileId: String? = null,
+    val lastManualTrialName: String? = null,
+    val lastManualTrialSize: Long = 0L,
+    val lastManualTrialModifiedMs: Long = 0L,
+    val trials: List<RemoteSolarTrialTelemetry> = emptyList(),
+    val paired: Boolean = false,
+    val appTimedRepeat: Boolean = false,
+    val slitModeBlocksRepeat: Boolean = false,
+    val returnExceedsTime: Boolean = false,
+    val pairOffsetWestArcsec: Double? = null,
+    val pairOffsetNorthArcsec: Double? = null,
+    val weakFrames: Int = 0,
+    val hasRequiredDispersion: Boolean = false,
+    val hasRuns: Boolean = false
 )
 
 data class RemoteCoolingInfo(
@@ -304,7 +348,8 @@ data class RemoteMountTelemetry(
     val usbDevices: List<RemoteMountUsbDeviceTelemetry> = emptyList(),
     val bluetoothDevices: List<RemoteMountBluetoothDeviceTelemetry> = emptyList(),
     val precisionGoto: RemotePrecisionGotoTelemetry = RemotePrecisionGotoTelemetry(),
-    val capabilities: RemoteMountCapabilities? = null
+    val capabilities: RemoteMountCapabilities? = null,
+    val canSolarSweep: Boolean = false
 ) {
     val isConnected: Boolean get() = state == "connected"
 }

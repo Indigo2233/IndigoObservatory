@@ -88,11 +88,19 @@ internal fun irisObservatoryContext(
             if (offline.total > 0) append(" progress=${offline.completed}/${offline.total}")
         }
         IrisStateScope.SOLAR_SCAN -> {
-            val solar = solarScanViewModel.state.value
-            append(" solarScan=${solar.phase.name} busy=${solar.busy} completedLegs=${solar.completedLegs}/${solar.totalLegs}")
-            append(" manualTrialRecording=${solar.manualTrialRecording} trialMoving=${solar.trialMoving}")
-            append(" sourceSelected=${solar.selectedFile != null} analysisAvailable=${solar.analysis != null}")
-            append(" slitModeRequested=${solar.slitMode.name}")
+            val remote = viewModel.remoteClient.state.value
+            if (remote.isRemoteActive) {
+                val solar = remote.host.solarScan
+                append(" solarScan=${solar.phase} busy=${solar.busy} completedLegs=${solar.completedLegs}/${solar.totalLegs}")
+                append(" manualTrialRecording=${solar.manualTrialRecording} trialMoving=${solar.trialMoving}")
+                append(" slitModeRequested=${solar.slitMode}")
+            } else {
+                val solar = solarScanViewModel.state.value
+                append(" solarScan=${solar.phase.name} busy=${solar.busy} completedLegs=${solar.completedLegs}/${solar.totalLegs}")
+                append(" manualTrialRecording=${solar.manualTrialRecording} trialMoving=${solar.trialMoving}")
+                append(" sourceSelected=${solar.selectedFile != null} analysisAvailable=${solar.analysis != null}")
+                append(" slitModeRequested=${solar.slitMode.name}")
+            }
         }
         IrisStateScope.PLATE_SOLVE -> {
             append(" cachedSolveRotationAvailable=${viewModel.lastPlateSolvePositionAngleDeg.value != null}")

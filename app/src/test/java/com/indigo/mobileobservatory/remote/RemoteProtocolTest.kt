@@ -244,6 +244,20 @@ class RemoteProtocolTest {
             RemoteCommand.SetVirtualStarsVisible(false),
             RemoteCommand.QueueVirtualFailedSolve,
             RemoteCommand.SetVirtualDecBacklash(3000),
+            RemoteCommand.SolarSetSlitMode("AUTO"),
+            RemoteCommand.SolarStartTrial("WEST"),
+            RemoteCommand.SolarTestMountMotion("EAST"),
+            RemoteCommand.SolarCenterSun,
+            RemoteCommand.SolarFinishTrial,
+            RemoteCommand.SolarPrepareManualTrial,
+            RemoteCommand.SolarLeaveManualPreparation,
+            RemoteCommand.SolarHoldManualMove("NORTH", "solar-manual-token", true),
+            RemoteCommand.SolarReleaseManualMove("solar-manual-token"),
+            RemoteCommand.SolarStartManualRecording,
+            RemoteCommand.SolarFinishManualTrial,
+            RemoteCommand.SolarStartReciprocating(4, true),
+            RemoteCommand.SolarCancel,
+            RemoteCommand.SolarCancelHardware,
             RemoteCommand.ScanGuideCameras,
             RemoteCommand.ConnectGuideCamera("SN-GUIDE-001"),
             RemoteCommand.DisconnectGuideCamera,
@@ -459,6 +473,46 @@ class RemoteProtocolTest {
         assertTrue(runCatching {
             RemoteCommandCodec.parse(
                 """{"type":"virtualObservation.decBacklash.set","milliseconds":-1}"""
+            )
+        }.isFailure)
+        assertTrue(runCatching {
+            RemoteCommandCodec.parse(
+                """{"type":"solar.slitMode.set","mode":"TURBO"}"""
+            )
+        }.isFailure)
+        assertTrue(runCatching {
+            RemoteCommandCodec.parse(
+                """{"type":"solar.trial.start","direction":"NORTH"}"""
+            )
+        }.isFailure)
+        assertTrue(runCatching {
+            RemoteCommandCodec.parse(
+                """{"type":"solar.mountTest","direction":"NORTH"}"""
+            )
+        }.isFailure)
+        assertTrue(runCatching {
+            RemoteCommandCodec.parse(
+                """{"type":"solar.manual.hold","direction":"UP","token":"t","manual":true}"""
+            )
+        }.isFailure)
+        assertTrue(runCatching {
+            RemoteCommandCodec.parse(
+                """{"type":"solar.manual.hold","direction":"WEST","token":"","manual":true}"""
+            )
+        }.isFailure)
+        assertTrue(runCatching {
+            RemoteCommandCodec.parse(
+                """{"type":"solar.manual.hold","direction":"WEST","token":"t"}"""
+            )
+        }.isFailure)
+        assertTrue(runCatching {
+            RemoteCommandCodec.parse(
+                """{"type":"solar.reciprocating.start","count":1,"deleteSerAfterReconstruction":false}"""
+            )
+        }.isFailure)
+        assertTrue(runCatching {
+            RemoteCommandCodec.parse(
+                """{"type":"solar.reciprocating.start","count":201,"deleteSerAfterReconstruction":false}"""
             )
         }.isFailure)
         assertTrue(runCatching {

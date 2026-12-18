@@ -223,6 +223,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     val remoteClient by remoteClientDelegate
     private val remoteMirrorDelegate = lazy { RemoteSessionMirror(remoteClient, viewModelScope) }
     private val remoteMirror by remoteMirrorDelegate
+    private val solarScanDelegate = lazy { SolarScanViewModel(getApplication()) }
+    val solarScanViewModel by solarScanDelegate
 
     private fun remoteActive(): Boolean = remoteMirror.active()
     val remoteSessionActive: StateFlow<Boolean> get() = remoteMirror.isActive
@@ -2172,6 +2174,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     override fun onCleared() {
         if (remoteObservatoryDelegate.isInitialized()) remoteObservatoryDelegate.value.close()
         if (remoteClientDelegate.isInitialized()) remoteClientDelegate.value.close()
+        if (solarScanDelegate.isInitialized()) solarScanDelegate.value.closeForOwner()
         _virtualObservation.value?.close()
         resourceCleaner.close()
         frameProcessor.vulkanBayerPreview = false

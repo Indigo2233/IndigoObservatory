@@ -1,6 +1,7 @@
 package com.indigo.mobileobservatory.ui.screens
 
 import android.graphics.Bitmap
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -67,6 +68,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -84,6 +86,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -105,7 +108,6 @@ import com.indigo.mobileobservatory.mount.MountDirection
 import com.indigo.mobileobservatory.mount.MountMotionType
 import com.indigo.mobileobservatory.mount.MountSlewRate
 import com.indigo.mobileobservatory.mount.MountTrackingRate
-import com.indigo.mobileobservatory.mount.SolarSweepControl
 import com.indigo.mobileobservatory.mount.SolarSweepRate
 import com.indigo.mobileobservatory.solar.SOLAR_REPEAT_SWEEP_COUNTS
 import com.indigo.mobileobservatory.solar.SolarOutputProduct
@@ -118,9 +120,14 @@ import com.indigo.mobileobservatory.solar.SolarSlitMode
 import com.indigo.mobileobservatory.solar.SolarScanTaskRecord
 import com.indigo.mobileobservatory.solar.SolarScanLegRecord
 import com.indigo.mobileobservatory.ui.viewmodel.SolarScanUiState
+import com.indigo.mobileobservatory.ui.viewmodel.SolarHardwareViewState
 import com.indigo.mobileobservatory.ui.viewmodel.SolarScanViewModel
+import com.indigo.mobileobservatory.ui.viewmodel.remoteSolarHardwareState
+import com.indigo.mobileobservatory.ui.viewmodel.toSolarHardwareViewState
 import com.indigo.mobileobservatory.ui.viewmodel.CameraViewModel
 import com.indigo.mobileobservatory.recording.VideoFileInfo
+import com.indigo.mobileobservatory.remote.RemoteCommand
+import com.indigo.mobileobservatory.remote.RemoteFileEntry
 import com.indigo.mobileobservatory.ui.components.LivePreview
 import com.indigo.mobileobservatory.ui.components.CaptureMountPad
 import com.indigo.mobileobservatory.util.ImageUtils
@@ -131,6 +138,7 @@ import java.time.format.DateTimeFormatter
 import java.util.UUID
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
@@ -155,7 +163,18 @@ internal fun SolarScanScreen(
     selectedTab: SolarTab? = null,
     onTabSelected: (SolarTab) -> Unit
 ) {
-    val state by viewModel.state.collectAsStateWithLifecycle()
+    val localState by viewModel.state.collectAsStateWithLifecycle()
+    val localTrials by viewModel.trials.collectAsStateWithLifecycle()
+    val remoteState by camera.remoteClient.state.collectAsStateWithPageLifecycle()
+    val remoteActive = remoteState.isRemoteActive
+    val state = remember(remoteActive, remoteState.host.solarScan, localState, localTrials) {
+        if (remoteActive) remoteSolarHardwareState(remoteState)
+        else localState.toSolarHardwareViewState(localTrials)
+    }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var remoteTrialDownloading by remember { mutableStateOf(false) }
+    val downloadFailedMessage = stringResource(R.string.remote_file_download_failed)
     var demonstration by rememberSaveable { mutableStateOf(false) }
     var demoPhase by rememberSaveable { mutableStateOf(SolarDemoPhase.READY) }
     var chosenTab by rememberSaveable(selectedTab) { mutableStateOf(selectedTab) }
@@ -165,20 +184,85 @@ internal fun SolarScanScreen(
         onTabSelected(it)
     }
     val tabStates = rememberSaveableStateHolder()
-    val tab = if (state.hardwareActive || state.manualTrialPreparing) SolarTab.HARDWARE
-        else chosenTab ?: if (state.selectedFile != null) SolarTab.RECONSTRUCT else SolarTab.HARDWARE
-    DisposableEffect(viewModel) { onDispose { viewModel.cancelHardware() } }
+    val visibleTabs = if (remoteActive) listOf(SolarTab.HARDWARE, SolarTab.RECONSTRUCT) else SolarTab.entries
+    val selectedTabState = chosenTab
+    val tab = when {
+        state.hardwareActive || state.manualTrialPreparing -> SolarTab.HARDWARE
+        selectedTabState == SolarTab.HISTORY && remoteActive -> SolarTab.HARDWARE
+        selectedTabState != null -> selectedTabState
+        localState.selectedFile != null -> SolarTab.RECONSTRUCT
+        else -> SolarTab.HARDWARE
+    }
+    val cancelHardwareAction: () -> Unit = {
+        if (camera.remoteClient.state.value.isRemoteActive) {
+            camera.remoteClient.stopSolarManualMove()
+            camera.remoteClient.submit(RemoteCommand.SolarCancelHardware)
+        } else {
+            viewModel.cancelHardware()
+        }
+    }
+    val leavePreparationAction: () -> Unit = {
+        if (camera.remoteClient.state.value.isRemoteActive) {
+            camera.remoteClient.stopSolarManualMove()
+            camera.remoteClient.submit(RemoteCommand.SolarLeaveManualPreparation)
+        } else {
+            viewModel.leaveManualTrialPreparation()
+        }
+    }
+    val reconstructRemoteTrial: () -> Unit = {
+        val current = camera.remoteClient.state.value
+        val scan = current.host.solarScan
+        val id = scan.lastManualTrialFileId
+        if (current.isRemoteActive && id != null && !remoteTrialDownloading) {
+            val name = scan.lastManualTrialName ?: "solar-trial.ser"
+            val entry = RemoteFileEntry(
+                id = id,
+                name = name,
+                relativePath = name,
+                scope = "recordings",
+                kind = "SER",
+                size = scan.lastManualTrialSize,
+                modifiedMs = scan.lastManualTrialModifiedMs
+            )
+            remoteTrialDownloading = true
+            scope.launch {
+                val result = camera.remoteClient.downloadFile(entry)
+                remoteTrialDownloading = false
+                result.onSuccess { file ->
+                    viewModel.selectSource(file)
+                    chosenTab = SolarTab.RECONSTRUCT
+                    onTabSelected(SolarTab.RECONSTRUCT)
+                }.onFailure { failure ->
+                    Toast.makeText(
+                        context,
+                        failure.message?.takeIf(String::isNotBlank) ?: downloadFailedMessage,
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }
+    }
+    DisposableEffect(viewModel, camera) {
+        onDispose {
+            if (camera.remoteClient.state.value.isRemoteActive) {
+                camera.remoteClient.stopSolarManualMove()
+                camera.remoteClient.submit(RemoteCommand.SolarCancelHardware)
+            } else {
+                viewModel.cancelHardware()
+            }
+        }
+    }
     val foreground = rememberPageForeground()
-    BackHandler(enabled = foreground && state.manualTrialPreparing, onBack = viewModel::leaveManualTrialPreparation)
-    BackHandler(enabled = foreground && state.hardwareActive, onBack = viewModel::cancelHardware)
+    BackHandler(enabled = foreground && state.manualTrialPreparing, onBack = leavePreparationAction)
+    BackHandler(enabled = foreground && state.hardwareActive, onBack = cancelHardwareAction)
     val exitDemo = {
         if (demoPhase == SolarDemoPhase.READY) demonstration = false
         demoPhase = SolarDemoPhase.READY
     }
     BackHandler(enabled = foreground && demonstration && tab == SolarTab.HARDWARE, onBack = exitDemo)
     val hostBack = when {
-        state.hardwareActive -> viewModel::cancelHardware
-        state.manualTrialPreparing -> viewModel::leaveManualTrialPreparation
+        state.hardwareActive -> cancelHardwareAction
+        state.manualTrialPreparing -> leavePreparationAction
         demonstration && tab == SolarTab.HARDWARE -> exitDemo
         else -> onBack
     }
@@ -210,8 +294,8 @@ internal fun SolarScanScreen(
                 .fillMaxSize()
                 .padding(padding)
         ) {
-            TabRow(selectedTabIndex = tab.ordinal) {
-                SolarTab.entries.forEach { item ->
+            TabRow(selectedTabIndex = visibleTabs.indexOf(tab).coerceAtLeast(0)) {
+                visibleTabs.forEach { item ->
                     Tab(
                         selected = tab == item,
                         enabled = tab == item || !state.hardwareActive && !state.manualTrialPreparing,
@@ -226,7 +310,16 @@ internal fun SolarScanScreen(
             }
             tabStates.SaveableStateProvider(tab.name) {
                 when (tab) {
-                    SolarTab.HARDWARE -> HardwareScanTab(state, viewModel, camera, demonstration, demoPhase,
+                    SolarTab.HARDWARE -> HardwareScanTab(
+                        state = state,
+                        viewModel = viewModel,
+                        camera = camera,
+                        remoteActive = remoteActive,
+                        remoteCanSolarSweep = remoteState.mount.canSolarSweep,
+                        remoteTrialDownloading = remoteTrialDownloading,
+                        onRemoteReconstruct = reconstructRemoteTrial,
+                        demonstration = demonstration,
+                        demoPhase = demoPhase,
                         onDemoPhase = { demoPhase = it }, onToggleDemo = {
                             demoPhase = SolarDemoPhase.READY
                             demonstration = !demonstration
@@ -236,9 +329,9 @@ internal fun SolarScanScreen(
                         viewModel.selectSource(file)
                         selectTab(SolarTab.RECONSTRUCT)
                     }
-                    SolarTab.RECONSTRUCT -> ReconstructionTab(state, viewModel, onOpenResult, busySource)
+                    SolarTab.RECONSTRUCT -> ReconstructionTab(localState, viewModel, onOpenResult, busySource)
                     SolarTab.HISTORY -> SolarHistoryTab(
-                        state, onOpenResult = onOpenResult, onUpdate = viewModel::updateHistory
+                        localState, onOpenResult = onOpenResult, onUpdate = viewModel::updateHistory
                     )
                 }
             }
@@ -251,9 +344,13 @@ private enum class SolarDemoPhase { READY, PREPARE, RECORD, TIMED }
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun HardwareScanTab(
-    state: SolarScanUiState,
+    state: SolarHardwareViewState,
     viewModel: SolarScanViewModel,
     camera: CameraViewModel,
+    remoteActive: Boolean,
+    remoteCanSolarSweep: Boolean,
+    remoteTrialDownloading: Boolean,
+    onRemoteReconstruct: () -> Unit,
     demonstration: Boolean,
     demoPhase: SolarDemoPhase,
     onDemoPhase: (SolarDemoPhase) -> Unit,
@@ -261,7 +358,8 @@ private fun HardwareScanTab(
     onHistory: () -> Unit,
     onReconstruct: (File) -> Unit
 ) {
-    val cameraPreview by camera.previewBitmap.collectAsStateWithLifecycle()
+    val captureFrame by camera.capturePreviewFrame.collectAsStateWithLifecycle()
+    val cameraPreview = captureFrame?.bitmap
     val roi by camera.roi.collectAsStateWithLifecycle()
     val cameraRate by camera.mountSlewRate.collectAsStateWithLifecycle()
     val motion by camera.mountMotionState.collectAsStateWithLifecycle()
@@ -274,7 +372,7 @@ private fun HardwareScanTab(
     val paused by camera.previewPaused.collectAsStateWithLifecycle()
     val recording by camera.isRecording.collectAsStateWithLifecycle()
     val finalizing by camera.recordingFinalizing.collectAsStateWithLifecycle()
-    val trials by viewModel.trials.collectAsStateWithLifecycle()
+    val trials = state.trials
     var timedExpanded by rememberSaveable(demonstration) { mutableStateOf(false) }
     var padHidden by rememberSaveable(demonstration) { mutableStateOf(false) }
     var previewReset by rememberSaveable { mutableIntStateOf(0) }
@@ -307,8 +405,9 @@ private fun HardwareScanTab(
     val preview = if (demonstration) demoBitmap else cameraPreview
     val rate = if (demonstration) demoRate else cameraRate
     val trackingRate = if (demonstration) MountTrackingRate.SOLAR else cameraTrackingRate
+    val canSolarSweep = if (remoteActive) remoteCanSolarSweep else camera.canSolarSweep
     val mountAvailable = demonstration ||
-        mountConnection is MountConnectionState.Connected && mountCapabilities.manualMove && camera.canSolarSweep
+        mountConnection is MountConnectionState.Connected && mountCapabilities.manualMove && canSolarSweep
     val preparing = if (demonstration) demoPhase == SolarDemoPhase.PREPARE else state.manualTrialPreparing
     val manualRecording = if (demonstration) demoPhase == SolarDemoPhase.RECORD else state.manualTrialRecording
     val active = if (demonstration) manualRecording || demoPhase == SolarDemoPhase.TIMED else state.hardwareActive
@@ -343,18 +442,27 @@ private fun HardwareScanTab(
             CaptureMountPad(rate, enabled = true,
                 onMoveStart = { demoDirection = it }, onMoveStop = { if (demoDirection == it) demoDirection = null },
                 onRateChange = null, raOnly = raOnly, modifier = modifier)
-        } else if (mountSetupBlocker == null) key(mountRevision.connection) {
-            val holds = remember { mutableMapOf<MountDirection, String>() }
-            val ownMove = motion.type == MountMotionType.MANUAL && motion.ownerToken in holds.values
-            val padEnabled = !mountBusy && !motion.isStopping && (!motion.isActive || ownMove)
-            CaptureMountPad(rate, enabled = padEnabled,
-                onMoveStart = { direction ->
-                    val token = UUID.randomUUID().toString()
-                    holds[direction] = token
-                    viewModel.holdTrialMove(camera, direction, token, manual)
-                },
-                onMoveStop = { direction -> holds.remove(direction)?.let(camera::releaseSolarManualMove) },
-                onRateChange = null, raOnly = raOnly, modifier = modifier)
+        } else if (mountSetupBlocker == null) {
+            if (remoteActive) {
+                val padEnabled = !mountBusy && !motion.isStopping &&
+                    (!motion.isActive || motion.type == MountMotionType.MANUAL)
+                CaptureMountPad(rate, enabled = padEnabled,
+                    onMoveStart = { direction -> camera.remoteClient.startSolarManualMove(direction, manual) },
+                    onMoveStop = { direction -> camera.remoteClient.stopSolarManualMove(direction) },
+                    onRateChange = null, raOnly = raOnly, modifier = modifier)
+            } else key(mountRevision.connection) {
+                val holds = remember { mutableMapOf<MountDirection, String>() }
+                val ownMove = motion.type == MountMotionType.MANUAL && motion.ownerToken in holds.values
+                val padEnabled = !mountBusy && !motion.isStopping && (!motion.isActive || ownMove)
+                CaptureMountPad(rate, enabled = padEnabled,
+                    onMoveStart = { direction ->
+                        val token = UUID.randomUUID().toString()
+                        holds[direction] = token
+                        viewModel.holdTrialMove(camera, direction, token, manual)
+                    },
+                    onMoveStop = { direction -> holds.remove(direction)?.let(camera::releaseSolarManualMove) },
+                    onRateChange = null, raOnly = raOnly, modifier = modifier)
+            }
         }
     }
     val manualControlsVisible = preparing || manualRecording
@@ -367,16 +475,14 @@ private fun HardwareScanTab(
         else -> null
     }
     val failed = !demonstration && state.phase == SolarScanPhase.FAILED && !state.hardwareActive
-    val pairOffset = if (trials.size == 2) trials[0].motion.pairOffset(trials[1].motion) else null
-    val paired = pairOffset != null && trials[0].motion.pairsWith(trials[1].motion)
+    val paired = state.paired
     var countText by rememberSaveable { mutableStateOf("2") }
     val count = countText.toIntOrNull()?.takeIf { it in SOLAR_REPEAT_SWEEP_COUNTS }
-    val appTimedRepeat = paired && trials.first().sweepControl == SolarSweepControl.APP
-    val slitModeBlocksRepeat = appTimedRepeat && state.slitMode == SolarSlitMode.AUTO
-    val returnExceedsTime = paired && state.slitMode != SolarSlitMode.AUTO &&
-        (!trials[0].motion.canReturnTo(trials[1].motion) || !trials[1].motion.canReturnTo(trials[0].motion))
+    val appTimedRepeat = state.appTimedRepeat
+    val slitModeBlocksRepeat = state.slitModeBlocksRepeat
+    val returnExceedsTime = state.returnExceedsTime
     val canRepeat = timedBlocker == null && paired && count != null && !slitModeBlocksRepeat && !returnExceedsTime &&
-        state.reconstructionSettings.hasRequiredDispersion
+        state.hasRequiredDispersion
     var confirm by rememberSaveable { mutableStateOf(false) }
     var confirmCenter by rememberSaveable { mutableStateOf(false) }
     val setupScroll = rememberScrollState()
@@ -435,9 +541,19 @@ private fun HardwareScanTab(
             }
             if (state.appTimedSweep) Text(stringResource(R.string.solar_trial_app_timing_notice))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = viewModel::cancel) { Text(stringResource(R.string.solar_scan_stop)) }
+                Button(onClick = {
+                    if (remoteActive) {
+                        camera.remoteClient.stopSolarManualMove()
+                        camera.remoteClient.submit(RemoteCommand.SolarCancel)
+                    } else {
+                        viewModel.cancel()
+                    }
+                }) { Text(stringResource(R.string.solar_scan_stop)) }
                 if (state.trialMoving) {
-                    Button(onClick = viewModel::finishTrial) { Text(stringResource(R.string.solar_hardware_finish)) }
+                    Button(onClick = {
+                        if (remoteActive) camera.remoteClient.submit(RemoteCommand.SolarFinishTrial)
+                        else viewModel.finishTrial()
+                    }) { Text(stringResource(R.string.solar_hardware_finish)) }
                 }
             }
         }
@@ -447,10 +563,15 @@ private fun HardwareScanTab(
                 canUseArrows = mountSetupBlocker == null,
                 startBlocker = manualRecordBlocker,
                 onStart = {
-                    if (demonstration) onDemoPhase(SolarDemoPhase.RECORD) else viewModel.startManualTrialRecording(camera)
+                    if (demonstration) onDemoPhase(SolarDemoPhase.RECORD)
+                    else if (remoteActive) camera.remoteClient.submit(RemoteCommand.SolarStartManualRecording)
+                    else viewModel.startManualTrialRecording(camera)
                 },
                 onFinish = {
-                    if (demonstration) onDemoPhase(SolarDemoPhase.READY) else viewModel.finishManualTrial()
+                    if (demonstration) onDemoPhase(SolarDemoPhase.READY) else if (remoteActive) {
+                        camera.remoteClient.stopSolarManualMove()
+                        camera.remoteClient.submit(RemoteCommand.SolarFinishManualTrial)
+                    } else viewModel.finishManualTrial()
                 }
             ) {
                 if (mountSetupBlocker != null && mountAvailable) {
@@ -468,7 +589,10 @@ private fun HardwareScanTab(
                 }
             }
             if (!manualRecording && !demonstration) SolarSlitControls(state.slitMode, state.slitHistory, state.busy, state.hardwareActive,
-                state.slitTracking, viewModel::setSlitMode)
+                state.slitTracking) { mode ->
+                if (remoteActive) camera.remoteClient.submit(RemoteCommand.SolarSetSlitMode(mode.name))
+                else viewModel.setSlitMode(mode)
+            }
             if (!active) {
                 Text(stringResource(R.string.solar_hardware_instructions), style = MaterialTheme.typography.bodySmall)
                 SolarTrialActions(
@@ -479,10 +603,14 @@ private fun HardwareScanTab(
                             demoX = if (direction == MountDirection.WEST) 1.2f else -1.2f
                             demoDirection = direction
                             onDemoPhase(SolarDemoPhase.TIMED)
+                        } else if (remoteActive) {
+                            camera.remoteClient.submit(RemoteCommand.SolarStartTrial(direction.name))
                         } else viewModel.startTrial(camera, direction)
                     },
                     onPrepareManual = {
-                        if (demonstration) onDemoPhase(SolarDemoPhase.PREPARE) else viewModel.prepareManualTrial()
+                        if (demonstration) onDemoPhase(SolarDemoPhase.PREPARE)
+                        else if (remoteActive) camera.remoteClient.submit(RemoteCommand.SolarPrepareManualTrial)
+                        else viewModel.prepareManualTrial()
                     },
                     timedSetup = {
                         mountSetup()
@@ -494,9 +622,20 @@ private fun HardwareScanTab(
                         }
                     }
                 )
-                state.lastManualTrialFile?.takeUnless { demonstration }?.let { file ->
-                    TextButton(onClick = { onReconstruct(file) }, enabled = !state.busy) {
-                        Text(stringResource(R.string.solar_trial_reconstruct_recording))
+                if (!demonstration) {
+                    if (remoteActive) {
+                        if (state.lastManualTrialFileId != null) {
+                            TextButton(onClick = onRemoteReconstruct,
+                                enabled = !state.busy && !remoteTrialDownloading) {
+                                Text(stringResource(R.string.solar_trial_reconstruct_recording))
+                            }
+                        }
+                    } else {
+                        state.lastManualTrialFile?.let { file ->
+                            TextButton(onClick = { onReconstruct(file) }, enabled = !state.busy) {
+                                Text(stringResource(R.string.solar_trial_reconstruct_recording))
+                            }
+                        }
                     }
                 }
                 if (timedExpanded && !demonstration) {
@@ -508,27 +647,42 @@ private fun HardwareScanTab(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         val testEnabled = mountSetupBlocker == null && !state.busy && !mountBusy && !motion.isActive &&
                             !recording && !finalizing
-                        TextButton(enabled = testEnabled, onClick = { viewModel.testMountMotion(camera, MountDirection.WEST) }) {
+                        TextButton(enabled = testEnabled, onClick = {
+                            if (remoteActive) {
+                                camera.remoteClient.submit(RemoteCommand.SolarTestMountMotion(MountDirection.WEST.name))
+                            } else viewModel.testMountMotion(camera, MountDirection.WEST)
+                        }) {
                             Text(stringResource(R.string.solar_mount_test_west))
                         }
-                        TextButton(enabled = testEnabled, onClick = { viewModel.testMountMotion(camera, MountDirection.EAST) }) {
+                        TextButton(enabled = testEnabled, onClick = {
+                            if (remoteActive) {
+                                camera.remoteClient.submit(RemoteCommand.SolarTestMountMotion(MountDirection.EAST.name))
+                            } else viewModel.testMountMotion(camera, MountDirection.EAST)
+                        }) {
                             Text(stringResource(R.string.solar_mount_test_east))
                         }
                     }
                     trials.forEach { trial ->
                         Text(stringResource(
                             R.string.solar_hardware_trial_summary,
-                            stringResource(if (trial.motion.direction == MountDirection.WEST) R.string.solar_hardware_west
+                            stringResource(if (trial.direction == MountDirection.WEST) R.string.solar_hardware_west
                                 else R.string.solar_hardware_east),
-                            trial.motion.motionMs / 1_000.0,
-                            trial.coverage.leftMargin,
-                            trial.coverage.rightMargin
+                            trial.motionMs / 1_000.0,
+                            trial.leftMargin,
+                            trial.rightMargin
                         ))
                     }
-                    if (!paired) Text(if (pairOffset == null) stringResource(R.string.solar_hardware_pair_required)
-                        else stringResource(R.string.solar_trial_pair_offset, pairOffset.west / 60.0, pairOffset.north / 60.0))
+                    if (!paired) Text(
+                        if (state.pairOffsetWestArcsec == null || state.pairOffsetNorthArcsec == null)
+                            stringResource(R.string.solar_hardware_pair_required)
+                        else stringResource(
+                            R.string.solar_trial_pair_offset,
+                            state.pairOffsetWestArcsec / 60.0,
+                            state.pairOffsetNorthArcsec / 60.0
+                        )
+                    )
                     if (paired && timedBlocker != null) Text(stringResource(timedBlocker), color = MaterialTheme.colorScheme.error)
-                    val weakFrames = trials.sumOf { it.coverage.weakFrames }
+                    val weakFrames = state.weakFrames
                     if (weakFrames > 0) Text(stringResource(R.string.solar_trial_short_signal_note, weakFrames),
                         style = MaterialTheme.typography.bodySmall)
                     if (paired) {
@@ -560,7 +714,7 @@ private fun HardwareScanTab(
                             }
                         }
                     }
-                    if (!state.reconstructionSettings.hasRequiredDispersion) {
+                    if (!state.hasRequiredDispersion) {
                         Text(stringResource(R.string.solar_reconstruct_doppler_hint), color = MaterialTheme.colorScheme.error)
                     }
                     if (slitModeBlocksRepeat) {
@@ -573,7 +727,7 @@ private fun HardwareScanTab(
                         Text(stringResource(R.string.solar_hardware_auto))
                     }
                 }
-                if (!demonstration && state.phase == SolarScanPhase.COMPLETED && state.runs.isNotEmpty()) {
+                if (!demonstration && !remoteActive && state.phase == SolarScanPhase.COMPLETED && state.hasRuns) {
                     TextButton(onClick = onHistory) { Text(stringResource(R.string.solar_history)) }
                 }
             }
@@ -608,7 +762,8 @@ private fun HardwareScanTab(
             confirmButton = {
                 TextButton(enabled = timedBlocker == null && mountCapabilities.sync, onClick = {
                     confirmCenter = false
-                    viewModel.centerSun(camera)
+                    if (remoteActive) camera.remoteClient.submit(RemoteCommand.SolarCenterSun)
+                    else viewModel.centerSun(camera)
                 }) { Text(stringResource(R.string.solar_center_action)) }
             },
             dismissButton = { TextButton(onClick = { confirmCenter = false }) { Text(stringResource(android.R.string.cancel)) } }
@@ -643,7 +798,16 @@ private fun HardwareScanTab(
             confirmButton = {
                 TextButton(enabled = canRepeat, onClick = {
                     confirm = false
-                    viewModel.startReciprocating(camera, count, deleteSerAfterReconstruction = deleteSer)
+                    if (remoteActive) {
+                        camera.remoteClient.submit(
+                            RemoteCommand.SolarStartReciprocating(
+                                count,
+                                deleteSerAfterReconstruction = deleteSer
+                            )
+                        )
+                    } else {
+                        viewModel.startReciprocating(camera, count, deleteSerAfterReconstruction = deleteSer)
+                    }
                 }) { Text(stringResource(R.string.solar_hardware_start)) }
             },
             dismissButton = {
@@ -807,7 +971,7 @@ private fun solarPhaseLabel(phase: SolarScanPhase): Int = when (phase) {
 }
 
 @Composable
-private fun TaskStatusCard(state: SolarScanUiState, hardware: Boolean = false) {
+private fun TaskStatusCard(state: SolarHardwareViewState, hardware: Boolean = false) {
     if (state.phase == SolarScanPhase.IDLE) return
     Card {
         Row(

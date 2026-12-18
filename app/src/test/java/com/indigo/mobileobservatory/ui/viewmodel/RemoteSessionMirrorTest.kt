@@ -17,6 +17,7 @@ import com.indigo.mobileobservatory.guide.GuideCalibrationState
 import com.indigo.mobileobservatory.guide.GuideAlgorithm
 import com.indigo.mobileobservatory.mount.MountAccessMode
 import com.indigo.mobileobservatory.mount.MountConnectionState
+import com.indigo.mobileobservatory.mount.MountDirection
 import com.indigo.mobileobservatory.mount.MountMotionType
 import com.indigo.mobileobservatory.mount.MountProtocolType
 import com.indigo.mobileobservatory.mount.MountTransportType
@@ -48,6 +49,7 @@ import com.indigo.mobileobservatory.remote.RemoteGuideFilterParametersTelemetry
 import com.indigo.mobileobservatory.remote.RemoteGuideGeometryTelemetry
 import com.indigo.mobileobservatory.remote.RemoteGuideStarTelemetry
 import com.indigo.mobileobservatory.remote.RemoteGuideTelemetry
+import com.indigo.mobileobservatory.remote.RemoteHostTelemetry
 import com.indigo.mobileobservatory.remote.RemoteMountBluetoothDeviceTelemetry
 import com.indigo.mobileobservatory.remote.RemoteMountCapabilities
 import com.indigo.mobileobservatory.remote.RemoteMountTelemetry
@@ -68,8 +70,15 @@ import com.indigo.mobileobservatory.remote.RemoteRotatorTelemetry
 import com.indigo.mobileobservatory.remote.RemoteSequenceRowTelemetry
 import com.indigo.mobileobservatory.remote.RemoteSequenceTargetTelemetry
 import com.indigo.mobileobservatory.remote.RemoteSequenceTelemetry
+import com.indigo.mobileobservatory.remote.RemoteSolarScanTelemetry
+import com.indigo.mobileobservatory.remote.RemoteSolarTrialTelemetry
 import com.indigo.mobileobservatory.remote.RemoteStackTelemetry
 import com.indigo.mobileobservatory.sequence.SequencePhase
+import com.indigo.mobileobservatory.solar.SolarScanDirection
+import com.indigo.mobileobservatory.solar.SolarScanPhase
+import com.indigo.mobileobservatory.solar.SolarSlitMode
+import com.indigo.mobileobservatory.solar.SolarSlitModeRecord
+import com.indigo.mobileobservatory.solar.SolarSlitStatus
 import com.indigo.mobileobservatory.stacking.LiveStackPhase
 import com.indigo.mobileobservatory.stacking.CalibrationType
 import com.indigo.mobileobservatory.stacking.SerCfaInterpretation
@@ -80,6 +89,8 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.json.JSONArray
+import org.json.JSONObject
 
 class RemoteSessionMirrorTest {
     private fun connectedState(
@@ -931,5 +942,115 @@ class RemoteSessionMirrorTest {
         assertEquals(RecordFormat.FITS, remoteRecordFormat(fits))
 
         assertEquals(RecordFormat.MP4, remoteRecordFormat(connectedState()))
+    }
+
+    @Test
+    fun remoteSolarTelemetryMapsSlitDiagnosticsAndRepeatConditions() {
+        val state = connectedState().copy(
+            host = RemoteHostTelemetry(
+                solarScan = RemoteSolarScanTelemetry(
+                    hardwareActive = true,
+                    manualTrialPreparing = true,
+                    manualTrialRecording = true,
+                    trialMoving = true,
+                    mountTesting = true,
+                    busy = true,
+                    phase = "RECORDING",
+                    progress = 0.25f,
+                    currentLeg = 1,
+                    totalLegs = 4,
+                    completedLegs = 2,
+                    currentDirection = "B_TO_A",
+                    appTimedSweep = true,
+                    slitMode = "AUTO",
+                    slitTrackingJson = JSONObject()
+                        .put("requested", "AUTO")
+                        .put("effective", "MONITOR")
+                        .put("downgradedAtLeg", 2)
+                        .put("downgradeReason", "NO_IMPROVEMENT")
+                        .toString(),
+                    slitHistoryJson = JSONArray()
+                        .put(JSONObject()
+                            .put("leg", 2)
+                            .put("direction", "B_TO_A")
+                            .put("status", "CORRECTED")
+                            .put("offsetPx", -0.25)
+                            .put("samples", 7)
+                            .put("northArcsec", -4.0)
+                            .put("referencePx", JSONArray().put(1.0).put(2.0))
+                            .put("measuredPx", JSONArray().put(0.5).put(1.5))
+                            .put("sourceName", "trial.ser"))
+                        .toString(),
+                    message = "recording",
+                    lastManualTrialFileId = "f-123",
+                    lastManualTrialName = "manual.ser",
+                    lastManualTrialSize = 1_024L,
+                    lastManualTrialModifiedMs = 1_234L,
+                    trials = listOf(
+                        RemoteSolarTrialTelemetry("WEST", 8_000L, 10, 12, 0, "APP"),
+                        RemoteSolarTrialTelemetry("EAST", 8_100L, 11, 13, 2, "FIRMWARE")
+                    ),
+                    paired = true,
+                    appTimedRepeat = true,
+                    slitModeBlocksRepeat = true,
+                    returnExceedsTime = true,
+                    pairOffsetWestArcsec = 15.0,
+                    pairOffsetNorthArcsec = -6.0,
+                    weakFrames = 2,
+                    hasRequiredDispersion = true,
+                    hasRuns = true
+                )
+            )
+        )
+        val view = remoteSolarHardwareState(state)
+        assertTrue(view.hardwareActive)
+        assertTrue(view.manualTrialPreparing)
+        assertTrue(view.manualTrialRecording)
+        assertTrue(view.trialMoving)
+        assertTrue(view.mountTesting)
+        assertTrue(view.busy)
+        assertEquals(SolarScanPhase.RECORDING, view.phase)
+        assertEquals(0.25f, view.progress)
+        assertEquals(1, view.currentLeg)
+        assertEquals(4, view.totalLegs)
+        assertEquals(2, view.completedLegs)
+        assertEquals(SolarScanDirection.B_TO_A, view.currentDirection)
+        assertTrue(view.appTimedSweep)
+        assertEquals(SolarSlitMode.AUTO, view.slitMode)
+        assertEquals(
+            SolarSlitModeRecord(
+                SolarSlitMode.AUTO,
+                SolarSlitMode.MONITOR,
+                2,
+                SolarSlitStatus.NO_IMPROVEMENT
+            ),
+            view.slitTracking
+        )
+        val report = view.slitHistory.single()
+        assertEquals(2, report.leg)
+        assertEquals(SolarScanDirection.B_TO_A, report.direction)
+        assertEquals(SolarSlitStatus.CORRECTED, report.status)
+        assertEquals(-0.25, report.offsetPx ?: 0.0, 0.0001)
+        assertEquals(-4.0, report.northArcsec ?: 0.0, 0.0001)
+        assertEquals("trial.ser", report.sourceName)
+        assertEquals("recording", view.message)
+        assertEquals("f-123", view.lastManualTrialFileId)
+        assertEquals("manual.ser", view.lastManualTrialName)
+        assertEquals(1_024L, view.lastManualTrialSize)
+        assertEquals(1_234L, view.lastManualTrialModifiedMs)
+        assertEquals(2, view.trials.size)
+        assertEquals(MountDirection.WEST, view.trials[0].direction)
+        assertEquals(8_000L, view.trials[0].motionMs)
+        assertEquals(MountDirection.EAST, view.trials[1].direction)
+        assertEquals(2, view.trials[1].weakFrames)
+        assertTrue(view.paired)
+        assertTrue(view.appTimedRepeat)
+        assertTrue(view.slitModeBlocksRepeat)
+        assertTrue(view.returnExceedsTime)
+        assertEquals(15.0, view.pairOffsetWestArcsec ?: 0.0, 0.0001)
+        assertEquals(-6.0, view.pairOffsetNorthArcsec ?: 0.0, 0.0001)
+        assertEquals(2, view.weakFrames)
+        assertTrue(view.hasRequiredDispersion)
+        assertTrue(view.hasRuns)
     }
 }

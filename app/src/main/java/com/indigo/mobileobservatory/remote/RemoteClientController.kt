@@ -95,12 +95,17 @@ class RemoteClientController(
     private val manualLock = Any()
     private var manualOwnerToken: String? = null
     private var manualRenewJob: Job? = null
+    private val solarManualLock = Any()
+    private var solarManualOwnerToken: String? = null
+    private var solarManualRenewJob: Job? = null
+    private var solarManualDirection: MountDirection? = null
 
     fun connect(controlLink: String) {
         if (closed) return
         connectionJob?.cancel()
         connectionJob = null
         cancelManualLease(notifyHost = false)
+        cancelSolarManualLease()
         session?.close()
         session = null
         clearPreview()
@@ -147,6 +152,7 @@ class RemoteClientController(
                 throw failure
             } catch (failure: Throwable) {
                 cancelManualLease(notifyHost = false)
+                cancelSolarManualLease()
                 opened?.close()
                 if (session === opened) session = null
                 clearPreview()
@@ -165,12 +171,23 @@ class RemoteClientController(
             manualRenewJob = null
             manualOwnerToken.also { manualOwnerToken = null }
         }
+        val solarToken = synchronized(solarManualLock) {
+            solarManualRenewJob?.cancel()
+            solarManualRenewJob = null
+            solarManualDirection = null
+            solarManualOwnerToken.also { solarManualOwnerToken = null }
+        }
         connectionJob?.cancel()
         connectionJob = null
         val oldSession = session
         session = null
         if (token != null && oldSession != null) {
             scope.launch { runCatching { oldSession.execute(RemoteCommand.StopManualMove(token)) } }
+        }
+        if (solarToken != null && oldSession != null) {
+            scope.launch {
+                runCatching { oldSession.execute(RemoteCommand.SolarReleaseManualMove(solarToken)) }
+            }
         }
         oldSession?.close()
         clearPreview()
@@ -272,6 +289,7 @@ class RemoteClientController(
             )
             return
         }
+        stopSolarManualMove()
         val token = "android-${UUID.randomUUID()}"
         synchronized(manualLock) {
             manualRenewJob?.cancel()
@@ -316,8 +334,97 @@ class RemoteClientController(
         }
     }
 
+    /**
+     * Holds a solar manual-move lease while renewing it in the controller.
+     * Leaving the screen, releasing the button, losing control or disconnecting
+     * stops the Host movement within the lease window.
+     */
+    fun startSolarManualMove(direction: MountDirection, manual: Boolean) {
+        val current = session ?: return
+        if (!_state.value.isRemoteActive) return
+        if (_state.value.role != RemoteSessionRole.CONTROL) {
+            publishCommandFailure(
+                RemoteCommand.SolarHoldManualMove(direction.name, "", manual),
+                IllegalStateException("当前为只读会话，请扫描 Host 控制二维码")
+            )
+            return
+        }
+        stopMountManualMove()
+        val token = "solar-${UUID.randomUUID()}"
+        synchronized(solarManualLock) {
+            solarManualRenewJob?.cancel()
+            val previous = solarManualOwnerToken
+            solarManualOwnerToken = token
+            solarManualDirection = direction
+            solarManualRenewJob = scope.launch {
+                if (previous != null) {
+                    runCatching {
+                        executeOn(current, RemoteCommand.SolarReleaseManualMove(previous), publishFeedback = false)
+                    }
+                }
+                val started = runCatching {
+                    executeOn(
+                        current,
+                        RemoteCommand.SolarHoldManualMove(direction.name, token, manual),
+                        publishFeedback = false
+                    )
+                }
+                if (started.isFailure) {
+                    synchronized(solarManualLock) {
+                        if (solarManualOwnerToken == token) {
+                            solarManualOwnerToken = null
+                            solarManualDirection = null
+                        }
+                    }
+                    publishCommandFailure(
+                        RemoteCommand.SolarHoldManualMove(direction.name, token, manual),
+                        started.exceptionOrNull()
+                    )
+                    return@launch
+                }
+                while (isActive && synchronized(solarManualLock) { solarManualOwnerToken == token }) {
+                    delay(MANUAL_RENEW_INTERVAL_MS)
+                    if (!isActive || synchronized(solarManualLock) { solarManualOwnerToken != token }) break
+                    val renewed = runCatching {
+                        executeOn(
+                            current,
+                            RemoteCommand.SolarHoldManualMove(direction.name, token, manual),
+                            publishFeedback = false
+                        )
+                    }
+                    if (renewed.isFailure) {
+                        synchronized(solarManualLock) {
+                            if (solarManualOwnerToken == token) {
+                                solarManualOwnerToken = null
+                                solarManualDirection = null
+                            }
+                        }
+                        break
+                    }
+                }
+            }
+        }
+    }
+
+    fun stopSolarManualMove(direction: MountDirection? = null) {
+        val token = synchronized(solarManualLock) {
+            if (direction != null && solarManualDirection != direction) return
+            solarManualRenewJob?.cancel()
+            solarManualRenewJob = null
+            solarManualDirection = null
+            solarManualOwnerToken.also { solarManualOwnerToken = null }
+        } ?: return
+        val current = session ?: return
+        scope.launch {
+            runCatching {
+                executeOn(current, RemoteCommand.SolarReleaseManualMove(token), publishFeedback = false)
+            }
+        }
+    }
+
     fun stopMountMotion() {
         cancelManualLease(notifyHost = false)
+        cancelSolarManualLease()
         submit(RemoteCommand.StopMount)
     }
 
@@ -357,6 +464,7 @@ class RemoteClientController(
         session = null
         current.close()
         cancelManualLease(notifyHost = false)
+        cancelSolarManualLease()
         connectionJob?.cancel()
         connectionJob = null
         clearPreview()
@@ -376,6 +484,15 @@ class RemoteClientController(
         if (!notifyHost || token == null) return
         val current = session ?: return
         scope.launch { runCatching { current.execute(RemoteCommand.StopManualMove(token)) } }
+    }
+
+    private fun cancelSolarManualLease() {
+        synchronized(solarManualLock) {
+            solarManualRenewJob?.cancel()
+            solarManualRenewJob = null
+            solarManualDirection = null
+            solarManualOwnerToken = null
+        }
     }
 
     private fun clearPreview() {
@@ -1041,6 +1158,20 @@ class RemoteClientController(
         is RemoteCommand.SetVirtualStarsVisible -> "virtualObservation.stars.set"
         RemoteCommand.QueueVirtualFailedSolve -> "virtualObservation.failSolve"
         is RemoteCommand.SetVirtualDecBacklash -> "virtualObservation.decBacklash.set"
+        is RemoteCommand.SolarSetSlitMode -> "solar.slitMode.set"
+        is RemoteCommand.SolarStartTrial -> "solar.trial.start"
+        is RemoteCommand.SolarTestMountMotion -> "solar.mountTest"
+        RemoteCommand.SolarCenterSun -> "solar.center"
+        RemoteCommand.SolarFinishTrial -> "solar.trial.finish"
+        RemoteCommand.SolarPrepareManualTrial -> "solar.manual.prepare"
+        RemoteCommand.SolarLeaveManualPreparation -> "solar.manual.leave"
+        is RemoteCommand.SolarHoldManualMove -> "solar.manual.hold"
+        is RemoteCommand.SolarReleaseManualMove -> "solar.manual.release"
+        RemoteCommand.SolarStartManualRecording -> "solar.manual.record"
+        RemoteCommand.SolarFinishManualTrial -> "solar.manual.finish"
+        is RemoteCommand.SolarStartReciprocating -> "solar.reciprocating.start"
+        RemoteCommand.SolarCancel -> "solar.cancel"
+        RemoteCommand.SolarCancelHardware -> "solar.cancelHardware"
         RemoteCommand.ScanGuideCameras -> "guide.camera.scan"
         is RemoteCommand.ConnectGuideCamera -> "guide.camera.connect"
         RemoteCommand.DisconnectGuideCamera -> "guide.camera.disconnect"
@@ -1640,7 +1771,8 @@ internal class RemoteClientHttpSession private constructor(
                     virtualPoleUpDeg = host?.optDoubleOrNull("virtualPoleUpDeg"),
                     virtualStarsVisible = host?.optBoolean("virtualStarsVisible", true) ?: true,
                     virtualFailedSolvesRemaining = host?.optInt("virtualFailedSolvesRemaining", 0) ?: 0,
-                    virtualDecBacklashMs = host?.optInt("virtualDecBacklashMs", 1800) ?: 1800
+                    virtualDecBacklashMs = host?.optInt("virtualDecBacklashMs", 1800) ?: 1800,
+                    solarScan = parseSolarScan(host?.optJSONObject("solarScan"))
                 ),
                 camera = RemoteCameraTelemetry(
                     state = camera?.optString("state")?.takeIf(String::isNotBlank),
@@ -1761,7 +1893,8 @@ internal class RemoteClientHttpSession private constructor(
                         )
                     },
                     precisionGoto = parsePrecisionGoto(mount?.optJSONObject("precisionGoto")),
-                    capabilities = mountCaps
+                    capabilities = mountCaps,
+                    canSolarSweep = mount?.optBoolean("canSolarSweep", false) ?: false
                 ),
                 focuser = RemoteFocuserTelemetry(
                     connected = focuser?.optBoolean("connected", false) ?: false,
@@ -2079,6 +2212,52 @@ private fun parseSolveCapture(obj: JSONObject?): RemoteSolveCaptureTelemetry {
         kind = obj.optString("kind").takeIf(String::isNotBlank) ?: "FITS",
         size = obj.optLong("size", 0L).coerceAtLeast(0L),
         modifiedMs = obj.optLong("modifiedMs", 0L).coerceAtLeast(0L)
+    )
+}
+
+private fun parseSolarScan(obj: JSONObject?): RemoteSolarScanTelemetry {
+    if (obj == null) return RemoteSolarScanTelemetry()
+    return RemoteSolarScanTelemetry(
+        hardwareActive = obj.optBoolean("hardwareActive", false),
+        manualTrialPreparing = obj.optBoolean("manualTrialPreparing", false),
+        manualTrialRecording = obj.optBoolean("manualTrialRecording", false),
+        trialMoving = obj.optBoolean("trialMoving", false),
+        mountTesting = obj.optBoolean("mountTesting", false),
+        busy = obj.optBoolean("busy", false),
+        phase = obj.optString("phase").takeIf(String::isNotBlank)?.uppercase() ?: "IDLE",
+        progress = obj.optDouble("progress", 0.0).toFloat().coerceIn(0f, 1f),
+        currentLeg = obj.optInt("currentLeg", 0).coerceAtLeast(0),
+        totalLegs = obj.optInt("totalLegs", 0).coerceAtLeast(0),
+        completedLegs = obj.optInt("completedLegs", 0).coerceAtLeast(0),
+        currentDirection = obj.optStringOrNull("currentDirection")?.uppercase(),
+        appTimedSweep = obj.optBoolean("appTimedSweep", false),
+        slitMode = obj.optString("slitMode").takeIf(String::isNotBlank)?.uppercase() ?: "OFF",
+        slitTrackingJson = obj.optJSONObject("slitTracking")?.toString(),
+        slitHistoryJson = obj.optJSONArray("slitHistory")?.toString(),
+        message = obj.optStringOrNull("message")?.takeIf(String::isNotBlank),
+        lastManualTrialFileId = obj.optStringOrNull("lastManualTrialFileId")?.takeIf(String::isNotBlank),
+        lastManualTrialName = obj.optStringOrNull("lastManualTrialName")?.takeIf(String::isNotBlank),
+        lastManualTrialSize = obj.optLong("lastManualTrialSize", 0L).coerceAtLeast(0L),
+        lastManualTrialModifiedMs = obj.optLong("lastManualTrialModifiedMs", 0L).coerceAtLeast(0L),
+        trials = obj.optJSONArray("trials").objects().map { trial ->
+            RemoteSolarTrialTelemetry(
+                direction = trial.optString("direction").takeIf(String::isNotBlank)?.uppercase() ?: "WEST",
+                motionMs = trial.optLong("motionMs", 0L).coerceAtLeast(0L),
+                leftMargin = trial.optInt("leftMargin", 0),
+                rightMargin = trial.optInt("rightMargin", 0),
+                weakFrames = trial.optInt("weakFrames", 0).coerceAtLeast(0),
+                sweepControl = trial.optString("sweepControl").takeIf(String::isNotBlank)?.uppercase() ?: "APP"
+            )
+        },
+        paired = obj.optBoolean("paired", false),
+        appTimedRepeat = obj.optBoolean("appTimedRepeat", false),
+        slitModeBlocksRepeat = obj.optBoolean("slitModeBlocksRepeat", false),
+        returnExceedsTime = obj.optBoolean("returnExceedsTime", false),
+        pairOffsetWestArcsec = obj.optDoubleOrNull("pairOffsetWestArcsec"),
+        pairOffsetNorthArcsec = obj.optDoubleOrNull("pairOffsetNorthArcsec"),
+        weakFrames = obj.optInt("weakFrames", 0).coerceAtLeast(0),
+        hasRequiredDispersion = obj.optBoolean("hasRequiredDispersion", false),
+        hasRuns = obj.optBoolean("hasRuns", false)
     )
 }
 

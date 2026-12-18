@@ -1062,6 +1062,14 @@ class SolarScanViewModel(application: Application) : AndroidViewModel(applicatio
         if (_state.value.hardwareActive) cancel()
     }
 
+    /** Releases owner-scoped work when the shared CameraViewModel is cleared. */
+    internal fun closeForOwner() {
+        cancelHardware()
+        previewOperation?.cancel()
+        startupMaintenance.cancel()
+        viewModelScope.coroutineContext[Job]?.cancel()
+    }
+
     fun updateReconstruction(transform: (SolarReconstructionSettings) -> SolarReconstructionSettings) {
         _state.update {
             val next = reconstructionSettingsSession.edit(transform)

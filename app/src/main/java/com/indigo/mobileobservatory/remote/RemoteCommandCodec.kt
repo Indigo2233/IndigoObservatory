@@ -144,6 +144,27 @@ sealed interface RemoteCommand {
     data class SetVirtualStarsVisible(val visible: Boolean) : RemoteCommand
     data object QueueVirtualFailedSolve : RemoteCommand
     data class SetVirtualDecBacklash(val milliseconds: Int) : RemoteCommand
+    data class SolarSetSlitMode(val mode: String) : RemoteCommand
+    data class SolarStartTrial(val direction: String) : RemoteCommand
+    data class SolarTestMountMotion(val direction: String) : RemoteCommand
+    data object SolarCenterSun : RemoteCommand
+    data object SolarFinishTrial : RemoteCommand
+    data object SolarPrepareManualTrial : RemoteCommand
+    data object SolarLeaveManualPreparation : RemoteCommand
+    data class SolarHoldManualMove(
+        val direction: String,
+        val token: String,
+        val manual: Boolean
+    ) : RemoteCommand
+    data class SolarReleaseManualMove(val token: String) : RemoteCommand
+    data object SolarStartManualRecording : RemoteCommand
+    data object SolarFinishManualTrial : RemoteCommand
+    data class SolarStartReciprocating(
+        val count: Int,
+        val deleteSerAfterReconstruction: Boolean
+    ) : RemoteCommand
+    data object SolarCancel : RemoteCommand
+    data object SolarCancelHardware : RemoteCommand
     data object ScanGuideCameras : RemoteCommand
     data class ConnectGuideCamera(val serialNumber: String) : RemoteCommand
     data object DisconnectGuideCamera : RemoteCommand
@@ -655,6 +676,49 @@ internal object RemoteCommandCodec {
             "virtualObservation.decBacklash.set" -> RemoteCommand.SetVirtualDecBacklash(
                 root.requireInt("milliseconds", 0, 10_000)
             )
+            "solar.slitMode.set" -> {
+                val mode = root.requireString("mode", 1, 16).uppercase()
+                if (mode !in SOLAR_SLIT_MODES) throw RemoteCommandException("unsupported solar slit mode")
+                RemoteCommand.SolarSetSlitMode(mode)
+            }
+            "solar.trial.start" -> {
+                val direction = root.requireString("direction", 1, 16).uppercase()
+                if (direction !in SOLAR_TRIAL_DIRECTIONS) {
+                    throw RemoteCommandException("unsupported solar trial direction")
+                }
+                RemoteCommand.SolarStartTrial(direction)
+            }
+            "solar.mountTest" -> {
+                val direction = root.requireString("direction", 1, 16).uppercase()
+                if (direction !in SOLAR_TRIAL_DIRECTIONS) {
+                    throw RemoteCommandException("unsupported solar mount test direction")
+                }
+                RemoteCommand.SolarTestMountMotion(direction)
+            }
+            "solar.center" -> RemoteCommand.SolarCenterSun
+            "solar.trial.finish" -> RemoteCommand.SolarFinishTrial
+            "solar.manual.prepare" -> RemoteCommand.SolarPrepareManualTrial
+            "solar.manual.leave" -> RemoteCommand.SolarLeaveManualPreparation
+            "solar.manual.hold" -> RemoteCommand.SolarHoldManualMove(
+                direction = root.requireString("direction", 1, 16).uppercase().also {
+                    if (it !in SOLAR_MOVE_DIRECTIONS) {
+                        throw RemoteCommandException("unsupported solar move direction")
+                    }
+                },
+                token = root.requireString("token", 1, 80),
+                manual = root.requireBoolean("manual")
+            )
+            "solar.manual.release" -> RemoteCommand.SolarReleaseManualMove(
+                token = root.requireString("token", 1, 80)
+            )
+            "solar.manual.record" -> RemoteCommand.SolarStartManualRecording
+            "solar.manual.finish" -> RemoteCommand.SolarFinishManualTrial
+            "solar.reciprocating.start" -> RemoteCommand.SolarStartReciprocating(
+                count = root.requireInt("count", 2, 200),
+                deleteSerAfterReconstruction = root.requireBoolean("deleteSerAfterReconstruction")
+            )
+            "solar.cancel" -> RemoteCommand.SolarCancel
+            "solar.cancelHardware" -> RemoteCommand.SolarCancelHardware
             "guide.camera.scan" -> RemoteCommand.ScanGuideCameras
             "guide.camera.connect" -> RemoteCommand.ConnectGuideCamera(
                 serialNumber = root.requireString("serialNumber", 1, 80).trim().also {
@@ -1289,6 +1353,43 @@ internal object RemoteCommandCodec {
         is RemoteCommand.SetVirtualDecBacklash -> JSONObject()
             .put("type", "virtualObservation.decBacklash.set")
             .put("milliseconds", command.milliseconds)
+        is RemoteCommand.SolarSetSlitMode -> JSONObject()
+            .put("type", "solar.slitMode.set")
+            .put("mode", command.mode)
+        is RemoteCommand.SolarStartTrial -> JSONObject()
+            .put("type", "solar.trial.start")
+            .put("direction", command.direction)
+        is RemoteCommand.SolarTestMountMotion -> JSONObject()
+            .put("type", "solar.mountTest")
+            .put("direction", command.direction)
+        RemoteCommand.SolarCenterSun -> JSONObject()
+            .put("type", "solar.center")
+        RemoteCommand.SolarFinishTrial -> JSONObject()
+            .put("type", "solar.trial.finish")
+        RemoteCommand.SolarPrepareManualTrial -> JSONObject()
+            .put("type", "solar.manual.prepare")
+        RemoteCommand.SolarLeaveManualPreparation -> JSONObject()
+            .put("type", "solar.manual.leave")
+        is RemoteCommand.SolarHoldManualMove -> JSONObject()
+            .put("type", "solar.manual.hold")
+            .put("direction", command.direction)
+            .put("token", command.token)
+            .put("manual", command.manual)
+        is RemoteCommand.SolarReleaseManualMove -> JSONObject()
+            .put("type", "solar.manual.release")
+            .put("token", command.token)
+        RemoteCommand.SolarStartManualRecording -> JSONObject()
+            .put("type", "solar.manual.record")
+        RemoteCommand.SolarFinishManualTrial -> JSONObject()
+            .put("type", "solar.manual.finish")
+        is RemoteCommand.SolarStartReciprocating -> JSONObject()
+            .put("type", "solar.reciprocating.start")
+            .put("count", command.count)
+            .put("deleteSerAfterReconstruction", command.deleteSerAfterReconstruction)
+        RemoteCommand.SolarCancel -> JSONObject()
+            .put("type", "solar.cancel")
+        RemoteCommand.SolarCancelHardware -> JSONObject()
+            .put("type", "solar.cancelHardware")
         RemoteCommand.ScanGuideCameras -> JSONObject()
             .put("type", "guide.camera.scan")
         is RemoteCommand.ConnectGuideCamera -> JSONObject()
@@ -1667,6 +1768,9 @@ internal object RemoteCommandCodec {
     private val AWB_MODES = setOf("OFF", "ONCE", "CONTINUOUS")
     private val CFA_INTERPRETATIONS = setOf("AUTO", "MONO", "RGGB", "BGGR", "GRBG", "GBRG")
     private val RECORD_FORMATS = setOf("SER", "PSER", "MP4", "FITS")
+    private val SOLAR_SLIT_MODES = setOf("OFF", "MONITOR", "AUTO")
+    private val SOLAR_TRIAL_DIRECTIONS = setOf("WEST", "EAST")
+    private val SOLAR_MOVE_DIRECTIONS = setOf("WEST", "EAST", "NORTH", "SOUTH")
     private val RECORD_LIMIT_TYPES = setOf("NONE", "FRAMES", "TIME")
     private val MOUNT_TRANSPORTS = setOf("TCP", "USB_SERIAL", "BLUETOOTH", "SYNSCAN_WIFI")
     private val MOUNT_PROTOCOLS = setOf("AUTO", "LX200_ONSTEP", "IOPTRON", "SKYWATCHER")
