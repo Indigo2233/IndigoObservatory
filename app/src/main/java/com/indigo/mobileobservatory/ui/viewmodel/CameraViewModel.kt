@@ -85,7 +85,10 @@ import com.indigo.mobileobservatory.util.DeterministicResourceCleaner
 import com.indigo.mobileobservatory.util.FileLogger
 import com.indigo.mobileobservatory.util.ImageUtils
 import com.indigo.mobileobservatory.media.CaptureFitsContext
+import com.indigo.mobileobservatory.media.CameraImagePreview
 import com.indigo.mobileobservatory.media.StillFitsMetadata
+import com.indigo.mobileobservatory.polar.HostPolarSolveOutcome
+import com.indigo.mobileobservatory.polar.RemotePolarSolveRequest
 import com.indigo.mobileobservatory.recording.FITSWriter
 import com.indigo.mobileobservatory.recording.FitsSequenceWriter
 import com.indigo.mobileobservatory.recording.PlanetRecordingWindow
@@ -153,6 +156,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.io.RandomAccessFile
 import java.time.Instant
@@ -162,6 +166,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.LinkedBlockingQueue
+import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
@@ -2475,6 +2480,110 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     internal suspend fun stopSequenceCenter(ownerToken: String) = mountModule.stopOwnedPrecisionGoto(ownerToken)
+
+    /**
+     * Host-side capture and plate solve for a supervised remote polar-alignment
+     * sample. Only a small preview and the solve telemetry leave the Host.
+     */
+    internal suspend fun captureAndSolvePolarSample(
+        request: RemotePolarSolveRequest
+    ): HostPolarSolveOutcome = withContext(Dispatchers.IO) {
+        val startedUtcMs = System.currentTimeMillis()
+        val file = captureTempFitsForPlateSolve(
+            requestedExposureUs = request.exposureUs,
+            focalLengthMm = request.focalLengthMm.toFloat(),
+            preferFullFrame = true,
+            restoreQhySettings = true
+        ) ?: return@withContext HostPolarSolveOutcome(
+            result = PlateSolveResult(
+                false,
+                _statusMessage.value.ifBlank { app.getString(R.string.polar_capture_no_camera) }
+            ),
+            capturedAtUtcMs = startedUtcMs
+        )
+        var preview: File? = null
+        try {
+            val capturedAtUtcMs = runCatching {
+                com.indigo.mobileobservatory.astrometry.FitsHeaderReader.midExposureTime(file)?.toEpochMilli()
+            }.getOrNull() ?: System.currentTimeMillis()
+            val hints = FitsSolveHintReader.read(file)
+            val fov = com.indigo.mobileobservatory.astrometry.PlateSolveOptics.astapFovDeg(
+                hints,
+                request.focalLengthMm,
+                request.pixelSizeUm
+            )
+            val solved = if (fov == null) {
+                PlateSolveResult(false, app.getString(R.string.plate_solve_need_optics))
+            } else {
+                val hint = if (request.useMountHint) mountCoordinates.value else null
+                astapRunner.solveWithFallback(
+                    file,
+                    fov,
+                    hint,
+                    request.searchRadiusDeg,
+                    request.blindFallback
+                )
+            }
+            val encoded = encodeRemotePolarPreview(file)
+            preview = encoded?.first
+            val wcs = solved.imageWcs
+            HostPolarSolveOutcome(
+                result = solved,
+                capturedAtUtcMs = capturedAtUtcMs,
+                previewFile = preview,
+                previewWidth = encoded?.second ?: 0,
+                previewHeight = encoded?.third ?: 0,
+                imageWidth = wcs?.width ?: 0,
+                imageHeight = wcs?.height ?: 0,
+                wcsHeader = wcs?.header.orEmpty()
+            )
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            preview?.delete()
+            throw cancelled
+        } catch (failure: Throwable) {
+            preview?.delete()
+            HostPolarSolveOutcome(
+                result = PlateSolveResult(
+                    success = false,
+                    message = failure.message ?: "Host polar capture failed",
+                    log = failure.stackTraceToString()
+                ),
+                capturedAtUtcMs = startedUtcMs
+            )
+        } finally {
+            file.delete()
+        }
+    }
+
+    private fun encodeRemotePolarPreview(source: File): Triple<File, Int, Int>? = runCatching {
+        val prepared = CameraImagePreview.prepare(
+            source,
+            cameraPreviewSettings(),
+            maximumSide = 800
+        )
+        val bitmap = prepared.bitmap
+        val directory = File(app.cacheDir, "remote-polar").apply {
+            check(isDirectory || mkdirs()) { "Cannot create remote polar preview directory" }
+        }
+        val target = File(
+            directory,
+            "polar-${System.currentTimeMillis()}-${UUID.randomUUID().toString().take(8)}.jpg"
+        )
+        try {
+            FileOutputStream(target).use { output ->
+                check(bitmap.compress(Bitmap.CompressFormat.JPEG, 85, output)) {
+                    "Could not encode remote polar preview"
+                }
+            }
+            check(target.isFile && target.length() > 0L) { "Empty remote polar preview" }
+            Triple(target, bitmap.width, bitmap.height)
+        } catch (failure: Throwable) {
+            target.delete()
+            throw failure
+        } finally {
+            bitmap.recycle()
+        }
+    }.getOrNull()
 
     private suspend fun captureAndSolveForPrecisionGoto(hint: MountCoordinates?, options: SolveCaptureSettings = precisionSolveSettings(),
         onExposureMidpoint: (Long) -> Unit = {}): MountCoordinates = precisionSolveMutex.withLock {

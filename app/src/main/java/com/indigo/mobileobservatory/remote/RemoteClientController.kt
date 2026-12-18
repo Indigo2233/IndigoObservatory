@@ -4,8 +4,12 @@ import android.graphics.BitmapFactory
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import com.indigo.mobileobservatory.astrometry.PlateSolveResult
+import com.indigo.mobileobservatory.astrometry.SolvedImageWcs
 import com.indigo.mobileobservatory.media.ExternalMediaImportError
 import com.indigo.mobileobservatory.mount.MountDirection
+import com.indigo.mobileobservatory.polar.RemotePolarSolveOutcome
+import com.indigo.mobileobservatory.polar.RemotePolarSolveRequest
 import java.io.Closeable
 import java.io.File
 import java.io.FileOutputStream
@@ -875,6 +879,98 @@ class RemoteClientController(
         }
     }
 
+    /**
+     * Runs one polar-alignment exposure and ASTAP solve on the Host. Only the
+     * solve telemetry and a small preview JPEG are downloaded.
+     */
+    suspend fun captureAndSolvePolarSample(
+        request: RemotePolarSolveRequest
+    ): RemotePolarSolveOutcome {
+        val current = session ?: error("未连接 Host")
+        if (!_state.value.isRemoteActive) error("未连接 Host")
+        val response = executeJsonAndWait(RemoteCommand.CapturePolarSolve(
+            exposureUs = request.exposureUs,
+            focalLengthMm = request.focalLengthMm.toFloat(),
+            pixelSizeUm = request.pixelSizeUm.toFloat(),
+            searchRadiusDeg = request.searchRadiusDeg,
+            blindFallback = request.blindFallback,
+            useMountHint = request.useMountHint
+        ))
+        val sequence = response.optJSONObject("result")?.optLong("sequence", 0L) ?: 0L
+        if (sequence <= 0L) error("Host returned no polar solve sequence")
+        val timeoutMs = ((request.exposureUs / 1_000f).toLong().coerceIn(0L, 3_600_000L) + 90_000L)
+            .coerceIn(120_000L, 3_660_000L)
+        val snapshot = withTimeout(timeoutMs) {
+            _state.first { state ->
+                (state.host.polarSolve.sequence >= sequence &&
+                    state.host.polarSolve.status in setOf("READY", "FAILED", "CANCELLED")) ||
+                    state.phase == RemoteClientPhase.ERROR ||
+                    state.phase == RemoteClientPhase.STOPPED
+            }
+        }
+        if (snapshot.phase == RemoteClientPhase.ERROR || snapshot.phase == RemoteClientPhase.STOPPED) {
+            error(snapshot.message ?: "Host 连接已断开")
+        }
+        val telemetry = snapshot.host.polarSolve
+        if (telemetry.sequence < sequence) error("Host returned a stale polar solve")
+        val result = PlateSolveResult(
+            success = telemetry.status == "READY",
+            message = telemetry.message ?: when (telemetry.status) {
+                "READY" -> "Host plate solve complete"
+                "CANCELLED" -> "Host polar capture cancelled"
+                else -> "Host plate solve failed"
+            },
+            raDeg = telemetry.raDeg,
+            decDeg = telemetry.decDeg,
+            raHms = telemetry.raHms,
+            decDms = telemetry.decDms,
+            fovWidthDeg = telemetry.fovWidthDeg,
+            fovHeightDeg = telemetry.fovHeightDeg,
+            rotationDeg = telemetry.rotationDeg,
+            arcsecPerPixel = telemetry.arcsecPerPixel,
+            elapsedMs = telemetry.elapsedMs,
+            matchedStars = telemetry.matchedStars,
+            rmsResidualDeg = telemetry.rmsResidualDeg,
+            confidence = telemetry.confidence,
+            log = telemetry.log
+        )
+        var previewFile: File? = null
+        val previewId = telemetry.previewFileId
+        if (!previewId.isNullOrBlank()) {
+            val name = telemetry.previewName?.takeIf(String::isNotBlank) ?: "$previewId.jpg"
+            val entry = RemoteFileEntry(
+                id = previewId,
+                name = name,
+                relativePath = name,
+                scope = "polar",
+                kind = "JPG",
+                size = telemetry.previewSize,
+                modifiedMs = telemetry.previewModifiedMs
+            )
+            previewFile = downloadMutex(entry.id).withLock {
+                downloadFileLocked(current, entry, cacheTarget(entry), prune = true).getOrNull()
+            }
+        }
+        val wcs = if (telemetry.wcsHeader.isNotEmpty() && telemetry.imageWidth > 0 &&
+            telemetry.imageHeight > 0
+        ) {
+            SolvedImageWcs.parse(
+                telemetry.wcsHeader,
+                telemetry.imageWidth,
+                telemetry.imageHeight
+            )?.let { parsed ->
+                if (previewFile != null && telemetry.previewWidth > 0 && telemetry.previewHeight > 0) {
+                    parsed.scaledTo(telemetry.previewWidth, telemetry.previewHeight)
+                } else parsed
+            }
+        } else null
+        return RemotePolarSolveOutcome(
+            result = if (wcs == null) result else result.copy(imageWcs = wcs),
+            capturedAtUtcMs = telemetry.capturedAtUtcMs ?: System.currentTimeMillis(),
+            previewFile = previewFile
+        )
+    }
+
     suspend fun deleteRemoteFile(fileId: String) {
         executeJsonAndWait(RemoteCommand.DeleteRemoteFile(fileId))
     }
@@ -1381,6 +1477,7 @@ class RemoteClientController(
         RemoteCommand.EnsureMountTracking -> "mount.tracking.ensure"
         is RemoteCommand.StartPrecisionGoto -> "mount.precisionGoto.start"
         is RemoteCommand.CaptureTempFitsForPlateSolve -> "camera.solveFits.capture"
+        is RemoteCommand.CapturePolarSolve -> "polar.captureSolve"
         is RemoteCommand.SetAutoExposureMode -> "camera.autoExposure.set"
         is RemoteCommand.SetAwbMode -> "camera.awb.set"
         is RemoteCommand.SetCameraCfa -> "camera.cfa.set"
@@ -2014,7 +2111,8 @@ internal class RemoteClientHttpSession private constructor(
                     virtualStarsVisible = host?.optBoolean("virtualStarsVisible", true) ?: true,
                     virtualFailedSolvesRemaining = host?.optInt("virtualFailedSolvesRemaining", 0) ?: 0,
                     virtualDecBacklashMs = host?.optInt("virtualDecBacklashMs", 1800) ?: 1800,
-                    solarScan = parseSolarScan(host?.optJSONObject("solarScan"))
+                    solarScan = parseSolarScan(host?.optJSONObject("solarScan")),
+                    polarSolve = parsePolarSolve(host?.optJSONObject("polarSolve"))
                 ),
                 camera = RemoteCameraTelemetry(
                     state = camera?.optString("state")?.takeIf(String::isNotBlank),
@@ -2526,6 +2624,46 @@ private fun parseSolarScan(obj: JSONObject?): RemoteSolarScanTelemetry {
                 }
             )
         }
+    )
+}
+
+private fun parsePolarSolve(obj: JSONObject?): RemotePolarSolveTelemetry {
+    if (obj == null) return RemotePolarSolveTelemetry()
+    val wcsHeader = obj.optJSONObject("wcsHeader")?.let { header ->
+        buildMap {
+            header.keys().forEach { key ->
+                val value = header.optString(key)
+                if (value.isNotBlank()) put(key, value)
+            }
+        }
+    }.orEmpty()
+    return RemotePolarSolveTelemetry(
+        sequence = obj.optLong("sequence", 0L).coerceAtLeast(0L),
+        status = obj.optString("status").takeIf(String::isNotBlank)?.uppercase() ?: "IDLE",
+        message = obj.optStringOrNull("message")?.takeIf(String::isNotBlank),
+        raDeg = obj.optDoubleOrNull("raDeg"),
+        decDeg = obj.optDoubleOrNull("decDeg"),
+        raHms = obj.optStringOrNull("raHms")?.takeIf(String::isNotBlank),
+        decDms = obj.optStringOrNull("decDms")?.takeIf(String::isNotBlank),
+        fovWidthDeg = obj.optDoubleOrNull("fovWidthDeg"),
+        fovHeightDeg = obj.optDoubleOrNull("fovHeightDeg"),
+        rotationDeg = obj.optDoubleOrNull("rotationDeg"),
+        arcsecPerPixel = obj.optDoubleOrNull("arcsecPerPixel"),
+        elapsedMs = obj.optLong("elapsedMs", 0L).coerceAtLeast(0L),
+        matchedStars = obj.optInt("matchedStars", 0).coerceAtLeast(0),
+        rmsResidualDeg = obj.optDoubleOrNull("rmsResidualDeg"),
+        confidence = obj.optDoubleOrNull("confidence"),
+        capturedAtUtcMs = obj.optLongOrNull("capturedAtUtcMs"),
+        imageWidth = obj.optInt("imageWidth", 0).coerceAtLeast(0),
+        imageHeight = obj.optInt("imageHeight", 0).coerceAtLeast(0),
+        previewWidth = obj.optInt("previewWidth", 0).coerceAtLeast(0),
+        previewHeight = obj.optInt("previewHeight", 0).coerceAtLeast(0),
+        wcsHeader = wcsHeader,
+        previewFileId = obj.optStringOrNull("previewFileId")?.takeIf(String::isNotBlank),
+        previewName = obj.optStringOrNull("previewName")?.takeIf(String::isNotBlank),
+        previewSize = obj.optLong("previewSize", 0L).coerceAtLeast(0L),
+        previewModifiedMs = obj.optLong("previewModifiedMs", 0L).coerceAtLeast(0L),
+        log = obj.optString("log").take(64_000)
     )
 }
 

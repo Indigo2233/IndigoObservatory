@@ -25,7 +25,8 @@ data class RemoteHostTelemetry(
     val virtualStarsVisible: Boolean = true,
     val virtualFailedSolvesRemaining: Int = 0,
     val virtualDecBacklashMs: Int = 1800,
-    val solarScan: RemoteSolarScanTelemetry = RemoteSolarScanTelemetry()
+    val solarScan: RemoteSolarScanTelemetry = RemoteSolarScanTelemetry(),
+    val polarSolve: RemotePolarSolveTelemetry = RemotePolarSolveTelemetry()
 )
 
 data class RemoteSolarTrialTelemetry(
@@ -52,6 +53,35 @@ data class RemoteSolarReconstructionTelemetry(
     val title: String = "",
     val completedAtUtc: String? = null,
     val files: List<RemoteSolarReconstructionFileTelemetry> = emptyList()
+)
+
+data class RemotePolarSolveTelemetry(
+    val sequence: Long = 0L,
+    val status: String = "IDLE",
+    val message: String? = null,
+    val raDeg: Double? = null,
+    val decDeg: Double? = null,
+    val raHms: String? = null,
+    val decDms: String? = null,
+    val fovWidthDeg: Double? = null,
+    val fovHeightDeg: Double? = null,
+    val rotationDeg: Double? = null,
+    val arcsecPerPixel: Double? = null,
+    val elapsedMs: Long = 0L,
+    val matchedStars: Int = 0,
+    val rmsResidualDeg: Double? = null,
+    val confidence: Double? = null,
+    val capturedAtUtcMs: Long? = null,
+    val imageWidth: Int = 0,
+    val imageHeight: Int = 0,
+    val previewWidth: Int = 0,
+    val previewHeight: Int = 0,
+    val wcsHeader: Map<String, String> = emptyMap(),
+    val previewFileId: String? = null,
+    val previewName: String? = null,
+    val previewSize: Long = 0L,
+    val previewModifiedMs: Long = 0L,
+    val log: String = ""
 )
 
 data class RemoteSolarScanTelemetry(

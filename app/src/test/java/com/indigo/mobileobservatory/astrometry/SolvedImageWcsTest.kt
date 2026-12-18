@@ -47,4 +47,21 @@ class SolvedImageWcsTest {
         assertNull(SolvedImageWcs.parse(source - "CRPIX1", 400, 300))
         assertNull(SolvedImageWcs.parse(source + ("CD2_2" to "0"), 400, 300))
     }
+
+    @Test fun scaledWcsPreservesSkyMappingInPreviewPixelCoordinates() {
+        val original = requireNotNull(SolvedImageWcs.parse(header(0.4, -1), 400, 300))
+        val preview = original.scaledTo(200, 150)
+        for ((point, scaledPoint) in listOf(
+            ImagePoint(10.0, 20.0) to ImagePoint(4.75, 9.75),
+            ImagePoint(399.0, 299.0) to ImagePoint(199.25, 149.25)
+        )) {
+            val expected = original.direction(point)
+            val actual = preview.direction(scaledPoint)
+            assertEquals(expected.raDeg, actual.raDeg, 1e-9)
+            assertEquals(expected.decDeg, actual.decDeg, 1e-9)
+            val roundTrip = requireNotNull(preview.pixel(expected))
+            assertEquals(scaledPoint.x, roundTrip.x, 1e-7)
+            assertEquals(scaledPoint.y, roundTrip.y, 1e-7)
+        }
+    }
 }

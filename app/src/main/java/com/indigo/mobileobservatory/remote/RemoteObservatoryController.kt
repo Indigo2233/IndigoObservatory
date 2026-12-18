@@ -12,6 +12,7 @@ import com.indigo.mobileobservatory.accessories.power.DewHeaterMode
 import com.indigo.mobileobservatory.accessories.power.GeminiPowerCapabilities
 import com.indigo.mobileobservatory.accessories.power.GeminiPowerTelemetry
 import com.indigo.mobileobservatory.accessories.focuser.AutofocusSettings
+import com.indigo.mobileobservatory.astrometry.PlateSolveResult
 import com.indigo.mobileobservatory.camera.AccessoryType
 import com.indigo.mobileobservatory.camera.AutoExposureMode
 import com.indigo.mobileobservatory.camera.ConnectionState
@@ -30,6 +31,7 @@ import com.indigo.mobileobservatory.mount.MountMotionType
 import com.indigo.mobileobservatory.mount.MountTrackingRate
 import com.indigo.mobileobservatory.mount.SolarSweepControl
 import com.indigo.mobileobservatory.mount.SolarSweepRate
+import com.indigo.mobileobservatory.polar.RemotePolarSolveRequest
 import com.indigo.mobileobservatory.solar.SolarOutputProduct
 import com.indigo.mobileobservatory.solar.SOLAR_REPEAT_SWEEP_COUNTS
 import com.indigo.mobileobservatory.solar.SolarReconstructionSettingsCodec
@@ -134,6 +136,22 @@ class RemoteObservatoryController internal constructor(
     private val solveCaptureSequence = AtomicLong()
     @Volatile private var solveCapture = SolveCaptureState()
     private var solveCaptureJob: Job? = null
+    private data class PolarSolveState(
+        val sequence: Long = 0L,
+        val status: String = "IDLE",
+        val message: String? = null,
+        val result: PlateSolveResult? = null,
+        val capturedAtUtcMs: Long? = null,
+        val previewEntry: RemoteFileRepository.Entry? = null,
+        val previewWidth: Int = 0,
+        val previewHeight: Int = 0,
+        val imageWidth: Int = 0,
+        val imageHeight: Int = 0,
+        val wcsHeader: Map<String, String> = emptyMap()
+    )
+    private val polarSolveSequence = AtomicLong()
+    @Volatile private var polarSolve = PolarSolveState()
+    private var polarSolveJob: Job? = null
     private var startupFailure: String? = null
     private var closed = false
 
@@ -204,6 +222,9 @@ class RemoteObservatoryController internal constructor(
         solveCaptureJob?.cancel()
         solveCaptureJob = null
         solveCapture = SolveCaptureState()
+        polarSolveJob?.cancel()
+        polarSolveJob = null
+        polarSolve = PolarSolveState()
         frameJobs.toList().forEach(Job::cancel)
         frameJobs.clear()
         networkJob?.cancel()
@@ -853,6 +874,7 @@ class RemoteObservatoryController internal constructor(
                 }
             }
         val solarScanObject = solarScanJson(viewModel.solarScanViewModel)
+        val polarSolveObject = polarSolveJson()
 
         return JSONObject()
             .put("ok", true)
@@ -883,7 +905,8 @@ class RemoteObservatoryController internal constructor(
                     viewModel.virtualObservation.value?.model?.failedSolvesRemaining ?: 0)
                 .put("virtualDecBacklashMs",
                     viewModel.virtualObservation.value?.model?.decBacklashMs ?: 1800)
-                .put("solarScan", solarScanObject))
+                .put("solarScan", solarScanObject)
+                .put("polarSolve", polarSolveObject))
             .put("power", powerObject)
             .put("camera", cameraObject)
             .put("focuser", focuserObject)
@@ -1681,6 +1704,10 @@ class RemoteObservatoryController internal constructor(
                 solveCaptureJob = job
                 result = JSONObject().put("sequence", sequence)
             }
+            is RemoteCommand.CapturePolarSolve -> {
+                requireCamera()
+                result = startPolarCaptureSolve(command)
+            }
             is RemoteCommand.SetAutoExposureMode -> {
                 requireCamera()
                 val mode = AutoExposureMode.entries.firstOrNull { it.name == command.mode }
@@ -2025,6 +2052,84 @@ class RemoteObservatoryController internal constructor(
             onCommitted = { fileRepository.invalidate() }
         )
         check(started) { "solar reconstruction could not start" }
+    }
+
+    private fun startPolarCaptureSolve(command: RemoteCommand.CapturePolarSolve): JSONObject {
+        val previous = polarSolveJob
+        previous?.cancel()
+        val sequence = polarSolveSequence.incrementAndGet()
+        polarSolve = PolarSolveState(
+            sequence = sequence,
+            status = "CAPTURING",
+            message = "Capturing polar-alignment sample"
+        )
+        val job = scope.launch {
+            previous?.join()
+            if (polarSolve.sequence != sequence) return@launch
+            try {
+                val outcome = viewModel.captureAndSolvePolarSample(
+                    RemotePolarSolveRequest(
+                        exposureUs = command.exposureUs
+                            ?: viewModel.exposureUs.value.takeIf { it > 0f }
+                            ?: error("Camera exposure is unavailable"),
+                        focalLengthMm = command.focalLengthMm.toDouble(),
+                        pixelSizeUm = command.pixelSizeUm.toDouble(),
+                        searchRadiusDeg = command.searchRadiusDeg,
+                        blindFallback = command.blindFallback,
+                        useMountHint = command.useMountHint
+                    )
+                )
+                if (polarSolve.sequence != sequence) {
+                    outcome.previewFile?.delete()
+                    return@launch
+                }
+                val entry = outcome.previewFile?.let {
+                    fileRepository.registerTransient(it, scope = "polar")
+                        ?: run {
+                            it.delete()
+                            null
+                        }
+                }
+                val solved = outcome.result
+                polarSolve = PolarSolveState(
+                    sequence = sequence,
+                    status = if (solved.success) "READY" else "FAILED",
+                    message = solved.message.takeIf { !solved.success },
+                    result = solved,
+                    capturedAtUtcMs = outcome.capturedAtUtcMs,
+                    previewEntry = entry,
+                    previewWidth = outcome.previewWidth,
+                    previewHeight = outcome.previewHeight,
+                    imageWidth = outcome.imageWidth,
+                    imageHeight = outcome.imageHeight,
+                    wcsHeader = outcome.wcsHeader
+                )
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                if (polarSolve.sequence == sequence) {
+                    polarSolve = polarSolve.copy(
+                        status = "CANCELLED",
+                        message = "Polar capture cancelled"
+                    )
+                }
+                throw cancelled
+            } catch (failure: Throwable) {
+                if (polarSolve.sequence == sequence) {
+                    polarSolve = PolarSolveState(
+                        sequence = sequence,
+                        status = "FAILED",
+                        message = failure.message ?: "Polar capture failed",
+                        result = PlateSolveResult(
+                            success = false,
+                            message = failure.message ?: "Polar capture failed",
+                            log = failure.stackTraceToString()
+                        ),
+                        capturedAtUtcMs = System.currentTimeMillis()
+                    )
+                }
+            }
+        }
+        polarSolveJob = job
+        return JSONObject().put("sequence", sequence)
     }
 
     private fun connectAccessory(command: RemoteCommand.ConnectAccessory) {
@@ -2382,6 +2487,8 @@ class RemoteObservatoryController internal constructor(
         closed = true
         releaseMountLease()
         releaseSolarManualLease()
+        polarSolveJob?.cancel()
+        polarSolveJob = null
         stop()
         if (_state.value.phase == RemoteHostPhase.ERROR) {
             onServiceStopped()
@@ -2666,6 +2773,43 @@ class RemoteObservatoryController internal constructor(
             .put("lastReconstruction", lastReconstructionObject)
     }
 
+    private fun polarSolveJson(): JSONObject {
+        val snapshot = polarSolve
+        val solved = snapshot.result
+        val preview = snapshot.previewEntry
+        val wcsHeader = JSONObject()
+        snapshot.wcsHeader.forEach { (key, value) ->
+            if (key in REMOTE_WCS_KEYS) wcsHeader.put(key, value)
+        }
+        return JSONObject()
+            .put("sequence", snapshot.sequence)
+            .put("status", snapshot.status)
+            .put("message", snapshot.message ?: JSONObject.NULL)
+            .put("raDeg", solved?.raDeg ?: JSONObject.NULL)
+            .put("decDeg", solved?.decDeg ?: JSONObject.NULL)
+            .put("raHms", solved?.raHms ?: JSONObject.NULL)
+            .put("decDms", solved?.decDms ?: JSONObject.NULL)
+            .put("fovWidthDeg", solved?.fovWidthDeg ?: JSONObject.NULL)
+            .put("fovHeightDeg", solved?.fovHeightDeg ?: JSONObject.NULL)
+            .put("rotationDeg", solved?.rotationDeg ?: JSONObject.NULL)
+            .put("arcsecPerPixel", solved?.arcsecPerPixel ?: JSONObject.NULL)
+            .put("elapsedMs", solved?.elapsedMs ?: 0L)
+            .put("matchedStars", solved?.matchedStars ?: 0)
+            .put("rmsResidualDeg", solved?.rmsResidualDeg ?: JSONObject.NULL)
+            .put("confidence", solved?.confidence ?: JSONObject.NULL)
+            .put("log", solved?.log.orEmpty().take(64_000))
+            .put("capturedAtUtcMs", snapshot.capturedAtUtcMs ?: JSONObject.NULL)
+            .put("imageWidth", snapshot.imageWidth)
+            .put("imageHeight", snapshot.imageHeight)
+            .put("previewWidth", snapshot.previewWidth)
+            .put("previewHeight", snapshot.previewHeight)
+            .put("wcsHeader", wcsHeader)
+            .put("previewFileId", preview?.id ?: JSONObject.NULL)
+            .put("previewName", preview?.name ?: JSONObject.NULL)
+            .put("previewSize", preview?.size ?: 0L)
+            .put("previewModifiedMs", preview?.modifiedMs ?: 0L)
+    }
+
     private fun generateCredentials(): RemoteCredentials {
         val random = SecureRandom()
         fun token(): String {
@@ -2696,5 +2840,11 @@ class RemoteObservatoryController internal constructor(
         const val PORT_START = 37_821
         const val PORT_END = 37_830
         const val SOLAR_MANUAL_LEASE_MS = 1_500L
+        val REMOTE_WCS_KEYS = setOf(
+            "PLTSOLVD", "CTYPE1", "CTYPE2", "EQUINOX", "RADESYS", "CUNIT1", "CUNIT2",
+            "CRVAL1", "CRVAL2", "CRPIX1", "CRPIX2", "CDELT1", "CDELT2",
+            "PC1_1", "PC1_2", "PC2_1", "PC2_2", "CROTA2",
+            "CD1_1", "CD1_2", "CD2_1", "CD2_2", "NAXIS1", "NAXIS2"
+        )
     }
 }

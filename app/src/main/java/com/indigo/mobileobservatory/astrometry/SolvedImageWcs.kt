@@ -15,6 +15,14 @@ class SolvedImageWcs private constructor(
     val width: Int, val height: Int, private val gridWidth: Int, private val gridHeight: Int,
     private val wcs: OpticalWcs
 ) {
+    val header: Map<String, String> get() = wcs.header
+
+    /** Keeps the same sky mapping while expressing pixel coordinates at another raster size. */
+    fun scaledTo(width: Int, height: Int): SolvedImageWcs {
+        require(width > 0 && height > 0) { "Scaled WCS dimensions must be positive" }
+        return SolvedImageWcs(width, height, gridWidth, gridHeight, wcs)
+    }
+
     fun pixel(coordinates: EquatorialCoordinates): ImagePoint? {
         val p = wcs.pixel(SkyDirection(coordinates.raDeg, coordinates.decDeg)) ?: return null
         return ImagePoint((p.first - .5) * width / gridWidth - .5, (p.second - .5) * height / gridHeight - .5)

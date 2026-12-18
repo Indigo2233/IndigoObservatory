@@ -43,6 +43,7 @@ import com.indigo.mobileobservatory.camera.ConnectionState
 import com.indigo.mobileobservatory.remote.RemoteHostPhase
 import com.indigo.mobileobservatory.remote.RemoteCommand
 import com.indigo.mobileobservatory.pointing.PointingCameraSource
+import com.indigo.mobileobservatory.polar.RemotePolarSolveRequest
 import com.indigo.mobileobservatory.sequence.SequenceFeature
 import com.indigo.mobileobservatory.sequence.SequenceDraftOpen
 import com.indigo.mobileobservatory.sequence.SequenceRuntime
@@ -657,6 +658,12 @@ private fun ObservatoryContent(
             onBack = back
         )
         ObservatoryDestination.POLAR_ALIGNMENT -> {
+            val remoteClientState by vm.remoteClient.state.collectAsStateWithPageLifecycle()
+            val remotePolarSolve: (suspend (RemotePolarSolveRequest) ->
+                com.indigo.mobileobservatory.polar.RemotePolarSolveOutcome)? =
+                if (remoteClientState.isRemoteActive && "polar.solve" in remoteClientState.capabilities) {
+                    { request -> vm.remoteClient.captureAndSolvePolarSample(request) }
+                } else null
             val virtual by vm.virtualObservation.collectAsStateWithHostLifecycle()
             val site by vm.mountSite.collectAsStateWithHostLifecycle()
             val busy by vm.mountBusy.collectAsStateWithHostLifecycle()
@@ -683,6 +690,7 @@ private fun ObservatoryContent(
                 cameraExposureMaxUs = exposureMax,
                 cameraPreviewSettings = vm.cameraPreviewSettings(),
                 solver = virtual, simulation = virtual != null,
+                remoteSolve = remotePolarSolve,
                 onReadMountSite = vm::readMountSite, onSyncPhoneSiteToMount = vm::syncPhoneSiteToMount,
                 onMoveMountRaBy = vm::moveMountRaBy, onStopMountRaMove = vm::stopMountRaMove,
                 onEnsureMountTracking = vm::ensureMountTracking,

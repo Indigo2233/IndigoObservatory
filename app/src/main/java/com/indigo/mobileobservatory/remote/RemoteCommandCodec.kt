@@ -223,6 +223,16 @@ sealed interface RemoteCommand {
         val preferFullFrame: Boolean = false,
         val restoreQhySettings: Boolean = false
     ) : RemoteCommand
+    data class CapturePolarSolve(
+        val exposureUs: Float? = null,
+        val focalLengthMm: Float,
+        val pixelSizeUm: Float,
+        val searchRadiusDeg: Double = 30.0,
+        val blindFallback: Boolean = true,
+        val useMountHint: Boolean = true,
+        val preferFullFrame: Boolean = true,
+        val restoreQhySettings: Boolean = true
+    ) : RemoteCommand
     data class SetAutoExposureMode(val mode: String) : RemoteCommand
     data class SetAwbMode(val mode: String) : RemoteCommand
     data class SetCameraCfa(val mode: String, val resetLiveStack: Boolean = false) : RemoteCommand
@@ -848,6 +858,16 @@ internal object RemoteCommandCodec {
                 focalLengthMm = root.requireOptionalFloat("focalLengthMm", 0f, 1_000_000f),
                 preferFullFrame = root.optBoolean("preferFullFrame", false),
                 restoreQhySettings = root.optBoolean("restoreQhySettings", false)
+            )
+            "polar.captureSolve" -> RemoteCommand.CapturePolarSolve(
+                exposureUs = root.requireOptionalFloat("exposureUs", 1f, 86_400_000_000f),
+                focalLengthMm = root.requireFloat("focalLengthMm", 0.1f, 1_000_000f),
+                pixelSizeUm = root.requireFloat("pixelSizeUm", 0.01f, 1_000f),
+                searchRadiusDeg = root.requireOptionalDouble("searchRadiusDeg", 0.1, 180.0) ?: 30.0,
+                blindFallback = root.requireOptionalBoolean("blindFallback", true),
+                useMountHint = root.requireOptionalBoolean("useMountHint", true),
+                preferFullFrame = root.requireOptionalBoolean("preferFullFrame", true),
+                restoreQhySettings = root.requireOptionalBoolean("restoreQhySettings", true)
             )
             "camera.autoExposure.set" -> {
                 val mode = root.requireString("mode", 1, 24).uppercase()
@@ -1532,6 +1552,16 @@ internal object RemoteCommandCodec {
             .put("focalLengthMm", command.focalLengthMm?.toDouble() ?: JSONObject.NULL)
             .put("preferFullFrame", command.preferFullFrame)
             .put("restoreQhySettings", command.restoreQhySettings)
+        is RemoteCommand.CapturePolarSolve -> JSONObject()
+            .put("type", "polar.captureSolve")
+            .put("exposureUs", command.exposureUs?.toDouble() ?: JSONObject.NULL)
+            .put("focalLengthMm", command.focalLengthMm.toDouble())
+            .put("pixelSizeUm", command.pixelSizeUm.toDouble())
+            .put("searchRadiusDeg", command.searchRadiusDeg)
+            .put("blindFallback", command.blindFallback)
+            .put("useMountHint", command.useMountHint)
+            .put("preferFullFrame", command.preferFullFrame)
+            .put("restoreQhySettings", command.restoreQhySettings)
         is RemoteCommand.SetAutoExposureMode -> JSONObject()
             .put("type", "camera.autoExposure.set")
             .put("mode", command.mode)
@@ -1799,6 +1829,9 @@ internal object RemoteCommandCodec {
 
     private fun JSONObject.requireOptionalFloat(key: String, min: Float, max: Float): Float? =
         if (has(key) && !isNull(key)) requireFloat(key, min, max) else null
+
+    private fun JSONObject.requireOptionalBoolean(key: String, default: Boolean): Boolean =
+        if (has(key) && !isNull(key)) requireBoolean(key) else default
 
     private fun JSONObject.requireDouble(key: String, min: Double, max: Double): Double {
         if (!has(key)) throw RemoteCommandException("$key is required")

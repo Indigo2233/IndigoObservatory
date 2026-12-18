@@ -1193,6 +1193,98 @@ class RemoteClientProtocolTest {
     }
 
     @Test
+    fun polarSolveTelemetryParsesHostCaptureAndWcsGeometry() = runBlocking {
+        val host = object : RemoteHostPort {
+            override fun statusJson(context: RemoteRequestContext, clients: Int): String = JSONObject()
+                .put("ok", true)
+                .put("role", context.role.name.lowercase())
+                .put("protocol", JSONObject()
+                    .put("version", 2)
+                    .put("capabilities", JSONArray().put("polar.solve")))
+                .put("control", JSONObject().put("held", true).put("isController", true))
+                .put("host", JSONObject()
+                    .put("phase", "running")
+                    .put("polarSolve", JSONObject()
+                        .put("sequence", 7L)
+                        .put("status", "READY")
+                        .put("raDeg", 150.0)
+                        .put("decDeg", 20.0)
+                        .put("raHms", "10h00m00s")
+                        .put("decDms", "+20d00m00s")
+                        .put("fovWidthDeg", 1.2)
+                        .put("fovHeightDeg", 0.8)
+                        .put("rotationDeg", 12.5)
+                        .put("arcsecPerPixel", 1.5)
+                        .put("elapsedMs", 2_500L)
+                        .put("matchedStars", 42)
+                        .put("rmsResidualDeg", 0.0005)
+                        .put("confidence", 1.0)
+                        .put("capturedAtUtcMs", 1_700_000_000_000L)
+                        .put("imageWidth", 6000)
+                        .put("imageHeight", 4000)
+                        .put("previewWidth", 800)
+                        .put("previewHeight", 533)
+                        .put("wcsHeader", JSONObject().put("PLTSOLVD", "T").put("CRVAL1", "150"))
+                        .put("previewFileId", "t-polarpreview")
+                        .put("previewName", "polar-preview.jpg")
+                        .put("previewSize", 12_345L)
+                        .put("previewModifiedMs", 1_700_000_001_000L)
+                        .put("log", "Host ASTAP solved")))
+                .toString()
+
+            override fun frame(kind: String): EncodedRemoteFrame? = null
+            override fun execute(context: RemoteRequestContext, command: RemoteCommandEnvelope): String =
+                RemoteCommandCodec.accepted("accepted", command.commandId)
+            override fun clientsChanged(clients: Int) = Unit
+        }
+        val server = RemoteHttpServer(
+            0,
+            RemoteCredentials("control-token", "view-token"),
+            host,
+            "<!doctype html><title>host</title>"
+        )
+        server.start(1_000, true)
+        try {
+            val client = RemoteClientController()
+            try {
+                client.connect("http://127.0.0.1:${server.listeningPort}/session?token=control-token")
+                val state = withTimeout(5_000) {
+                    client.state.first {
+                        it.phase == RemoteClientPhase.CONNECTED &&
+                            it.host.polarSolve.status == "READY"
+                    }
+                }
+                assertTrue(state.capabilities.contains("polar.solve"))
+                val solve = state.host.polarSolve
+                assertEquals(7L, solve.sequence)
+                assertEquals(150.0, solve.raDeg ?: 0.0, 0.0001)
+                assertEquals(20.0, solve.decDeg ?: 0.0, 0.0001)
+                assertEquals("10h00m00s", solve.raHms)
+                assertEquals("+20d00m00s", solve.decDms)
+                assertEquals(1.2, solve.fovWidthDeg ?: 0.0, 0.0001)
+                assertEquals(0.8, solve.fovHeightDeg ?: 0.0, 0.0001)
+                assertEquals(12.5, solve.rotationDeg ?: 0.0, 0.0001)
+                assertEquals(42, solve.matchedStars)
+                assertEquals(1_700_000_000_000L, solve.capturedAtUtcMs)
+                assertEquals(6_000, solve.imageWidth)
+                assertEquals(4_000, solve.imageHeight)
+                assertEquals(800, solve.previewWidth)
+                assertEquals(533, solve.previewHeight)
+                assertEquals("T", solve.wcsHeader["PLTSOLVD"])
+                assertEquals("150", solve.wcsHeader["CRVAL1"])
+                assertEquals("t-polarpreview", solve.previewFileId)
+                assertEquals("polar-preview.jpg", solve.previewName)
+                assertEquals(12_345L, solve.previewSize)
+                assertEquals("Host ASTAP solved", solve.log)
+            } finally {
+                client.close()
+            }
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test
     fun solarManualMoveLeaseRenewsAndStopsThroughClient() = runBlocking {
         val commands = Collections.synchronizedList(mutableListOf<RemoteCommand>())
         val host = object : RemoteHostPort {

@@ -301,6 +301,21 @@ class RemoteProtocolTest {
             RemoteCommand.EnsureMountTracking,
             RemoteCommand.StartPrecisionGoto("M31", 0.712, 41.269, "J2000", 1.5),
             RemoteCommand.CaptureTempFitsForPlateSolve(1_000_000f, 100f, 200f, true, true),
+            RemoteCommand.CapturePolarSolve(
+                exposureUs = 2_000_000f,
+                focalLengthMm = 200f,
+                pixelSizeUm = 2.9f,
+                searchRadiusDeg = 15.0,
+                blindFallback = true,
+                useMountHint = false,
+                preferFullFrame = true,
+                restoreQhySettings = true
+            ),
+            RemoteCommand.CapturePolarSolve(
+                exposureUs = null,
+                focalLengthMm = 135f,
+                pixelSizeUm = 3.76f
+            ),
             RemoteCommand.SetAutoExposureMode("CONTINUOUS"),
             RemoteCommand.SetAwbMode("ONCE"),
             RemoteCommand.SetCameraCfa("BGGR", resetLiveStack = true),
@@ -568,6 +583,16 @@ class RemoteProtocolTest {
         assertTrue(runCatching {
             RemoteCommandCodec.parse(
                 """{"type":"camera.recordLimit.set","limitType":"TIME","value":0}"""
+            )
+        }.isFailure)
+        assertTrue(runCatching {
+            RemoteCommandCodec.parse(
+                """{"type":"polar.captureSolve","focalLengthMm":0,"pixelSizeUm":2.9}"""
+            )
+        }.isFailure)
+        assertTrue(runCatching {
+            RemoteCommandCodec.parse(
+                """{"type":"polar.captureSolve","focalLengthMm":200,"pixelSizeUm":2.9,"searchRadiusDeg":200}"""
             )
         }.isFailure)
         assertTrue(runCatching {

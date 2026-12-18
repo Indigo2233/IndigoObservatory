@@ -138,6 +138,87 @@ class PolarSampleSession(
         return result
     }
 
+    /**
+     * Completes one sample from a Host-side capture and solve. A small preview
+     * JPEG stands in for the local FITS file so the existing preview UI works
+     * without transferring the raw frame.
+     */
+    suspend fun executeRemote(
+        index: Int,
+        resolve: suspend () -> RemotePolarSolveOutcome
+    ): PlateSolveResult {
+        var sample = PolarSample(PolarSamplePhase.CAPTURING)
+        val (previous, revision) = synchronized(lock) {
+            val previous = samples.value[index]
+            revisions[index]++
+            update(index, sample)
+            previous to revisions[index]
+        }
+        val outcome = try {
+            val value = resolve()
+            currentCoroutineContext().ensureActive()
+            sample = sample.copy(
+                phase = PolarSamplePhase.SOLVING,
+                file = value.previewFile,
+                capturedAt = value.capturedAtUtcMs
+                    .takeIf { it > 0L }
+                    ?.let(Instant::ofEpochMilli)
+                    ?: Instant.now(),
+                imported = previous.imported && previous.file == value.previewFile
+            )
+            update(index, sample, revision)
+            value
+        } catch (cancel: CancellationException) {
+            update(index, sample.copy(
+                phase = PolarSamplePhase.CANCELLED,
+                failedPhase = sample.phase
+            ), revision)
+            throw cancel
+        } catch (failure: Exception) {
+            val failed = sample.copy(
+                phase = PolarSamplePhase.FAILED,
+                failure = failure.message ?: failure.javaClass.simpleName,
+                failedPhase = PolarSamplePhase.CAPTURING,
+                result = PlateSolveResult(
+                    false,
+                    failure.message ?: failure.javaClass.simpleName,
+                    log = failure.stackTraceToString()
+                )
+            )
+            update(index, failed, revision)
+            retainFailureSafely(index, failed)
+            throw failure
+        }
+        val result = outcome.result
+        if (result.success) {
+            val ra = result.raDeg
+            val dec = result.decDeg
+            if (ra == null || dec == null || !ra.isFinite() || !dec.isFinite() ||
+                ra !in 0.0..360.0 || dec !in -90.0..90.0
+            ) {
+                val invalid = PlateSolveResult(false, "Solver returned an invalid sky position.")
+                val failed = sample.copy(
+                    phase = PolarSamplePhase.FAILED,
+                    result = invalid,
+                    failure = "Solver returned an invalid sky position.",
+                    failedPhase = PolarSamplePhase.SOLVING
+                )
+                update(index, failed, revision)
+                retainFailureSafely(index, failed)
+                return invalid
+            }
+        }
+        sample = sample.copy(
+            phase = if (result.success) PolarSamplePhase.COMPLETE else PolarSamplePhase.FAILED,
+            result = result,
+            failure = result.message.takeUnless { result.success },
+            failedPhase = PolarSamplePhase.SOLVING.takeUnless { result.success }
+        )
+        update(index, sample, revision)
+        if (!result.success) retainFailureSafely(index, sample)
+        return result
+    }
+
     private suspend fun retainFailureSafely(index: Int, sample: PolarSample) {
         try { retainFailure(index, sample) }
         catch (cancel: CancellationException) { throw cancel }

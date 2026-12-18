@@ -181,4 +181,40 @@ class PolarSampleSessionTest {
         assertEquals(File("point.fits"), session.samples.value[0].file)
         assertNull(session.samples.value[0].failure)
     }
+
+    @Test fun hostSolvedSampleKeepsPreviewTimestampAndFailureEvidence(): Unit = runTest {
+        val evidence = mutableListOf<PolarSample>()
+        val session = PolarSampleSession(retainFailure = { _, sample -> evidence += sample })
+        val preview = File("host-preview.jpg")
+        val solved = PlateSolveResult(true, "Solved", raDeg = 30.0, decDeg = 20.0)
+        assertSame(solved, session.executeRemote(0) {
+            RemotePolarSolveOutcome(solved, 1_700_000_000_000L, preview)
+        })
+        val complete = session.samples.value[0]
+        assertEquals(PolarSamplePhase.COMPLETE, complete.phase)
+        assertEquals(preview, complete.file)
+        assertEquals(1_700_000_000_000L, complete.capturedAt?.toEpochMilli())
+        assertSame(solved, complete.result)
+
+        val failed = PlateSolveResult(false, "No match", log = "Host ASTAP log")
+        session.executeRemote(1) {
+            RemotePolarSolveOutcome(failed, 1_700_000_001_000L, preview)
+        }
+        val failedSample = session.samples.value[1]
+        assertEquals(PolarSamplePhase.FAILED, failedSample.phase)
+        assertEquals(PolarSamplePhase.SOLVING, failedSample.failedPhase)
+        assertEquals(preview, failedSample.file)
+        assertEquals(1, evidence.size)
+        assertEquals("Host ASTAP log", evidence.single().result?.log)
+
+        val sessionError = IllegalStateException("Host returned invalid sky position")
+        try {
+            session.executeRemote(2) { throw sessionError }
+            fail("Remote error lost")
+        } catch (actual: IllegalStateException) {
+            assertSame(sessionError, actual)
+        }
+        assertEquals(PolarSamplePhase.FAILED, session.samples.value[2].phase)
+        assertEquals(PolarSamplePhase.CAPTURING, session.samples.value[2].failedPhase)
+    }
 }

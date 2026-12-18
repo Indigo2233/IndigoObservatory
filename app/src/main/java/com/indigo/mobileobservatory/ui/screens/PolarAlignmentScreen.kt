@@ -85,6 +85,8 @@ import com.indigo.mobileobservatory.polar.PolarAdjustmentSnapshot
 import com.indigo.mobileobservatory.polar.formatPolarAngle
 import com.indigo.mobileobservatory.polar.runPolarAlignmentWorkflow
 import com.indigo.mobileobservatory.polar.runPolarCorrectionPhase
+import com.indigo.mobileobservatory.polar.RemotePolarSolveOutcome
+import com.indigo.mobileobservatory.polar.RemotePolarSolveRequest
 import com.indigo.mobileobservatory.polar.advice
 import com.indigo.mobileobservatory.ui.viewmodel.PolarSamplesViewModel
 import com.indigo.mobileobservatory.util.FileLogger
@@ -124,6 +126,7 @@ fun PolarAlignmentScreen(
     cameraPreviewSettings: com.indigo.mobileobservatory.camera.CameraPreviewSettings = com.indigo.mobileobservatory.camera.CameraPreviewSettings(),
     solver: ImagePlateSolver? = null,
     simulation: Boolean = false,
+    remoteSolve: (suspend (RemotePolarSolveRequest) -> RemotePolarSolveOutcome)? = null,
     onReadMountSite: () -> Unit = {},
     onSyncPhoneSiteToMount: (Double, Double) -> Unit = { _, _ -> },
     onMoveMountRaBy: (Double, Boolean, Double) -> Unit = { _, _, _ -> },
@@ -278,7 +281,7 @@ fun PolarAlignmentScreen(
     val computedFovDeg = solveConfiguration(fromCamera = previewFromCamera)
         .fieldOfView(if (previewFromCamera) cameraFrameHints else imageHints)
 
-    suspend fun settledCapture(exposure: Float): File? {
+    suspend fun awaitCaptureReady() {
         if (!manualMode) {
             workflowStatus = context.getString(R.string.tracking_checking)
             onEnsureMountTracking()
@@ -287,11 +290,41 @@ fun PolarAlignmentScreen(
         com.indigo.mobileobservatory.mount.awaitMountSettled(
             moving = { latestMountBusy.value },
             coordinates = { latestMountCoordinates.value })
+    }
+
+    suspend fun settledCapture(exposure: Float): File? {
+        awaitCaptureReady()
         return onCaptureFits(exposure)
     }
 
-    suspend fun executeSample(index: Int, configuration: PolarSolveConfiguration, capture: suspend () -> File?): PlateSolveResult =
-        sampleSession.execute(index, capture,
+    suspend fun executeSample(
+        index: Int,
+        configuration: PolarSolveConfiguration,
+        exposure: Float?,
+        existingFile: File?
+    ): PlateSolveResult {
+        val hostSolve = remoteSolve
+        if (hostSolve != null) {
+            return sampleSession.executeRemote(index) {
+                val exposureUs = exposure ?: cameraExposureUs
+                    ?: error(noCameraFrame)
+                val focal = configuration.focalLengthMm
+                    ?: error(context.getString(R.string.plate_solve_need_optics))
+                val pixel = configuration.pixelSizeUm
+                    ?: error(context.getString(R.string.plate_solve_need_optics))
+                awaitCaptureReady()
+                hostSolve(RemotePolarSolveRequest(
+                    exposureUs = exposureUs,
+                    focalLengthMm = focal,
+                    pixelSizeUm = pixel,
+                    searchRadiusDeg = configuration.searchRadiusDeg,
+                    blindFallback = configuration.blindFallback,
+                    useMountHint = configuration.useMountHint
+                ))
+            }
+        }
+        return sampleSession.execute(index,
+            capture = { if (exposure != null) settledCapture(exposure) else existingFile },
             fieldOfView = { file ->
                 val hints = withContext(Dispatchers.IO) { FitsSolveHintReader.read(requireNotNull(file)) }
                 configuration.fieldOfView(hints)
@@ -302,11 +335,12 @@ fun PolarAlignmentScreen(
             },
             noFrame = noCameraFrame, missingOptics = context.getString(R.string.plate_solve_need_optics),
             exposureTime = ::exposureTimeOf)
+    }
 
     suspend fun captureSample(index: Int, configuration: PolarSolveConfiguration, exposure: Float): PlateSolveResult =
         retrySolveCapture(maxAttempts = 3, onRetry = { attempt, result ->
             workflowStatus = context.getString(R.string.solve_retry_capture, attempt, result.message)
-        }) { executeSample(index, configuration) { settledCapture(exposure) } }
+        }) { executeSample(index, configuration, exposure, null) }
 
     fun publishAdjustment(solved: PolarErrorDetermination, result: PolarAlignmentResult, sample: PolarSample) {
         determination = solved
@@ -324,7 +358,7 @@ fun PolarAlignmentScreen(
         runPolarCorrectionPhase(solved, alignmentToleranceText.toDoubleOrNull() ?: 0.0,
             capture = {
                 workflowStatus = context.getString(R.string.polar_correction_capturing)
-                val result = executeSample(3, configuration) { settledCapture(exposure) }
+                val result = executeSample(3, configuration, exposure, null)
                 if (result.success && result.raDeg != null && result.decDeg != null) {
                     retryAttempt = 1
                     val at = requireNotNull(sampleSession.samples.value[3].capturedAt)
@@ -349,7 +383,9 @@ fun PolarAlignmentScreen(
         val existing = sampleModel.adjustment ?: return
         val exposure = requestedExposureUs ?: return
         if (!cameraConnected || mountBusy || taskBusy) return
-        if (!solveEngine.ready) { reportFailure(context.getString(R.string.database_required)); return }
+        if (remoteSolve == null && !solveEngine.ready) {
+            reportFailure(context.getString(R.string.database_required)); return
+        }
         val configuration = solveConfiguration()
         workflowTask.start(stopMotionOnFinish = false) {
             error = null
@@ -377,7 +413,9 @@ fun PolarAlignmentScreen(
             reportFailure(context.getString(R.string.polar_recapture_current_only))
             return
         }
-        if (!solveEngine.ready) { reportFailure(context.getString(R.string.database_required)); return }
+        if (remoteSolve == null && !solveEngine.ready) {
+            reportFailure(context.getString(R.string.database_required)); return
+        }
         val file = files.getOrNull(index) ?: samples.getOrNull(index)?.file
         if (!recapture && file == null) return
         if (recapture && index != sampleModel.positionedPoint || index < sampleModel.positionedPoint) sampleModel.canResume = false
@@ -390,7 +428,12 @@ fun PolarAlignmentScreen(
             error = null
             if (index < 3) { determination = null; currentResult = null; sampleModel.adjustment = null }
             try {
-                val solved = executeSample(index, configuration) { if (recapture) settledCapture(requireNotNull(exposure)) else file }
+                val solved = executeSample(
+                    index = index,
+                    configuration = configuration,
+                    exposure = if (recapture || remoteSolve != null) exposure else null,
+                    existingFile = if (recapture) null else file
+                )
                 workflowStatus = context.getString(if (solved.success) R.string.polar_point_solved else R.string.tppa_failed, index + 1)
                 if (!solved.success) error = solved.message
                 val previous = sampleModel.adjustment
@@ -535,7 +578,7 @@ fun PolarAlignmentScreen(
 
     val latestEntry = samples.withIndex().maxByOrNull { it.value.displaySequence }?.takeIf { it.value.displaySequence > 0 }
     val latestSample = latestEntry?.value
-    val retryIndex = latestEntry?.takeIf { it.index < PolarSampleSession.PREVIEW_INDEX &&
+    val retryIndex = latestEntry?.takeIf { remoteSolve == null && it.index < PolarSampleSession.PREVIEW_INDEX &&
         it.value.phase == PolarSamplePhase.CANCELLED && it.value.failedPhase == PolarSamplePhase.SOLVING &&
         it.value.file != null }?.index
     val controlsScroll = rememberScrollState()
@@ -644,7 +687,29 @@ fun PolarAlignmentScreen(
                                         error = null
                                         workflowStatus = context.getString(R.string.polar_test_capturing)
                                         try {
-                                            sampleSession.capturePreview(capture = { onCaptureFits(exposure) }, exposureTime = ::exposureTimeOf)
+                                            val hostSolve = remoteSolve
+                                            if (hostSolve != null) {
+                                                val configuration = solveConfiguration(fromCamera = true)
+                                                sampleSession.executeRemote(PolarSampleSession.PREVIEW_INDEX) {
+                                                    val focal = configuration.focalLengthMm
+                                                        ?: error(context.getString(R.string.plate_solve_need_optics))
+                                                    val pixel = configuration.pixelSizeUm
+                                                        ?: error(context.getString(R.string.plate_solve_need_optics))
+                                                    hostSolve(RemotePolarSolveRequest(
+                                                        exposureUs = exposure,
+                                                        focalLengthMm = focal,
+                                                        pixelSizeUm = pixel,
+                                                        searchRadiusDeg = configuration.searchRadiusDeg,
+                                                        blindFallback = configuration.blindFallback,
+                                                        useMountHint = configuration.useMountHint
+                                                    ))
+                                                }
+                                            } else {
+                                                sampleSession.capturePreview(
+                                                    capture = { onCaptureFits(exposure) },
+                                                    exposureTime = ::exposureTimeOf
+                                                )
+                                            }
                                             workflowStatus = context.getString(R.string.polar_test_complete)
                                         } catch (cancel: CancellationException) {
                                             workflowStatus = context.getString(R.string.stopped); throw cancel
@@ -707,7 +772,7 @@ fun PolarAlignmentScreen(
                                                 reportFailure(context.getString(R.string.invalid_coordinates), exposeSettings = true)
                                                 return@Button
                                             }
-                                            if (!solveEngine.ready) {
+                                            if (remoteSolve == null && !solveEngine.ready) {
                                                 reportFailure(context.getString(R.string.database_required))
                                                 return@Button
                                             }
@@ -1112,6 +1177,7 @@ fun PolarAlignmentScreen(
                                     solving = solvingSlot == index,
                                     sample = samples[index],
                                     actionsEnabled = !taskBusy && !mountBusy,
+                                    selectEnabled = remoteSolve == null && !taskBusy && !mountBusy,
                                     canRecapture = index == 3 || index == sampleModel.positionedPoint,
                                     onSelect = {
                                         selectedSlot = index
@@ -1234,6 +1300,7 @@ internal fun MeasurementCard(
     onSolve: () -> Unit,
     sample: PolarSample = PolarSample(file = file, result = solve),
     actionsEnabled: Boolean = true,
+    selectEnabled: Boolean = actionsEnabled,
     canRecapture: Boolean = true,
     onViewImage: () -> Unit = {},
     onRecapture: () -> Unit = {},
@@ -1273,7 +1340,7 @@ internal fun MeasurementCard(
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (canRecapture) OutlinedButton(onClick = onRecapture, modifier = Modifier.testTag("polar-recapture-$index"), enabled = actionsEnabled) { Text(stringResource(R.string.polar_recapture_sample)) }
-                TextButton(onClick = onSelect, modifier = Modifier.testTag("polar-select-$index"), enabled = actionsEnabled) { Text(stringResource(R.string.select)) }
+                TextButton(onClick = onSelect, modifier = Modifier.testTag("polar-select-$index"), enabled = selectEnabled) { Text(stringResource(R.string.select)) }
             }
             if (sample.phase == PolarSamplePhase.FAILED && sample.failedPhase == PolarSamplePhase.SOLVING &&
                 sample.advice() !in listOf(PolarSampleAdvice.OPTICS, PolarSampleAdvice.DATABASE)) {
