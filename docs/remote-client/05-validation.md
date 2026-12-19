@@ -2,6 +2,19 @@
 
 [研究索引](README.md) · 以下第一阶段记录已有实现验证，其余项为后续验收边界。
 
+## 2026-12-20 远程交互修复待验证项
+
+本轮已提交远程交互修复，验证未完成。以下状态以提交时工作区为准。
+
+- [x] 主代码与 Android 仪器测试源码编译通过：`remote-shared:compileDebugKotlinAndroid`、`remote-shared:compileKotlinWasmJs`、`app:compileDebugKotlin`、`app:compileDebugAndroidTestKotlin`。随后调整的单元测试断言尚未完成整套编译与运行。
+- [~] 已提交的修复：下载票据接口消费请求体，修复打开 Host 图片的 HTTP 400；取消命令成功提示并把错误提示移到顶部覆盖层；点击顶部赤道仪入口改为进入器材页；预览位图从业务状态拆分；`CameraPreviewTools` 与 `Lp750Credit` 迁入共享层；修复部分大字体标签与读数截断，Compose BOM 升至 2025.11.00。
+- [ ] 赤道仪详情页尚未按 Android 原生 `MountControlScreen` 完整迁移到共享层，当前仍为 `ObservatoryMountStatusCard`，控件与页面结构尚未与 App 对齐。
+- [ ] 网页操作不跟手尚未完成根因修复。`RemoteWorkspaceContent` 仍整体收集 `RemoteUiState` 并在状态变化时重建 `ObservatorySessionUi`，`runConnection` 每 500 ms 仍更新 `lastUpdatedAtMs` 并触发状态发射。
+- [ ] 长按点动只能移动一小段的行为尚未在 S22 浏览器复测；移除成功提示条与内联反馈条是否彻底解决按钮位移仍待确认。
+- [ ] HTTP 400 修复尚未在 S22 新包上复验图片预览与下载，也缺少 `RemoteHttpServerTest` 回归用例。
+- [ ] 本轮未重新构建 APK，未覆盖安装 S22，未重跑 `remote-shared:testDebugUnitTest`、全量 `app:testDebugUnitTest`、API 34 仪器测试与 Wasm 生产分发，未运行 `codexreview-loop`。
+- [ ] 上一轮遗留的 `CapturePortraitInstrumentedTest` 双倍字体用例与行星跟踪用例失败尚未定位，Compose BOM 升级后的仪器测试结果未验证。
+
 ## 2026-12-19 已执行验证
 
 - [x] `remote-shared:testDebugUnitTest`：Host 状态解析、文件分页、命令响应、命令编码常量与 fixture 等 7 项通过。
