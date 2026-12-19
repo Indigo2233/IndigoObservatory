@@ -18,6 +18,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -149,8 +150,7 @@ class AndroidSharedRemoteInstrumentedTest {
                 val state = withTimeout(15_000) {
                     controller.state.first {
                         it.isController &&
-                            it.snapshot?.control?.isController == true &&
-                            it.feedback?.ok == true
+                            it.snapshot?.control?.isController == true
                     }
                 }
                 assertEquals(RemoteWorkspaceRole.CONTROL, state.role)
@@ -167,11 +167,10 @@ class AndroidSharedRemoteInstrumentedTest {
                     while (commands.isEmpty()) delay(20)
                 }
                 assertEquals(RemoteCommand.SetGain(180.0f), commands.single().command)
-                val feedback = withTimeout(5_000) {
-                    controller.state.first { it.feedback?.message == "accepted" }
+                val settled = withTimeout(5_000) {
+                    controller.state.first { it.busyCommand == null && commands.size == 1 }
                 }
-                assertTrue(feedback.feedback?.ok == true)
-                assertEquals("accepted", feedback.feedback?.message)
+                assertNull(settled.feedback)
             } finally {
                 controller.close()
             }

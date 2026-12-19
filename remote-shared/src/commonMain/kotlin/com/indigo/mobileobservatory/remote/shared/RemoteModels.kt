@@ -136,6 +136,8 @@ data class RemoteMountInfo(
     val siteLatitudeDeg: Double? = null,
     val siteLongitudeDeg: Double? = null,
     val canGoto: Boolean = true,
+    val canSync: Boolean = true,
+    val canManualMove: Boolean = true,
     val canStop: Boolean = true,
     val canHome: Boolean = true,
     val precisionGotoPhase: String? = null,

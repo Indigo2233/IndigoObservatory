@@ -76,7 +76,8 @@ fun ObservatoryGuideScreen(
     state: ObservatorySessionUi,
     actions: ObservatoryActions,
     modifier: Modifier = Modifier,
-    previewSlot: (@Composable (Modifier, ImageBitmap?) -> Unit)? = null
+    previewSlot: (@Composable (Modifier, ImageBitmap?) -> Unit)? = null,
+    previewImage: ImageBitmap? = state.guidePreview
 ) {
     val guide = state.guide
     val canControl = state.canControl && state.capabilities.guide
@@ -138,10 +139,10 @@ fun ObservatoryGuideScreen(
             .aspectRatio(16f / 9f)
             .clip(RoundedCornerShape(12.dp))
         if (previewSlot != null) {
-            previewSlot(previewModifier, state.guidePreview)
+            previewSlot(previewModifier, previewImage)
         } else {
             GuidePreview(
-                bitmap = state.guidePreview,
+                bitmap = previewImage,
                 connected = guide.connected,
                 modifier = previewModifier
             )

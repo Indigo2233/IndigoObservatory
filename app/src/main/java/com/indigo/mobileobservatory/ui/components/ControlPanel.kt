@@ -1328,7 +1328,8 @@ private fun LabeledCameraOptions(label: String, options: @Composable () -> Unit)
         Modifier.fillMaxWidth(), horizontalArrangement = spacing, verticalArrangement = spacing,
         maxItemsInEachRow = if (LocalDensity.current.fontScale >= 2f) 1 else 2
     ) {
-        Text(label, Modifier.align(Alignment.CenterVertically), style = MaterialTheme.typography.labelMedium,
+        Text(label, Modifier.align(Alignment.CenterVertically).width(IntrinsicSize.Max),
+            style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, softWrap = false)
         // Measure the choices as one group before deciding whether they fit beside the label.
         FlowRow(Modifier.align(Alignment.CenterVertically), horizontalArrangement = spacing, verticalArrangement = spacing) {

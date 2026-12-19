@@ -47,7 +47,8 @@ fun ObservatoryStackScreen(
     modifier: Modifier = Modifier,
     previewSlot: (@Composable (Modifier, ImageBitmap?) -> Unit)? = null,
     advancedSlot: (@Composable () -> Unit)? = null,
-    postStackSlot: (@Composable () -> Unit)? = null
+    postStackSlot: (@Composable () -> Unit)? = null,
+    previewImage: ImageBitmap? = state.preview
 ) {
     val stack = state.stack
     val canControl = state.canControl && state.capabilities.liveStack
@@ -67,16 +68,16 @@ fun ObservatoryStackScreen(
             .aspectRatio(16f / 9f)
             .clip(RoundedCornerShape(12.dp))
         if (previewSlot != null) {
-            previewSlot(previewModifier, state.preview)
+            previewSlot(previewModifier, previewImage)
         } else {
             Box(
                 modifier = previewModifier
                     .background(Color.Black)
                     .testTag("stack-preview")
             ) {
-                if (state.preview != null) {
+                if (previewImage != null) {
                     Image(
-                        bitmap = state.preview,
+                        bitmap = previewImage,
                         contentDescription = stringResource(Res.string.observatory_stack_preview),
                         contentScale = ContentScale.Fit,
                         modifier = Modifier.fillMaxSize()

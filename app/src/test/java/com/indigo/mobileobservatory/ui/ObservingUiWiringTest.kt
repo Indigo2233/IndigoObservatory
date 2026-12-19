@@ -84,14 +84,14 @@ class ObservingUiWiringTest {
             "src/main/java/com/indigo/mobileobservatory/ui/screens/CameraScreen.kt"
         )
         val tools = read(
-            "src/main/java/com/indigo/mobileobservatory/ui/components/CameraPreviewTools.kt"
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/components/CameraPreviewTools.kt"
         )
         val transformIndex = preview.indexOf("withTransform")
         val markerIndex = preview.indexOf("if (showCenterMarker)")
         assertTrue(transformIndex >= 0)
         assertTrue(markerIndex > transformIndex)
         assertTrue(camera.contains("showCenterMarker = showCenterMarker"))
-        assertTrue(tools.contains("R.string.image_center_marker"))
+        assertTrue(tools.contains("Res.string.image_center_marker"))
     }
 
     @Test
@@ -100,21 +100,21 @@ class ObservingUiWiringTest {
             "src/main/java/com/indigo/mobileobservatory/ui/screens/CameraScreen.kt"
         )
         val tools = read(
-            "src/main/java/com/indigo/mobileobservatory/ui/components/CameraPreviewTools.kt"
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/components/CameraPreviewTools.kt"
         )
         assertTrue(camera.contains("CameraPreviewTools("))
         assertTrue(camera.contains(".align(Alignment.BottomEnd)"))
-        assertTrue(tools.contains("R.string.camera_preview_tools"))
+        assertTrue(tools.contains("Res.string.camera_preview_tools"))
         assertTrue(tools.contains("Icons.Default.MoreVert"))
         assertTrue(tools.contains("onClick = onFitToView"))
-        assertTrue(tools.contains("R.string.fit_to_view"))
-        assertTrue(tools.contains("R.string.focus_assist"))
-        assertTrue(tools.contains("R.string.image_center_marker"))
-        assertTrue(tools.contains("R.string.plate_solve_current_frame"))
-        assertTrue(tools.contains("R.string.wf_choose_target"))
-        assertTrue(tools.contains("R.string.lp750_preview_mapping"))
-        assertTrue(!tools.contains("R.string.red_night_mode"))
-        assertTrue(!tools.contains("R.string.video_library"))
+        assertTrue(tools.contains("Res.string.fit_to_view"))
+        assertTrue(tools.contains("Res.string.focus_assist"))
+        assertTrue(tools.contains("Res.string.image_center_marker"))
+        assertTrue(tools.contains("Res.string.plate_solve_current_frame"))
+        assertTrue(tools.contains("Res.string.wf_choose_target"))
+        assertTrue(tools.contains("Res.string.lp750_preview_mapping"))
+        assertTrue(!tools.contains("Res.string.red_night_mode"))
+        assertTrue(!tools.contains("Res.string.video_library"))
         assertTrue(tools.contains("if (focusAssistEnabled) menu = null"))
     }
 
@@ -577,12 +577,12 @@ class ObservingUiWiringTest {
             "src/main/java/com/indigo/mobileobservatory/ui/screens/CameraScreen.kt"
         )
         val shell = read("src/main/java/com/indigo/mobileobservatory/ui/screens/ObservatoryShell.kt")
-        val tools = read("src/main/java/com/indigo/mobileobservatory/ui/components/CameraPreviewTools.kt")
+        val tools = read("../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/components/CameraPreviewTools.kt")
         val sequence = read(
             "src/main/java/com/indigo/mobileobservatory/ui/screens/SequenceScreen.kt"
         )
         assertTrue(shell.contains("ObservatoryDestination.SEQUENCE"))
-        assertTrue(tools.contains("R.string.tab_sequence"))
+        assertTrue(tools.contains("Res.string.tab_sequence"))
         assertTrue(shell.contains("SequenceScreen("))
         assertTrue(shell.contains("SequenceProgressStrip("))
         assertTrue(camera.contains("showSequence = SequenceFeature.ENABLED"))
@@ -627,7 +627,7 @@ class ObservingUiWiringTest {
     @Test
     fun liveStackingIsOwnedByTheToolsSectionAndTheCapturePreviewStaysCameraOnly() {
         val tools = read(
-            "src/main/java/com/indigo/mobileobservatory/ui/components/CameraPreviewTools.kt"
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/components/CameraPreviewTools.kt"
         )
         val camera = read(
             "src/main/java/com/indigo/mobileobservatory/ui/screens/CameraScreen.kt"
@@ -643,7 +643,7 @@ class ObservingUiWiringTest {
         )
         // The preview overflow menu carries no live-stack entry any more.
         assertTrue(!tools.contains("onOpenLiveStack"))
-        assertTrue(!tools.contains("R.string.stack_live"))
+        assertTrue(!tools.contains("Res.string.stack_live"))
         // The capture workspace shows the camera frame, never the accumulated stack.
         assertTrue(!camera.contains("stacking.livePreview"))
         assertTrue(!camera.contains("showLiveStack"))
@@ -821,13 +821,13 @@ class ObservingUiWiringTest {
 
     @Test
     fun solarLineSelectionUsesTheCapturePreviewAndTheSharedRoiDraft() {
-        val tools = read("src/main/java/com/indigo/mobileobservatory/ui/components/CameraPreviewTools.kt")
+        val tools = read("../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/components/CameraPreviewTools.kt")
         val capture = read("src/main/java/com/indigo/mobileobservatory/ui/screens/CameraScreen.kt")
         assertTrue(tools.contains("onClick = { menu = PreviewMenu.SOLAR }"))
         val submenu = tools.substringAfter("private fun SolarPreviewMenu(").substringBefore("private fun PreviewChromeButton")
-        assertTrue(submenu.contains("R.string.solar_capture_find_roi"))
-        assertTrue(submenu.contains("R.string.solar_hardware_tab"))
-        assertTrue(submenu.contains("R.string.solar_scan_reconstruct"))
+        assertTrue(submenu.contains("Res.string.solar_capture_find_roi"))
+        assertTrue(submenu.contains("Res.string.solar_hardware_tab"))
+        assertTrue(submenu.contains("Res.string.solar_scan_reconstruct"))
         assertTrue(capture.contains("onFindSolarRoi = if (hasSpectralRoi) ::findSolarRoi else null"))
         val findSolarRoi = capture.substringAfter("fun findSolarRoi()").substringBefore("val previousRevision")
         assertTrue(findSolarRoi.contains("!(interpretedFrameFormat ?: pixelFormat).isMono -> R.string.solar_capture_use_mono"))

@@ -312,6 +312,8 @@ private fun parseMount(mount: JsonObject?): RemoteMountInfo {
         siteLatitudeDeg = site?.dbl("latitudeDeg"),
         siteLongitudeDeg = site?.dbl("longitudeDeg"),
         canGoto = caps?.bool("goto") ?: true,
+        canSync = caps?.bool("sync") ?: true,
+        canManualMove = caps?.bool("manualMove") ?: true,
         canStop = true,
         canHome = caps?.bool("home") ?: true,
         precisionGotoPhase = precisionGoto?.nonEmptyString("phase"),

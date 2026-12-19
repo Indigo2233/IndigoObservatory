@@ -166,7 +166,11 @@ class SharedUiArchitectureTest {
         assertTrue(actions.contains("data class ObservatoryActions("))
         assertTrue(actions.contains("interface ObservatoryCaptureActions"))
         assertTrue(actions.contains("interface ObservatoryEquipmentActions"))
-        assertTrue(remoteAdapter.contains("fun RemoteUiState.toObservatorySessionUi()"))
+        assertTrue(
+            remoteAdapter.contains(
+                "fun RemoteUiState.toObservatorySessionUi(includePreviews: Boolean = true)"
+            )
+        )
         assertTrue(nativeAdapter.contains("rememberAndroidObservatorySession("))
     }
 

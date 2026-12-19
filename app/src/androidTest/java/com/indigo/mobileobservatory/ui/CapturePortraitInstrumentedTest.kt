@@ -238,7 +238,13 @@ class CapturePortraitInstrumentedTest {
             val layout = mutableListOf<TextLayoutResult>()
             label.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layout) }
             assertEquals(1, layout.single().lineCount)
-            assertFalse("Label clipped: ${app.getString(resource)}", layout.single().hasVisualOverflow)
+            val result = layout.single()
+            assertFalse(
+                "Label clipped at scale=$scale portrait=$portrait: ${app.getString(resource)} " +
+                    "size=${result.size} mp=${result.multiParagraph.width}x${result.multiParagraph.height} " +
+                    "bounds=${label.getUnclippedBoundsInRoot()}",
+                result.hasVisualOverflow
+            )
             return label.getUnclippedBoundsInRoot()
         }
         openSection(R.string.section_image)
@@ -322,7 +328,13 @@ class CapturePortraitInstrumentedTest {
             value.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
             val layout = layouts.single()
             assertEquals(1, layout.lineCount)
-            assertFalse("Truncated portrait exposure", layout.hasVisualOverflow || layout.isLineEllipsized(0))
+            assertFalse(
+                "Truncated portrait exposure: size=${layout.size} " +
+                    "mp=${layout.multiParagraph.width}x${layout.multiParagraph.height} " +
+                    "bounds=${value.getUnclippedBoundsInRoot()} overflow=${layout.hasVisualOverflow} " +
+                    "ellipsis=${layout.isLineEllipsized(0)}",
+                layout.hasVisualOverflow || layout.isLineEllipsized(0)
+            )
             assertTrue(value.fetchSemanticsNode().boundsInRoot.height + 1 >= layout.size.height)
         }
         evidence("$prefix-portrait")

@@ -14,6 +14,7 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -99,8 +100,7 @@ class RemoteSharedWorkspaceClientTest {
             }
             assertTrue(activeFirst.canControl)
             assertTrue(activeFirst.controlHeld)
-            assertNotNull(activeFirst.feedback)
-            assertTrue(activeFirst.feedback?.ok == true)
+            assertNull(activeFirst.feedback)
 
             second.start(link)
             val passiveSecond = withTimeout(10_000) {
@@ -128,10 +128,10 @@ class RemoteSharedWorkspaceClientTest {
             assertEquals(1, commands.size)
             assertEquals(RemoteCommand.SetGain(180.0f), commands.single().command)
             assertTrue(commands.single().commandId.startsWith("android-"))
-            val feedbackState = withTimeout(5_000) {
-                first.state.first { it.feedback?.message == "accepted" }
+            val settledState = withTimeout(5_000) {
+                first.state.first { it.busyCommand == null && commands.size == 1 }
             }
-            assertTrue(feedbackState.feedback?.ok == true)
+            assertNull(settledState.feedback)
 
             second.sendCommand(RemoteCommands.setGain(200.0))
             delay(150)

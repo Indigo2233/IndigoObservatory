@@ -280,6 +280,7 @@ internal class RemoteHttpServer(
     }
 
     private fun issueDownloadTicket(session: IHTTPSession, context: RemoteRequestContext): Response {
+        requestBody(session)
         if (context.role != RemoteSessionRole.CONTROL) return forbidden("control session required")
         if (!context.checkControl()) return conflict(controlRequiredMessage(context))
         if (!requestHasSameOrigin(session)) return forbidden("cross-origin download ticket rejected")
@@ -494,7 +495,9 @@ internal class RemoteHttpServer(
 
     private fun badRequest(message: String): Response =
         secure(noStore(newFixedLengthResponse(Response.Status.BAD_REQUEST, "application/json; charset=utf-8",
-            RemoteCommandCodec.failure(message))))
+            RemoteCommandCodec.failure(message))).apply {
+            addHeader("Connection", "close")
+        })
 
     private fun notFound(): Response =
         secure(noStore(newFixedLengthResponse(Response.Status.NOT_FOUND, "application/json; charset=utf-8",

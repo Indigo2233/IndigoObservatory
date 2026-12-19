@@ -176,11 +176,7 @@ class RemoteWorkspaceController(
                             isController = true,
                             controlHeld = true,
                             snapshot = previous.snapshot?.copy(control = grantedControl),
-                            feedback = RemoteFeedback(
-                                true,
-                                if (takeover) "已接管控制权" else "已取得控制权",
-                                remoteEpochMillis()
-                            )
+                            feedback = null
                         )
                     }
                     if (foreground) startControlHeartbeat(currentApi)
@@ -257,7 +253,7 @@ class RemoteWorkspaceController(
                 snapshot = previous.snapshot?.copy(
                     control = previous.snapshot.control.copy(isController = false, held = false)
                 ),
-                feedback = RemoteFeedback(true, "已释放控制权", remoteEpochMillis())
+                feedback = null
             )
         }
         pendingControlRelease = scope.launch {
@@ -292,7 +288,7 @@ class RemoteWorkspaceController(
                 _state.update {
                     it.copy(
                         busyCommand = null,
-                        feedback = RemoteFeedback(result.ok, result.message, remoteEpochMillis())
+                        feedback = if (result.ok) null else RemoteFeedback(false, result.message, remoteEpochMillis())
                     )
                 }
                 if (result.ok) onSuccess?.invoke()

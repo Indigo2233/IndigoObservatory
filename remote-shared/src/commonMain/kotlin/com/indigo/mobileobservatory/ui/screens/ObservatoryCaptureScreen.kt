@@ -29,6 +29,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.FilterCenterFocus
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -49,6 +50,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,6 +64,8 @@ import com.indigo.mobileobservatory.camera.GainCapability
 import com.indigo.mobileobservatory.camera.ObservatoryExposureFormat
 import com.indigo.mobileobservatory.remote.shared.resources.*
 import com.indigo.mobileobservatory.stacking.CalibrationType
+import com.indigo.mobileobservatory.ui.components.CameraPreviewTools
+import com.indigo.mobileobservatory.ui.components.CameraPreviewToolsAvailability
 import com.indigo.mobileobservatory.ui.components.CapturePreviewLayout
 import com.indigo.mobileobservatory.ui.components.ExposureSlider
 import com.indigo.mobileobservatory.ui.components.GainControl
@@ -82,6 +86,7 @@ import com.indigo.mobileobservatory.ui.components.ObservatoryToggleRow
 import com.indigo.mobileobservatory.ui.components.PortraitCaptureControls
 import com.indigo.mobileobservatory.ui.components.RecordBar
 import com.indigo.mobileobservatory.ui.components.RecordLimit
+import com.indigo.mobileobservatory.ui.components.captureTargetDisplayName
 import com.indigo.mobileobservatory.ui.components.formatDec
 import com.indigo.mobileobservatory.ui.components.formatDecimal
 import com.indigo.mobileobservatory.ui.components.formatRa
@@ -101,10 +106,12 @@ fun ObservatoryCaptureScreen(
     portrait: Boolean = false,
     previewSlot: (@Composable (Modifier, ImageBitmap?) -> Unit)? = null,
     extrasSlot: (@Composable () -> Unit)? = null,
+    previewImage: ImageBitmap? = state.preview,
     onOpenFullscreen: (ImageBitmap) -> Unit = {}
 ) {
     var showSettings by remember { mutableStateOf(false) }
     var showTargetPicker by remember { mutableStateOf(false) }
+    var showPanel by rememberSaveable { mutableStateOf(true) }
     val camera = state.camera
     val recording = camera.recording
     val selectionEditable = state.canControl && camera.connected && !recording.active && !recording.finalizing
@@ -184,7 +191,7 @@ fun ObservatoryCaptureScreen(
         }
         CapturePreviewLayout(
             portrait = portrait,
-            showControls = camera.connected,
+            showControls = camera.connected && showPanel,
             previewAspectRatio = if (camera.connected && camera.roi.width > 0 && camera.roi.height > 0) {
                 camera.roi.width.toFloat() / camera.roi.height
             } else {
@@ -194,13 +201,21 @@ fun ObservatoryCaptureScreen(
             preview = {
                 Box(Modifier.fillMaxSize().background(Color.Black)) {
                     if (previewSlot != null) {
-                        previewSlot(Modifier.fillMaxSize(), state.preview)
+                        previewSlot(Modifier.fillMaxSize(), previewImage)
                     } else {
                         CapturePreview(
                             state = state,
                             actions = actions,
+                            bitmap = previewImage,
                             modifier = Modifier.fillMaxSize(),
-                            onOpenFullscreen = onOpenFullscreen
+                            onOpenFullscreen = onOpenFullscreen,
+                            portrait = portrait,
+                            showPanel = showPanel,
+                            onTogglePanel = { showPanel = !showPanel },
+                            onChooseTarget = { showTargetPicker = true },
+                            onOpenSettings = { showSettings = true },
+                            onOpenSequence = actions.navigation::openSequence,
+                            onOpenSolarScan = actions.navigation::openSolarScan
                         )
                     }
                 }
@@ -262,11 +277,40 @@ fun ObservatoryCaptureScreen(
 private fun CapturePreview(
     state: ObservatorySessionUi,
     actions: ObservatoryActions,
+    bitmap: ImageBitmap?,
     modifier: Modifier,
-    onOpenFullscreen: (ImageBitmap) -> Unit
+    onOpenFullscreen: (ImageBitmap) -> Unit,
+    portrait: Boolean,
+    showPanel: Boolean,
+    onTogglePanel: () -> Unit,
+    onChooseTarget: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onOpenSequence: () -> Unit,
+    onOpenSolarScan: () -> Unit
 ) {
     val camera = state.camera
-    val bitmap = state.preview
+    var actualPixels by rememberSaveable { mutableStateOf(false) }
+    var showOverlayPanel by rememberSaveable { mutableStateOf(true) }
+    var showCenterMarker by rememberSaveable { mutableStateOf(false) }
+    val selectedTargetLabel = camera.captureSelection.targetName?.let { captureTargetDisplayName(it) }
+    val lp750Available = camera.pixelFormat.contains("BAYER", true) ||
+        camera.pixelFormat.contains("RGGB", true) || camera.pixelFormat.contains("BGGR", true) ||
+        camera.pixelFormat.contains("GRBG", true) || camera.pixelFormat.contains("GBRG", true)
+    val availability = remember(
+        state.capabilities.plateSolve, state.capabilities.solarScan, lp750Available
+    ) {
+        CameraPreviewToolsAvailability(
+            overlay = false,
+            focusAssist = false,
+            centerMarker = true,
+            plateSolve = state.capabilities.plateSolve,
+            lp750 = lp750Available,
+            planetTracking = false,
+            cfa = true,
+            solar = state.capabilities.solarScan,
+            mountPad = false
+        )
+    }
     Box(modifier = modifier.background(Color.Black)) {
         if (!camera.connected) {
             CaptureDisconnectedContent(
@@ -278,7 +322,7 @@ private fun CapturePreview(
             Image(
                 bitmap = bitmap,
                 contentDescription = stringResource(Res.string.observatory_capture_preview),
-                contentScale = ContentScale.Fit,
+                contentScale = if (actualPixels) ContentScale.None else ContentScale.Fit,
                 modifier = Modifier.fillMaxSize()
             )
         } else {
@@ -334,15 +378,6 @@ private fun CapturePreview(
                         tone = ObservatoryButtonTone.WARNING
                     )
                 }
-            }
-
-            Row(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(8.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
                 if (camera.recording.finalizing) {
                     ObservatoryStatusChip(
                         text = stringResource(Res.string.observatory_capture_status_finalizing),
@@ -354,20 +389,73 @@ private fun CapturePreview(
                         tone = ObservatoryButtonTone.DANGER
                     )
                 }
-                if (bitmap != null) {
-                    IconButton(
-                        onClick = { onOpenFullscreen(bitmap) },
-                        modifier = Modifier
-                            .size(44.dp)
-                            .background(Color.Black.copy(alpha = 0.55f), CircleShape)
-                            .testTag("capture-fullscreen")
-                    ) {
-                        Icon(
-                            Icons.Default.Fullscreen,
-                            stringResource(Res.string.observatory_capture_fullscreen),
-                            tint = Color.White
-                        )
-                    }
+            }
+
+            if (showCenterMarker && bitmap != null) {
+                Icon(
+                    Icons.Default.FilterCenterFocus,
+                    contentDescription = stringResource(Res.string.image_center_marker),
+                    tint = Color.White.copy(alpha = 0.8f),
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .size(48.dp)
+                        .testTag("capture-center-marker")
+                )
+            }
+
+            CameraPreviewTools(
+                connected = true,
+                showPanel = showPanel,
+                showOverlayPanel = showOverlayPanel,
+                focusAssistEnabled = false,
+                showCenterMarker = showCenterMarker,
+                lp750Enabled = camera.lp750Enabled,
+                lp750Available = lp750Available,
+                selectedTarget = selectedTargetLabel,
+                currentFrameSolveBusy = false,
+                onFitToView = { actualPixels = false },
+                onTogglePanel = onTogglePanel,
+                onToggleOverlay = { showOverlayPanel = !showOverlayPanel },
+                onToggleFocusAssist = {},
+                onToggleCenterMarker = { showCenterMarker = !showCenterMarker },
+                onToggleLp750 = actions.capture::setLp750,
+                onSolveCurrentFrame = { actions.tasks.captureAndSolveCurrentFrame() },
+                onChooseTarget = onChooseTarget,
+                onCfaSettings = onOpenSettings,
+                portrait = portrait,
+                showSequence = state.capabilities.sequence,
+                onOpenSequence = onOpenSequence,
+                onOpenSolarScan = onOpenSolarScan,
+                onOpenSolarReconstruction = onOpenSolarScan,
+                mountConnected = false,
+                showMountPad = false,
+                onToggleMountPad = {},
+                modifier = Modifier.align(Alignment.TopEnd),
+                onActualPixels = { actualPixels = !actualPixels },
+                actualPixelsAvailable = bitmap != null,
+                onFindSolarRoi = null,
+                findingSolarRoi = false,
+                onPlanetTracking = null,
+                chooseTargetEnabled = state.canControl,
+                virtualControls = null,
+                availability = availability
+            )
+
+            if (bitmap != null) {
+                IconButton(
+                    onClick = { onOpenFullscreen(bitmap) },
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(8.dp)
+                        .size(44.dp)
+                        .background(Color.Black.copy(alpha = 0.55f), CircleShape)
+                        .testTag("capture-fullscreen")
+                ) {
+                    Icon(
+                        Icons.Default.Fullscreen,
+                        stringResource(Res.string.observatory_capture_fullscreen),
+                        tint = Color.White
+                    )
                 }
             }
 
@@ -404,7 +492,6 @@ private fun CapturePreview(
         }
     }
 }
-
 @Composable
 private fun CaptureDisconnectedContent(
     state: ObservatorySessionUi,

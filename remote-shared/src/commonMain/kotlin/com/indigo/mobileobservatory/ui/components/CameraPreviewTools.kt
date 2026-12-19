@@ -3,11 +3,13 @@ package com.indigo.mobileobservatory.ui.components
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.CircleShape
@@ -46,15 +48,27 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.res.stringResource
+import org.jetbrains.compose.resources.stringResource
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.indigo.mobileobservatory.R
+import com.indigo.mobileobservatory.remote.shared.resources.*
 
 private enum class PreviewMenu { MAIN, SOLAR, SIMULATION }
+
+data class CameraPreviewToolsAvailability(
+    val overlay: Boolean = true,
+    val focusAssist: Boolean = true,
+    val centerMarker: Boolean = true,
+    val plateSolve: Boolean = true,
+    val lp750: Boolean = true,
+    val planetTracking: Boolean = true,
+    val cfa: Boolean = true,
+    val solar: Boolean = true,
+    val mountPad: Boolean = true
+)
 
 /**
  * Shared preview chrome: panel toggle, fit, actual pixels, and one overflow.
@@ -95,7 +109,8 @@ fun CameraPreviewTools(
     findingSolarRoi: Boolean = false,
     onPlanetTracking: (() -> Unit)? = null,
     chooseTargetEnabled: Boolean = true,
-    virtualControls: (@Composable () -> Unit)? = null
+    virtualControls: (@Composable () -> Unit)? = null,
+    availability: CameraPreviewToolsAvailability = CameraPreviewToolsAvailability()
 ) {
     var menu by rememberSaveable { mutableStateOf<PreviewMenu?>(null) }
     var showLp750Help by rememberSaveable { mutableStateOf(false) }
@@ -114,7 +129,7 @@ fun CameraPreviewTools(
         if (connected) {
             PreviewChromeButton(
                 onClick = onTogglePanel,
-                description = stringResource(R.string.toggle_panel)
+                description = stringResource(Res.string.toggle_panel)
             ) {
                 Icon(
                     if (portrait) { if (showPanel) Icons.Default.ExpandMore else Icons.Default.ExpandLess }
@@ -125,7 +140,7 @@ fun CameraPreviewTools(
             }
             PreviewChromeButton(
                 onClick = onFitToView,
-                description = stringResource(R.string.fit_to_view)
+                description = stringResource(Res.string.fit_to_view)
             ) {
                 Icon(
                     Icons.Default.FitScreen,
@@ -135,17 +150,17 @@ fun CameraPreviewTools(
             }
             PreviewChromeButton(
                 onClick = onActualPixels,
-                description = stringResource(R.string.preview_actual_pixels),
+                description = stringResource(Res.string.preview_actual_pixels),
                 enabled = actualPixelsAvailable
             ) {
-                Text("100%", Modifier.padding(horizontal = 4.dp), fontSize = 11.sp, maxLines = 1,
+                Text("100%", Modifier.width(IntrinsicSize.Max).padding(horizontal = 4.dp), fontSize = 11.sp, maxLines = 1,
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (actualPixelsAvailable) 1f else 0.38f))
             }
         }
         Box {
             PreviewChromeButton(
                 onClick = { menu = PreviewMenu.MAIN },
-                description = stringResource(R.string.camera_preview_tools),
+                description = stringResource(Res.string.camera_preview_tools),
                 highlighted = focusAssistEnabled || showCenterMarker || lp750Enabled
             ) {
                 Icon(
@@ -158,13 +173,13 @@ fun CameraPreviewTools(
                 expanded = menu != null,
                 onDismissRequest = { menu = null }
             ) {
-                PopupWindowBackHandler(enabled = menu != null) {
+                ObservatoryPopupBackHandler(enabled = menu != null) {
                     menu = if (menu == PreviewMenu.MAIN) null else PreviewMenu.MAIN
                 }
                 if (menu == PreviewMenu.SIMULATION && virtualControls != null) {
-                    DropdownMenuItem(text = { Text(stringResource(R.string.virtual_controls)) },
+                    DropdownMenuItem(text = { Text(stringResource(Res.string.virtual_controls)) },
                         modifier = Modifier.testTag("virtual-controls-back"),
-                        leadingIcon = { Icon(Icons.Default.ArrowBack, stringResource(R.string.back)) },
+                        leadingIcon = { Icon(Icons.Default.ArrowBack, stringResource(Res.string.back)) },
                         onClick = { menu = PreviewMenu.MAIN })
                     virtualControls()
                     return@DropdownMenu
@@ -182,7 +197,7 @@ fun CameraPreviewTools(
                     return@DropdownMenu
                 }
                 if (virtualControls != null) DropdownMenuItem(
-                    text = { Text(stringResource(R.string.virtual_controls)) },
+                    text = { Text(stringResource(Res.string.virtual_controls)) },
                     trailingIcon = { Icon(Icons.Default.ChevronRight, null) },
                     modifier = Modifier.testTag("virtual-controls"),
                     onClick = { menu = PreviewMenu.SIMULATION }
@@ -190,7 +205,7 @@ fun CameraPreviewTools(
                 DropdownMenuItem(
                     text = {
                         Column {
-                            Text(stringResource(R.string.wf_choose_target))
+                            Text(stringResource(Res.string.wf_choose_target))
                             if (!selectedTarget.isNullOrBlank()) {
                                 Text(selectedTarget, style = MaterialTheme.typography.bodySmall)
                             }
@@ -200,27 +215,29 @@ fun CameraPreviewTools(
                     onClick = { menu = null; onChooseTarget() },
                     leadingIcon = { Icon(Icons.Default.Star, contentDescription = null) }
                 )
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.solar_scan)) },
+                if (availability.solar) DropdownMenuItem(
+                    text = { Text(stringResource(Res.string.solar_scan)) },
                     onClick = { menu = PreviewMenu.SOLAR },
                     trailingIcon = { Icon(Icons.Default.ChevronRight, null) }
                 )
-                if (mountConnected) DropdownMenuItem(
-                    text = { Text(stringResource(R.string.capture_mount_pad)) },
+                if (mountConnected && availability.mountPad) DropdownMenuItem(
+                    text = { Text(stringResource(Res.string.capture_mount_pad)) },
                     onClick = { menu = null; onToggleMountPad() },
                     leadingIcon = { Icon(Icons.Default.OpenWith, null) },
                     trailingIcon = { Switch(checked = showMountPad, onCheckedChange = null) },
                     modifier = Modifier.testTag("capture-mount-pad-toggle")
                 )
                 if (connected) {
-                    if (onPlanetTracking != null) DropdownMenuItem(
-                        text = { Text(stringResource(R.string.planet_track_title)) },
+                    if (onPlanetTracking != null && availability.planetTracking) DropdownMenuItem(
+                        text = { Text(stringResource(Res.string.planet_track_title)) },
                         onClick = { menu = null; onPlanetTracking() }
                     )
-                    DropdownMenuItem(text = { Text(stringResource(R.string.camera_cfa_title)) },
-                        onClick = { menu = null; onCfaSettings() })
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.toggle_overlay)) },
+                    if (availability.cfa) DropdownMenuItem(
+                        text = { Text(stringResource(Res.string.camera_cfa_title)) },
+                        onClick = { menu = null; onCfaSettings() }
+                    )
+                    if (availability.overlay) DropdownMenuItem(
+                        text = { Text(stringResource(Res.string.toggle_overlay)) },
                         onClick = onToggleOverlay,
                         leadingIcon = {
                             Icon(
@@ -233,8 +250,8 @@ fun CameraPreviewTools(
                             Switch(checked = showOverlayPanel, onCheckedChange = null)
                         }
                     )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.focus_assist)) },
+                    if (availability.focusAssist) DropdownMenuItem(
+                        text = { Text(stringResource(Res.string.focus_assist)) },
                         onClick = onToggleFocusAssist,
                         leadingIcon = {
                             Icon(Icons.Default.CenterFocusWeak, contentDescription = null)
@@ -243,8 +260,8 @@ fun CameraPreviewTools(
                             Switch(checked = focusAssistEnabled, onCheckedChange = null)
                         }
                     )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.image_center_marker)) },
+                    if (availability.centerMarker) DropdownMenuItem(
+                        text = { Text(stringResource(Res.string.image_center_marker)) },
                         onClick = onToggleCenterMarker,
                         leadingIcon = {
                             Icon(Icons.Default.FilterCenterFocus, contentDescription = null)
@@ -253,13 +270,13 @@ fun CameraPreviewTools(
                             Switch(checked = showCenterMarker, onCheckedChange = null)
                         }
                     )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.plate_solve_current_frame)) },
+                    if (availability.plateSolve) DropdownMenuItem(
+                        text = { Text(stringResource(Res.string.plate_solve_current_frame)) },
                         onClick = { menu = null; onSolveCurrentFrame() },
                         enabled = !currentFrameSolveBusy,
                         leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) }
                     )
-                    Row(
+                    if (availability.lp750) Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable(enabled = lp750Available) { onToggleLp750(!lp750Enabled) }
@@ -267,13 +284,13 @@ fun CameraPreviewTools(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            stringResource(R.string.lp750_preview_mapping),
+                            stringResource(Res.string.lp750_preview_mapping),
                             modifier = Modifier.weight(1f),
                             color = if (lp750Available) MaterialTheme.colorScheme.onSurface
                             else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
                         )
                         IconButton(onClick = { showLp750Help = true }) {
-                            Icon(Icons.Default.HelpOutline, stringResource(R.string.lp750_help_button))
+                            Icon(Icons.Default.HelpOutline, stringResource(Res.string.lp750_help_button))
                         }
                         Switch(
                             checked = lp750Enabled && lp750Available,
@@ -282,7 +299,7 @@ fun CameraPreviewTools(
                         )
                     }
                     if (showSequence) DropdownMenuItem(
-                        text = { Text(stringResource(R.string.tab_sequence)) },
+                        text = { Text(stringResource(Res.string.tab_sequence)) },
                         onClick = { menu = null; onOpenSequence() }
                     )
                 }
@@ -292,16 +309,16 @@ fun CameraPreviewTools(
 
     if (showLp750Help) AlertDialog(
         onDismissRequest = { showLp750Help = false },
-        title = { Text(stringResource(R.string.lp750_help_title)) },
+        title = { Text(stringResource(Res.string.lp750_help_title)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(stringResource(R.string.lp750_help_description))
+                Text(stringResource(Res.string.lp750_help_description))
                 Lp750Credit()
             }
         },
         confirmButton = {
             Button(onClick = { showLp750Help = false }) {
-                Text(stringResource(android.R.string.ok))
+                Text(stringResource(Res.string.ok))
             }
         }
     )
@@ -316,21 +333,21 @@ private fun SolarPreviewMenu(
     onOpenSolarReconstruction: () -> Unit
 ) {
     DropdownMenuItem(
-        text = { Text(stringResource(R.string.solar_scan)) },
-        leadingIcon = { Icon(Icons.Default.ArrowBack, stringResource(R.string.back)) },
+        text = { Text(stringResource(Res.string.solar_scan)) },
+        leadingIcon = { Icon(Icons.Default.ArrowBack, stringResource(Res.string.back)) },
         onClick = onBack
     )
     DropdownMenuItem(
-        text = { Text(stringResource(R.string.solar_capture_find_roi)) },
+        text = { Text(stringResource(Res.string.solar_capture_find_roi)) },
         enabled = onFindSolarRoi != null && !findingSolarRoi,
         onClick = { onFindSolarRoi?.invoke() }
     )
     DropdownMenuItem(
-        text = { Text(stringResource(R.string.solar_hardware_tab)) },
+        text = { Text(stringResource(Res.string.solar_hardware_tab)) },
         onClick = onOpenSolarScan
     )
     DropdownMenuItem(
-        text = { Text(stringResource(R.string.solar_scan_reconstruct)) },
+        text = { Text(stringResource(Res.string.solar_scan_reconstruct)) },
         onClick = onOpenSolarReconstruction
     )
 }

@@ -41,7 +41,7 @@ import com.indigo.mobileobservatory.ui.model.ObservatoryTargetSelectionUi
 import com.indigo.mobileobservatory.ui.model.ObservatoryTargetUi
 import com.indigo.mobileobservatory.ui.model.defaultObservatoryTargets
 
-fun RemoteUiState.toObservatorySessionUi(): ObservatorySessionUi {
+fun RemoteUiState.toObservatorySessionUi(includePreviews: Boolean = true): ObservatorySessionUi {
     val snap = snapshot
     val phase = when (phase) {
         RemoteConnectionPhase.STOPPED -> ObservatorySessionPhase.DISCONNECTED
@@ -267,9 +267,8 @@ fun RemoteUiState.toObservatorySessionUi(): ObservatorySessionUi {
             )
         },
         targets = targets,
-        preview = preview?.bitmap,
-        guidePreview = guidePreview?.bitmap,
-        lastUpdatedAtMs = lastUpdatedAtMs,
+        preview = if (includePreviews) preview?.bitmap else null,
+        guidePreview = if (includePreviews) guidePreview?.bitmap else null,
         hostClients = snap?.host?.clients,
         hostAddresses = snap?.host?.addresses.orEmpty(),
         hostHotspotSsid = snap?.host?.hotspotSsid,
@@ -402,6 +401,8 @@ private fun mapMount(snapshot: RemoteSnapshot, state: RemoteUiState): Observator
         siteLongitudeDeg = mount.siteLongitudeDeg,
         timeEpochMillis = mount.timeEpochMillis,
         canGoto = mount.canGoto,
+        canSync = mount.canSync,
+        canManualMove = mount.canManualMove,
         canHome = mount.canHome,
         canStop = mount.canStop,
         manualDirection = state.manualDirection,

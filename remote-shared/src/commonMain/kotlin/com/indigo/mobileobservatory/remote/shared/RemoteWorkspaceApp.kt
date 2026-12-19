@@ -138,12 +138,15 @@ private fun RemoteWorkspaceContent(
     onToggleRedNight: (Boolean) -> Unit
 ) {
     val state by controller.state.collectAsState()
-    val session = state.toObservatorySessionUi()
+    val session = state.toObservatorySessionUi(includePreviews = false)
+    val previewBitmap = state.preview?.bitmap
+    val guidePreviewBitmap = state.guidePreview?.bitmap
     var workspaceName by rememberSaveable { mutableStateOf(ObservatoryWorkspace.CAPTURE.name) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var toolName by rememberSaveable { mutableStateOf<String?>(null) }
     var overlayName by rememberSaveable { mutableStateOf<String?>(null) }
     var plateSolveFileId by rememberSaveable { mutableStateOf<String?>(null) }
+    var equipmentDeviceKey by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedMediaItem by remember { mutableStateOf<com.indigo.mobileobservatory.ui.model.ObservatoryMediaItem?>(null) }
     var fullscreenPreview by remember { mutableStateOf<ImageBitmap?>(null) }
     val workspace = ObservatoryWorkspace.entries.firstOrNull { it.name == workspaceName }
@@ -159,6 +162,7 @@ private fun RemoteWorkspaceContent(
         selectedMediaItem = null
         fullscreenPreview = null
         plateSolveFileId = null
+        equipmentDeviceKey = null
     }
 
     fun selectWorkspace(next: ObservatoryWorkspace) {
@@ -258,13 +262,14 @@ private fun RemoteWorkspaceContent(
                     }
                 },
                 onDeviceClick = { status ->
-                    selectWorkspace(
-                        when (status.key) {
-                            "camera", "guide", "cooler" -> ObservatoryWorkspace.CAPTURE
-                            "mount" -> ObservatoryWorkspace.STAR_MAP
-                            else -> ObservatoryWorkspace.EQUIPMENT
+                    when (status.key) {
+                        "camera", "guide", "cooler" -> selectWorkspace(ObservatoryWorkspace.CAPTURE)
+                        "mount" -> {
+                            selectWorkspace(ObservatoryWorkspace.EQUIPMENT)
+                            equipmentDeviceKey = "mount"
                         }
-                    )
+                        else -> selectWorkspace(ObservatoryWorkspace.EQUIPMENT)
+                    }
                 }
             )
             if (state.snapshot != null) {
@@ -273,13 +278,6 @@ private fun RemoteWorkspaceContent(
                     session = session,
                     controller = controller,
                     onClose = onClose
-                )
-            }
-            session.feedback?.let { feedback ->
-                FeedbackStrip(
-                    ok = feedback.ok,
-                    message = feedback.message,
-                    onDismiss = actions.control::dismissFeedback
                 )
             }
             if (state.phase == RemoteConnectionPhase.RECONNECTING) {
@@ -377,7 +375,9 @@ private fun RemoteWorkspaceContent(
                                         state = session,
                                         actions = actions,
                                         portrait = portrait,
-                                        plateSolveFileId = plateSolveFileId
+                                        plateSolveFileId = plateSolveFileId,
+                                        previewBitmap = previewBitmap,
+                                        guidePreviewBitmap = guidePreviewBitmap
                                     )
                                 }
                             }
@@ -387,6 +387,10 @@ private fun RemoteWorkspaceContent(
                                 actions = actions,
                                 portrait = portrait,
                                 wideLayout = wideLayout,
+                                previewBitmap = previewBitmap,
+                                guidePreviewBitmap = guidePreviewBitmap,
+                                initialEquipmentDevice = equipmentDeviceKey,
+                                onEquipmentDeviceHandled = { equipmentDeviceKey = null },
                                 onOpenFullscreen = { fullscreenPreview = it },
                                 onSelectTool = { openTool(it) }
                             )
@@ -402,6 +406,21 @@ private fun RemoteWorkspaceContent(
                         )
                     }
                 }
+            }
+        }
+        session.feedback?.let { feedback ->
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .padding(top = 56.dp, start = 12.dp, end = 12.dp)
+                    .zIndex(3f)
+            ) {
+                FeedbackStrip(
+                    ok = feedback.ok,
+                    message = feedback.message,
+                    onDismiss = actions.control::dismissFeedback
+                )
             }
         }
         fullscreenPreview?.let { image ->
@@ -437,6 +456,10 @@ private fun WorkspaceRoot(
     actions: ObservatoryActions,
     portrait: Boolean,
     wideLayout: Boolean,
+    previewBitmap: ImageBitmap?,
+    guidePreviewBitmap: ImageBitmap?,
+    initialEquipmentDevice: String?,
+    onEquipmentDeviceHandled: () -> Unit,
     onOpenFullscreen: (ImageBitmap) -> Unit,
     onSelectTool: (RemoteToolPage) -> Unit
 ) {
@@ -454,6 +477,7 @@ private fun WorkspaceRoot(
                 state = state,
                 actions = actions,
                 portrait = portrait,
+                previewImage = previewBitmap,
                 onOpenFullscreen = onOpenFullscreen,
                 modifier = Modifier.fillMaxSize()
             )
@@ -470,6 +494,8 @@ private fun WorkspaceRoot(
                     ObservatoryWorkspace.EQUIPMENT -> ObservatoryEquipmentScreen(
                         state = state,
                         actions = actions,
+                        initialDeviceKey = initialEquipmentDevice,
+                        onInitialDeviceKeyConsumed = onEquipmentDeviceHandled,
                         modifier = Modifier.fillMaxWidth()
                     )
                     ObservatoryWorkspace.TOOLS -> {
@@ -516,12 +542,22 @@ private fun RemoteToolPageContent(
     state: ObservatorySessionUi,
     actions: ObservatoryActions,
     portrait: Boolean,
-    plateSolveFileId: String?
+    plateSolveFileId: String?,
+    previewBitmap: ImageBitmap?,
+    guidePreviewBitmap: ImageBitmap?
 ) {
     when (page) {
         RemoteToolPage.SEQUENCE -> ObservatorySequenceScreen(state = state, actions = actions)
-        RemoteToolPage.GUIDE -> ObservatoryGuideScreen(state = state, actions = actions)
-        RemoteToolPage.STACK -> ObservatoryStackScreen(state = state, actions = actions)
+        RemoteToolPage.GUIDE -> ObservatoryGuideScreen(
+            state = state,
+            actions = actions,
+            previewImage = guidePreviewBitmap
+        )
+        RemoteToolPage.STACK -> ObservatoryStackScreen(
+            state = state,
+            actions = actions,
+            previewImage = previewBitmap
+        )
         RemoteToolPage.PLATE_SOLVE -> ObservatoryPlateSolveScreen(
             state = state,
             actions = actions,
@@ -626,7 +662,11 @@ private fun ConnectionStrip(
 private fun FeedbackStrip(ok: Boolean, message: String, onDismiss: () -> Unit) {
     val tone = if (ok) ObservatoryButtonTone.GOOD else ObservatoryButtonTone.DANGER
     val color = com.indigo.mobileobservatory.ui.components.observatoryToneColor(tone)
-    Surface(color = color.copy(alpha = 0.14f)) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        tonalElevation = 3.dp,
+        shadowElevation = 3.dp
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()

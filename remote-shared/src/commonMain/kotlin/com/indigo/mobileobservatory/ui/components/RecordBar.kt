@@ -401,7 +401,8 @@ private fun CaptureSetting(
             verticalAlignment = Alignment.CenterVertically) {
             Icon(icon, contentDescription = iconLabel, modifier = Modifier.size(16.dp), tint = captionColor)
             Text(value, style = MaterialTheme.typography.labelMedium, color = valueColor,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.width(IntrinsicSize.Max))
         }
         return
     }
@@ -417,7 +418,8 @@ private fun CaptureSetting(
         }
         Text(value, style = MaterialTheme.typography.labelLarge,
             color = valueColor,
-            maxLines = 1, overflow = TextOverflow.Ellipsis)
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.width(IntrinsicSize.Max))
     }
 }
 

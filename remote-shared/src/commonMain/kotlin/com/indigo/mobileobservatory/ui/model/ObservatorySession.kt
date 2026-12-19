@@ -528,7 +528,6 @@ data class ObservatorySessionUi(
     val targets: ObservatoryTargetSelectionUi = ObservatoryTargetSelectionUi(),
     val preview: ImageBitmap? = null,
     val guidePreview: ImageBitmap? = null,
-    val lastUpdatedAtMs: Long? = null,
     val hostClients: Int? = null,
     val hostAddresses: List<String> = emptyList(),
     val hostHotspotSsid: String? = null,

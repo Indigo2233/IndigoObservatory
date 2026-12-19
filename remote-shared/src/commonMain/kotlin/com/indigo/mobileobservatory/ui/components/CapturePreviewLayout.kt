@@ -279,7 +279,13 @@ private fun QuickReadout(text: String, style: TextStyle, disclosure: Boolean = f
             (constraints.maxWidth - 2).coerceAtLeast(1).toFloat() / width
         } else 1f
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(text, style = style, fontSize = style.fontSize * scale, maxLines = 1)
+            Text(
+                text,
+                style = style,
+                fontSize = style.fontSize * scale,
+                maxLines = 1,
+                modifier = Modifier.width(IntrinsicSize.Max)
+            )
             if (showArrow) Icon(Icons.Default.ArrowDropDown, null, Modifier.size(16.dp))
         }
     }
