@@ -35,6 +35,9 @@ val prepareRemoteWebAssets = tasks.register<Sync>("prepareRemoteWebAssets") {
 tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }.configureEach {
     dependsOn(prepareRemoteWebAssets)
 }
+tasks.matching { it.name.startsWith("lint") || it.name.contains("Lint") }.configureEach {
+    dependsOn(prepareRemoteWebAssets)
+}
 
 abstract class VerifyReleaseSigning : DefaultTask() {
     @get:Input
@@ -844,8 +847,8 @@ android {
         manifestPlaceholders["observatoryAppLabel"] = "@string/app_name"
         minSdk = 26
         targetSdk = 34
-        versionCode = 78
-        versionName = "1.1.1"
+        versionCode = 79
+        versionName = "1.2.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("boolean", "STELLARIUM_ENABLED", stellariumNonCommercial.toString())
         buildConfigField("boolean", "SEQUENCE_ENABLED", sequenceEnabled.toString())
