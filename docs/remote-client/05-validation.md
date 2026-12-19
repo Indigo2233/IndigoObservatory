@@ -14,7 +14,8 @@
 - [x] Android API 34 x86_64 仪器测试 `AndroidSharedRemoteInstrumentedTest` 与 `CameraParameterReadbackTest`：在真实 Android 运行时验证 APK 内嵌资产扫描、Host 静态服务、Cookie 握手、显式申请控制、状态轮询、BitmapFactory 解码 JPEG 预览、`gain.set` 命令回传与共享 Web 资源引用最新 Wasm。共享目标库修复分类独立搜索和 M42 编号归一化后，`CaptureMountWorkspaceInstrumentedTest` 的目标库与 Orion 导向用例通过。
 - [ ] Android 模拟器 `CapturePortraitInstrumentedTest` 双倍字体标签/读数布局用例与行星跟踪用例仍有失败，留待后续排查。
 - [x] 共享客户端 JVM 测试验证被动连接、显式申请/释放/接管、第二控制会话只读、命令拒绝、状态轮询不等于自动占用，以及太阳手动移动 `solar.manual.hold` 续租与 `solar.manual.release` 释放。
-- [ ] 真实 S22 覆盖安装后的 Android 共享工作区与 Host 服务端到端验证。
+- [x] 真实 S22 覆盖安装 `v1.2.0 build 80`：本机 Chromium 通过 Host 局域网地址连接、申请与释放控制权，验证星图（Stellarium）、拍摄、影像、器材与工具五个工作区加载正常。
+- [x] 发布 `v1.2.0` 预发布：`Build.ps1 -Release -NonCommercial` 产出 57,845,080 字节 APK（SHA-256 `4f977bb5c3dfd6c0c7a3bdb9da3adef2ac24baba747092d840033f1c5ecc93ed`），已上传版本化 APK、最新 APK、校验和、构建信息和 `update.json`。
 - [ ] iOS / Safari 18.2+ 真机验证（WasmGC、Skiko 渲染、触摸、软键盘、PWA 主屏幕）。
 - [x] 观看端字段级裁剪、显式控制申请/释放/接管 API、授权代次、同 Cookie 多标签实例隔离与一次性下载票据（由协议、HTTP、JVM 客户端与 Chromium 端到端测试覆盖）。
 - [ ] 旧版原生工作台中剩余专用参数、媒体流式导入上传与客户端修图流程逐项迁入或独立验收。
