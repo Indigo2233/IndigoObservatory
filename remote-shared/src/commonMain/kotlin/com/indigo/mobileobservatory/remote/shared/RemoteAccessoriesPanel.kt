@@ -30,11 +30,7 @@ fun RemoteAccessoriesPanel(
         if (!canControl) {
             RemoteCard(title = "配件状态") {
                 Text(
-                    if (state.role == RemoteWorkspaceRole.CONTROL) {
-                        "当前尚未取得 Host 控制权，详细配件参数在取得控制后显示。"
-                    } else {
-                        "当前为只读观看端，详细配件参数仅向活动控制端显示。"
-                    },
+                    "详细配件参数仅控制端可见。",
                     color = RemoteColors.Warn,
                     style = MaterialTheme.typography.bodySmall
                 )
@@ -72,7 +68,7 @@ private fun FilterWheelCard(
 ) {
     RemoteCard(title = "滤镜轮", subtitle = filterWheel.name) {
         if (!filterWheel.connected) {
-            Text("滤镜轮未连接。可在 Host 的器材页扫描并连接。", color = RemoteColors.Muted, style = MaterialTheme.typography.bodySmall)
+            Text("滤镜轮未连接。", color = RemoteColors.Muted, style = MaterialTheme.typography.bodySmall)
             return@RemoteCard
         }
         RemoteItemLine(
@@ -124,7 +120,7 @@ private fun FilterWheelCard(
             )
         }
         Text(
-            "槽位名称和数量配置请在 Host 端完成；远程端支持常用换位与方向切换。",
+            "槽位名称和数量请在主机上配置。",
             color = RemoteColors.Faint,
             style = MaterialTheme.typography.labelSmall
         )

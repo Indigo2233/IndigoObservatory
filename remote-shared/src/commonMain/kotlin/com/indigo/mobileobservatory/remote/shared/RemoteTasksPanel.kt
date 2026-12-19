@@ -62,16 +62,16 @@ fun RemoteTasksPanel(
             RemoteCard(title = "任务与诊断") {
                 Text(
                     if (state.role == RemoteWorkspaceRole.CONTROL) {
-                        "当前尚未取得 Host 控制权，任务保持浏览状态。"
+                        "当前没有控制权。"
                     } else {
-                        "当前为只读观看端。"
+                        "只读观看。"
                     },
                     color = RemoteColors.Warn,
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    "完整任务配置、目标模板、导星细节、解算结果与太阳线扫仅向活动控制端显示。其他端不会自动接管或发送命令。",
+                    "完整任务、导星和解算仅控制端可见。",
                     color = RemoteColors.Muted,
                     style = MaterialTheme.typography.bodySmall
                 )
@@ -262,13 +262,13 @@ private fun SequenceCard(
             accent = RemoteColors.Accent
         )
         Text(
-            "保存配置只更新 Host 草稿，不会自动开始拍摄。请确认参数后再按“启动”。",
+            "保存后需手动启动。",
             color = RemoteColors.Faint,
             style = MaterialTheme.typography.labelSmall
         )
         if (sequence.templates.isNotEmpty() || sequence.setTemplates.isNotEmpty() || sequence.savedTargets.isNotEmpty()) {
             RemoteDivider()
-            Text("Host 模板库", color = RemoteColors.Text, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
+            Text("模板库", color = RemoteColors.Text, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
             RemoteTemplateRow("序列模板", sequence.templates, canControl) { name ->
                 controller.sendCommand(RemoteCommands.loadSequenceTemplate("sequence", name))
             }
@@ -279,7 +279,7 @@ private fun SequenceCard(
                 controller.sendCommand(RemoteCommands.loadSequenceTemplate("target", name))
             }
             Text(
-                "点击模板名称可从 Host 模板库载入当前草稿；模板的保存与管理仍可在 Host 原生界面完成。",
+                "点击模板可载入当前配置。",
                 color = RemoteColors.Faint,
                 style = MaterialTheme.typography.labelSmall
             )
@@ -631,7 +631,7 @@ private fun SolveAndToolsCard(
     }
     val focal = focalText.toDoubleOrNull()?.takeIf { it > 0.0 }
     val pixel = pixelText.toDoubleOrNull()?.takeIf { it > 0.0 }
-    RemoteCard(title = "解析与极轴辅助", subtitle = "Host 计算") {
+    RemoteCard(title = "解析与极轴辅助", subtitle = "主机执行") {
         RemoteItemLine(
             "盲解 / 解析状态",
             plate.status + (plate.message?.let { " · $it" } ?: ""),
@@ -684,7 +684,7 @@ private fun SolveAndToolsCard(
             )
         }
         RemoteActionButton(
-            text = "采集极轴样本并由 Host 解算",
+            text = "拍摄并解算",
             onClick = {
                 if (focal != null && pixel != null) {
                     controller.sendCommand(
@@ -699,7 +699,7 @@ private fun SolveAndToolsCard(
             modifier = Modifier.fillMaxWidth()
         )
         Text(
-            "极轴解算由 Host 拍摄、解算并保存误差建议。完整调整流程仍可在 Host 完成。",
+            "由主机拍摄并解算。",
             color = RemoteColors.Faint,
             style = MaterialTheme.typography.labelSmall
         )
@@ -718,7 +718,7 @@ private fun SolarCard(
     val solarMoveEnabled = canControl && !solar.busy
     var repeatCountText by remember(solar.manualTrialRecording) { mutableStateOf("2") }
     val repeatCount = repeatCountText.toIntOrNull()?.takeIf { it in 2..200 }
-    RemoteCard(title = "太阳线扫", subtitle = "Host 采集与重建") {
+    RemoteCard(title = "太阳线扫", subtitle = "主机执行") {
         RemoteItemLine("阶段", solar.phase, if (solar.busy) RemoteColors.Warn else RemoteColors.Muted)
         if (solar.message != null) {
             RemoteItemLine("消息", solar.message, RemoteColors.Warn)
@@ -788,7 +788,7 @@ private fun SolarCard(
                 if (solarManualDirection != null) {
                     "太阳手动移动：${solarManualDirection}"
                 } else {
-                    "太阳手动试验移动使用 Host 1.5 秒租约，松手或切页自动释放。"
+                    "按住移动，松手即停。"
                 },
                 color = if (solarManualDirection != null) RemoteColors.Warn else RemoteColors.Muted,
                 style = MaterialTheme.typography.labelSmall
@@ -884,7 +884,7 @@ private fun SolarCard(
             )
         }
         Text(
-            "太阳线扫的采集、SER 写入、解算和重建全部由 Host 完成。远程端只负责下发操作和查看结果。",
+            "采集、解算与重建由主机完成。",
             color = RemoteColors.Faint,
             style = MaterialTheme.typography.labelSmall
         )

@@ -34,7 +34,7 @@ fun RemotePreviewPanel(
         RemoteCard(
             title = "实时画面",
             subtitle = when (state.preview?.kind) {
-                "stack" -> "Host 实时叠加"
+                "stack" -> "实时叠加"
                 "main" -> "主相机预览"
                 "guide" -> "导星画面"
                 else -> null
@@ -52,7 +52,7 @@ fun RemotePreviewPanel(
                 if (preview != null) {
                     Image(
                         bitmap = preview.bitmap,
-                        contentDescription = "Host 实时画面",
+                        contentDescription = "实时画面",
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Fit
                     )
@@ -64,7 +64,7 @@ fun RemotePreviewPanel(
                         Text("尚无实时画面", color = RemoteColors.Muted, style = MaterialTheme.typography.titleSmall)
                         Text(
                             if (snapshot.camera.previewPaused) "预览已暂停，可在下方恢复。"
-                            else "Host 正在等待相机画面或尚未推送预览。",
+                            else "等待相机画面。",
                             color = RemoteColors.Faint,
                             style = MaterialTheme.typography.bodySmall,
                             textAlign = TextAlign.Center
@@ -120,7 +120,7 @@ fun RemotePreviewPanel(
                 onCheckedChange = {
                     controller.sendCommand(RemoteCommands.setAutoStretch(it))
                 },
-                subtitle = "由 Host 处理并影响所有观看端"
+                subtitle = "由主机处理"
             )
             RemoteToggleRow(
                 label = "LP750 预览映射",
@@ -147,7 +147,7 @@ fun RemotePreviewPanel(
             ) {
                 Image(
                     bitmap = state.guidePreview.bitmap,
-                    contentDescription = "Host 导星画面",
+                    contentDescription = "导星画面",
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(210.dp)

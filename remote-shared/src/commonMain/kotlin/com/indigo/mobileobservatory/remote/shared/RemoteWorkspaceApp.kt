@@ -192,7 +192,7 @@ private fun RemoteHeader(
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    "Compose Multiplatform · " + if (remotePlatformName() == "android") "Android 客户端" else "浏览器客户端",
+                    if (remotePlatformName() == "android") "Android 客户端" else "浏览器客户端",
                     color = RemoteColors.Faint,
                     style = MaterialTheme.typography.labelSmall
                 )

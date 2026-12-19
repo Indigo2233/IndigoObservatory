@@ -57,7 +57,7 @@ fun RemoteCameraPanel(
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    "请先在 Host 的器材页连接主相机。连接后此处会自动显示可调参数。",
+                    "请先连接主相机，连接后会自动显示参数。",
                     color = RemoteColors.Muted,
                     style = MaterialTheme.typography.bodySmall
                 )

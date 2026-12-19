@@ -26,7 +26,7 @@ internal fun RemoteDeviceConnectionsCard(
     val camera = snapshot.camera
     val guide = snapshot.guide
     val accessories = snapshot.accessories
-    RemoteCard(title = "设备发现与连接", subtitle = "Host 执行扫描") {
+    RemoteCard(title = "设备连接") {
         Text("主相机", color = RemoteColors.Text, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Medium)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             RemoteActionButton(
@@ -47,7 +47,7 @@ internal fun RemoteDeviceConnectionsCard(
         }
         if (devices.mainCameras.isEmpty()) {
             Text(
-                if (camera.connected) "已连接 ${camera.name ?: "主相机"}；扫描可列出其他设备。" else "未发现主相机，请在 Host 侧确认 USB 连接后扫描。",
+                if (camera.connected) "已连接 ${camera.name ?: "主相机"}" else "未发现主相机，请检查连接后重试。",
                 color = RemoteColors.Faint,
                 style = MaterialTheme.typography.labelSmall
             )

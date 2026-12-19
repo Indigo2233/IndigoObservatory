@@ -1407,11 +1407,11 @@
     <string name="remote_notification_waiting">Waiting for a control client</string>
     <string name="remote_notification_clients">%1$d clients connected</string>
     <string name="remote_notification_thermal">Host is hot · %1$d clients connected</string>
-    <string name="remote_shared_workspace_title">Shared remote workspace (Compose Multiplatform)</string>
-    <string name="remote_shared_workspace_hint">Android and browsers use the same remote interface, protocol, and interactions.</string>
-    <string name="remote_scan_shared_qr">Scan Host QR and open shared workspace</string>
-    <string name="remote_open_shared_workspace">Open shared remote workspace</string>
-    <string name="remote_legacy_workspace_connect">Use legacy native remote workspace</string>
+    <string name="remote_shared_workspace_title">Remote workspace</string>
+    <string name="remote_shared_workspace_hint">Connect to the host from this phone or a browser.</string>
+    <string name="remote_scan_shared_qr">Scan QR code to connect</string>
+    <string name="remote_open_shared_workspace">Open remote workspace</string>
+    <string name="remote_legacy_workspace_connect">Use legacy remote screen</string>
     <string name="remote_client_title">Connect to a remote host</string>
     <string name="remote_scan_control_qr">Scan control QR code</string>
     <string name="remote_control_link_optional">Or paste the control link</string>

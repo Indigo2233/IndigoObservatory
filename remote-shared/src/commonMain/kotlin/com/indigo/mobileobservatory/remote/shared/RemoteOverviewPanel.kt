@@ -22,26 +22,26 @@ fun RemoteOverviewPanel(
         if (state.role != RemoteWorkspaceRole.CONTROL) {
             RemoteCard {
                 Text(
-                    "当前为只读观看端",
+                    "只读观看",
                     color = RemoteColors.Warn,
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    "观看端可以查看 Host 允许的状态与画面。设备调节和拍摄请使用控制二维码。",
+                    "可查看画面和公开状态。操作设备请使用控制二维码。",
                     color = RemoteColors.Muted,
                     style = MaterialTheme.typography.bodySmall
                 )
             }
         } else if (!activeController) {
             RemoteCard(
-                title = if (snapshot.control.held) "控制席位正被占用" else "尚未取得 Host 控制权"
+                title = if (snapshot.control.held) "控制权被占用" else "尚未取得控制权"
             ) {
                 Text(
                     if (snapshot.control.held) {
-                        "另一个控制端正在操作 Host。本端保持观看，不会自动接管。"
+                        "另一个控制端正在操作主机。"
                     } else {
-                        "当前连接拥有申请控制的资格。开始远程操作前，请显式申请控制权。"
+                        "连接成功，申请后可操作主机。"
                     },
                     color = RemoteColors.Warn,
                     style = MaterialTheme.typography.bodySmall
@@ -56,7 +56,7 @@ fun RemoteOverviewPanel(
                     )
                 } else {
                     Text(
-                        "申请不会打断当前控制端。接管会使旧控制端立即失效，并停止其手动运动。",
+                        "接管后，原控制端会立即失效。",
                         color = RemoteColors.Muted,
                         style = MaterialTheme.typography.bodySmall
                     )
@@ -76,16 +76,16 @@ fun RemoteOverviewPanel(
                 }
                 if (!state.controlBusy) {
                     RemoteActionButton(
-                        text = "刷新控制状态",
+                        text = "刷新状态",
                         onClick = controller::refreshNow,
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
             }
         } else {
-            RemoteCard(title = "当前为活动控制端") {
+            RemoteCard(title = "当前为控制端") {
                 Text(
-                    "控制权仅在显式心跳有效时保留。释放控制、租约到期或另一控制端接管后，旧凭据立即失效。",
+                    "可直接操作主机。不使用时请释放控制权。",
                     color = RemoteColors.Muted,
                     style = MaterialTheme.typography.bodySmall
                 )

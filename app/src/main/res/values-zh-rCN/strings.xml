@@ -1407,11 +1407,11 @@
     <string name="remote_notification_waiting">正在等待控制客户端</string>
     <string name="remote_notification_clients">%1$d 个客户端已连接</string>
     <string name="remote_notification_thermal">主机温度较高 · %1$d 个客户端已连接</string>
-    <string name="remote_shared_workspace_title">共享远程工作区（Compose Multiplatform）</string>
-    <string name="remote_shared_workspace_hint">Android 与浏览器使用同一套远程界面、协议和交互。</string>
-    <string name="remote_scan_shared_qr">扫描 Host 二维码并打开共享工作区</string>
-    <string name="remote_open_shared_workspace">打开共享远程工作区</string>
-    <string name="remote_legacy_workspace_connect">使用旧版原生远程工作台</string>
+    <string name="remote_shared_workspace_title">远程工作区</string>
+    <string name="remote_shared_workspace_hint">用手机或浏览器连接主机。</string>
+    <string name="remote_scan_shared_qr">扫描二维码连接</string>
+    <string name="remote_open_shared_workspace">打开远程工作区</string>
+    <string name="remote_legacy_workspace_connect">使用旧版远程界面</string>
     <string name="remote_client_title">连接远端 Host</string>
     <string name="remote_scan_control_qr">扫描控制二维码</string>
     <string name="remote_control_link_optional">或粘贴控制连接地址</string>

@@ -44,13 +44,13 @@ fun RemoteFilesPanel(
         if (!canReadFiles) {
             RemoteCard {
                 Text(
-                    if (state.role == RemoteWorkspaceRole.CONTROL) "当前没有 Host 控制权" else "文件列表仅对控制端开放",
+                    if (state.role == RemoteWorkspaceRole.CONTROL) "当前没有控制权" else "文件仅控制端可见",
                     color = RemoteColors.Warn,
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    "同一时间只有活动控制端可以读取和管理 Host 媒体目录。观看端或其他控制会话保持只读。",
+                    "仅当前控制端可以读取和管理文件。",
                     color = RemoteColors.Muted,
                     style = MaterialTheme.typography.bodySmall
                 )
@@ -58,7 +58,7 @@ fun RemoteFilesPanel(
             return@Column
         }
 
-        RemoteCard(title = "Host 媒体", subtitle = "共 ${files.total} 项") {
+        RemoteCard(title = "主机文件", subtitle = "共 ${files.total} 项") {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -112,7 +112,7 @@ fun RemoteFilesPanel(
         if (files.files.isEmpty() && files.loaded && !files.loading) {
             RemoteCard {
                 Text(
-                    if (scope == "trash") "Host 回收站为空" else "没有匹配的 Host 文件",
+                    if (scope == "trash") "回收站为空" else "没有匹配的文件",
                     color = RemoteColors.Muted,
                     style = MaterialTheme.typography.bodyMedium
                 )
@@ -232,7 +232,7 @@ fun RemoteFilesPanel(
                         if (isTrash) {
                             "永久删除后无法恢复，请确认操作。"
                         } else {
-                            "文件将移动到 Host 回收站，可在回收站恢复。"
+                            "文件将移入主机回收站，可在回收站恢复。"
                         },
                         color = RemoteColors.Danger,
                         style = MaterialTheme.typography.bodySmall

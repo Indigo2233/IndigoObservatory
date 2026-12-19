@@ -56,7 +56,7 @@ fun RemoteMountPanel(
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    "请先通过 Host 连接赤道仪。远程端只传递控制指令，实际串口、USB 或网络连接由 Host 执行。",
+                    "请先连接赤道仪。",
                     color = RemoteColors.Muted,
                     style = MaterialTheme.typography.bodySmall
                 )
@@ -92,7 +92,7 @@ fun RemoteMountPanel(
                 if (mount.trackingEnabled == true) RemoteColors.Good else RemoteColors.Muted
             )
             Text(
-                if (state.manualDirection != null) "正在手动移动：${state.manualDirection}" else "手动移动采用短租约，松手、切页或断线后 Host 会自动停止。",
+                if (state.manualDirection != null) "正在移动：${state.manualDirection}" else "按住移动，松手自动停止。",
                 color = if (state.manualDirection != null) RemoteColors.Warn else RemoteColors.Faint,
                 style = MaterialTheme.typography.labelSmall
             )
@@ -276,7 +276,7 @@ fun RemoteMountPanel(
                     enabled = canControl && connected
                 )
                 Text(
-                    "确认发送后 Host 将驱动赤道仪转动",
+                    "确认后将转动赤道仪",
                     color = RemoteColors.Warn,
                     style = MaterialTheme.typography.bodySmall
                 )
