@@ -5,8 +5,8 @@ import com.indigo.mobileobservatory.catalog.DemoCatalog
 import com.indigo.mobileobservatory.sequence.parseNinaSequence
 import com.indigo.mobileobservatory.sequence.plannedFrames
 import com.indigo.mobileobservatory.sequence.toJson
-import com.indigo.mobileobservatory.ui.screens.ObservatoryDestination
-import com.indigo.mobileobservatory.ui.screens.ObservatoryWorkspace
+import com.indigo.mobileobservatory.ui.navigation.ObservatoryDestination
+import com.indigo.mobileobservatory.ui.navigation.ObservatoryWorkspace
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.*

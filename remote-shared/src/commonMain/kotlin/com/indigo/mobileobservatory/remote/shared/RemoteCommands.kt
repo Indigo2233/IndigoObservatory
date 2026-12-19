@@ -64,6 +64,16 @@ object RemoteCommands {
         put("type", "capture.snapshot")
     }
 
+    fun setTargetName(name: String?): JsonObject = buildJsonObject {
+        put("type", "capture.target.set")
+        put("name", name.orEmpty())
+    }
+
+    fun setCalibrationType(calibration: String?): JsonObject = buildJsonObject {
+        put("type", "capture.calibration.set")
+        put("calibration", calibration.orEmpty())
+    }
+
     fun setCaptureFormat(format: String): JsonObject = buildJsonObject {
         put("type", "capture.format.set")
         put("format", format)
@@ -625,4 +635,31 @@ object RemoteCommands {
     fun guideCameraScan(): JsonObject = buildJsonObject { put("type", "guide.camera.scan") }
     fun guideCameraDisconnect(): JsonObject = buildJsonObject { put("type", "guide.camera.disconnect") }
     fun accessoryScan(): JsonObject = buildJsonObject { put("type", "accessory.scan") }
+
+    fun setRoi(x: Int, y: Int, width: Int, height: Int): JsonObject = buildJsonObject {
+        put("type", "camera.roi.set")
+        put("x", x)
+        put("y", y)
+        put("width", width)
+        put("height", height)
+    }
+
+    fun configureFilterWheel(
+        count: Int,
+        bidirectional: Boolean,
+        slotNames: List<String>
+    ): JsonObject = buildJsonObject {
+        put("type", "filterWheel.configure")
+        put("count", count)
+        put("bidirectional", bidirectional)
+        put(
+            "slotNames",
+            kotlinx.serialization.json.JsonArray(
+                slotNames.map { kotlinx.serialization.json.JsonPrimitive(it) }
+            )
+        )
+    }
+
+    fun continueLiveStack(): JsonObject = buildJsonObject { put("type", "stack.continue") }
+    fun resetLiveStack(): JsonObject = buildJsonObject { put("type", "stack.reset") }
 }

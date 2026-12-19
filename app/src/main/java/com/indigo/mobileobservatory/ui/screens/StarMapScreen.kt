@@ -340,22 +340,6 @@ private class StarMapJavascriptBridge(
     }
 }
 
-/** Both sets of map actions remain directly accessible at high font scales. */
-@Composable
-private fun SkyActionStrip(content: @Composable RowScope.() -> Unit) {
-    Surface(
-        shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.93f),
-        contentColor = MaterialTheme.colorScheme.onSurface
-    ) {
-        Row(
-            modifier = Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            content = content
-        )
-    }
-}
-
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
 @Composable
@@ -1122,16 +1106,17 @@ fun StarMapScreen(
     fun sequenceMosaicPlan(target: StarMapTarget): SequenceMosaicPlan {
         val angle = normalizePositionAngle(importAngleText.toDoubleOrNull() ?: 0.0)
         val computation = activeComputation
+        val widthDeg = computation?.takeIf { it.mode == FovInstrumentMode.SENSOR }?.rectWidthDeg
+        val heightDeg = computation?.takeIf { it.mode == FovInstrumentMode.SENSOR }?.rectHeightDeg
         val panels = if (
-            computation?.mode == FovInstrumentMode.SENSOR &&
-            computation.rectWidthDeg != null &&
-            computation.rectHeightDeg != null
+            widthDeg != null &&
+            heightDeg != null
         ) {
             StarMapMosaicPlanner.panels(
                 centerRaHours = target.raHours,
                 centerDecDegrees = target.decDegrees,
-                widthDeg = computation.rectWidthDeg,
-                heightDeg = computation.rectHeightDeg,
+                widthDeg = widthDeg,
+                heightDeg = heightDeg,
                 positionAngleDeg = angle,
                 config = mosaicConfig
             ).map { panel ->
@@ -1724,7 +1709,7 @@ fun StarMapScreen(
                 val actionPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
                 val textStyle = MaterialTheme.typography.labelMedium
                 val ready = engineState is StarMapEngineState.Ready
-                SkyActionStrip {
+                StarMapActionStrip {
                     if (!interaction.targetCardVisible || selectedTarget == null) {
                         Button(
                             onClick = { selectedTarget?.let(onPushTo) ?: onOpenPushTo() },
@@ -1752,7 +1737,7 @@ fun StarMapScreen(
                         }
                     }
                 }
-                SkyActionStrip {
+                StarMapActionStrip {
                     TextButton(
                         onClick = onObserverSiteSettings,
                         modifier = Modifier.testTag("star-map-location"),
@@ -2650,46 +2635,3 @@ fun StarMapScreen(
     }
 }
 
-@Composable
-internal fun StarMapMountDirectionButton(
-    label: String,
-    contentDescription: String,
-    direction: MountDirection,
-    enabled: Boolean,
-    onMoveStart: (MountDirection) -> Unit,
-    onMoveStop: (MountDirection) -> Unit
-) {
-    Surface(
-        shape = MaterialTheme.shapes.medium,
-        color = if (enabled) {
-            MaterialTheme.colorScheme.secondaryContainer
-        } else {
-            MaterialTheme.colorScheme.surfaceVariant
-        },
-        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-        tonalElevation = 1.dp,
-        modifier = Modifier
-            .size(48.dp)
-            .semantics { this.contentDescription = contentDescription; if (!enabled) disabled() }
-            .pointerInput(enabled, direction) {
-                detectTapGestures(
-                    onPress = {
-                        if (!enabled) return@detectTapGestures
-                        onMoveStart(direction)
-                        try {
-                            tryAwaitRelease()
-                        } finally {
-                            onMoveStop(direction)
-                        }
-                    }
-                )
-            }
-    ) {
-        Box(
-            modifier = Modifier.fillMaxSize(),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(label, style = MaterialTheme.typography.titleMedium)
-        }
-    }
-}

@@ -16,16 +16,6 @@ enum class RemoteWorkspaceRole {
     UNKNOWN
 }
 
-enum class RemoteWorkspaceTab(val label: String) {
-    OVERVIEW("总览"),
-    PREVIEW("画面"),
-    CAMERA("相机"),
-    MOUNT("赤道仪"),
-    ACCESSORIES("配件"),
-    TASKS("任务"),
-    FILES("文件")
-}
-
 data class RemoteControlInfo(
     val held: Boolean = false,
     val isController: Boolean = false,
@@ -91,9 +81,18 @@ data class RemoteCameraInfo(
     val readoutMode: String = "NORMAL",
     val supportedReadoutModes: List<String> = emptyList(),
     val usbBandwidth: Int? = null,
+    val usbBandwidthMin: Int? = null,
+    val usbBandwidthMax: Int? = null,
     val imagingWidth: Int = 0,
     val imagingHeight: Int = 0,
     val roi: RemoteRoiInfo = RemoteRoiInfo(),
+    val supportsRoi: Boolean = false,
+    val roiMinWidth: Int = 8,
+    val roiMinHeight: Int = 8,
+    val roiWidthStep: Int = 8,
+    val roiHeightStep: Int = 8,
+    val roiOffsetXStep: Int = 1,
+    val roiOffsetYStep: Int = 1,
     val previewPaused: Boolean = false,
     val fps: Double = 0.0,
     val autoStretch: Boolean = true,
@@ -103,6 +102,7 @@ data class RemoteCameraInfo(
     val targetTempTenths: Int = 0,
     val sensorTemperatureC: Double? = null,
     val coolingPowerPct: Double = 0.0,
+    val rampStatus: String = "",
     val coolingSupported: Boolean = false,
     val targetTempMinTenths: Int? = null,
     val targetTempMaxTenths: Int? = null,
@@ -168,6 +168,11 @@ data class RemoteGuideInfo(
     val status: String = "",
     val exposureUs: Double = 0.0,
     val gain: Double = 0.0,
+    val gainCapability: RemoteGainCapabilityInfo? = null,
+    val pixelFormat: String = "MONO8",
+    val supportedPixelFormats: List<String> = emptyList(),
+    val readoutMode: String = "NORMAL",
+    val supportedReadoutModes: List<String> = emptyList(),
     val algorithm: String = "HYSTERESIS",
     val calibrationState: String = "NONE",
     val raRmsPx: Double = 0.0,
@@ -249,6 +254,8 @@ data class RemoteRecordingInfo(
     val active: Boolean = false,
     val finalizing: Boolean = false,
     val format: String = "MP4",
+    val limitType: String = "NONE",
+    val limitValue: Int = 0,
     val frameCount: Int = 0,
     val durationMs: Long = 0L,
     val bytes: Long = 0L
@@ -491,6 +498,15 @@ data class RemoteFeedback(
     val atMs: Long
 )
 
+data class RemoteMediaPreview(
+    val itemId: String,
+    val name: String,
+    val kind: String,
+    val bitmap: ImageBitmap? = null,
+    val loading: Boolean = false,
+    val error: String? = null
+)
+
 data class RemoteUiState(
     val phase: RemoteConnectionPhase = RemoteConnectionPhase.STOPPED,
     val message: String? = null,
@@ -505,6 +521,7 @@ data class RemoteUiState(
     val busyCommand: String? = null,
     val controlBusy: Boolean = false,
     val feedback: RemoteFeedback? = null,
+    val mediaPreview: RemoteMediaPreview? = null,
     val lastUpdatedAtMs: Long? = null,
     val manualDirection: String? = null,
     val solarManualDirection: String? = null,

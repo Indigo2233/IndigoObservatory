@@ -7,8 +7,6 @@ import java.nio.ByteOrder
 import java.util.UUID
 import kotlin.math.abs
 
-enum class CalibrationType { BIAS, DARK, FLAT }
-
 /** Layout describes the *output* sensor mosaic, independent of container endian/alignment. */
 data class CalibrationGeometry(val width: Int, val height: Int, val layout: String, val validBits: Int) {
     init {

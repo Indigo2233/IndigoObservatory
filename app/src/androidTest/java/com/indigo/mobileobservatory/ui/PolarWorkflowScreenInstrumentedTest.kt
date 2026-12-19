@@ -35,9 +35,9 @@ import com.indigo.mobileobservatory.polar.*
 import com.indigo.mobileobservatory.mount.MountCoordinates
 import com.indigo.mobileobservatory.ui.screens.PolarAlignmentScreen
 import com.indigo.mobileobservatory.ui.screens.ObservatoryPageHost
-import com.indigo.mobileobservatory.ui.screens.ObservatoryNavigation
-import com.indigo.mobileobservatory.ui.screens.ObservatoryWorkspace
-import com.indigo.mobileobservatory.ui.screens.ObservatoryDestination
+import com.indigo.mobileobservatory.ui.navigation.ObservatoryNavigation
+import com.indigo.mobileobservatory.ui.navigation.ObservatoryWorkspace
+import com.indigo.mobileobservatory.ui.navigation.ObservatoryDestination
 import com.indigo.mobileobservatory.ui.theme.MobileObservatoryTheme
 import kotlinx.coroutines.*
 import org.junit.*

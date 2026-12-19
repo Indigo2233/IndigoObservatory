@@ -1,6 +1,6 @@
 package com.indigo.mobileobservatory.assistant
 
-import com.indigo.mobileobservatory.ui.screens.ObservatoryWorkspace
+import com.indigo.mobileobservatory.ui.navigation.ObservatoryWorkspace
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test

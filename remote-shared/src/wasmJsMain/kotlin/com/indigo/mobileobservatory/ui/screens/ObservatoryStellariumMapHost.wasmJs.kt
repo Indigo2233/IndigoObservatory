@@ -1,0 +1,338 @@
+@file:OptIn(kotlin.js.ExperimentalWasmJsInterop::class)
+
+package com.indigo.mobileobservatory.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalDensity
+import com.indigo.mobileobservatory.remote.shared.resources.Res
+import com.indigo.mobileobservatory.remote.shared.resources.observatory_sky_loading
+import com.indigo.mobileobservatory.remote.shared.resources.observatory_sky_unavailable
+import com.indigo.mobileobservatory.ui.model.ObservatoryMountUi
+import com.indigo.mobileobservatory.ui.model.ObservatoryTargetUi
+import org.jetbrains.compose.resources.stringResource
+
+private var nextStellariumHostId = 1
+
+private data class WasmMapBounds(
+    val clipLeft: Double,
+    val clipTop: Double,
+    val clipWidth: Double,
+    val clipHeight: Double,
+    val frameLeft: Double,
+    val frameTop: Double,
+    val frameWidth: Double,
+    val frameHeight: Double
+)
+
+@JsFun("() => Date.now()")
+private external fun jsNow(): Double
+
+@JsFun(
+    "(id, callback) => { window.IndigoStellariumHost && " +
+        "window.IndigoStellariumHost.subscribe(id, callback); }"
+)
+private external fun jsSubscribe(id: Int, callback: (String, String) -> Unit)
+
+@JsFun("(id) => { window.IndigoStellariumHost && window.IndigoStellariumHost.unmount(id); }")
+private external fun jsUnmount(id: Int)
+
+@JsFun(
+    "(id, clipLeft, clipTop, clipWidth, clipHeight, frameLeft, frameTop, " +
+        "frameWidth, frameHeight, radius, active, holesJson) => { window.IndigoStellariumHost && " +
+        "window.IndigoStellariumHost.mount(id, clipLeft, clipTop, clipWidth, clipHeight, " +
+        "frameLeft, frameTop, frameWidth, frameHeight, radius, active, holesJson); }"
+)
+private external fun jsMount(
+    id: Int,
+    clipLeft: Double,
+    clipTop: Double,
+    clipWidth: Double,
+    clipHeight: Double,
+    frameLeft: Double,
+    frameTop: Double,
+    frameWidth: Double,
+    frameHeight: Double,
+    radius: Double,
+    active: Boolean,
+    holesJson: String
+)
+
+@JsFun(
+    "(lat, lon, epoch) => window.IndigoStellariumHost && " +
+        "window.IndigoStellariumHost.call('setObserver', [lat, lon, epoch])"
+)
+private external fun jsSetObserver(lat: Double, lon: Double, epoch: Double): Boolean
+
+@JsFun(
+    "() => window.IndigoStellariumHost && " +
+        "window.IndigoStellariumHost.call('clearObserver', [])"
+)
+private external fun jsClearObserver(): Boolean
+
+@JsFun(
+    "(ra, dec, label) => window.IndigoStellariumHost && " +
+        "window.IndigoStellariumHost.call('setMountCoordinates', [ra, dec, label])"
+)
+private external fun jsSetMount(ra: Double, dec: Double, label: String): Boolean
+
+@JsFun(
+    "() => window.IndigoStellariumHost && " +
+        "window.IndigoStellariumHost.call('clearMountCoordinates', [])"
+)
+private external fun jsClearMount(): Boolean
+
+@JsFun(
+    "(ra, dec, frame) => window.IndigoStellariumHost && " +
+        "window.IndigoStellariumHost.call('centerOnRaDec', [ra, dec, 1, frame])"
+)
+private external fun jsCenterOnRaDec(ra: Double, dec: Double, frame: String): Boolean
+
+@JsFun(
+    "(visible) => window.IndigoStellariumHost && " +
+        "window.IndigoStellariumHost.call('setLandscapeVisible', [visible])"
+)
+private external fun jsSetLandscape(visible: Boolean): Boolean
+
+@JsFun(
+    "(visible) => window.IndigoStellariumHost && " +
+        "window.IndigoStellariumHost.call('setAtmosphereVisible', [visible])"
+)
+private external fun jsSetAtmosphere(visible: Boolean): Boolean
+
+@JsFun(
+    "() => window.IndigoStellariumHost && " +
+        "window.IndigoStellariumHost.call('setOnlineSurveyEnabled', [false])"
+)
+private external fun jsDisableOnlineSurvey(): Boolean
+
+@JsFun(
+    "(equatorialGrid, azimuthalGrid, meridian, ecliptic, constellationLines, " +
+        "constellationLabels, constellationBounds, starHints) => " +
+        "window.IndigoStellariumHost && window.IndigoStellariumHost.call('setSkyAppearance', " +
+        "[equatorialGrid, azimuthalGrid, meridian, ecliptic, constellationLines, " +
+        "constellationLabels, constellationBounds, starHints])"
+)
+private external fun jsApplySkyAppearance(
+    equatorialGrid: Boolean,
+    azimuthalGrid: Boolean,
+    meridian: Boolean,
+    ecliptic: Boolean,
+    constellationLines: Boolean,
+    constellationLabels: Boolean,
+    constellationBounds: Boolean,
+    starHints: Boolean
+): Boolean
+
+@Composable
+internal actual fun ObservatoryStellariumMapHost(
+    selectedTarget: ObservatoryTargetUi?,
+    mount: ObservatoryMountUi,
+    skyStyle: ObservatorySkyStyle,
+    atmosphereVisible: Boolean,
+    landscapeVisible: Boolean,
+    timeEpochMillis: Long?,
+    followMount: Boolean,
+    mountFocusRequest: Int,
+    cutouts: List<ObservatoryMapCutout>,
+    visible: Boolean,
+    focusRequest: Int,
+    onSelection: (ObservatorySkySelection) -> Unit,
+    modifier: Modifier
+) {
+    val hostId = remember { nextStellariumHostId++ }
+    val density = LocalDensity.current
+    val scale = density.density.takeIf { it.isFinite() && it > 0f } ?: 1f
+    val latestSelection = rememberUpdatedState(onSelection)
+    val loadingLabel = stringResource(Res.string.observatory_sky_loading)
+    val unavailableLabel = stringResource(Res.string.observatory_sky_unavailable)
+    var engineReady by remember { mutableStateOf(false) }
+    var engineFailed by remember { mutableStateOf(false) }
+    var bounds by remember { mutableStateOf<WasmMapBounds?>(null) }
+    var lastMountFocusRequest by remember { mutableStateOf(0) }
+
+    DisposableEffect(hostId) {
+        jsSubscribe(hostId) { method, value ->
+            when (method) {
+                "onEngineReady" -> {
+                    engineReady = true
+                    engineFailed = false
+                }
+                "onEngineError" -> {
+                    engineReady = false
+                    engineFailed = true
+                }
+                "onTargetSelected", "onTargetUpdated" -> {
+                    parseObservatorySkySelection(value)?.let { latestSelection.value(it) }
+                }
+            }
+        }
+        onDispose {
+            jsUnmount(hostId)
+        }
+    }
+
+    LaunchedEffect(hostId, bounds, visible, cutouts) {
+        val current = bounds ?: return@LaunchedEffect
+        val holesJson = cutouts.joinToString(separator = ",", prefix = "[", postfix = "]") { cutout ->
+            val left = (cutout.left.toDouble() / scale - current.clipLeft)
+                .coerceIn(0.0, current.clipWidth)
+            val top = (cutout.top.toDouble() / scale - current.clipTop)
+                .coerceIn(0.0, current.clipHeight)
+            val right = ((cutout.left + cutout.width).toDouble() / scale - current.clipLeft)
+                .coerceIn(left, current.clipWidth)
+            val bottom = ((cutout.top + cutout.height).toDouble() / scale - current.clipTop)
+                .coerceIn(top, current.clipHeight)
+            "[$left,$top,${(right - left).coerceAtLeast(0.0)},${(bottom - top).coerceAtLeast(0.0)}]"
+        }
+        jsMount(
+            hostId,
+            current.clipLeft,
+            current.clipTop,
+            current.clipWidth,
+            current.clipHeight,
+            current.frameLeft,
+            current.frameTop,
+            current.frameWidth,
+            current.frameHeight,
+            12.0,
+            visible,
+            holesJson
+        )
+    }
+
+    LaunchedEffect(
+        hostId,
+        engineReady,
+        skyStyle,
+        atmosphereVisible,
+        landscapeVisible
+    ) {
+        if (!engineReady) return@LaunchedEffect
+        jsSetLandscape(landscapeVisible)
+        jsSetAtmosphere(atmosphereVisible)
+        jsDisableOnlineSurvey()
+        jsApplySkyAppearance(
+            skyStyle.equatorialGrid,
+            skyStyle.azimuthalGrid,
+            skyStyle.meridian,
+            skyStyle.ecliptic,
+            skyStyle.constellationLines,
+            skyStyle.constellationLabels,
+            skyStyle.constellationBounds,
+            skyStyle.starHints
+        )
+    }
+
+    LaunchedEffect(
+        hostId,
+        engineReady,
+        mount.siteLatitudeDeg,
+        mount.siteLongitudeDeg,
+        timeEpochMillis
+    ) {
+        if (!engineReady) return@LaunchedEffect
+        val latitude = mount.siteLatitudeDeg
+        val longitude = mount.siteLongitudeDeg
+        if (latitude != null && longitude != null) {
+            val epoch = timeEpochMillis ?: mount.timeEpochMillis ?: jsNow().toLong()
+            jsSetObserver(latitude, longitude, epoch.toDouble())
+        } else {
+            jsClearObserver()
+        }
+    }
+
+    LaunchedEffect(
+        hostId,
+        engineReady,
+        mount.raHours,
+        mount.decDegrees,
+        followMount,
+        mountFocusRequest
+    ) {
+        if (!engineReady) return@LaunchedEffect
+        val ra = mount.raHours
+        val dec = mount.decDegrees
+        if (ra != null && dec != null) {
+            val centerRequested = mountFocusRequest != lastMountFocusRequest
+            lastMountFocusRequest = mountFocusRequest
+            jsSetMount(ra, dec, "Mount")
+            if (followMount || centerRequested) {
+                jsCenterOnRaDec(ra, dec, "JNOW")
+            }
+        } else {
+            lastMountFocusRequest = mountFocusRequest
+            jsClearMount()
+        }
+    }
+
+    LaunchedEffect(
+        hostId,
+        engineReady,
+        selectedTarget?.id,
+        selectedTarget?.raHours,
+        selectedTarget?.decDegrees,
+        selectedTarget?.frame,
+        focusRequest
+    ) {
+        if (!engineReady) return@LaunchedEffect
+        val target = selectedTarget ?: return@LaunchedEffect
+        if (target.raHours == 0.0 && target.decDegrees == 0.0) return@LaunchedEffect
+        jsCenterOnRaDec(target.raHours, target.decDegrees, target.engineFrame())
+    }
+
+    Box(
+        modifier = modifier
+            .background(Color(0xFF02040A))
+            .onGloballyPositioned { coordinates ->
+                val clip = coordinates.boundsInWindow()
+                val position = coordinates.positionInWindow()
+                val width = clip.width / scale
+                val height = clip.height / scale
+                bounds = if (width > 0f && height > 0f) {
+                    WasmMapBounds(
+                        clipLeft = (clip.left / scale).toDouble(),
+                        clipTop = (clip.top / scale).toDouble(),
+                        clipWidth = width.toDouble(),
+                        clipHeight = height.toDouble(),
+                        frameLeft = ((position.x - clip.left) / scale).toDouble(),
+                        frameTop = ((position.y - clip.top) / scale).toDouble(),
+                        frameWidth = (coordinates.size.width / scale).toDouble(),
+                        frameHeight = (coordinates.size.height / scale).toDouble()
+                    )
+                } else {
+                    null
+                }
+            }
+    ) {
+        if (!engineReady || engineFailed) {
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = if (engineFailed) unavailableLabel else loadingLabel,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            }
+        }
+    }
+}

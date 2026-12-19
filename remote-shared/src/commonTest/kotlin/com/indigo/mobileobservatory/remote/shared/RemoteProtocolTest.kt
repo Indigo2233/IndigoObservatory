@@ -1,5 +1,7 @@
 package com.indigo.mobileobservatory.remote.shared
 
+import com.indigo.mobileobservatory.ui.model.ObservatoryMediaCategory
+import com.indigo.mobileobservatory.ui.model.ObservatoryRole
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -55,7 +57,24 @@ class RemoteProtocolTest {
         assertEquals("CONTINUOUS", snapshot.camera.autoExposureMode)
         assertEquals("ONCE", snapshot.camera.awbMode)
         assertEquals("RGGB", snapshot.camera.cfa)
+        assertEquals(3, snapshot.camera.usbBandwidth)
+        assertEquals(0, snapshot.camera.usbBandwidthMin)
+        assertEquals(10, snapshot.camera.usbBandwidthMax)
+        assertTrue(snapshot.camera.supportsRoi)
+        assertEquals(16, snapshot.camera.roiMinWidth)
+        assertEquals(2, snapshot.camera.roiOffsetXStep)
+        assertEquals("Stabilizing", snapshot.camera.rampStatus)
+        assertEquals("MONO16", snapshot.guide.pixelFormat)
+        assertEquals(listOf("MONO16", "MONO8"), snapshot.guide.supportedPixelFormats)
+        assertEquals("LCG", snapshot.guide.readoutMode)
+        assertEquals("LCG", snapshot.guide.supportedReadoutModes.single())
+        assertEquals("Gain", snapshot.guide.gainCapability?.label)
+        assertEquals(200.0, snapshot.guide.gainCapability?.max)
         assertEquals("ZWO-123", snapshot.camera.serialNumber)
+        assertEquals("M42", snapshot.capture.targetName)
+        assertEquals("DARK", snapshot.capture.calibration)
+        assertEquals("TIME", snapshot.recording.limitType)
+        assertEquals(30, snapshot.recording.limitValue)
         assertEquals(12, snapshot.guide.calibrationSteps)
         assertEquals(0.75, snapshot.guide.raAggressiveness)
         assertTrue(snapshot.guide.reverseRa)
@@ -168,6 +187,104 @@ class RemoteProtocolTest {
         val recordFormat = RemoteCommands.setRecordFormat("ser")
         assertEquals("camera.recordFormat.set", recordFormat.str("type"))
         assertEquals("SER", recordFormat.str("format"))
+        val target = RemoteCommands.setTargetName("M42")
+        assertEquals("capture.target.set", target.str("type"))
+        assertEquals("M42", target.str("name"))
+        val calibration = RemoteCommands.setCalibrationType("DARK")
+        assertEquals("capture.calibration.set", calibration.str("type"))
+        assertEquals("DARK", calibration.str("calibration"))
+        val recordLimit = RemoteCommands.setRecordLimit("TIME", 30)
+        assertEquals("camera.recordLimit.set", recordLimit.str("type"))
+        assertEquals("TIME", recordLimit.str("limitType"))
+        assertEquals(30, recordLimit.integer("value"))
+        val roi = RemoteCommands.setRoi(0, 0, 1920, 1080)
+        assertEquals("camera.roi.set", roi.str("type"))
+        assertEquals(1920, roi.integer("width"))
+        assertEquals(1080, roi.integer("height"))
+        val wheel = RemoteCommands.configureFilterWheel(3, true, listOf("L", "R", "G"))
+        assertEquals("filterWheel.configure", wheel.str("type"))
+        assertEquals(3, wheel.integer("count"))
+        assertTrue(wheel.bool("bidirectional") == true)
+        assertEquals("stack.continue", RemoteCommands.continueLiveStack().str("type"))
+        assertEquals("stack.reset", RemoteCommands.resetLiveStack().str("type"))
+    }
+
+    @Test
+    fun mapsSnapshotAndPermissionsIntoSharedBusinessSession() {
+        val snapshot = parseStateResponse(SAMPLE_STATE)
+        val state = RemoteUiState(
+            phase = RemoteConnectionPhase.CONNECTED,
+            role = RemoteWorkspaceRole.CONTROL,
+            isController = true,
+            snapshot = snapshot,
+            files = RemoteFilesState(
+                loaded = true,
+                scope = "captures",
+                total = 1,
+                files = listOf(
+                    RemoteFileEntry(
+                        id = "f-1",
+                        name = "M42.jpg",
+                        relativePath = "captures/JPG/M42.jpg",
+                        scope = "captures",
+                        kind = "JPG",
+                        size = 2048,
+                        modifiedMs = 1000
+                    )
+                )
+            )
+        )
+        val ui = state.toObservatorySessionUi()
+        assertEquals(ObservatoryRole.CONTROL, ui.role)
+        assertTrue(ui.canControl)
+        assertEquals("Gain", ui.camera.gainCapability?.label)
+        assertEquals(3, ui.camera.usbBandwidth)
+        assertEquals(0..10, ui.camera.usbBandwidthRange)
+        assertEquals(16, ui.camera.roi.minWidth)
+        assertEquals("Stabilizing", ui.camera.rampStatus)
+        assertTrue(ui.mount.connected)
+        assertEquals("MONO16", ui.guide.pixelFormat)
+        assertEquals(200f, ui.guide.gainCapability?.max)
+        assertEquals("running", ui.sequence.phase)
+        assertEquals("M42", ui.stack.target)
+        assertEquals(9, ui.equipment.devices.size)
+        assertTrue(ui.equipment.filterWheel.connected)
+        assertEquals(2, ui.equipment.powerBox.dcOutputs.size)
+        assertEquals(ObservatoryMediaCategory.PHOTOS, ui.media.category)
+        assertEquals("M42.jpg", ui.media.items.single().name)
+        assertTrue(ui.capabilities.filesRead)
+        assertTrue(ui.capabilities.filesDownload)
+        assertFalse(ui.capabilities.sequenceTargetAdd)
+        assertEquals("M42", ui.targets.selected?.id)
+        assertTrue(ui.targets.selected?.hasPosition == true)
+
+        val formattedTarget = state.copy(
+            snapshot = parseStateResponse(
+                SAMPLE_STATE.replace("\"targetName\": \"M42\"", "\"targetName\": \"M 42 · Orion Nebula\"")
+            )
+        ).toObservatorySessionUi()
+        assertEquals("M42", formattedTarget.targets.selected?.id)
+        assertTrue(formattedTarget.targets.selected?.hasPosition == true)
+
+        val solarTarget = state.copy(
+            snapshot = parseStateResponse(
+                SAMPLE_STATE.replace("\"targetName\": \"M42\"", "\"targetName\": \"Jupiter\"")
+            )
+        ).toObservatorySessionUi()
+        assertEquals("Jupiter", solarTarget.targets.selected?.id)
+        assertFalse(solarTarget.targets.selected?.hasPosition == true)
+
+        val viewerState = state.copy(
+            role = RemoteWorkspaceRole.VIEW,
+            isController = false,
+            snapshot = snapshot.copy(role = RemoteWorkspaceRole.VIEW)
+        )
+        val viewer = viewerState.toObservatorySessionUi()
+        assertEquals(ObservatoryRole.VIEW, viewer.role)
+        assertFalse(viewer.canControl)
+        assertFalse(viewer.control.canClaim)
+        assertFalse(viewer.capabilities.filesRead)
+        assertFalse(viewer.capabilities.filesDownload)
     }
 
     private companion object {
@@ -175,7 +292,11 @@ class RemoteProtocolTest {
         {
           "ok": true,
           "role": "control",
-          "protocol": {"version": 2, "minimumClientVersion": 2, "capabilities": ["camera.gain", "frame.main"]},
+          "protocol": {"version": 2, "minimumClientVersion": 2, "capabilities": [
+            "camera.gain", "camera.exposure", "frame.main", "camera.roi", "files.browse", "files.trash",
+            "sequence.simple", "stack.control", "plate.solve", "polar.solve", "solar.scan",
+            "mount.goto", "guide.control", "filterWheel.control", "cover.control", "rotator.control", "powerBox.control"
+          ]},
           "client": {"id": "session-1", "kind": "android"},
           "control": {"held": true, "isController": true, "expiresAt": "2026-12-19T12:00:00Z"},
           "host": {
@@ -191,18 +312,23 @@ class RemoteProtocolTest {
             "gain": 120.5, "gainLabel": "Gain", "gainCapability": {"label": "Gain", "min": 0, "max": 400, "step": 1, "writable": true},
             "offset": 30.0, "binning": 1, "pixelFormat": "BAYER_RG10", "supportedPixelFormats": ["ZWO", "MONO8"],
             "readoutMode": "NORMAL", "imagingWidth": 3840, "imagingHeight": 2160, "roi": {"x": 0, "y": 0, "width": 3840, "height": 2160},
+            "usbBandwidth": 3, "usbBandwidthMin": 0, "usbBandwidthMax": 10,
+            "supportsHostRoi": true, "roiMinWidth": 16, "roiMinHeight": 16,
+            "roiWidthStep": 16, "roiHeightStep": 16, "roiOffsetXStep": 2, "roiOffsetYStep": 2,
             "previewPaused": false, "fps": 9.5, "autoStretch": true, "lp750Enabled": false, "coolerOn": true,
             "targetTempTenths": 200, "sensorTemperatureC": 12.0, "coolingPowerPct": 55.0,
+            "rampStatus": "Stabilizing",
             "coolingInfo": {"hasTec": true, "targetMinTenths": -1000, "targetMaxTenths": 500}
           },
-          "capture": {"targetName": "M42", "captureFormat": "FITS"},
+          "capture": {"targetName": "M42", "calibration": "DARK", "captureFormat": "FITS", "recordFormat": "MP4"},
+          "recording": {"active": true, "format": "FITS", "limitType": "TIME", "limitValue": 30, "frameCount": 12, "durationMs": 60000, "bytes": 1048576},
           "mount": {
             "state": "Connected", "motion": "idle", "trackingEnabled": true, "trackingRate": "SIDEREAL", "slewRate": "RATE_MAX",
             "raHours": 1.0, "decDegrees": -10.0, "site": {"latitudeDeg": 31.2, "longitudeDeg": 121.5},
             "capabilities": {"goto": true, "home": true}
           },
           "focuser": {"connected": true, "position": 12340, "moving": false, "temperatureC": 15.0, "info": {"minPosition": 0, "maxPosition": 100000}},
-          "guide": {"connected": true, "running": true, "locked": true, "status": "Guiding", "exposureUs": 250000.0, "gain": 60.0, "totalRmsPx": 0.53, "stars": [{"x": 100, "y": 100}], "calibrationSteps": 12, "calibrationDistancePx": 30.0, "calibrationPulseMs": 900, "raAggressiveness": 0.75, "decAggressiveness": 0.65, "minMovePx": 0.25, "decMinMovePx": 0.3, "reverseRa": true, "reverseDec": false, "decAlgorithm": "LOW_PASS"},
+          "guide": {"connected": true, "running": true, "locked": true, "status": "Guiding", "exposureUs": 250000.0, "gain": 60.0, "pixelFormat": "MONO16", "supportedPixelFormats": ["MONO16", "MONO8"], "readoutMode": "LCG", "supportedReadoutModes": ["LCG"], "gainCapability": {"label": "Gain", "min": 0, "max": 200, "step": 1, "writable": true}, "totalRmsPx": 0.53, "stars": [{"x": 100, "y": 100}], "calibrationSteps": 12, "calibrationDistancePx": 30.0, "calibrationPulseMs": 900, "raAggressiveness": 0.75, "decAggressiveness": 0.65, "minMovePx": 0.25, "decMinMovePx": 0.3, "reverseRa": true, "reverseDec": false, "decAlgorithm": "LOW_PASS"},
           "sequence": {"phase": "running", "framesDone": 2, "plannedFrames": 5, "title": "M42", "exposureSeconds": 5.0, "gain": 100, "count": 4, "rows": [{"exposureSeconds": 5.0, "gain": 100, "count": 4}], "templates": ["M42 深空"], "setTemplates": [], "savedTargets": ["M42"]},
           "stack": {"phase": "running", "target": "M42", "received": 12, "accepted": 10, "rejected": 1, "dropped": 1, "stars": 42, "rmsPixels": 0.7},
           "frames": {"main": 100, "stack": 41, "guide": 10, "preferred": "stack"},

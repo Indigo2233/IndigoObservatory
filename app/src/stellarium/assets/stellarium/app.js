@@ -93,11 +93,24 @@
 
     function notifyAndroid(method, value) {
         const bridge = window.AndroidStarMap;
-        if (!bridge || typeof bridge[method] !== "function") return;
-        try {
-            bridge[method](value);
-        } catch (_) {
-            // Android may have destroyed the WebView during navigation.
+        if (bridge && typeof bridge[method] === "function") {
+            try {
+                bridge[method](value);
+                return;
+            } catch (_) {
+                // Android may have destroyed the WebView during navigation.
+            }
+        }
+        if (window.parent && window.parent !== window) {
+            try {
+                window.parent.postMessage({
+                    source: "indigo-stellarium",
+                    method: method,
+                    value: value
+                }, window.location.origin);
+            } catch (_) {
+                // The embedding page may have navigated away.
+            }
         }
     }
 
@@ -1165,6 +1178,16 @@
         clearTargetFovOverlay: function () {
             pendingTargetFov = null;
             applyFovOverlay(fovTargetElement, null);
+        },
+        getView: function () {
+            const center = targetAtMapCenter("");
+            if (!center) return null;
+            return {
+                raHours: center.raHours,
+                decDegrees: center.decDegrees,
+                frame: center.frame,
+                fovDegrees: coreFovDegrees()
+            };
         }
     };
 

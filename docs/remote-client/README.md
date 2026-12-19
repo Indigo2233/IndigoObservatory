@@ -2,6 +2,8 @@
 
 2026-12-18 设计与研究基线，2026-12-19 完成双端架构重构及控制权只读隔离加固。共享 Compose 工作区、第三批设备/任务控制、显式申请/心跳/释放/接管、授权代次、观看端字段裁剪和一次性下载授权已落地；剩余旧版专用参数迁移与真实设备验收仍在[验证顺序](05-validation.md)和 [TODO](../../TODO.md) 追踪。已发布行为见[远程观测说明](../REMOTE_OBSERVATORY.md)。
 
+业务界面的共享范围、页面对应关系和迁移约束见[业务界面设计原则](../BUSINESS_UI_DESIGN_PRINCIPLES.md)。共享页面以 Android 原生界面为迁移基线，星图已使用 Stellarium 与共享 HUD，拍摄已复用原生预览布局和记录栏。
+
 **每台 Host 同时最多有一个完整远程控制端。其他远程客户端只能查看。** Android App、iPhone Safari、平板和电脑竞争同一个控制席位。允许无人控制时继续执行已获授权的自动任务。Host 本地保留设备安全处置能力。
 
 ## 已确定的方向
@@ -20,7 +22,7 @@
 |---|---|---|
 | 共享 KMP 模块 | `remote-shared/` | `androidTarget()` + `wasmJs`，共享 Compose UI、数据模型、协议解析、命令编码、Ktor 传输、轮询与手动移动租约 |
 | 共享状态与控制器 | `RemoteWorkspaceController.kt`、`RemoteApi.kt`、`RemoteProtocol.kt`、`RemoteCommands.kt` | 真实连接 Host `/api/v1/state`、`/api/v1/frame/{kind}.jpg`、`/api/v1/command` 与 `/api/v1/files`；断线重连和 401 失效提示 |
-| 共享 Compose 界面 | `RemoteWorkspaceApp.kt` 及 `Remote*Panel.kt` | 总览、画面、相机、赤道仪、配件、任务、文件七个工作区；同一份界面同时编译到 Android 和浏览器 |
+| 共享 Compose 界面 | `RemoteWorkspaceApp.kt`、`ui/screens/Observatory*Screen.kt`、`ui/components/*` | 星图、拍摄、影像、器材、工具五个工作区；Android 本机、Android 远程和浏览器共用页面、导航、状态模型与文案 |
 | 浏览器分发 | `remote-shared/build/dist/wasmJs/productionExecutable/` → APK `assets/remote/compiled/` | 通过 `prepareRemoteWebAssets` 自动嵌入 APK；`index.html` 离线加载中文子集字体，不依赖公网 |
 | Host 静态资源 | `RemoteWebAssets.kt`、`RemoteHttpServer.kt` | Host `/` 优先提供 Compose Web 客户端；按白名单提供 JS/Wasm/字体、MIME、缓存与含 `'wasm-unsafe-eval'` 的 CSP；旧页面仅作缺失时回退 |
 | Android 远程端 | `MainActivity.kt`、`CameraViewModel.kt`、`RemoteObservatorySettings.kt` | “设置 → 远程观测”扫描或输入链接后进入共享远程工作区，返回键/返回按钮退出；保留“旧版原生远程工作台”兼容入口 |
@@ -49,7 +51,7 @@
 - 观看端（观看令牌、或尚未取得租约的控制资格会话）只接收公开主机摘要、相机摘要、赤道仪指向、主画面与实时叠加。设备序列号、精确台址、热点 SSID 与内网地址、设备列表、序列目标与模板、导星细节与导星画面、解算与太阳线扫诊断、文件标识和任务文件均不返回；状态轮询与工作区 UI 同步按公开范围展示。
 - 文件列表、导入、重命名、删除等写入操作和文件下载均要求当前活动控制端。浏览器锚点下载通过一次性下载票据完成，票据绑定会话、文件、授权代次，有效期 60 秒且只能使用一次；长期控制凭据不进入 URL 或持久存储。
 - 共享工作区已覆盖设备发现与连接、主相机切换、导星相机与配件连接、自动曝光/AWB/CFA、录像格式、模拟相机、导星算法与校准参数、赤道仪坐标/台址/时间读取与同步、精度 GOTO/SYNC、序列模板载入、滤镜轮/平场罩/旋转器/电源盒、太阳线扫与手动试验租约、Host 侧解析/极轴任务、文件浏览/下载/重命名/回收站恢复与永久删除等。
-- 仍由旧版原生工作台或独立路线承接的部分包括：媒体流式导入上传、部分专用设备参数（如 USB 带宽、制冷回温曲线、导星相机像素格式/读出模式、滤镜轮槽位名、录像时限）、客户端离线叠加与后期修图编辑、星图原生 WebView。后续按使用频率继续迁入，共享模块已提供对应协议扩展点。
+- 仍需继续对齐的部分包括：拍摄原生控制面板的完整分区参数、导星/序列/实时叠加/图像解析/极轴校准/太阳线扫的专用页面细节、媒体流式导入上传和客户端离线修图编辑。星图在 Android 本机使用原生 WebView，在远程与浏览器使用同源 Stellarium iframe，共享目标、HUD、确认框与导航。
 - 观测控制与计算仍归 Host：相机采集、序列调度、导星、叠加、对极轴、解析、太阳线扫与重建均在 Host 执行，Client 断线不会触发计算迁移或重复启动。首版浏览器只解码 Host 输出的 JPEG 预览并渲染 Compose UI，没有把自研 Rust 计算核心编译进 Web；后期修图属于可选的客户端低带宽高算力任务，继续独立评估，不阻塞远程链路。
 
 ## 阅读顺序

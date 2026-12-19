@@ -49,6 +49,10 @@ import com.indigo.mobileobservatory.sequence.SequenceDraftOpen
 import com.indigo.mobileobservatory.sequence.SequenceRuntime
 import com.indigo.mobileobservatory.stacking.StackMode
 import com.indigo.mobileobservatory.ui.components.*
+import com.indigo.mobileobservatory.ui.navigation.ObservatoryDestination
+import com.indigo.mobileobservatory.ui.navigation.ObservatoryNavigation
+import com.indigo.mobileobservatory.ui.navigation.ObservatoryPage
+import com.indigo.mobileobservatory.ui.navigation.ObservatoryWorkspace
 import com.indigo.mobileobservatory.ui.viewmodel.CameraViewModel
 import com.indigo.mobileobservatory.ui.viewmodel.UpdateViewModel
 import java.io.File
@@ -321,15 +325,7 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
         val rail = !immersion.active && !immersion.pictureFullScreen &&
             (maxWidth >= 600.dp || (maxWidth >= 520.dp && maxWidth > maxHeight))
         val railLabels = maxWidth >= 600.dp
-        val entries = listOf(
-            ObservatoryNavEntry("STAR_MAP", stringResource(R.string.star_map), Icons.Default.Star,
-                shortLabel = stringResource(R.string.wf_nav_sky_short)),
-            ObservatoryNavEntry("CAPTURE", stringResource(R.string.wf_capture), Icons.Default.CameraAlt,
-                shortLabel = stringResource(R.string.wf_nav_capture_short)),
-            ObservatoryNavEntry("MEDIA", stringResource(R.string.wf_media), Icons.Default.PhotoLibrary),
-            ObservatoryNavEntry("EQUIPMENT", stringResource(R.string.wf_equipment), Icons.Default.Build,
-                shortLabel = stringResource(R.string.wf_nav_equipment_short)),
-            ObservatoryNavEntry("TOOLS", stringResource(R.string.cockpit_tab_tools), Icons.Default.Widgets))
+        val entries = observatoryNavigationEntries()
         val selectKey: (String) -> Unit = { select(ObservatoryWorkspace.valueOf(it)) }
         Row(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Vertical))) {
             if (rail) ObservatoryNavRail(entries, navigation.workspace.name, selectKey, showLabels = railLabels,
@@ -893,21 +889,24 @@ private fun ObservatoryContent(
                 opticalPathIds = mapOf(com.indigo.mobileobservatory.astro.OpticsTrainId.PRIMARY to "primary",
                     com.indigo.mobileobservatory.astro.OpticsTrainId.SECONDARY to "secondary"),
                 onOpticalPathInvalidated = { train, reason -> vm.pointingRepository.invalidateOpticalPath(train.prefValue(), reason.name) })
-            ObservatoryWorkspace.MEDIA -> PlayerScreen(vm.getRecordingsDir(), vm.getCapturesDir(), coordinates,
-                onStackFile = mediaStackAction(vm) { open(ObservatoryDestination.STACK) },
-                onSolarScanFile = { file -> solarScanViewModel.selectSource(file); openSolar(SolarTab.RECONSTRUCT) },
-                initialCategory = MediaCategory.RECENT, excludeFile = vm.getActiveRecordingFile(),
-                isWorkspace = true, onCamera = visitCamera,
-                onFramesEdited = vm.stacking::refreshEditedSource,
-                isRecordingFile = { it.absoluteFile == vm.getActiveRecordingFile()?.absoluteFile },
-                onPostStack = { openStack(StackMode.PLANETARY) },
-                onPlateSolve = { open(ObservatoryDestination.PLATE_SOLVE) }, onBack = back,
-                remoteClient = vm.remoteClient,
-                onRemotePlateSolve = { entry ->
-                    openPlateSolve(entry.id, "remote-file:${entry.name}")
-                })
-            ObservatoryWorkspace.EQUIPMENT -> AccessoriesScreen(vm,
-                onOpenCamera = visitCamera, onBack = back)
+            ObservatoryWorkspace.MEDIA -> AndroidMediaWorkspace(
+                viewModel = vm,
+                solarScanViewModel = solarScanViewModel,
+                onOpenFile = { file, category -> onPlayer(file, category) },
+                onPostStackFile = mediaStackAction(vm) { open(ObservatoryDestination.STACK) },
+                onPlateSolveFile = { file -> openPlateSolve(file.absolutePath, null) },
+                onOpenCamera = visitCamera,
+                onBack = back
+            )
+            ObservatoryWorkspace.EQUIPMENT -> AndroidEquipmentWorkspace(
+                viewModel = vm,
+                solarScanViewModel = solarScanViewModel,
+                onOpenCamera = visitCamera,
+                onOpenOptics = { open(ObservatoryDestination.POINTING_SETUP) },
+                onOpenGuide = { open(ObservatoryDestination.GUIDE) },
+                onOpenStarMap = { select(ObservatoryWorkspace.STAR_MAP) },
+                onBack = back
+            )
             ObservatoryWorkspace.TOOLS -> BoxWithConstraints(Modifier.fillMaxSize()) {
                 ToolsScreen(
                     onOpenPlateSolve = { open(ObservatoryDestination.PLATE_SOLVE) },

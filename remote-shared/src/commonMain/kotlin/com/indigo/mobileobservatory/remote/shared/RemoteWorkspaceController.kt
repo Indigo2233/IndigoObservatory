@@ -67,7 +67,7 @@ class RemoteWorkspaceController(
         api = null
         _state.value = RemoteUiState(
             phase = RemoteConnectionPhase.CONNECTING,
-            message = "正在连接 Host…"
+            message = "正在连接主机…"
         )
         connectionJob = scope.launch { runConnection(link) }
     }
@@ -147,7 +147,7 @@ class RemoteWorkspaceController(
 
     fun claimControl(takeover: Boolean = false) {
         val currentApi = api ?: run {
-            publishFeedback(false, "未连接 Host")
+            publishFeedback(false, "未连接主机")
             return
         }
         val current = _state.value
@@ -178,7 +178,7 @@ class RemoteWorkspaceController(
                             snapshot = previous.snapshot?.copy(control = grantedControl),
                             feedback = RemoteFeedback(
                                 true,
-                                if (takeover) "已接管 Host 控制权" else "已取得 Host 控制权",
+                                if (takeover) "已接管控制权" else "已取得控制权",
                                 remoteEpochMillis()
                             )
                         )
@@ -223,7 +223,7 @@ class RemoteWorkspaceController(
                     )
                 }
                 if (failure.requiresNewSession) {
-                    handleSessionInvalid(failure.message ?: "会话已失效，请重新扫码")
+                    handleSessionInvalid(failure.message ?: "连接已失效，请重新扫码")
                 }
             } catch (failure: Throwable) {
                 _state.update {
@@ -244,7 +244,7 @@ class RemoteWorkspaceController(
         val currentApi = api
         val credential = controlCredential
         if (currentApi == null || credential == null) {
-            publishFeedback(false, "当前没有 Host 控制权")
+            publishFeedback(false, "当前没有控制权")
             return
         }
         stopManualMove()
@@ -257,7 +257,7 @@ class RemoteWorkspaceController(
                 snapshot = previous.snapshot?.copy(
                     control = previous.snapshot.control.copy(isController = false, held = false)
                 ),
-                feedback = RemoteFeedback(true, "已释放 Host 控制权", remoteEpochMillis())
+                feedback = RemoteFeedback(true, "已释放控制权", remoteEpochMillis())
             )
         }
         pendingControlRelease = scope.launch {
@@ -271,17 +271,17 @@ class RemoteWorkspaceController(
     fun sendCommand(command: JsonObject, onSuccess: (() -> Unit)? = null) {
         val currentApi = api
         if (currentApi == null) {
-            publishFeedback(false, "未连接 Host")
+            publishFeedback(false, "未连接主机")
             return
         }
         val current = _state.value
         if (current.role != RemoteWorkspaceRole.CONTROL) {
-            publishFeedback(false, "当前为观看端，不能操作 Host")
+            publishFeedback(false, "只读观看，无法操作设备")
             return
         }
         val credential = controlCredential
         if (!current.isController || credential == null) {
-            publishFeedback(false, "请先申请 Host 控制权")
+            publishFeedback(false, "请先申请控制权")
             return
         }
         val type = command.str("type") ?: "command"
@@ -319,13 +319,13 @@ class RemoteWorkspaceController(
     fun startManualMove(direction: String) {
         val normalized = direction.uppercase()
         val currentApi = api ?: run {
-            publishFeedback(false, "未连接 Host")
+            publishFeedback(false, "未连接主机")
             return
         }
         val current = _state.value
         val credential = controlCredential
         if (current.role != RemoteWorkspaceRole.CONTROL || !current.isController || credential == null) {
-            publishFeedback(false, "当前没有 Host 控制权")
+            publishFeedback(false, "当前没有控制权")
             return
         }
         if (manualMoveJob?.isActive == true) {
@@ -402,13 +402,13 @@ class RemoteWorkspaceController(
     fun startSolarManualMove(direction: String) {
         val normalized = direction.uppercase()
         val currentApi = api ?: run {
-            publishFeedback(false, "未连接 Host")
+            publishFeedback(false, "未连接主机")
             return
         }
         val current = _state.value
         val credential = controlCredential
         if (!current.canControl || credential == null) {
-            publishFeedback(false, "当前没有 Host 控制权")
+            publishFeedback(false, "当前没有控制权")
             return
         }
         val manualMode = current.snapshot?.solarScan?.let {
@@ -522,7 +522,7 @@ class RemoteWorkspaceController(
                     files = it.files.copy(
                         loading = false,
                         error = if (current.role == RemoteWorkspaceRole.CONTROL) {
-                            "另一个控制端正在操作 Host，当前不能读取文件"
+                            "另一个控制端正在操作，当前不能读取文件"
                         } else {
                             "文件列表仅对控制端开放"
                         }
@@ -563,7 +563,7 @@ class RemoteWorkspaceController(
             } catch (failure: RemoteApiException) {
                 if (failure.requiresNewSession) {
                     if (isCurrentFileRequest(generation)) {
-                        handleSessionInvalid(failure.message ?: "会话已失效，请重新扫码")
+                        handleSessionInvalid(failure.message ?: "连接已失效，请重新扫码")
                     }
                 } else {
                     publishFilesIfCurrent(generation) { files ->
@@ -574,7 +574,7 @@ class RemoteWorkspaceController(
                 publishFilesIfCurrent(generation) { files ->
                     files.copy(
                         loading = false,
-                        error = failure.message ?: "无法读取 Host 文件列表"
+                        error = failure.message ?: "无法读取文件列表"
                     )
                 }
             }
@@ -592,12 +592,12 @@ class RemoteWorkspaceController(
 
     fun downloadFile(entry: RemoteFileEntry) {
         val currentApi = api ?: run {
-            publishFeedback(false, "未连接 Host")
+            publishFeedback(false, "未连接主机")
             return
         }
         val credential = controlCredential
         if (!_state.value.canControl || credential == null) {
-            publishFeedback(false, "当前没有 Host 文件读取权限")
+            publishFeedback(false, "当前无法读取文件")
             return
         }
         scope.launch {
@@ -609,7 +609,7 @@ class RemoteWorkspaceController(
                     cookieHeader = currentApi.cookieHeader
                 )
             }.getOrElse { failure ->
-                "下载失败：${failure.message ?: "无法连接 Host"}"
+                "下载失败：${failure.message ?: "无法连接主机"}"
             }
             val ok = message.startsWith("已")
             _state.update {
@@ -618,6 +618,62 @@ class RemoteWorkspaceController(
                 )
             }
         }
+    }
+
+    fun openMediaPreview(entry: RemoteFileEntry) {
+        val currentApi = api ?: run {
+            publishFeedback(false, "未连接主机")
+            return
+        }
+        val credential = controlCredential
+        if (!_state.value.canControl || credential == null) {
+            publishFeedback(false, "当前无法读取文件")
+            return
+        }
+        val previewable = entry.kind.uppercase() in setOf("JPG", "JPEG", "PNG", "WEBP")
+        _state.update {
+            it.copy(
+                mediaPreview = RemoteMediaPreview(
+                    itemId = entry.id,
+                    name = entry.name,
+                    kind = entry.kind,
+                    loading = previewable
+                )
+            )
+        }
+        if (!previewable) return
+        scope.launch {
+            try {
+                val bytes = currentApi.fetchFileBytes(entry.id, credential)
+                val bitmap = decodeRemoteImage(bytes)
+                _state.update { state ->
+                    if (state.mediaPreview?.itemId != entry.id) state
+                    else state.copy(
+                        mediaPreview = state.mediaPreview.copy(
+                            bitmap = bitmap,
+                            loading = false,
+                            error = if (bitmap == null) "无法显示此文件" else null
+                        )
+                    )
+                }
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: Throwable) {
+                _state.update { state ->
+                    if (state.mediaPreview?.itemId != entry.id) state
+                    else state.copy(
+                        mediaPreview = state.mediaPreview.copy(
+                            loading = false,
+                            error = failure.message ?: "无法读取文件"
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearMediaPreview() {
+        _state.update { it.copy(mediaPreview = null) }
     }
 
     fun refreshNow() {
@@ -632,7 +688,7 @@ class RemoteWorkspaceController(
         } catch (failure: Throwable) {
             _state.value = RemoteUiState(
                 phase = RemoteConnectionPhase.ERROR,
-                message = failure.message ?: "无法连接 Host"
+                message = failure.message ?: "无法连接主机"
             )
             return
         }
@@ -699,7 +755,7 @@ class RemoteWorkspaceController(
                 throw failure
             } catch (failure: RemoteApiException) {
                 if (failure.requiresNewSession) {
-                    handleSessionInvalid(failure.message ?: "会话已失效，请重新扫码")
+                    handleSessionInvalid(failure.message ?: "连接已失效，请重新扫码")
                     break
                 }
                 if (failure.statusCode in 400..499) {
@@ -711,20 +767,20 @@ class RemoteWorkspaceController(
                     }
                     break
                 }
-                markReconnecting(failure.message ?: "Host 暂时不可达，正在重连…", retryDelayMs)
+                markReconnecting(failure.message ?: "主机暂时不可达，正在重连…", retryDelayMs)
                 awaitRetry(retryDelayMs)
                 retryDelayMs = (retryDelayMs * 2L).coerceAtMost(statePollRetryMaxMs)
             } catch (failure: RemoteProtocolException) {
                 _state.update {
                     it.copy(
                         phase = RemoteConnectionPhase.ERROR,
-                        message = failure.message ?: "Host 返回了不兼容的数据"
+                        message = failure.message ?: "主机数据不兼容"
                     )
                 }
                 break
             } catch (failure: Throwable) {
                 markReconnecting(
-                    failure.message ?: "Host 暂时不可达，正在重连…",
+                    failure.message ?: "主机暂时不可达，正在重连…",
                     retryDelayMs
                 )
                 awaitRetry(retryDelayMs)
@@ -740,7 +796,7 @@ class RemoteWorkspaceController(
     private fun ensureProtocolCompatible(snapshot: RemoteSnapshot) {
         if (snapshot.protocolVersion < REQUIRED_PROTOCOL_VERSION) {
             throw RemoteProtocolException(
-                "Host 协议版本 ${snapshot.protocolVersion} 过旧，请更新主机端靛空台"
+                "主机版本过旧，请更新靛空台"
             )
         }
     }
@@ -783,7 +839,7 @@ class RemoteWorkspaceController(
                     } catch (failure: CancellationException) {
                         throw failure
                     } catch (failure: RemoteApiException) {
-                        if (failure.requiresNewSession) handleSessionInvalid(failure.message ?: "会话已失效，请重新扫码")
+                        if (failure.requiresNewSession) handleSessionInvalid(failure.message ?: "连接已失效，请重新扫码")
                     } catch (_: Throwable) {
                         // A missed preview is retried when the Host publishes the next frame.
                     }
@@ -817,7 +873,7 @@ class RemoteWorkspaceController(
                 } catch (failure: CancellationException) {
                     throw failure
                 } catch (failure: RemoteApiException) {
-                    if (failure.requiresNewSession) handleSessionInvalid(failure.message ?: "会话已失效，请重新扫码")
+                    if (failure.requiresNewSession) handleSessionInvalid(failure.message ?: "连接已失效，请重新扫码")
                 } catch (_: Throwable) {
                 }
             }
@@ -844,14 +900,14 @@ class RemoteWorkspaceController(
         _state.update {
             RemoteUiState(
                 phase = RemoteConnectionPhase.ERROR,
-                message = message.takeIf(String::isNotBlank) ?: "会话已失效，请重新扫码"
+                message = message.takeIf(String::isNotBlank) ?: "连接已失效，请重新扫码"
             )
         }
     }
 
     private fun handleCommandFailure(failure: RemoteApiException) {
         if (failure.requiresNewSession) {
-            handleSessionInvalid(failure.message ?: "会话已失效，请重新扫码")
+            handleSessionInvalid(failure.message ?: "连接已失效，请重新扫码")
         } else {
             _state.update {
                 it.copy(
@@ -975,7 +1031,7 @@ class RemoteWorkspaceController(
                     throw failure
                 } catch (failure: RemoteApiException) {
                     if (failure.requiresNewSession) {
-                        handleSessionInvalid(failure.message ?: "会话已失效，请重新扫码")
+                        handleSessionInvalid(failure.message ?: "连接已失效，请重新扫码")
                         break
                     }
                 } catch (_: Throwable) {
@@ -1051,14 +1107,14 @@ class RemoteWorkspaceController(
     private fun localizedControlError(message: String, controlHeld: Boolean): String =
         when (message.trim()) {
             "another control client currently owns the host" ->
-                "另一个控制端正在操作 Host"
+                "另一个控制端正在操作"
             "control lease is not active",
             "control credential is not active",
             "control credential required" ->
                 "控制权已失效，请重新申请"
             "claim control after opening a control link",
             "control claim required" ->
-                if (controlHeld) "另一个控制端正在操作 Host" else "请先申请 Host 控制权"
+                if (controlHeld) "另一个控制端正在操作" else "请先申请控制权"
             "control session required" ->
                 "当前为观看端，没有控制资格"
             "control authority changed" ->

@@ -76,10 +76,10 @@ internal fun parseStateResponse(body: String): RemoteSnapshot {
     val root = try {
         remoteJson.parseToJsonElement(body).jsonObject
     } catch (_: Throwable) {
-        throw RemoteProtocolException("Host 返回了无效的状态数据")
+        throw RemoteProtocolException("主机返回了无效的状态数据")
     }
     if (root.bool("ok") == false) {
-        throw RemoteProtocolException(root.str("message")?.takeIf(String::isNotBlank) ?: "Host 返回错误")
+        throw RemoteProtocolException(root.str("message")?.takeIf(String::isNotBlank) ?: "主机返回错误")
     }
     val protocol = root.obj("protocol")
     val capabilities = protocol?.arr("capabilities").strings().toSet()
@@ -176,7 +176,7 @@ internal fun parseCommandResponse(body: String, replayed: Boolean = false): Remo
     val root = try {
         remoteJson.parseToJsonElement(body).jsonObject
     } catch (_: Throwable) {
-        throw RemoteProtocolException("Host 返回了无效的命令结果")
+        throw RemoteProtocolException("主机返回了无效的命令结果")
     }
     return RemoteCommandResult(
         ok = root.bool("ok") ?: false,
@@ -191,10 +191,10 @@ internal fun parseFilePage(body: String): RemoteFilePage {
     val root = try {
         remoteJson.parseToJsonElement(body).jsonObject
     } catch (_: Throwable) {
-        throw RemoteProtocolException("Host 返回了无效的文件列表")
+        throw RemoteProtocolException("主机返回了无效的文件列表")
     }
     if (root.bool("ok") == false) {
-        throw RemoteProtocolException(root.nonEmptyString("message") ?: "Host 返回错误")
+        throw RemoteProtocolException(root.nonEmptyString("message") ?: "主机返回错误")
     }
     val files = root.arr("files")?.objects().orEmpty().map { item ->
         RemoteFileEntry(
@@ -223,17 +223,7 @@ internal fun parseErrorMessage(body: String): String? {
 
 private fun parseCamera(camera: JsonObject?, capture: JsonObject?): RemoteCameraInfo {
     val gainCapabilityObject = camera?.obj("gainCapability")
-    val gainCapability = gainCapabilityObject?.let { cap ->
-        RemoteGainCapabilityInfo(
-            label = cap.str("label") ?: "Gain",
-            unit = cap.nonEmptyString("unit"),
-            min = cap.dbl("min") ?: 0.0,
-            max = cap.dbl("max") ?: 100.0,
-            step = cap.dbl("step") ?: 1.0,
-            defaultValue = cap.dbl("defaultValue") ?: 0.0,
-            writable = cap.bool("writable") ?: true
-        )
-    }
+    val gainCapability = parseGainCapability(gainCapabilityObject)
     val coolingInfo = camera?.obj("coolingInfo")
     val roiObject = camera?.obj("roi")
     val sensorTenths = camera?.integer("sensorTempTenths")
@@ -262,6 +252,8 @@ private fun parseCamera(camera: JsonObject?, capture: JsonObject?): RemoteCamera
         readoutMode = camera?.str("readoutMode") ?: "NORMAL",
         supportedReadoutModes = camera?.stringList("supportedReadoutModes").orEmpty(),
         usbBandwidth = camera?.integer("usbBandwidth"),
+        usbBandwidthMin = camera?.integer("usbBandwidthMin"),
+        usbBandwidthMax = camera?.integer("usbBandwidthMax"),
         imagingWidth = camera?.integer("imagingWidth") ?: 0,
         imagingHeight = camera?.integer("imagingHeight") ?: 0,
         roi = RemoteRoiInfo(
@@ -270,6 +262,13 @@ private fun parseCamera(camera: JsonObject?, capture: JsonObject?): RemoteCamera
             width = roiObject?.integer("width") ?: 0,
             height = roiObject?.integer("height") ?: 0
         ),
+        supportsRoi = camera?.bool("supportsHostRoi") ?: false,
+        roiMinWidth = camera?.integer("roiMinWidth") ?: 8,
+        roiMinHeight = camera?.integer("roiMinHeight") ?: 8,
+        roiWidthStep = camera?.integer("roiWidthStep") ?: 8,
+        roiHeightStep = camera?.integer("roiHeightStep") ?: 8,
+        roiOffsetXStep = camera?.integer("roiOffsetXStep") ?: 1,
+        roiOffsetYStep = camera?.integer("roiOffsetYStep") ?: 1,
         previewPaused = camera?.bool("previewPaused") ?: false,
         fps = camera?.dbl("fps") ?: 0.0,
         autoStretch = camera?.bool("autoStretch") ?: true,
@@ -279,6 +278,7 @@ private fun parseCamera(camera: JsonObject?, capture: JsonObject?): RemoteCamera
         targetTempTenths = camera?.integer("targetTempTenths") ?: 0,
         sensorTemperatureC = sensorTemperature,
         coolingPowerPct = camera?.dbl("coolingPowerPct") ?: 0.0,
+        rampStatus = camera?.str("rampStatus") ?: "",
         coolingSupported = coolingInfo?.bool("hasTec") ?: false,
         targetTempMinTenths = coolingInfo?.integer("targetMinTenths"),
         targetTempMaxTenths = coolingInfo?.integer("targetMaxTenths"),
@@ -345,6 +345,11 @@ private fun parseGuide(guide: JsonObject?): RemoteGuideInfo {
         status = guide?.str("status") ?: "",
         exposureUs = guide?.dbl("exposureUs") ?: 0.0,
         gain = guide?.dbl("gain") ?: 0.0,
+        gainCapability = parseGainCapability(guide?.obj("gainCapability")),
+        pixelFormat = guide?.str("pixelFormat") ?: "MONO8",
+        supportedPixelFormats = guide?.stringList("supportedPixelFormats").orEmpty(),
+        readoutMode = guide?.str("readoutMode") ?: "NORMAL",
+        supportedReadoutModes = guide?.stringList("supportedReadoutModes").orEmpty(),
         algorithm = guide?.str("algorithm") ?: "HYSTERESIS",
         calibrationState = guide?.str("calibrationState") ?: "NONE",
         raRmsPx = guide?.dbl("raRmsPx") ?: 0.0,
@@ -363,6 +368,18 @@ private fun parseGuide(guide: JsonObject?): RemoteGuideInfo {
         decMinMovePx = guide?.dbl("decMinMovePx") ?: 0.2,
         reverseRa = guide?.bool("reverseRa") ?: false,
         reverseDec = guide?.bool("reverseDec") ?: false
+    )
+}
+
+private fun parseGainCapability(cap: JsonObject?): RemoteGainCapabilityInfo? = cap?.let {
+    RemoteGainCapabilityInfo(
+        label = it.str("label") ?: "Gain",
+        unit = it.nonEmptyString("unit"),
+        min = it.dbl("min") ?: 0.0,
+        max = it.dbl("max") ?: 100.0,
+        step = it.dbl("step") ?: 1.0,
+        defaultValue = it.dbl("defaultValue") ?: 0.0,
+        writable = it.bool("writable") ?: true
     )
 }
 
@@ -416,6 +433,8 @@ private fun parseRecording(recording: JsonObject?): RemoteRecordingInfo = Remote
     active = recording?.bool("active") ?: false,
     finalizing = recording?.bool("finalizing") ?: false,
     format = recording?.str("format") ?: "MP4",
+    limitType = recording?.str("limitType")?.uppercase() ?: "NONE",
+    limitValue = recording?.integer("limitValue") ?: 0,
     frameCount = recording?.integer("frameCount") ?: 0,
     durationMs = recording?.long("durationMs") ?: 0L,
     bytes = recording?.long("bytes") ?: 0L

@@ -4,14 +4,15 @@
 
 ## 2026-12-19 已执行验证
 
-- [x] `remote-shared:testDebugUnitTest`：Host 状态解析、文件分页、命令响应、命令编码常量与 fixture，共 4 项通过。
-- [x] `app:testDebugUnitTest`：Android 全量单元测试 2092 项通过，0 失败；包含共享客户端 JVM 端到端测试、显式申请/释放/接管、观看端字段裁剪与一次性下载票据测试。
-- [x] `remote-shared:compileKotlinWasmJs` / `compileDebugKotlinAndroid`：共享 Compose UI 双目标编译通过。
-- [x] `remote-shared:wasmJsBrowserDistribution`：生产 Web 分发包构建通过；应用 Wasm `555e7a8672bccc77a8be.wasm` 约 3.82 MiB，Skiko Wasm `bccfa839aa4b38489c76.wasm` 约 8.02 MiB，JS 约 581 KiB，另含离线中文字体与许可证。
-- [x] `Build.ps1 -NonCommercial`：Debug APK 构建通过，`bin/Installer/IndigoObservatory_android.apk` 为 69,258,484 字节，APK 内 `assets/remote/compiled/` 含 7 个 Web 资源并引用最新应用 Wasm。
-- [x] 模拟 Host + 无头 Chromium（与 Host 相同的严格 CSP）：控制链接首次打开保持被动，轮询不申请控制权或发送命令；点击“申请控制”后才取得资格；同一浏览器上下文第二个标签共享 Cookie 但无法申请或夺取控制权；显式“接管控制”推进授权代次并使旧标签回到观看状态；新控制端通过共享界面完成增益步进、赤道仪手动移动 `start/renew/stop`、单张拍摄、一次性票据下载 `M42.fit`；释放控制后等待标签不会自动夺回，必须重新申请；移动端只读观看页不显示控制按钮。
+- [x] `remote-shared:testDebugUnitTest`：Host 状态解析、文件分页、命令响应、命令编码常量与 fixture 等 7 项通过。
+- [x] `app:testDebugUnitTest`：Android 全量单元测试 2099 项通过，0 失败；包含共享客户端 JVM 端到端测试、共享 UI 架构与接线测试、目标库搜索、显式申请/释放/接管、观看端字段裁剪与一次性下载票据测试。
+- [x] `remote-shared:compileKotlinWasmJs` / `compileDebugKotlinAndroid` / `compileDebugAndroidTestKotlin`：共享 Compose UI 双目标与 Android 仪器测试源码编译通过。
+- [x] `remote-shared:wasmJsBrowserDistribution`：生产 Web 分发包构建通过；应用 Wasm `c39ded460b7c68ac947d.wasm` 约 6.35 MiB，Skiko Wasm `bccfa839aa4b38489c76.wasm` 约 8.02 MiB，JS 约 583 KiB，另含离线中文字体与许可证。
+- [x] 共享业务界面迁移：星图远程页在 Stellarium 同源 iframe 上复用 Android 原 HUD、交互状态、挂台运动提示、GOTO/SYNC 确认框与目标库；拍摄远程页复用 Android 原生 `CapturePreviewLayout`、`PortraitCaptureControls`、`RecordBar`、曝光/增益控件与拍摄设置；Android 原生页面与远程页面使用同一套组件和文案。
+- [x] 模拟 Host + 无头 Chromium（与 Host 相同的严格 CSP）：Stellarium iframe 加载、缩放、目标居中与确认 GOTO 通过；拍摄页横向停靠设置面板、纵向快捷参数、帧类型/目标/拍照/录像/限制与记录按钮通过；全屏查看、媒体解析路由、器材详情、工具子页面返回与只读观看端通过。
 - [x] `RemoteHttpServerTest`：验证显式 `claim/heartbeat/release/takeover`、401/403/409、同 Cookie 多标签实例隔离、旧代次与旧凭据拒绝、同 `commandId` 不同请求拒绝、观看端字段裁剪（序列号、精确台址、热点/内网地址、设备列表、模板、导星细节、解算/太阳诊断、文件标识均不出现）、`main/stack` 与 `guide` 通道判权、文件接口要求活动控制端、一次性下载票据单次使用及过期。
-- [x] Android API 34 x86_64 仪器测试 `AndroidSharedRemoteInstrumentedTest`：在真实 Android 运行时验证 APK 内嵌资产扫描、Host 静态服务、Cookie 握手、显式申请控制、状态轮询、BitmapFactory 解码 JPEG 预览、`gain.set` 命令回传与共享 Web 资源引用最新 Wasm。
+- [x] Android API 34 x86_64 仪器测试 `AndroidSharedRemoteInstrumentedTest` 与 `CameraParameterReadbackTest`：在真实 Android 运行时验证 APK 内嵌资产扫描、Host 静态服务、Cookie 握手、显式申请控制、状态轮询、BitmapFactory 解码 JPEG 预览、`gain.set` 命令回传与共享 Web 资源引用最新 Wasm。共享目标库修复分类独立搜索和 M42 编号归一化后，`CaptureMountWorkspaceInstrumentedTest` 的目标库与 Orion 导向用例通过。
+- [ ] Android 模拟器 `CapturePortraitInstrumentedTest` 双倍字体标签/读数布局用例与行星跟踪用例仍有失败，留待后续排查。
 - [x] 共享客户端 JVM 测试验证被动连接、显式申请/释放/接管、第二控制会话只读、命令拒绝、状态轮询不等于自动占用，以及太阳手动移动 `solar.manual.hold` 续租与 `solar.manual.release` 释放。
 - [ ] 真实 S22 覆盖安装后的 Android 共享工作区与 Host 服务端到端验证。
 - [ ] iOS / Safari 18.2+ 真机验证（WasmGC、Skiko 渲染、触摸、软键盘、PWA 主屏幕）。

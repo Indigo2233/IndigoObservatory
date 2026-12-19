@@ -155,6 +155,23 @@ acceptance remain tracked in `TODO.md`. Fix device safety, crashes, data loss, a
 scientific correctness when urgent. Do not add incompatible entry points while
 the interaction workstream is pending, or mark planned UX as implemented.
 
+## UI copy
+
+Keep user-facing labels and hints short and task-oriented. Use plain wording that
+names the current state or the user action. Keep implementation details,
+architecture, protocols, and design rationale out of the app UI. Avoid
+parenthetical technical explanations and long small-print notes. Put implementation
+detail in code comments or project documentation.
+
+## Shared business UI
+
+The existing Android Compose pages are the migration baseline for every shared
+business page. Move their page structure, components and interaction flow into the
+shared source set, then connect platform state, actions and platform-only slots.
+Do not replace an Android page with a separately designed shared approximation.
+When a native page has not yet been migrated, keep that gap explicit and do not
+present the approximate page as complete or add more features to it.
+
 ## In-app updates
 
 The application updates from the newest published GitHub Release. Every release

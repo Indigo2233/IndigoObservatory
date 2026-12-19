@@ -506,7 +506,7 @@ internal class RemoteHttpServer(
 
     private fun secure(response: Response): Response = response.apply {
         addHeader("X-Content-Type-Options", "nosniff")
-        addHeader("X-Frame-Options", "DENY")
+        addHeader("X-Frame-Options", "SAMEORIGIN")
         addHeader("Referrer-Policy", "no-referrer")
         addHeader(
             "Content-Security-Policy",
@@ -514,7 +514,7 @@ internal class RemoteHttpServer(
                 "style-src 'self' 'unsafe-inline'; " +
                 "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'; " +
                 "connect-src 'self'; worker-src 'self' blob:; font-src 'self' data:; " +
-                "frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+                "frame-ancestors 'self'; base-uri 'self'; form-action 'self'"
         )
     }
 

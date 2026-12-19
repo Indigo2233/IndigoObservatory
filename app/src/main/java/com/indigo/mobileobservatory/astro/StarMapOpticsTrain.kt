@@ -2,18 +2,6 @@ package com.indigo.mobileobservatory.astro
 
 import java.util.Locale
 
-enum class OpticsTrainId {
-    PRIMARY,
-    SECONDARY;
-
-    fun prefValue(): String = if (this == PRIMARY) "primary" else "secondary"
-
-    companion object {
-        fun fromPref(value: String?): OpticsTrainId =
-            if (value == "primary") PRIMARY else SECONDARY
-    }
-}
-
 data class OpticsTrainConfig(
     val id: OpticsTrainId,
     val mode: FovInstrumentMode,

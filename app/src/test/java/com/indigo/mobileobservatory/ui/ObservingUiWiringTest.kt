@@ -37,7 +37,7 @@ class ObservingUiWiringTest {
     @Test
     fun allTargetsOfferCustomCountAndDurationLimits() {
         val bar = read(
-            "src/main/java/com/indigo/mobileobservatory/ui/components/RecordBar.kt"
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/components/RecordBar.kt"
         )
         val camera = read(
             "src/main/java/com/indigo/mobileobservatory/ui/screens/CameraScreen.kt"
@@ -139,7 +139,7 @@ class ObservingUiWiringTest {
     @Test
     fun starMapOpticsTrainsAreSwitchedFromTheObservingPanel() {
         val hud = read(
-            "src/main/java/com/indigo/mobileobservatory/ui/screens/StarMapHud.kt"
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/StarMapHud.kt"
         )
         val sheet = read(
             "src/main/java/com/indigo/mobileobservatory/ui/screens/StarMapFovSheet.kt"
@@ -147,8 +147,8 @@ class ObservingUiWiringTest {
         val camera = read(
             "src/main/java/com/indigo/mobileobservatory/ui/screens/StarMapScreen.kt"
         )
-        assertTrue(hud.contains("R.string.star_map_train_primary"))
-        assertTrue(hud.contains("R.string.star_map_train_secondary"))
+        assertTrue(hud.contains("Res.string.star_map_train_primary"))
+        assertTrue(hud.contains("Res.string.star_map_train_secondary"))
         assertTrue(hud.contains("onActiveTrainChange"))
         assertTrue(sheet.contains("onEditingTrainChange"))
         assertTrue(sheet.contains("R.string.star_map_train_primary"))
@@ -193,7 +193,7 @@ class ObservingUiWiringTest {
             "src/main/java/com/indigo/mobileobservatory/ui/screens/StarMapScreen.kt"
         )
         val hud = read(
-            "src/main/java/com/indigo/mobileobservatory/ui/screens/StarMapHud.kt"
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/StarMapHud.kt"
         )
         assertTrue(starMap.contains("StarMapCornerControls("))
         assertTrue(starMap.contains("StarMapCornerPanel.NONE"))
@@ -210,9 +210,9 @@ class ObservingUiWiringTest {
         assertTrue(hud.contains("modifier: Modifier = Modifier"))
         assertTrue(hud.contains("StarMapCornerPanel.OBSERVING"))
         assertTrue(hud.contains("StarMapCornerPanel.SKY"))
-        assertTrue(hud.contains("stringResource(R.string.star_map_equatorial_grid)"))
-        assertTrue(hud.contains("stringResource(R.string.star_map_azimuthal_grid)"))
-        assertTrue(hud.contains("stringResource(R.string.star_map_constellation_lines)"))
+        assertTrue(hud.contains("Res.string.star_map_equatorial_grid"))
+        assertTrue(hud.contains("Res.string.star_map_azimuthal_grid"))
+        assertTrue(hud.contains("Res.string.star_map_constellation_lines"))
         assertTrue(!hud.contains("stringResource(R.string.red_night_mode)"))
         assertTrue(starMap.contains("redNightMode: Boolean"))
         assertTrue(!starMap.contains("Icons.Default.Nightlight"))
@@ -230,7 +230,7 @@ class ObservingUiWiringTest {
             "src/main/java/com/indigo/mobileobservatory/ui/screens/StarMapScreen.kt"
         )
         val hud = read(
-            "src/main/java/com/indigo/mobileobservatory/ui/screens/StarMapHud.kt"
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/StarMapHud.kt"
         )
         val camera = read(
             "src/main/java/com/indigo/mobileobservatory/ui/screens/CameraScreen.kt"
@@ -238,10 +238,10 @@ class ObservingUiWiringTest {
         val sky = read("src/main/java/com/indigo/mobileobservatory/ui/screens/SkyWorkspaceScreen.kt")
         val shell = read("src/main/java/com/indigo/mobileobservatory/ui/screens/ObservatoryShell.kt")
         val motion = read(
-            "src/main/java/com/indigo/mobileobservatory/mount/MountMotionRunner.kt"
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/mount/MountModels.kt"
         )
         assertTrue(starMap.contains("onGoHome: () -> Unit"))
-        assertTrue(hud.contains("stringResource(R.string.home)"))
+        assertTrue(hud.contains("Res.string.home"))
         assertTrue(starMap.contains("onGoHome()"))
         assertTrue(sky.contains("onGoHome = viewModel::goMountHome"))
         assertTrue(camera.contains("if (!state.showsGlobalStop) return"))
@@ -253,7 +253,7 @@ class ObservingUiWiringTest {
         assertTrue(shell.contains("MountMotionStopPopup(motion, viewModel::stopMountMotion)"))
         assertTrue(shell.contains("quickDevice != null"))
         assertTrue(camera.contains("MountMotionStopBanner("))
-        assertTrue(hud.contains("internal fun MountMotionStopBanner"))
+        assertTrue(hud.contains("fun MountMotionStopBanner"))
         assertTrue(starMap.contains("mountMotionState.showsGlobalStop"))
         assertTrue(starMap.contains("MountMotionStopBanner("))
         assertTrue(starMap.contains("!showGlobalStop"))
@@ -275,7 +275,7 @@ class ObservingUiWiringTest {
         assertTrue(screen.contains("SolvedFrameFraming.fromSolveResult"))
         assertTrue(!screen.contains("estimated_field_height_deg"))
         val optics = read(
-            "src/main/java/com/indigo/mobileobservatory/ui/screens/SolveOpticsFields.kt"
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/SolveOpticsFields.kt"
         )
         assertTrue(optics.contains("fun pixelSizeForSensor"))
         assertTrue(optics.contains("OpticsEquipment.CUSTOM_SENSOR_ID"))
@@ -285,7 +285,7 @@ class ObservingUiWiringTest {
         assertTrue(polar.contains("SolveOpticsFields("))
         assertTrue(!polar.contains("estimated_field_height_deg"))
         val catalog = read(
-            "src/main/java/com/indigo/mobileobservatory/astro/OpticsEquipment.kt"
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/astro/OpticsEquipment.kt"
         )
         assertTrue(catalog.contains("Nikon D5100 (IMX071)"))
         assertTrue(catalog.contains("IMX455"))
@@ -511,7 +511,7 @@ class ObservingUiWiringTest {
             "src/main/java/com/indigo/mobileobservatory/ui/screens/StarMapScreen.kt"
         )
         val hud = read(
-            "src/main/java/com/indigo/mobileobservatory/ui/screens/StarMapHud.kt"
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/StarMapHud.kt"
         )
         val mount = read(
             "src/main/java/com/indigo/mobileobservatory/mount/MountModule.kt"
@@ -526,7 +526,7 @@ class ObservingUiWiringTest {
         assertTrue(starMap.contains("PrecisionGotoMath.PREFS_TOLERANCE_ARCMIN"))
         assertTrue(starMap.contains("centerOnRaDec(ra, dec, frame = \"JNOW\")"))
         assertTrue(starMap.contains("onPrecisionGoto(target, currentPrecisionToleranceArcmin())"))
-        assertTrue(hud.contains("R.string.precision_goto_tolerance"))
+        assertTrue(hud.contains("Res.string.precision_goto_tolerance"))
         assertTrue(math.contains("const val TOLERANCE_ARCMIN = 1.0"))
         assertTrue(mount.contains("null -> controller.supportsSync")) // Original star-map/sequence centering policy.
         assertTrue(mount.contains("if (writeSync())"))
@@ -595,7 +595,7 @@ class ObservingUiWiringTest {
     @Test
     fun recordBarOffersFitsAsACrashSafeFormat() {
         val bar = read(
-            "src/main/java/com/indigo/mobileobservatory/ui/components/RecordBar.kt"
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/components/RecordBar.kt"
         )
         val viewModel = read(
             "src/main/java/com/indigo/mobileobservatory/ui/viewmodel/CameraViewModel.kt"
@@ -636,6 +636,9 @@ class ObservingUiWiringTest {
             "src/main/java/com/indigo/mobileobservatory/ui/screens/ObservatoryShell.kt"
         )
         val toolsScreen = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/ObservatoryToolsScreen.kt"
+        )
+        val nativeToolsEntry = read(
             "src/main/java/com/indigo/mobileobservatory/ui/screens/ToolsScreen.kt"
         )
         // The preview overflow menu carries no live-stack entry any more.
@@ -647,7 +650,8 @@ class ObservingUiWiringTest {
         assertTrue(!camera.contains("EaaSessionBar"))
         // The tool section keeps the entry.
         assertTrue(toolsScreen.contains("onOpenLiveStacking"))
-        assertTrue(toolsScreen.contains("R.string.stack_live"))
+        assertTrue(toolsScreen.contains("observatory_tool_live_stack"))
+        assertTrue(nativeToolsEntry.contains("ObservatoryToolsScreen("))
         // No workspace shows the live-session bar outside the tool page.
         assertTrue(!shell.contains("EaaSessionBar"))
     }
@@ -799,6 +803,9 @@ class ObservingUiWiringTest {
         val viewer = read(
             "src/main/java/com/indigo/mobileobservatory/ui/components/FullscreenImageViewer.kt"
         )
+        val viewerCore = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/components/ObservatoryFullscreenImageViewer.kt"
+        )
         assertTrue(stacking.contains("FullscreenImageViewer("))
         assertTrue(stacking.contains("fullscreenImage = true"))
         assertTrue(stacking.contains("fullscreenImage -> fullscreenImage = false"))
@@ -807,9 +814,9 @@ class ObservingUiWiringTest {
         // The system back button closes the viewer.
         assertTrue(viewer.contains("BackHandler(onBack = onDismiss)"))
         // Pinch zoom, drag and rotation.
-        assertTrue(viewer.contains("detectTransformGestures"))
-        assertTrue(viewer.contains("detectTapGestures"))
-        assertTrue(viewer.contains("rotation = (rotation + 90) % 360"))
+        assertTrue(viewerCore.contains("detectTransformGestures"))
+        assertTrue(viewerCore.contains("detectTapGestures"))
+        assertTrue(viewerCore.contains("rotation = (rotation + 90) % 360"))
     }
 
     @Test

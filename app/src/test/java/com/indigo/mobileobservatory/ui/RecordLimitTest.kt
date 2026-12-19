@@ -16,8 +16,8 @@ import org.junit.Test
 class RecordLimitTest {
     @Test fun customLimitControlsAreAlwaysPublished() {
         val source = listOf(
-            File("src/main/java/com/indigo/mobileobservatory/ui/components/RecordBar.kt"),
-            File("app/src/main/java/com/indigo/mobileobservatory/ui/components/RecordBar.kt")
+            File("../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/components/RecordBar.kt"),
+            File("app/../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/components/RecordBar.kt")
         ).first { it.isFile }.readText()
         val selector = source.substring(
             source.indexOf("fun RecordLimitSelector("),

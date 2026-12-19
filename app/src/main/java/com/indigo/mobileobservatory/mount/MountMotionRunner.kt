@@ -14,45 +14,6 @@ import kotlinx.coroutines.withContext
 
 internal class MountMotionStopped : CancellationException("Mount motion was stopped")
 
-enum class MountMotionType {
-    IDLE,
-    GOTO,
-    HOME,
-    RA_MOVE,
-    SOLAR_SWEEP,
-    MANUAL,
-    PLANET_TRACKING
-}
-
-data class MountMotionState(
-    val type: MountMotionType = MountMotionType.IDLE,
-    val label: String = "",
-    val isStopping: Boolean = false,
-    /** Plain GOTO sets this only after the axes actually start moving. */
-    val slewing: Boolean = false,
-    /** Precision GOTO, home, and RA moves keep STOP even between slews. */
-    val holdStop: Boolean = false,
-    val manualDirection: MountDirection? = null,
-    /** Internal owner for canceling one workflow without stopping a later, unrelated task. */
-    val ownerToken: String? = null
-) {
-    val isActive: Boolean get() = type != MountMotionType.IDLE
-    fun permitsManualRelease(direction: MountDirection?) = type == MountMotionType.MANUAL &&
-        (direction == null || direction == manualDirection)
-
-    /** Direction pads already have Stop; a global popup would reflow/cancel the press. */
-    val showsGlobalStop: Boolean
-        get() = when (type) {
-            MountMotionType.IDLE, MountMotionType.MANUAL -> false
-            MountMotionType.GOTO -> holdStop || slewing
-            else -> isActive
-        }
-
-    companion object {
-        val Idle = MountMotionState()
-    }
-}
-
 /** Owns at most one mount motion and guarantees an abort on cancellation or failure. */
 class MountMotionRunner(
     private val scope: CoroutineScope,

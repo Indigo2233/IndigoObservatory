@@ -16,8 +16,8 @@ import com.indigo.mobileobservatory.sequence.catalog.SequenceHardwareSnapshot
 import com.indigo.mobileobservatory.sequence.catalog.validateSequence
 import com.indigo.mobileobservatory.sequence.toNinaSequence
 import com.indigo.mobileobservatory.stacking.StackMode
-import com.indigo.mobileobservatory.ui.screens.ObservatoryDestination
-import com.indigo.mobileobservatory.ui.screens.ObservatoryWorkspace
+import com.indigo.mobileobservatory.ui.navigation.ObservatoryDestination
+import com.indigo.mobileobservatory.ui.navigation.ObservatoryWorkspace
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext

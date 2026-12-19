@@ -6,6 +6,9 @@ import com.indigo.mobileobservatory.mount.MountConnectionState
 import com.indigo.mobileobservatory.sequence.SequenceFeature
 import com.indigo.mobileobservatory.sequence.SequenceRunState
 import com.indigo.mobileobservatory.sequence.catalog.SequenceCatalog
+import com.indigo.mobileobservatory.ui.navigation.ObservatoryDestination
+import com.indigo.mobileobservatory.ui.navigation.ObservatoryNavigation
+import com.indigo.mobileobservatory.ui.navigation.ObservatoryWorkspace
 import com.indigo.mobileobservatory.ui.viewmodel.CameraViewModel
 import com.indigo.mobileobservatory.ui.viewmodel.SolarScanViewModel
 

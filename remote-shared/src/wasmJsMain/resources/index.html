@@ -28,5 +28,237 @@
 </head>
 <body>
   <script src="indigo-remote.js"></script>
+  <script>
+    (function () {
+      const px = value => {
+        const number = Number(value);
+        return Number.isFinite(number) ? number.toFixed(3) + "px" : "0px";
+      };
+
+      const host = {
+        entries: new Map(),
+        callbacks: new Map(),
+        sequence: 0,
+        activeId: null,
+        listening: false,
+
+        installListener() {
+          if (this.listening) return;
+          this.listening = true;
+          window.addEventListener("message", event => {
+            if (event.origin !== window.location.origin) return;
+            const data = event.data;
+            if (!data || data.source !== "indigo-stellarium") return;
+            let matched = null;
+            this.entries.forEach(entry => {
+              if (entry.frame && entry.frame.contentWindow === event.source) matched = entry;
+            });
+            if (!matched) return;
+            const method = String(data.method || "");
+            const value = data.value == null ? "" : String(data.value);
+            if (method === "onEngineReady") {
+              matched.ready = true;
+              matched.failed = false;
+              this.applyVisibility(matched);
+            } else if (method === "onEngineError") {
+              matched.ready = false;
+              matched.failed = true;
+              this.applyVisibility(matched);
+            }
+            this.emit(matched.id, method, value);
+          });
+        },
+
+        emit(id, method, value) {
+          const callback = this.callbacks.get(id);
+          if (typeof callback !== "function") return;
+          try {
+            callback(method, value);
+          } catch (error) {
+            console.error("Stellarium bridge callback failed", error);
+          }
+        },
+
+        subscribe(id, callback) {
+          if (typeof callback === "function") this.callbacks.set(id, callback);
+          this.installListener();
+        },
+
+        createEntry(id) {
+          const wrapper = document.createElement("div");
+          wrapper.id = "indigo-stellarium-wrapper";
+          wrapper.style.cssText =
+            "position:fixed;left:0;top:0;width:1px;height:1px;overflow:hidden;" +
+            "background:#02040a;opacity:0;pointer-events:none;z-index:5;";
+          const root = document.body.shadowRoot || document.body;
+          root.appendChild(wrapper);
+          const entry = {
+            id,
+            wrapper,
+            frame: null,
+            ready: false,
+            failed: false,
+            active: false,
+            rect: null,
+            alive: true
+          };
+          this.entries.set(id, entry);
+          fetch("/stellarium/index.html", {method: "GET", cache: "no-store"})
+            .then(response => {
+              if (!response.ok) throw new Error("HTTP " + response.status);
+              if (!entry.alive) return;
+              const frame = document.createElement("iframe");
+              frame.id = "indigo-stellarium-frame";
+              frame.title = "Stellarium";
+              frame.src = "/stellarium/index.html?landscape=0";
+              frame.setAttribute("allow", "fullscreen");
+              frame.style.cssText =
+                "position:absolute;left:0;top:0;width:1px;height:1px;border:0;" +
+                "display:block;background:#02040a;";
+              frame.addEventListener("error", () => {
+                entry.ready = false;
+                entry.failed = true;
+                this.applyVisibility(entry);
+                this.emit(entry.id, "onEngineError", "Stellarium frame failed");
+              });
+              entry.frame = frame;
+              wrapper.appendChild(frame);
+              this.applyLayout(entry);
+              this.applyVisibility(entry);
+            })
+            .catch(error => {
+              if (!entry.alive) return;
+              entry.ready = false;
+              entry.failed = true;
+              this.applyVisibility(entry);
+              this.emit(entry.id, "onEngineError", String(error && error.message || error));
+            });
+          return entry;
+        },
+
+        mount(id, clipLeft, clipTop, clipWidth, clipHeight,
+              frameLeft, frameTop, frameWidth, frameHeight, radius, active, holesJson) {
+          let entry = this.entries.get(id);
+          if (!entry) entry = this.createEntry(id);
+          entry.active = Boolean(active);
+          entry.rect = {
+            left: Math.max(0, Number(clipLeft) || 0),
+            top: Math.max(0, Number(clipTop) || 0),
+            width: Math.max(0, Number(clipWidth) || 0),
+            height: Math.max(0, Number(clipHeight) || 0),
+            frameLeft: Number(frameLeft) || 0,
+            frameTop: Number(frameTop) || 0,
+            frameWidth: Math.max(0, Number(frameWidth) || 0),
+            frameHeight: Math.max(0, Number(frameHeight) || 0),
+            radius: Math.max(0, Number(radius) || 0),
+            holes: this.parseHoles(holesJson)
+          };
+          if (entry.active) this.activeId = id;
+          else if (this.activeId === id) this.activeId = null;
+          this.applyLayout(entry);
+          this.applyVisibility(entry);
+        },
+
+        parseHoles(raw) {
+          try {
+            const values = JSON.parse(String(raw || "[]"));
+            if (!Array.isArray(values)) return [];
+            return values.slice(0, 24).map(item => {
+              if (!Array.isArray(item) || item.length < 4) return null;
+              const numbers = item.slice(0, 4).map(Number);
+              if (numbers.some(value => !Number.isFinite(value))) return null;
+              return numbers;
+            }).filter(Boolean);
+          } catch (_) {
+            return [];
+          }
+        },
+
+        setActive(id, active) {
+          const entry = this.entries.get(id);
+          if (!entry) return;
+          entry.active = Boolean(active);
+          if (entry.active) this.activeId = id;
+          else if (this.activeId === id) this.activeId = null;
+          this.applyVisibility(entry);
+        },
+
+        applyLayout(entry) {
+          const rect = entry.rect;
+          if (!rect) return;
+          const wrapper = entry.wrapper;
+          wrapper.style.left = px(rect.left);
+          wrapper.style.top = px(rect.top);
+          wrapper.style.width = px(rect.width);
+          wrapper.style.height = px(rect.height);
+          wrapper.style.borderRadius = px(rect.radius);
+          const holes = (rect.holes || []).map(hole => {
+            const x1 = Math.max(0, Math.min(rect.width, hole[0]));
+            const y1 = Math.max(0, Math.min(rect.height, hole[1]));
+            const x2 = Math.max(x1, Math.min(rect.width, hole[0] + hole[2]));
+            const y2 = Math.max(y1, Math.min(rect.height, hole[1] + hole[3]));
+            return [x1, y1, x2, y2];
+          }).filter(hole => hole[2] - hole[0] > 0.5 && hole[3] - hole[1] > 0.5);
+          let clipPath = "none";
+          if (holes.length > 0) {
+            const outer = `M0,0 H${rect.width} V${rect.height} H0 Z`;
+            const inner = holes.map(hole =>
+              `M${hole[0]},${hole[1]} V${hole[3]} H${hole[2]} V${hole[1]} Z`
+            ).join(" ");
+            clipPath = `path("${outer} ${inner}")`;
+          }
+          wrapper.style.clipPath = clipPath;
+          wrapper.style.webkitClipPath = clipPath;
+          if (entry.frame) {
+            entry.frame.style.left = px(rect.frameLeft);
+            entry.frame.style.top = px(rect.frameTop);
+            entry.frame.style.width = px(rect.frameWidth);
+            entry.frame.style.height = px(rect.frameHeight);
+          }
+        },
+
+        applyVisibility(entry) {
+          const rect = entry.rect;
+          const visible = Boolean(
+            entry.ready && entry.active && !entry.failed && rect &&
+            rect.width > 0 && rect.height > 0
+          );
+          entry.wrapper.style.opacity = visible ? "1" : "0";
+          entry.wrapper.style.pointerEvents = visible ? "auto" : "none";
+        },
+
+        call(method, args) {
+          let entry = this.activeId ? this.entries.get(this.activeId) : null;
+          if (!entry || !entry.ready) {
+            this.entries.forEach(candidate => {
+              if (!entry && candidate.ready) entry = candidate;
+            });
+          }
+          if (!entry || !entry.ready || !entry.frame || !entry.frame.contentWindow) return false;
+          const api = entry.frame.contentWindow.MercStarMap;
+          if (!api || typeof api[method] !== "function") return false;
+          try {
+            api[method].apply(api, args || []);
+            return true;
+          } catch (error) {
+            console.error("Stellarium call failed", method, error);
+            return false;
+          }
+        },
+
+        unmount(id) {
+          const entry = this.entries.get(id);
+          this.callbacks.delete(id);
+          if (!entry) return;
+          entry.alive = false;
+          if (this.activeId === id) this.activeId = null;
+          entry.wrapper.remove();
+          this.entries.delete(id);
+        }
+      };
+
+      window.IndigoStellariumHost = host;
+    }());
+  </script>
 </body>
 </html>

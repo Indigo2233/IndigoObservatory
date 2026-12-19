@@ -11,6 +11,7 @@
 | 文档 | 内容 |
 |---|---|
 | [`INTERACTION_GUIDELINES.md`](INTERACTION_GUIDELINES.md) | 全应用交互规范 |
+| [`BUSINESS_UI_DESIGN_PRINCIPLES.md`](BUSINESS_UI_DESIGN_PRINCIPLES.md) | Android 本机、Android 远程与 Web 远程共用业务界面的设计原则 |
 | [`OBSERVING_WORKFLOW_DESIGN.md`](OBSERVING_WORKFLOW_DESIGN.md) | 观测流程、导航与校准任务设计 |
 | [`DESIGN_NOTES.md`](DESIGN_NOTES.md) | 已确定的交互、协议和科学边界 |
 | [`PHONE_PLATE_SOLVE_PLAN.md`](PHONE_PLATE_SOLVE_PLAN.md) | 手机、主镜、辅助相机和架台的指向与校准契约 |

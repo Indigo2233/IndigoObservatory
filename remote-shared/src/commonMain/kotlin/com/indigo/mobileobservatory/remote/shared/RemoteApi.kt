@@ -113,14 +113,32 @@ class RemoteApi(
         checkResponse(response, body)
         val root = runCatching {
             remoteJson.parseToJsonElement(body).jsonObject
-        }.getOrNull() ?: throw RemoteProtocolException("Host 返回了无效的下载授权")
+        }.getOrNull() ?: throw RemoteProtocolException("主机返回了无效的下载授权")
         val url = root.str("url")?.takeIf(String::isNotBlank)
-            ?: throw RemoteProtocolException("Host 未返回下载地址")
+            ?: throw RemoteProtocolException("主机未返回下载地址")
         return when {
             url.startsWith("http://") || url.startsWith("https://") -> url
             url.startsWith("/") -> "$rootUrl$url"
             else -> "$rootUrl/$url"
         }
+    }
+
+    suspend fun fetchFileBytes(
+        fileId: String,
+        controlCredential: String? = null
+    ): ByteArray {
+        val ticketUrl = requestDownloadTicket(fileId, controlCredential)
+        val response = if (ticketUrl.startsWith(rootUrl)) {
+            get(ticketUrl.removePrefix(rootUrl), controlCredential)
+        } else {
+            httpClient.get(ticketUrl) {
+                applySessionHeaders(controlCredential)
+            }
+        }
+        if (response.status.value == 200) return response.readRawBytes()
+        val body = response.bodyAsText()
+        checkResponse(response, body)
+        throw RemoteApiException(response.status.value, "主机返回了空文件")
     }
 
     suspend fun requestControl(
@@ -138,7 +156,7 @@ class RemoteApi(
         if (code == 401) {
             throw RemoteApiException(
                 code,
-                parseErrorMessage(body) ?: "会话已失效，请重新扫码",
+                parseErrorMessage(body) ?: "连接已失效，请重新扫码",
                 requiresNewSession = true
             )
         }
@@ -164,7 +182,7 @@ class RemoteApi(
             )
         }
         checkResponse(response, body)
-        throw RemoteApiException(code, "Host 返回了无效的控制响应")
+        throw RemoteApiException(code, "主机返回了无效的控制响应")
     }
 
     private suspend fun get(path: String, controlCredential: String? = null): HttpResponse =
@@ -188,17 +206,17 @@ class RemoteApi(
                     .getOrNull()
                     ?.let { (it as? JsonPrimitive)?.content }
                 if (ok == "false") {
-                    throw RemoteProtocolException(parseErrorMessage(body) ?: "Host 返回错误")
+                    throw RemoteProtocolException(parseErrorMessage(body) ?: "主机返回错误")
                 }
             }
             return
         }
         val message = parseErrorMessage(body) ?: when (code) {
-            401 -> "会话已失效，请重新扫码"
-            403 -> "当前会话无权执行此操作"
-            404 -> "Host 未提供此资源"
-            409 -> "另一个控制端正在操作 Host"
-            else -> "Host 请求失败（HTTP $code）"
+            401 -> "连接已失效，请重新扫码"
+            403 -> "当前没有此操作权限"
+            404 -> "主机未提供此资源"
+            409 -> "另一个控制端正在操作"
+            else -> "主机请求失败（HTTP $code）"
         }
         throw RemoteApiException(code, message, requiresNewSession = code == 401)
     }

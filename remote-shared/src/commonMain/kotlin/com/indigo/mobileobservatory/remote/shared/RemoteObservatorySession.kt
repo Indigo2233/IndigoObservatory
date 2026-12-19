@@ -1,0 +1,711 @@
+package com.indigo.mobileobservatory.remote.shared
+
+import com.indigo.mobileobservatory.camera.CaptureSelection
+import com.indigo.mobileobservatory.camera.GainCapability
+import com.indigo.mobileobservatory.camera.GainValueNormalizer
+import com.indigo.mobileobservatory.stacking.CalibrationType
+import com.indigo.mobileobservatory.ui.components.RecordLimit
+import com.indigo.mobileobservatory.ui.components.RecordLimitType
+import com.indigo.mobileobservatory.ui.model.ObservatoryCameraUi
+import com.indigo.mobileobservatory.ui.model.ObservatoryCapabilities
+import com.indigo.mobileobservatory.ui.model.ObservatoryControlActions
+import com.indigo.mobileobservatory.ui.model.ObservatoryControlUi
+import com.indigo.mobileobservatory.ui.model.ObservatoryCoverUi
+import com.indigo.mobileobservatory.ui.model.ObservatoryDewHeaterUi
+import com.indigo.mobileobservatory.ui.model.ObservatoryDeviceCandidate
+import com.indigo.mobileobservatory.ui.model.ObservatoryEquipmentDevice
+import com.indigo.mobileobservatory.ui.model.ObservatoryEquipmentUi
+import com.indigo.mobileobservatory.ui.model.ObservatoryFeedbackUi
+import com.indigo.mobileobservatory.ui.model.ObservatoryFilterWheelUi
+import com.indigo.mobileobservatory.ui.model.ObservatoryFocuserUi
+import com.indigo.mobileobservatory.ui.model.ObservatoryGuideUi
+import com.indigo.mobileobservatory.ui.model.ObservatoryMediaCategory
+import com.indigo.mobileobservatory.ui.model.ObservatoryMediaItem
+import com.indigo.mobileobservatory.ui.model.ObservatoryMediaPreviewUi
+import com.indigo.mobileobservatory.ui.model.ObservatoryMediaUi
+import com.indigo.mobileobservatory.ui.model.ObservatoryMountUi
+import com.indigo.mobileobservatory.ui.model.ObservatoryPlateSolveUi
+import com.indigo.mobileobservatory.ui.model.ObservatoryPolarSolveUi
+import com.indigo.mobileobservatory.ui.model.ObservatoryPowerBoxUi
+import com.indigo.mobileobservatory.ui.model.ObservatoryRecordingUi
+import com.indigo.mobileobservatory.ui.model.ObservatoryRole
+import com.indigo.mobileobservatory.ui.model.ObservatoryRoiUi
+import com.indigo.mobileobservatory.ui.model.ObservatoryRotatorUi
+import com.indigo.mobileobservatory.ui.model.ObservatorySequenceUi
+import com.indigo.mobileobservatory.ui.model.ObservatorySessionPhase
+import com.indigo.mobileobservatory.ui.model.ObservatorySessionUi
+import com.indigo.mobileobservatory.ui.model.ObservatorySolarScanUi
+import com.indigo.mobileobservatory.ui.model.ObservatorySolveHintsUi
+import com.indigo.mobileobservatory.ui.model.ObservatoryStackUi
+import com.indigo.mobileobservatory.ui.model.ObservatoryTargetSelectionUi
+import com.indigo.mobileobservatory.ui.model.ObservatoryTargetUi
+import com.indigo.mobileobservatory.ui.model.defaultObservatoryTargets
+
+fun RemoteUiState.toObservatorySessionUi(): ObservatorySessionUi {
+    val snap = snapshot
+    val phase = when (phase) {
+        RemoteConnectionPhase.STOPPED -> ObservatorySessionPhase.DISCONNECTED
+        RemoteConnectionPhase.CONNECTING -> ObservatorySessionPhase.CONNECTING
+        RemoteConnectionPhase.CONNECTED -> ObservatorySessionPhase.CONNECTED
+        RemoteConnectionPhase.RECONNECTING -> ObservatorySessionPhase.RECONNECTING
+        RemoteConnectionPhase.ERROR -> ObservatorySessionPhase.ERROR
+    }
+    val role = when {
+        snap == null -> ObservatoryRole.VIEW
+        snap.role == RemoteWorkspaceRole.CONTROL -> ObservatoryRole.CONTROL
+        else -> ObservatoryRole.VIEW
+    }
+    val connected = phase == ObservatorySessionPhase.CONNECTED || phase == ObservatorySessionPhase.RECONNECTING
+    val heldByOther = snap?.control?.held == true && !isController
+    val control = ObservatoryControlUi(
+        role = role,
+        isController = isController,
+        heldByOther = heldByOther,
+        busy = controlBusy,
+        expiresAt = snap?.control?.expiresAt,
+        canClaim = connected && role == ObservatoryRole.CONTROL && !isController && !heldByOther && !controlBusy,
+        canTakeover = connected && role == ObservatoryRole.CONTROL && !isController && heldByOther && !controlBusy,
+        canRelease = connected && role == ObservatoryRole.CONTROL && isController,
+        reason = when {
+            !connected -> "尚未连接"
+            role == ObservatoryRole.VIEW -> "此连接为只读观看"
+            heldByOther -> "另一个控制端正在操作"
+            !isController -> "需要先申请控制权"
+            else -> null
+        }
+    )
+    val capabilities = if (snap == null) ObservatoryCapabilities() else ObservatoryCapabilities(
+        camera = snap.supports("camera.exposure") || snap.supports("camera.gain"),
+        mount = snap.supports("mount.goto") || snap.supports("mount.connect"),
+        guide = snap.supports("guide.control") || snap.supports("guide.cameraSettings"),
+        planTasks = snap.supports("sequence.simple") || snap.supports("stack.control"),
+        sequence = snap.supports("sequence.simple"),
+        sequenceTargetAdd = false,
+        liveStack = snap.supports("stack.control"),
+        plateSolve = snap.supports("plate.solve"),
+        polarSolve = snap.supports("polar.solve"),
+        solarScan = snap.supports("solar.scan"),
+        accessories = snap.supports("filterWheel.control") ||
+            snap.supports("cover.control") ||
+            snap.supports("rotator.control") ||
+            snap.supports("powerBox.control"),
+        filesRead = snap.supports("files.browse") && canControl,
+        filesWrite = canControl && snap.supports("files.browse") &&
+            (snap.supports("files.trash") || snap.supports("files.browse")),
+        filesImport = canControl && snap.supports("files.import"),
+        filesDownload = canControl && snap.supports("files.browse"),
+        imageEdit = false,
+        postStack = false,
+        starMap = snap.supports("mount.goto") || snap.supports("mount.manualLease"),
+        targetLibrary = true
+    )
+    val feedback = feedback?.let {
+        ObservatoryFeedbackUi(
+            id = it.atMs,
+            ok = it.ok,
+            message = it.message
+        )
+    }
+    val camera = snap?.let { mapCamera(it, this) } ?: ObservatoryCameraUi()
+    val mount = snap?.let { mapMount(it, this) } ?: ObservatoryMountUi()
+    val guide = snap?.let { mapGuide(it) } ?: ObservatoryGuideUi()
+    val sequence = snap?.sequence?.let {
+        ObservatorySequenceUi(
+            phase = it.phase,
+            message = it.message,
+            framesDone = it.framesDone,
+            plannedFrames = it.plannedFrames,
+            locked = it.locked,
+            requiresSkip = it.requiresSkip,
+            title = it.title,
+            raHours = it.raHours,
+            decDegrees = it.decDegrees,
+            positionAngleDeg = it.positionAngleDeg,
+            exposureSeconds = it.exposureSeconds,
+            gain = it.gain,
+            count = it.count,
+            rowCount = it.rowCount,
+            targetCount = it.targetCount,
+            mode = it.mode,
+            slewBefore = it.slewBefore,
+            centerBefore = it.centerBefore,
+            guideBefore = it.guideBefore,
+            autofocusBefore = it.autofocusBefore,
+            templates = it.templates,
+            setTemplates = it.setTemplates,
+            savedTargets = it.savedTargets
+        )
+    } ?: ObservatorySequenceUi()
+    val stack = snap?.stack?.let {
+        ObservatoryStackUi(
+            phase = it.phase,
+            target = it.target,
+            received = it.received,
+            accepted = it.accepted,
+            rejected = it.rejected,
+            dropped = it.dropped,
+            exposureSeconds = it.exposureSeconds,
+            stars = it.stars,
+            rmsPixels = it.rmsPixels,
+            rotationDegrees = it.rotationDegrees,
+            reason = it.reason
+        )
+    } ?: ObservatoryStackUi()
+    val plateSolve = snap?.plateSolve?.let {
+        ObservatoryPlateSolveUi(
+            status = it.status,
+            message = it.message,
+            raDeg = it.raDeg,
+            decDeg = it.decDeg,
+            raHms = it.raHms,
+            decDms = it.decDms,
+            fovWidthDeg = it.fovWidthDeg,
+            fovHeightDeg = it.fovHeightDeg,
+            rotationDeg = it.rotationDeg,
+            arcsecPerPixel = it.arcsecPerPixel,
+            elapsedMs = it.elapsedMs,
+            matchedStars = it.matchedStars,
+            rmsResidualDeg = it.rmsResidualDeg,
+            confidence = it.confidence,
+            measuredFocalLengthMm = it.measuredFocalLengthMm,
+            imageWidth = it.imageWidth,
+            imageHeight = it.imageHeight,
+            hints = it.hints.let { hints ->
+                ObservatorySolveHintsUi(
+                    width = hints.width,
+                    height = hints.height,
+                    pixelSizeUm = hints.pixelSizeUm,
+                    focalLengthMm = hints.focalLengthMm,
+                    binning = hints.binning,
+                    fovHeightDeg = hints.fovHeightDeg,
+                    instrumentName = hints.instrumentName
+                )
+            },
+            sequence = it.sequence
+        )
+    } ?: ObservatoryPlateSolveUi()
+    val polarSolve = snap?.polarSolve?.let {
+        ObservatoryPolarSolveUi(
+            sequence = it.sequence,
+            status = it.status,
+            message = it.message,
+            raDeg = it.raDeg,
+            decDeg = it.decDeg,
+            fovWidthDeg = it.fovWidthDeg,
+            fovHeightDeg = it.fovHeightDeg,
+            rotationDeg = it.rotationDeg,
+            arcsecPerPixel = it.arcsecPerPixel,
+            elapsedMs = it.elapsedMs,
+            matchedStars = it.matchedStars,
+            rmsResidualDeg = it.rmsResidualDeg,
+            confidence = it.confidence,
+            capturedAtMs = it.capturedAtMs,
+            imageWidth = it.imageWidth,
+            imageHeight = it.imageHeight
+        )
+    } ?: ObservatoryPolarSolveUi()
+    val solar = snap?.solarScan?.let {
+        ObservatorySolarScanUi(
+            hardwareActive = it.hardwareActive,
+            manualTrialPreparing = it.manualTrialPreparing,
+            manualTrialRecording = it.manualTrialRecording,
+            trialMoving = it.trialMoving,
+            mountTesting = it.mountTesting,
+            busy = it.busy,
+            phase = it.phase,
+            progress = it.progress,
+            currentLeg = it.currentLeg,
+            totalLegs = it.totalLegs,
+            completedLegs = it.completedLegs,
+            currentDirection = it.currentDirection,
+            slitMode = it.slitMode,
+            message = it.message,
+            weakFrames = it.weakFrames,
+            hasRuns = it.hasRuns,
+            manualDirection = solarManualDirection
+        )
+    } ?: ObservatorySolarScanUi()
+
+    val equipment = snap?.let { mapEquipment(it, this) } ?: ObservatoryEquipmentUi()
+    val media = mapMedia(snap, this)
+    val defaultTargets = defaultObservatoryTargets()
+    val savedName = snap?.capture?.targetName
+    val selectedTarget = savedName?.takeIf(String::isNotBlank)?.let { name ->
+        resolveObservatoryTarget(name, defaultTargets)
+    }
+    val targets = ObservatoryTargetSelectionUi(
+        selected = selectedTarget,
+        catalog = defaultTargets
+    )
+
+    return ObservatorySessionUi(
+        phase = phase,
+        message = message,
+        baseUrl = baseUrl,
+        role = role,
+        control = control,
+        capabilities = capabilities,
+        feedback = feedback,
+        camera = camera,
+        mount = mount,
+        guide = guide,
+        sequence = sequence,
+        stack = stack,
+        plateSolve = plateSolve,
+        polarSolve = polarSolve,
+        solarScan = solar,
+        equipment = equipment,
+        media = media,
+        mediaPreview = mediaPreview?.let {
+            ObservatoryMediaPreviewUi(
+                itemId = it.itemId,
+                name = it.name,
+                kind = it.kind,
+                bitmap = it.bitmap,
+                loading = it.loading,
+                error = it.error
+            )
+        },
+        targets = targets,
+        preview = preview?.bitmap,
+        guidePreview = guidePreview?.bitmap,
+        lastUpdatedAtMs = lastUpdatedAtMs,
+        hostClients = snap?.host?.clients,
+        hostAddresses = snap?.host?.addresses.orEmpty(),
+        hostHotspotSsid = snap?.host?.hotspotSsid,
+        batteryPercent = snap?.power?.batteryPercent,
+        externalPower = snap?.power?.externalPower == true,
+        thermalStatus = snap?.power?.thermalStatus ?: 0
+    )
+}
+
+private fun mapCamera(snapshot: RemoteSnapshot, state: RemoteUiState): ObservatoryCameraUi {
+    val camera = snapshot.camera
+    val gain = camera.gainCapability?.let { info ->
+        val step = info.step.toFloat().takeIf { it.isFinite() && it > 0f } ?: 1f
+        GainCapability(
+            label = info.label,
+            unit = info.unit,
+            min = info.min.toFloat(),
+            max = info.max.toFloat(),
+            step = step,
+            defaultValue = info.defaultValue.toFloat(),
+            decimalPlaces = GainValueNormalizer.decimalPlacesForStep(step),
+            writable = info.writable
+        )
+    }
+    val calibration = cameraSelectionCalibration(snapshot.capture.calibration)
+    val recording = snapshot.recording
+    val limit = when (recording.limitType.uppercase()) {
+        "FRAMES" -> RecordLimit(RecordLimitType.FRAMES, recording.limitValue)
+        "TIME" -> RecordLimit(RecordLimitType.TIME, recording.limitValue)
+        else -> RecordLimit(RecordLimitType.NONE, 0)
+    }
+    return ObservatoryCameraUi(
+        connected = camera.connected,
+        connecting = !camera.connected &&
+            camera.state.contains("connect", ignoreCase = true) &&
+            !camera.state.contains("disconnect", ignoreCase = true),
+        state = camera.state,
+        name = camera.name,
+        serialNumber = camera.serialNumber,
+        sensorName = camera.sensorName,
+        simulated = camera.simulated,
+        exposureUs = camera.exposureUs.toFloat(),
+        exposureMinUs = (camera.exposureUiMinUs ?: camera.exposureMinUs ?: 100.0).toFloat(),
+        exposureMaxUs = (camera.exposureUiMaxUs ?: camera.exposureMaxUs ?: 1_000_000.0).toFloat(),
+        gain = camera.gain.toFloat(),
+        gainCapability = gain,
+        gainBusy = false,
+        offset = camera.offset?.toFloat(),
+        offsetLabel = camera.offsetLabel.ifBlank { "Offset" },
+        offsetMin = camera.offsetMin?.toFloat(),
+        offsetMax = camera.offsetMax?.toFloat(),
+        binning = camera.binning,
+        pixelFormat = camera.pixelFormat,
+        supportedPixelFormats = camera.supportedPixelFormats,
+        readoutMode = camera.readoutMode,
+        supportedReadoutModes = camera.supportedReadoutModes,
+        usbBandwidth = camera.usbBandwidth,
+        usbBandwidthRange = if (camera.usbBandwidthMin != null && camera.usbBandwidthMax != null) {
+            camera.usbBandwidthMin..camera.usbBandwidthMax
+        } else null,
+        imagingWidth = camera.imagingWidth,
+        imagingHeight = camera.imagingHeight,
+        roi = ObservatoryRoiUi(
+            x = camera.roi.x,
+            y = camera.roi.y,
+            width = camera.roi.width,
+            height = camera.roi.height,
+            minWidth = camera.roiMinWidth,
+            minHeight = camera.roiMinHeight,
+            widthStep = camera.roiWidthStep,
+            heightStep = camera.roiHeightStep,
+            offsetXStep = camera.roiOffsetXStep,
+            offsetYStep = camera.roiOffsetYStep
+        ),
+        supportsRoi = camera.supportsRoi && snapshot.supports("camera.roi"),
+        previewPaused = camera.previewPaused,
+        fps = camera.fps.toFloat(),
+        autoStretch = camera.autoStretch,
+        lp750Enabled = camera.lp750Enabled,
+        longExposureEnabled = camera.longExposureEnabled,
+        autoExposureMode = camera.autoExposureMode,
+        awbMode = camera.awbMode,
+        cfa = camera.cfa,
+        coolingSupported = camera.coolingSupported,
+        coolerOn = camera.coolerOn,
+        targetTempTenths = camera.targetTempTenths,
+        targetTempMinTenths = camera.targetTempMinTenths,
+        targetTempMaxTenths = camera.targetTempMaxTenths,
+        sensorTempC = camera.sensorTemperatureC,
+        coolingPowerPct = camera.coolingPowerPct,
+        rampStatus = camera.rampStatus,
+        captureSelection = CaptureSelection(
+            targetName = snapshot.capture.targetName,
+            calibration = calibration
+        ),
+        captureFormat = snapshot.capture.captureFormat,
+        recordFormat = snapshot.capture.recordFormat,
+        recording = ObservatoryRecordingUi(
+            active = recording.active,
+            finalizing = recording.finalizing,
+            format = recording.format,
+            limit = limit,
+            frameCount = recording.frameCount,
+            durationMs = recording.durationMs,
+            bytes = recording.bytes
+        )
+    )
+}
+
+private fun cameraSelectionCalibration(value: String?): CalibrationType? =
+    value?.takeIf(String::isNotBlank)?.let { code ->
+        CalibrationType.entries.firstOrNull { it.name.equals(code, ignoreCase = true) }
+    }
+
+private fun mapMount(snapshot: RemoteSnapshot, state: RemoteUiState): ObservatoryMountUi {
+    val mount = snapshot.mount
+    return ObservatoryMountUi(
+        connected = mount.connected,
+        state = mount.state,
+        moving = mount.moving,
+        motion = mount.motion,
+        motionLabel = mount.motionLabel,
+        trackingEnabled = mount.trackingEnabled,
+        trackingRate = mount.trackingRate,
+        slewRate = mount.slewRate,
+        busy = mount.busy || state.busyCommand?.startsWith("mount.") == true,
+        raHours = mount.raHours,
+        decDegrees = mount.decDegrees,
+        siteLatitudeDeg = mount.siteLatitudeDeg,
+        siteLongitudeDeg = mount.siteLongitudeDeg,
+        timeEpochMillis = mount.timeEpochMillis,
+        canGoto = mount.canGoto,
+        canHome = mount.canHome,
+        canStop = mount.canStop,
+        manualDirection = state.manualDirection,
+        precisionGotoPhase = mount.precisionGotoPhase,
+        precisionGotoMessage = mount.precisionGotoMessage,
+        precisionGotoActive = mount.precisionGotoPhase != null &&
+            !mount.precisionGotoPhase.equals("IDLE", ignoreCase = true) &&
+            !mount.precisionGotoPhase.equals("COMPLETED", ignoreCase = true) &&
+            !mount.precisionGotoPhase.equals("FAILED", ignoreCase = true)
+    )
+}
+
+private fun mapGuide(snapshot: RemoteSnapshot): ObservatoryGuideUi {
+    val guide = snapshot.guide
+    val gain = GainCapability(
+        min = 0f,
+        max = 100f,
+        step = 1f,
+        defaultValue = guide.gain.toFloat(),
+        decimalPlaces = 2,
+        writable = true
+    )
+    return ObservatoryGuideUi(
+        connected = guide.connected,
+        running = guide.running,
+        calibrating = guide.calibrating,
+        locked = guide.locked,
+        exposing = guide.exposing,
+        status = guide.status,
+        exposureUs = guide.exposureUs.toFloat(),
+        gain = guide.gain.toFloat(),
+        gainCapability = guide.gainCapability?.let { info ->
+            val step = info.step.toFloat().takeIf { it.isFinite() && it > 0f } ?: 1f
+            GainCapability(
+                label = info.label,
+                unit = info.unit,
+                min = info.min.toFloat(),
+                max = info.max.toFloat(),
+                step = step,
+                defaultValue = info.defaultValue.toFloat(),
+                decimalPlaces = GainValueNormalizer.decimalPlacesForStep(step),
+                writable = info.writable
+            )
+        },
+        pixelFormat = guide.pixelFormat,
+        supportedPixelFormats = guide.supportedPixelFormats,
+        readoutMode = guide.readoutMode,
+        supportedReadoutModes = guide.supportedReadoutModes,
+        multiStarEnabled = guide.multiStarEnabled,
+        hasPrimaryStar = guide.hasPrimaryStar,
+        starCount = guide.starCount,
+        raRmsPx = guide.raRmsPx,
+        decRmsPx = guide.decRmsPx,
+        totalRmsPx = guide.totalRmsPx,
+        algorithm = guide.algorithm,
+        decAlgorithm = guide.decAlgorithm,
+        calibrationState = guide.calibrationState,
+        calibrationSteps = guide.calibrationSteps,
+        calibrationDistancePx = guide.calibrationDistancePx,
+        calibrationPulseMs = guide.calibrationPulseMs,
+        raAggressiveness = guide.raAggressiveness,
+        decAggressiveness = guide.decAggressiveness,
+        minMovePx = guide.minMovePx,
+        decMinMovePx = guide.decMinMovePx,
+        reverseRa = guide.reverseRa,
+        reverseDec = guide.reverseDec
+    )
+}
+
+private fun mapEquipment(snapshot: RemoteSnapshot, state: RemoteUiState): ObservatoryEquipmentUi {
+    val canControl = state.canControl
+    val mainCandidates = snapshot.devices.mainCameras.map { device ->
+        ObservatoryDeviceCandidate(
+            key = device.serialNumber.ifBlank { "camera-${device.index}" },
+            label = device.name.ifBlank { "相机 ${device.index + 1}" },
+            serialNumber = device.serialNumber.ifBlank { null },
+            destination = "CAMERA"
+        )
+    }
+    val guideCandidates = snapshot.devices.guideCameras.map { device ->
+        ObservatoryDeviceCandidate(
+            key = device.serialNumber.ifBlank { "guide-${device.index}" },
+            label = device.name.ifBlank { "导星相机 ${device.index + 1}" },
+            serialNumber = device.serialNumber.ifBlank { null },
+            destination = "GUIDE"
+        )
+    }
+    val accessories = snapshot.devices.accessories
+    fun accessoryCandidates(type: String): List<ObservatoryDeviceCandidate> = accessories
+        .filter { accessory ->
+            accessory.type.equals(type, ignoreCase = true) ||
+                (type == "FILTER" && accessory.type.contains("FILTER", ignoreCase = true)) ||
+                (type == "COVER" && accessory.type.contains("COVER", ignoreCase = true)) ||
+                (type == "POWER" && accessory.type.contains("POWER", ignoreCase = true))
+        }
+        .map { accessory ->
+            ObservatoryDeviceCandidate(
+                key = accessory.usbDeviceId.toString(),
+                label = accessory.name.ifBlank { accessory.type },
+                usbDeviceId = accessory.usbDeviceId,
+                destination = type
+            )
+        }
+    val camera = snapshot.camera
+    val mount = snapshot.mount
+    val guide = snapshot.guide
+    val accessoriesInfo = snapshot.accessories
+    val devices = listOf(
+        ObservatoryEquipmentDevice(
+            key = "main_camera",
+            label = "主相机",
+            connected = camera.connected,
+            detail = camera.name ?: camera.state,
+            candidates = if (canControl) mainCandidates else emptyList()
+        ),
+        ObservatoryEquipmentDevice(
+            key = "guide_camera",
+            label = "导星相机",
+            connected = guide.connected,
+            detail = guide.status,
+            candidates = if (canControl) guideCandidates else emptyList()
+        ),
+        ObservatoryEquipmentDevice(
+            key = "mount",
+            label = "赤道仪",
+            connected = mount.connected,
+            detail = mount.motionLabel.ifBlank { mount.state }
+        ),
+        ObservatoryEquipmentDevice(
+            key = "cooler",
+            label = "制冷",
+            connected = camera.connected && camera.coolingSupported,
+            detail = camera.sensorTemperatureC?.let { "${formatFixed(it, 1)} °C" } ?: camera.state
+        ),
+        ObservatoryEquipmentDevice(
+            key = "filter_wheel",
+            label = "滤镜轮",
+            connected = accessoriesInfo.filterWheel.connected,
+            detail = accessoriesInfo.filterWheel.name,
+            candidates = if (canControl) accessoryCandidates("FILTER") else emptyList()
+        ),
+        ObservatoryEquipmentDevice(
+            key = "focuser",
+            label = "调焦器",
+            connected = snapshot.focuser.connected,
+            detail = snapshot.focuser.connected.then("${snapshot.focuser.position} 步", null),
+            candidates = if (canControl) accessoryCandidates("FOCUSER") else emptyList()
+        ),
+        ObservatoryEquipmentDevice(
+            key = "cover",
+            label = "平场罩与校准光源",
+            connected = accessoriesInfo.cover.connected,
+            detail = accessoriesInfo.cover.deviceInfo,
+            candidates = if (canControl) accessoryCandidates("COVER") else emptyList()
+        ),
+        ObservatoryEquipmentDevice(
+            key = "rotator",
+            label = "旋转器",
+            connected = accessoriesInfo.rotator.connected,
+            detail = accessoriesInfo.rotator.deviceInfo,
+            candidates = if (canControl) accessoryCandidates("ROTATOR") else emptyList()
+        ),
+        ObservatoryEquipmentDevice(
+            key = "power_box",
+            label = "电源盒",
+            connected = accessoriesInfo.powerBox.connected,
+            detail = null,
+            candidates = if (canControl) accessoryCandidates("POWER") else emptyList()
+        )
+    )
+    return ObservatoryEquipmentUi(
+        scanning = state.busyCommand == "accessory.scan",
+        devices = devices,
+        focuser = snapshot.focuser.let {
+            ObservatoryFocuserUi(
+                connected = it.connected,
+                position = it.position,
+                moving = it.moving,
+                temperatureC = it.temperatureC,
+                minPosition = it.minPosition,
+                maxPosition = it.maxPosition
+            )
+        },
+        filterWheel = accessoriesInfo.filterWheel.let {
+            ObservatoryFilterWheelUi(
+                connected = it.connected,
+                name = it.name,
+                slotCount = it.slotCount,
+                position = it.position,
+                slotNames = it.slotNames,
+                moving = it.moving,
+                bidirectional = it.bidirectional
+            )
+        },
+        cover = accessoriesInfo.cover.let {
+            ObservatoryCoverUi(
+                connected = it.connected,
+                deviceInfo = it.deviceInfo,
+                coverState = it.coverState,
+                calibratorState = it.calibratorState,
+                brightness = it.brightness,
+                maxBrightness = it.maxBrightness
+            )
+        },
+        rotator = accessoriesInfo.rotator.let {
+            ObservatoryRotatorUi(
+                connected = it.connected,
+                deviceInfo = it.deviceInfo,
+                angleDegrees = it.angleDegrees,
+                moving = it.moving,
+                reversed = it.reversed,
+                hold = it.hold,
+                supportsHold = it.supportsHold
+            )
+        },
+        powerBox = accessoriesInfo.powerBox.let { power ->
+            ObservatoryPowerBoxUi(
+                connected = power.connected,
+                ambientTemperatureC = power.ambientTemperatureC,
+                deviceTemperatureC = power.deviceTemperatureC,
+                humidityPercent = power.humidityPercent,
+                inputVoltageV = power.inputVoltageV,
+                outputPowerW = power.outputPowerW,
+                dcOutputs = power.dcOutputs,
+                usbOutputs = power.usbOutputs,
+                usbMasterEnabled = power.usbMasterEnabled,
+                usbMasterSupported = power.usbMasterSupported,
+                dewHeaters = power.dewHeaters.map { heater ->
+                    ObservatoryDewHeaterUi(
+                        index = heater.index,
+                        enabled = heater.enabled,
+                        mode = heater.mode,
+                        outputValue = heater.outputValue,
+                        supportedModes = heater.supportedModes,
+                        supportsEnabledSwitch = heater.supportsEnabledSwitch,
+                        manualOutputMaximum = heater.manualOutputMaximum
+                    )
+                }
+            )
+        }
+    )
+}
+
+private fun mapMedia(snapshot: RemoteSnapshot?, state: RemoteUiState): ObservatoryMediaUi {
+    val files = state.files
+    val category = when (files.scope) {
+        "captures" -> ObservatoryMediaCategory.PHOTOS
+        "recordings" -> ObservatoryMediaCategory.VIDEOS
+        "stack" -> ObservatoryMediaCategory.STACK_RESULTS
+        "trash" -> ObservatoryMediaCategory.TRASH
+        else -> ObservatoryMediaCategory.RECENT
+    }
+    val items = files.files.map { entry ->
+        ObservatoryMediaItem(
+            id = entry.id,
+            name = entry.name,
+            kind = entry.kind,
+            sizeBytes = entry.size,
+            modifiedMs = entry.modifiedMs,
+            expiresAtMs = entry.expiresAtMs,
+            scope = entry.scope
+        )
+    }
+    val canControl = state.canControl
+    return ObservatoryMediaUi(
+        loading = files.loading,
+        loaded = files.loaded,
+        category = category,
+        query = files.query,
+        total = files.total,
+        items = if (category == ObservatoryMediaCategory.TRASH) emptyList() else items,
+        trashItems = if (category == ObservatoryMediaCategory.TRASH) items else emptyList(),
+        error = files.error,
+        canImport = false,
+        canShare = false,
+        canEdit = false,
+        canPostStack = false,
+        canPlateSolve = canControl && snapshot?.supports("plate.solve") == true,
+        canDownload = canControl && snapshot?.supports("files.browse") == true
+    )
+}
+
+private fun Boolean.then(a: String, b: String?): String = if (this) a else b.orEmpty()
+
+private fun normalizeTargetLabel(value: String): String =
+    value.lowercase().filter { it.isLetterOrDigit() }
+
+private fun resolveObservatoryTarget(
+    savedName: String,
+    catalog: List<ObservatoryTargetUi>
+): ObservatoryTargetUi {
+    val needle = normalizeTargetLabel(savedName)
+    val matched = needle.takeIf(String::isNotEmpty)?.let {
+        catalog.firstOrNull { target ->
+            listOf(target.id, target.name, "${target.id} · ${target.name}").any { label ->
+                normalizeTargetLabel(label) == needle
+            } || target.aliases.any { alias -> normalizeTargetLabel(alias) == needle }
+        }
+    }
+    return matched ?: ObservatoryTargetUi(
+        id = savedName,
+        name = savedName,
+        type = "Saved target",
+        hasPosition = false
+    )
+}
+

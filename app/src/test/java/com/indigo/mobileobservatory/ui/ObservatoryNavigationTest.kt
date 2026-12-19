@@ -1,8 +1,8 @@
 package com.indigo.mobileobservatory.ui
 
-import com.indigo.mobileobservatory.ui.screens.ObservatoryDestination.*
-import com.indigo.mobileobservatory.ui.screens.ObservatoryNavigation
-import com.indigo.mobileobservatory.ui.screens.ObservatoryWorkspace.*
+import com.indigo.mobileobservatory.ui.navigation.ObservatoryDestination.*
+import com.indigo.mobileobservatory.ui.navigation.ObservatoryNavigation
+import com.indigo.mobileobservatory.ui.navigation.ObservatoryWorkspace.*
 import org.junit.Assert.*
 import org.junit.Test
 

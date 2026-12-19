@@ -25,9 +25,9 @@ internal fun interface RemoteWebAssetStore {
 }
 
 /**
- * Serves the Compose Multiplatform Web distribution embedded under
- * `assets/remote/compiled`. Only files that exist in the APK asset index can
- * be read, so arbitrary filesystem or traversal paths cannot be requested.
+ * Serves the embedded Web client and Stellarium sky assets. Only files in the
+ * APK asset index can be read, so arbitrary filesystem or traversal paths
+ * cannot be requested.
  */
 internal class AndroidRemoteWebAssetStore(private val context: Context) : RemoteWebAssetStore {
     private val assetIndex: Map<String, String> = buildAssetIndex(context)
@@ -71,6 +71,7 @@ internal class AndroidRemoteWebAssetStore(private val context: Context) : Remote
             }
         }
         scan("remote/compiled", "")
+        scan("stellarium", "stellarium")
         return result
     }
 
@@ -95,15 +96,20 @@ internal fun mimeTypeForAsset(path: String): String = when (path.substringAfterL
     "woff" -> "font/woff"
     "woff2" -> "font/woff2"
     "png" -> "image/png"
+    "webp" -> "image/webp"
     "jpg", "jpeg" -> "image/jpeg"
     "svg" -> "image/svg+xml"
     "ico" -> "image/x-icon"
+    "gz" -> "application/gzip"
+    "po", "md", "utf8" -> "text/plain; charset=utf-8"
     else -> "application/octet-stream"
 }
 
 internal fun cacheControlForAsset(path: String): String = when {
     path == "index.html" -> "no-cache"
     path == "indigo-remote.js" -> "no-cache"
+    path.startsWith("stellarium/") && path.endsWith(".html") -> "no-cache"
+    path.startsWith("stellarium/") -> "public, max-age=86400"
     isHashedRootAsset(path, ".wasm") -> "public, max-age=31536000, immutable"
     path.startsWith("composeResources/") -> "public, max-age=86400"
     else -> "no-cache"

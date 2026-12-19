@@ -1,0 +1,251 @@
+package com.indigo.mobileobservatory.ui
+
+import java.io.File
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class SharedUiArchitectureTest {
+    @Test
+    fun nativeAndRemoteUseSharedWorkspacesAndBusinessScreens() {
+        val shell = read("src/main/java/com/indigo/mobileobservatory/ui/screens/ObservatoryShell.kt")
+        val remoteApp = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/remote/shared/RemoteWorkspaceApp.kt"
+        )
+        val entries = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/components/ObservatoryNavigationEntries.kt"
+        )
+        val bottomBar = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/components/ObservatoryNavigation.kt"
+        )
+
+        assertTrue(shell.contains("observatoryNavigationEntries()"))
+        assertTrue(shell.contains("ObservatoryBottomBar("))
+        assertTrue(shell.contains("ObservatoryNavRail("))
+        assertTrue(shell.contains("AndroidEquipmentWorkspace("))
+        assertTrue(shell.contains("AndroidMediaWorkspace("))
+        assertTrue(shell.contains("ToolsScreen("))
+
+        assertTrue(remoteApp.contains("observatoryNavigationEntries()"))
+        assertTrue(remoteApp.contains("ObservatoryBottomBar("))
+        assertTrue(remoteApp.contains("ObservatoryNavRail("))
+        assertTrue(remoteApp.contains("ObservatoryStarMapScreen("))
+        assertTrue(remoteApp.contains("ObservatoryCaptureScreen("))
+        assertTrue(remoteApp.contains("ObservatoryMediaScreen("))
+        assertTrue(remoteApp.contains("ObservatoryEquipmentScreen("))
+        assertTrue(remoteApp.contains("ObservatoryToolsScreen("))
+        assertTrue(remoteApp.contains("ObservatorySequenceScreen("))
+        assertTrue(remoteApp.contains("ObservatoryGuideScreen("))
+        assertTrue(remoteApp.contains("ObservatoryStackScreen("))
+        assertTrue(remoteApp.contains("ObservatoryPlateSolveScreen("))
+        assertTrue(remoteApp.contains("ObservatoryPolarSolveScreen("))
+        assertTrue(remoteApp.contains("ObservatorySolarScanScreen("))
+        assertFalse(remoteApp.contains("RemoteWorkspaceTab"))
+        assertFalse(remoteApp.contains("OVERVIEW"))
+
+        assertTrue(entries.contains("ObservatoryWorkspace.STAR_MAP"))
+        assertTrue(entries.contains("ObservatoryWorkspace.CAPTURE"))
+        assertTrue(entries.contains("ObservatoryWorkspace.MEDIA"))
+        assertTrue(entries.contains("ObservatoryWorkspace.EQUIPMENT"))
+        assertTrue(entries.contains("ObservatoryWorkspace.TOOLS"))
+        assertTrue(bottomBar.contains("fun ObservatoryBottomBar("))
+        assertTrue(bottomBar.contains("fun ObservatoryNavRail("))
+
+        val legacyPanels = listOf(
+            "RemoteAccessoriesPanel.kt",
+            "RemoteCameraPanel.kt",
+            "RemoteDeviceControls.kt",
+            "RemoteFilesPanel.kt",
+            "RemoteMountPanel.kt",
+            "RemoteOverviewPanel.kt",
+            "RemotePreviewPanel.kt",
+            "RemoteRecordBar.kt",
+            "RemoteTasksPanel.kt",
+            "RemoteTheme.kt",
+            "RemoteUiParts.kt"
+        )
+        legacyPanels.forEach { name ->
+            assertFalse(
+                "legacy panel should be removed: $name",
+                File(
+                    "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/remote/shared/$name"
+                ).exists()
+            )
+        }
+    }
+
+    @Test
+    fun sharedThemeStatusAndControlsAreUsedByBothTargets() {
+        val mainActivity = read("src/main/java/com/indigo/mobileobservatory/MainActivity.kt")
+        val deviceBar = read(
+            "src/main/java/com/indigo/mobileobservatory/ui/screens/ObservatoryDeviceBar.kt"
+        )
+        val remoteApp = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/remote/shared/RemoteWorkspaceApp.kt"
+        )
+        val sharedStatus = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/components/ObservatoryDeviceStatuses.kt"
+        )
+        val nativeTools = read("src/main/java/com/indigo/mobileobservatory/ui/screens/ToolsScreen.kt")
+        val sharedTools = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/ObservatoryToolsScreen.kt"
+        )
+        val nativeEquipment = read(
+            "src/main/java/com/indigo/mobileobservatory/ui/screens/AndroidEquipmentWorkspace.kt"
+        )
+        val nativeMedia = read(
+            "src/main/java/com/indigo/mobileobservatory/ui/screens/AndroidMediaWorkspace.kt"
+        )
+        val sharedCapture = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/ObservatoryCaptureScreen.kt"
+        )
+        val sharedRecordBar = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/components/RecordBar.kt"
+        )
+        val sharedCaptureLayout = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/components/CapturePreviewLayout.kt"
+        )
+        val nativeViewer = read(
+            "src/main/java/com/indigo/mobileobservatory/ui/components/FullscreenImageViewer.kt"
+        )
+        val sharedViewer = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/components/ObservatoryFullscreenImageViewer.kt"
+        )
+        val plateSolve = read(
+            "src/main/java/com/indigo/mobileobservatory/ui/screens/PlateSolveScreen.kt"
+        )
+        val polar = read(
+            "src/main/java/com/indigo/mobileobservatory/ui/screens/PolarAlignmentScreen.kt"
+        )
+
+        assertTrue(mainActivity.contains("MobileObservatoryTheme("))
+        assertTrue(mainActivity.contains("SharedRemoteWorkspace("))
+        assertTrue(deviceBar.contains("ObservatoryStatusBar("))
+        assertTrue(sharedStatus.contains("observatoryDeviceStatuses("))
+        assertTrue(remoteApp.contains("MobileObservatoryTheme("))
+        assertTrue(remoteApp.contains("ObservatoryStatusBar("))
+        assertTrue(remoteApp.contains("observatoryDeviceStatuses(session)"))
+        assertTrue(nativeTools.contains("ObservatoryToolsScreen("))
+        assertTrue(sharedTools.contains("Res.string.observatory_tools_title"))
+        assertTrue(nativeEquipment.contains("ObservatoryEquipmentScreen("))
+        assertTrue(nativeMedia.contains("ObservatoryMediaScreen("))
+        assertTrue(sharedCapture.contains("RecordBar("))
+        assertTrue(sharedCapture.contains("ExposureSlider("))
+        assertTrue(sharedCapture.contains("GainControl("))
+        assertTrue(sharedRecordBar.contains("Res.string.observatory_record_capture_desc"))
+        assertTrue(sharedCaptureLayout.contains("fun CapturePreviewLayout("))
+        assertTrue(sharedCaptureLayout.contains("fun PortraitCaptureControls("))
+        assertFalse(
+            File("app/src/main/java/com/indigo/mobileobservatory/ui/components/CapturePreviewLayout.kt").exists()
+        )
+        assertTrue(nativeViewer.contains("ObservatoryFullscreenImageViewer("))
+        assertTrue(sharedViewer.contains("detectTransformGestures"))
+        assertTrue(remoteApp.contains("ObservatoryFullscreenImageViewer("))
+        assertTrue(plateSolve.contains("SolveOpticsFields("))
+        assertTrue(polar.contains("SolveOpticsFields("))
+    }
+
+    @Test
+    fun oneSessionModelDrivesNativeAndRemoteTargets() {
+        val model = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/model/ObservatorySession.kt"
+        )
+        val actions = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/model/ObservatorySessionActions.kt"
+        )
+        val remoteAdapter = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/remote/shared/RemoteObservatorySession.kt"
+        )
+        val nativeAdapter = read(
+            "src/main/java/com/indigo/mobileobservatory/ui/screens/AndroidObservatorySession.kt"
+        )
+        assertTrue(model.contains("data class ObservatorySessionUi("))
+        assertTrue(model.contains("data class ObservatoryCameraUi("))
+        assertTrue(model.contains("data class ObservatoryEquipmentUi("))
+        assertTrue(model.contains("data class ObservatoryMediaUi("))
+        assertTrue(actions.contains("data class ObservatoryActions("))
+        assertTrue(actions.contains("interface ObservatoryCaptureActions"))
+        assertTrue(actions.contains("interface ObservatoryEquipmentActions"))
+        assertTrue(remoteAdapter.contains("fun RemoteUiState.toObservatorySessionUi()"))
+        assertTrue(nativeAdapter.contains("rememberAndroidObservatorySession("))
+    }
+
+    @Test
+    fun sharedPagesKeepImplementationTermsOutOfUserCopy() {
+        val stringsEn = read(
+            "../remote-shared/src/commonMain/composeResources/values/strings.xml"
+        )
+        val stringsZh = read(
+            "../remote-shared/src/commonMain/composeResources/values-zh/strings.xml"
+        )
+        listOf(stringsEn, stringsZh).forEach { strings ->
+            assertFalse(strings.contains("Compose Multiplatform"))
+            assertFalse(strings.contains("CMP"))
+            assertFalse(strings.contains("协议版本"))
+            assertFalse(strings.contains("WebAssembly"))
+            assertFalse(strings.contains(">Host<"))
+            assertFalse(strings.contains(">Host "))
+            assertFalse(strings.contains(" lease"))
+            assertFalse(strings.contains("租约"))
+        }
+        val remoteApp = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/remote/shared/RemoteWorkspaceApp.kt"
+        )
+        assertFalse(remoteApp.contains("Compose Multiplatform"))
+        assertFalse(remoteApp.contains("isWeb"))
+    }
+
+    @Test
+    fun nativeAndRemoteStarMapsUseOneSharedAndroidHud() {
+        val nativeMap = read(
+            "src/main/java/com/indigo/mobileobservatory/ui/screens/StarMapScreen.kt"
+        )
+        val sharedMap = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/ObservatoryStarMapScreen.kt"
+        )
+        val sharedHud = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/StarMapHud.kt"
+        )
+        val sharedInteraction = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/StarMapInteractionState.kt"
+        )
+        val sharedMountModels = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/mount/MountModels.kt"
+        )
+        val nativeTargetLibrary = read(
+            "src/main/java/com/indigo/mobileobservatory/ui/screens/TargetLibraryScreen.kt"
+        )
+        val sharedTargetLibrary = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/ObservatoryTargetLibrary.kt"
+        )
+        assertTrue(nativeMap.contains("StarMapCornerControls("))
+        assertTrue(nativeMap.contains("StarMapActionStrip {"))
+        assertTrue(sharedMap.contains("StarMapCornerControls("))
+        assertTrue(sharedMap.contains("StarMapActionStrip {"))
+        assertTrue(sharedMap.contains("MountMotionStopBanner("))
+        assertTrue(sharedMap.contains("StarMapGotoConfirmation("))
+        assertTrue(sharedMap.contains("StarMapSyncConfirmation("))
+        assertTrue(sharedMap.contains("ObservatoryTargetLibraryDialog("))
+        assertTrue(nativeTargetLibrary.contains("ObservatoryTargetLibraryContent("))
+        assertFalse(nativeTargetLibrary.contains("private fun TargetResultCard("))
+        assertTrue(sharedTargetLibrary.contains("fun ObservatoryTargetLibraryContent("))
+        assertTrue(sharedTargetLibrary.contains("fun ObservatoryTargetLibraryDialog("))
+        assertTrue(sharedHud.contains("fun StarMapCornerControls("))
+        assertTrue(sharedInteraction.contains("data class StarMapInteractionState("))
+        assertTrue(sharedMountModels.contains("data class MountMotionState("))
+        assertFalse(
+            File("app/src/main/java/com/indigo/mobileobservatory/ui/screens/StarMapHud.kt").exists()
+        )
+        assertFalse(
+            File("app/src/main/java/com/indigo/mobileobservatory/ui/screens/StarMapInteractionState.kt").exists()
+        )
+    }
+
+    private fun read(relative: String): String {
+        val candidates = listOf(File(relative), File("app/$relative"))
+        val file = candidates.firstOrNull { it.isFile }
+        assertTrue("missing $relative", file != null)
+        return file!!.readText()
+    }
+}
+

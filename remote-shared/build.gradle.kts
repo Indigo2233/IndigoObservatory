@@ -30,6 +30,7 @@ kotlin {
             implementation(compose.runtime)
             implementation(compose.foundation)
             implementation(compose.material3)
+            implementation(compose.materialIconsExtended)
             implementation(compose.ui)
             implementation(compose.components.resources)
             implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2")
@@ -40,6 +41,7 @@ kotlin {
             implementation("androidx.activity:activity-compose:1.8.2")
             implementation("androidx.lifecycle:lifecycle-process:2.7.0")
             implementation("androidx.lifecycle:lifecycle-runtime-compose:2.7.0")
+            implementation("androidx.webkit:webkit:1.10.0")
             implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
             implementation("io.ktor:ktor-client-okhttp:3.2.2")
         }

@@ -25,6 +25,8 @@ APK 使用的 `stellarium-web-engine.js`、`stellarium-web-engine.wasm`、许可
 
 Android 集成层还会随选中的天体传递引擎给出的名称标识。推镜任务用这些标识区分月球、行星和固定坐标，自定义图心仍表示固定位置。
 
+浏览器远程端在同源 iframe 中加载同一引擎资源。集成层在 Android 桥接不存在时把事件转发给同源父页面，并通过 `window.MercStarMap.getView()` 返回当前视图中心与视场角；这些改动同样属于集成层，未修改上游引擎二进制或星表。
+
 包含星图资源的正式构建命令为：
 
 ```powershell
