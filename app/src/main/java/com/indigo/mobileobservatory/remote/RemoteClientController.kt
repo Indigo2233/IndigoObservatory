@@ -2566,6 +2566,7 @@ internal class RemoteClientHttpSession private constructor(
                     framesDone = sequence?.optInt("framesDone", 0) ?: 0,
                     plannedFrames = sequence?.optIntOrNull("plannedFrames"),
                     mode = sequence?.optString("mode")?.takeIf(String::isNotBlank),
+                    revision = sequence?.optIntOrNull("revision")?.takeIf { it > 0 },
                     locked = sequence?.optBoolean("locked", false) ?: false,
                     requiresSkip = sequence?.optBoolean("requiresSkip", false) ?: false,
                     title = sequence?.optString("title")?.takeIf(String::isNotBlank),

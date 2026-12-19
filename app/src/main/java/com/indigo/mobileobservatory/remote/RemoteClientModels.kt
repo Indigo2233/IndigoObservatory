@@ -509,6 +509,7 @@ data class RemoteSequenceTelemetry(
     val framesDone: Int = 0,
     val plannedFrames: Int? = null,
     val mode: String? = null,
+    val revision: Int? = null,
     val locked: Boolean = false,
     val requiresSkip: Boolean = false,
     val title: String? = null,

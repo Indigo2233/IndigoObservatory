@@ -453,16 +453,17 @@ fun PolarAlignmentScreen(
     }
 
     LaunchedEffect(samples) {
-        samples.indexOfFirst { it.phase == PolarSamplePhase.CAPTURING || it.phase == PolarSamplePhase.SOLVING }
-            .takeIf { it >= 0 }?.let { index ->
-                workflowStatus = when {
-                    index == PolarSampleSession.PREVIEW_INDEX -> context.getString(R.string.polar_test_capturing)
-                    index == 3 -> context.getString(if (samples[index].phase == PolarSamplePhase.CAPTURING)
-                        R.string.solve_capturing_task else R.string.solve_solving_task)
-                    samples[index].phase == PolarSamplePhase.CAPTURING -> context.getString(R.string.capturing_point, index + 1)
-                    else -> context.getString(R.string.solving_point, index + 1)
-                }
+        val index: Int = samples.indexOfFirst { it.phase == PolarSamplePhase.CAPTURING || it.phase == PolarSamplePhase.SOLVING }
+        if (index >= 0) {
+            val pointNumber: Int = index + 1
+            workflowStatus = when {
+                index == PolarSampleSession.PREVIEW_INDEX -> context.getString(R.string.polar_test_capturing)
+                index == 3 -> context.getString(if (samples[index].phase == PolarSamplePhase.CAPTURING)
+                    R.string.solve_capturing_task else R.string.solve_solving_task)
+                samples[index].phase == PolarSamplePhase.CAPTURING -> context.getString(R.string.capturing_point, pointNumber)
+                else -> context.getString(R.string.solving_point, pointNumber)
             }
+        }
     }
 
     LaunchedEffect(sensors, selectedSensorId) {

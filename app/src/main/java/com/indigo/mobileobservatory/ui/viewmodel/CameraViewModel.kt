@@ -1525,17 +1525,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         )
         val remoteSession = RemoteSequenceSessionImpl(remoteClient, viewModelScope)
         viewModelScope.launch {
-            remoteMirror.isActive.collect { active ->
-                runtime.attachRemote(if (active) remoteSession else null)
-                if (active) {
-                    val remote = remoteMirror.latest()
-                    if (!runtime.running() && !runtime.locked.value &&
-                        (remote.sequence.rows.isNotEmpty() || remote.sequence.title != null)
-                    ) {
-                        runtime.setMode(SequenceEditorMode.Simple)
-                        runtime.updateDraft(remoteSimpleSequenceDraft(remote))
-                    }
+            var attached = false
+            remoteClient.state.collect { remote ->
+                val active = remote.isRemoteActive
+                if (active != attached) {
+                    attached = active
+                    runtime.attachRemote(if (active) remoteSession else null)
                 }
+                remoteSession.syncSnapshotIfNeeded(runtime, remote)
             }
         }
         runtime

@@ -599,22 +599,23 @@ class RemoteHttpServerTest {
                 Triple("files/import?name=shot.jpg", passive, 409),
                 Triple("control", "indigo_remote=expired", 401)
             )
-            val outcomes = cases.map { (path, cookie, _) ->
+            cases.forEach { (path, cookie, expectedStatus) ->
                 val binary = path.startsWith("files")
-                keepAliveSequence(port) { completed ->
-                    when (completed.size) {
-                        0 -> webRequest(
-                            "POST", "/api/v1/$path", address, cookie, "web",
-                            contentType = if (binary) "application/octet-stream" else "application/json",
-                            body = if (binary) "image-data" else """{"action":"claim"}"""
-                        )
-                        1 -> webRequest("GET", "/api/v1/frame/main.jpg", address, view, "web")
-                        else -> null
-                    }
-                }.map { it.status }
+                Socket("127.0.0.1", port).use { socket ->
+                    socket.soTimeout = 2_000
+                    webRequest(
+                        "POST", "/api/v1/$path", address, cookie, "web",
+                        contentType = if (binary) "application/octet-stream" else "application/json",
+                        body = if (binary) "image-data" else """{"action":"claim"}"""
+                    ).writeTo(socket.outputStream)
+                    val denied = checkNotNull(readRawResponse(socket.inputStream))
+                    assertEquals("POST /api/v1/$path", expectedStatus, denied.status)
+                    assertEquals("close", denied.header("Connection")?.lowercase())
+                    assertEquals(-1, socket.inputStream.read())
+                }
+                val preview = request("http://$address/api/v1/frame/main.jpg", cookie = view)
+                assertEquals(200, preview.first)
             }
-            assertEquals(cases.map { listOf(it.third, 200) }, outcomes)
-
             // A large denied upload must close promptly without reading the body.
             Socket("127.0.0.1", port).use { socket ->
                 socket.soTimeout = 2_000
@@ -630,6 +631,243 @@ class RemoteHttpServerTest {
                 assertEquals("close", denied.header("Connection")?.lowercase())
                 assertEquals(-1, socket.inputStream.read())
             }
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test
+    fun incompleteDeniedPostReturnsExact4xxAndClosesPromptly() {
+        val host = object : RemoteHostPort {
+            override fun statusJson(context: RemoteRequestContext, clients: Int) = "{}"
+            override fun frame(kind: String) = EncodedRemoteFrame(1, 0, byteArrayOf(1, 2, 3))
+            override fun execute(context: RemoteRequestContext, command: RemoteCommandEnvelope) =
+                error("unexpected command")
+            override fun clientsChanged(clients: Int) = Unit
+        }
+        val server = RemoteHttpServer(0, RemoteCredentials("control", "view"), host, "")
+        server.start(3_000, true)
+        try {
+            val port = server.listeningPort
+            val address = "127.0.0.1:$port"
+            fun cookie(token: String) = request("http://$address/session?token=$token", followRedirects = false)
+                .second["Set-Cookie"]!!.single().substringBefore(';')
+            val view = cookie("view")
+            val passive = cookie("control")
+            val cases = listOf(
+                Triple("/api/v1/control", "indigo_remote=expired", 401),
+                Triple("/api/v1/command", view, 403),
+                Triple("/api/v1/files/import?name=shot.jpg", passive, 409)
+            )
+            cases.forEach { (path, cookieHeader, expectedStatus) ->
+                val startedNs = System.nanoTime()
+                Socket("127.0.0.1", port).use { socket ->
+                    socket.soTimeout = 2_000
+                    val contentType = if (path.contains("import")) "application/octet-stream" else "application/json"
+                    val headers = listOf(
+                        "POST $path HTTP/1.1",
+                        "Host: $address",
+                        "Origin: http://$address",
+                        "Cookie: $cookieHeader",
+                        "Content-Type: $contentType",
+                        "Content-Length: 100",
+                        "Connection: keep-alive",
+                        "",
+                        ""
+                    ).joinToString("\r\n")
+                    socket.outputStream.write(headers.toByteArray(Charsets.ISO_8859_1))
+                    socket.outputStream.flush()
+                    val denied = checkNotNull(readRawResponse(socket.inputStream))
+                    val elapsedMs = (System.nanoTime() - startedNs) / 1_000_000L
+                    assertEquals("POST $path", expectedStatus, denied.status)
+                    assertEquals("close", denied.header("Connection")?.lowercase())
+                    assertEquals(-1, socket.inputStream.read())
+                    assertTrue("Expected prompt close (<1500ms) for $path, took ${elapsedMs}ms", elapsedMs < 1_500L)
+                }
+            }
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test
+    fun slowTrickleAuthenticatedPostHitsDrainDeadlineWithoutReturning500() {
+        val host = object : RemoteHostPort, RemoteMediaImportPort {
+            override fun statusJson(context: RemoteRequestContext, clients: Int) = "{}"
+            override fun frame(kind: String): EncodedRemoteFrame? = null
+            override fun execute(context: RemoteRequestContext, command: RemoteCommandEnvelope) =
+                RemoteCommandCodec.accepted("accepted", command.commandId)
+            override fun clientsChanged(clients: Int) = Unit
+            override fun importRemoteMedia(
+                context: RemoteRequestContext,
+                name: String,
+                mime: String?,
+                length: Long,
+                input: InputStream
+            ): RemoteImportResult {
+                input.read()
+                return RemoteImportResult(415, """{"ok":false,"reason":"UNSUPPORTED"}""")
+            }
+        }
+        val server = RemoteHttpServer(
+            0,
+            RemoteCredentials("control", "view"),
+            host,
+            "",
+            bodyDrainTimeoutMs = 150L
+        )
+        server.start(2_000, true)
+        try {
+            val port = server.listeningPort
+            val address = "127.0.0.1:$port"
+            val controlCookie = request("http://$address/session?token=control", followRedirects = false)
+                .second["Set-Cookie"]!!.single()
+            val claim = controlRequest("http://$address/api/v1/control", controlCookie, "tab-trickle", "claim")
+            assertEquals(200, claim.first)
+            val credential = JSONObject(claim.second.body).getString("credential")
+            val startedNs = System.nanoTime()
+            Socket("127.0.0.1", port).use { socket ->
+                socket.soTimeout = 2_000
+                val headers = listOf(
+                    "POST /api/v1/files/import?name=partial.jpg HTTP/1.1",
+                    "Host: $address",
+                    "Origin: http://$address",
+                    "Cookie: ${controlCookie.substringBefore(';')}",
+                    "X-Indigo-Instance: tab-trickle",
+                    "X-Indigo-Control: $credential",
+                    "Content-Type: application/octet-stream",
+                    "Content-Length: 256",
+                    "Connection: keep-alive",
+                    "",
+                    ""
+                ).joinToString("\r\n")
+                socket.outputStream.write(headers.toByteArray(Charsets.ISO_8859_1))
+                socket.outputStream.write(byteArrayOf(0x01))
+                socket.outputStream.flush()
+                val trickle = Thread {
+                    runCatching {
+                        repeat(3) {
+                            Thread.sleep(40L)
+                            socket.outputStream.write(byteArrayOf(0x02))
+                            socket.outputStream.flush()
+                        }
+                    }
+                }.apply { isDaemon = true; start() }
+                try {
+                    val response = checkNotNull(readRawResponse(socket.inputStream))
+                    val elapsedMs = (System.nanoTime() - startedNs) / 1_000_000L
+                    assertEquals(415, response.status)
+                    assertEquals("close", response.header("Connection")?.lowercase())
+                    assertEquals(-1, socket.inputStream.read())
+                    assertTrue("Expected bounded drain (<1500ms), took ${elapsedMs}ms", elapsedMs < 1_500L)
+                } finally {
+                    trickle.interrupt()
+                }
+            }
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test
+    fun stalledAuthenticatedRejectionReturnsBeforeSocketTimeoutAndCloses() {
+        val host = object : RemoteHostPort, RemoteMediaImportPort {
+            override fun statusJson(context: RemoteRequestContext, clients: Int) = "{}"
+            override fun frame(kind: String): EncodedRemoteFrame? = null
+            override fun execute(context: RemoteRequestContext, command: RemoteCommandEnvelope) =
+                RemoteCommandCodec.accepted("accepted", command.commandId)
+            override fun clientsChanged(clients: Int) = Unit
+            override fun importRemoteMedia(
+                context: RemoteRequestContext,
+                name: String,
+                mime: String?,
+                length: Long,
+                input: InputStream
+            ): RemoteImportResult = RemoteImportResult(415, """{"ok":false,"reason":"UNSUPPORTED"}""")
+        }
+        val server = RemoteHttpServer(
+            0,
+            RemoteCredentials("control", "view"),
+            host,
+            "",
+            bodyDrainTimeoutMs = 150L
+        )
+        server.start(5_000, true)
+        try {
+            val port = server.listeningPort
+            val address = "127.0.0.1:$port"
+            val controlCookie = request("http://$address/session?token=control", followRedirects = false)
+                .second["Set-Cookie"]!!.single()
+            val claim = controlRequest("http://$address/api/v1/control", controlCookie, "tab-stall", "claim")
+            assertEquals(200, claim.first)
+            val credential = JSONObject(claim.second.body).getString("credential")
+            val startedNs = System.nanoTime()
+            Socket("127.0.0.1", port).use { socket ->
+                socket.soTimeout = 3_000
+                val headers = listOf(
+                    "POST /api/v1/files/import?name=bad.exe HTTP/1.1",
+                    "Host: $address",
+                    "Origin: http://$address",
+                    "Cookie: ${controlCookie.substringBefore(';')}",
+                    "X-Indigo-Instance: tab-stall",
+                    "X-Indigo-Control: $credential",
+                    "Content-Type: application/octet-stream",
+                    "Content-Length: 256",
+                    "Connection: keep-alive",
+                    "",
+                    ""
+                ).joinToString("\r\n")
+                socket.outputStream.write(headers.toByteArray(Charsets.ISO_8859_1))
+                socket.outputStream.flush()
+                val response = checkNotNull(readRawResponse(socket.inputStream))
+                val elapsedMs = (System.nanoTime() - startedNs) / 1_000_000L
+                assertEquals(415, response.status)
+                assertEquals("close", response.header("Connection")?.lowercase())
+                assertEquals(-1, socket.inputStream.read())
+                assertTrue("Expected drain deadline (<1500ms) instead of 5s socket timeout, took ${elapsedMs}ms", elapsedMs < 1_500L)
+            }
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test
+    fun signedContentLengthAndNonPostBodyAreRejectedAndClosed() {
+        val host = object : RemoteHostPort {
+            override fun statusJson(context: RemoteRequestContext, clients: Int) = "{}"
+            override fun frame(kind: String): EncodedRemoteFrame? = null
+            override fun execute(context: RemoteRequestContext, command: RemoteCommandEnvelope) =
+                error("unexpected command")
+            override fun clientsChanged(clients: Int) = Unit
+        }
+        val server = RemoteHttpServer(0, RemoteCredentials("control", "view"), host, "")
+        server.start(2_000, true)
+        try {
+            val port = server.listeningPort
+            val address = "127.0.0.1:$port"
+            val badRequests = listOf(
+                "POST /api/v1/control HTTP/1.1\r\nHost: $address\r\nContent-Length: +5\r\nConnection: keep-alive\r\n\r\n12345",
+                "POST /api/v1/control HTTP/1.1\r\nHost: $address\r\nContent-Length: -0\r\nConnection: keep-alive\r\n\r\n",
+                "GET /healthz HTTP/1.1\r\nHost: $address\r\nContent-Length: 5\r\nConnection: keep-alive\r\n\r\n12345",
+                "GET /healthz HTTP/1.1\r\nHost: $address\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\n\r\n0\r\n\r\n",
+                "PUT /api/v1/control HTTP/1.1\r\nHost: $address\r\nContent-Length: 5\r\nConnection: keep-alive\r\n\r\n12345"
+            )
+            badRequests.forEach { raw ->
+                Socket("127.0.0.1", port).use { socket ->
+                    socket.soTimeout = 2_000
+                    socket.outputStream.write(raw.toByteArray(Charsets.ISO_8859_1))
+                    socket.outputStream.flush()
+                    val response = checkNotNull(readRawResponse(socket.inputStream))
+                    assertEquals(400, response.status)
+                    assertEquals("close", response.header("Connection")?.lowercase())
+                    assertEquals(-1, socket.inputStream.read())
+                }
+            }
+            val okKeepAlive = keepAliveSequence(port) { completed ->
+                if (completed.size < 2) RawRequest("GET", "/healthz", mapOf("Host" to address), ByteArray(0))
+                else null
+            }
+            assertEquals(listOf(200, 200), okKeepAlive.map { it.status })
         } finally {
             server.stop()
         }

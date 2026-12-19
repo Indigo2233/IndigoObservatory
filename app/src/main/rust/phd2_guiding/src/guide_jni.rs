@@ -76,7 +76,8 @@ fn one_star(values: &[f32]) -> Result<Star, String> {
 }
 
 fn state<T>(handle: jlong) -> Result<&'static mut T, String> {
-    let pointer = handle_pointer(handle).ok_or_else(|| "Invalid native guide handle".to_string())?;
+    let pointer =
+        handle_pointer(handle).ok_or_else(|| "Invalid native guide handle".to_string())?;
     if pointer == 0 {
         return Err("Native guide handle is closed".into());
     }
@@ -104,20 +105,6 @@ fn destroy<T>(handle: jlong) {
 fn handle_pointer(handle: jlong) -> Option<usize> {
     let pointer = handle as usize;
     (pointer != 0).then_some(pointer)
-}
-
-#[cfg(test)]
-mod handle_tests {
-    use super::handle_pointer;
-
-    #[test]
-    fn signed_jlong_handle_preserves_pointer_bits() {
-        assert_eq!(handle_pointer(0), None);
-        if usize::BITS == 64 {
-            assert_eq!(handle_pointer(i64::MIN), Some(1_usize << 63));
-            assert_eq!(handle_pointer(-1), Some(usize::MAX));
-        }
-    }
 }
 
 fn frame_info(
@@ -1221,6 +1208,20 @@ pub extern "system" fn Java_com_indigo_mobileobservatory_guide_NativePhd2_calibr
         Err(message) => {
             throw(&mut env, &message);
             std::ptr::null_mut()
+        }
+    }
+}
+
+#[cfg(test)]
+mod handle_tests {
+    use super::handle_pointer;
+
+    #[test]
+    fn signed_jlong_handle_preserves_pointer_bits() {
+        assert_eq!(handle_pointer(0), None);
+        if usize::BITS == 64 {
+            assert_eq!(handle_pointer(i64::MIN), Some(1_usize << 63));
+            assert_eq!(handle_pointer(-1), Some(usize::MAX));
         }
     }
 }

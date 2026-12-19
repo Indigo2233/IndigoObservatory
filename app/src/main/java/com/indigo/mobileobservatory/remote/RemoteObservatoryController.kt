@@ -76,6 +76,7 @@ import java.time.Instant
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -219,6 +220,17 @@ class RemoteObservatoryController internal constructor(
     internal suspend fun onServiceStarted(useHotspot: Boolean) {
         if (_state.value.phase == RemoteHostPhase.RUNNING) return
         try {
+            if (SequenceFeature.ENABLED) {
+                try {
+                    withContext(Dispatchers.Main.immediate) {
+                        viewModel.sequenceRuntime.restoreInterruptedSession()
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Throwable) {
+                    // Keep hosting available; mutating sequence commands fail closed if a manifest is corrupt.
+                }
+            }
             credentials = generateCredentials()
             startServer()
             startNetworkMonitor()
@@ -1169,25 +1181,13 @@ class RemoteObservatoryController internal constructor(
             command == RemoteCommand.SkipSequence ||
             command == RemoteCommand.SkipSequenceToEnd
         require(SequenceFeature.ENABLED || !sequenceCommand) { "sequence feature is disabled" }
-        val expectedRevision = when (command) {
-            is RemoteCommand.StartSequence -> command.expectedRevision
-            is RemoteCommand.ConfigureSequence -> command.expectedRevision
-            is RemoteCommand.SetSequenceMode -> command.expectedRevision
-            is RemoteCommand.SetSequenceDocument -> command.expectedRevision
-            is RemoteCommand.SaveSequenceTemplate -> command.expectedRevision
-            is RemoteCommand.LoadSequenceTemplate -> command.applyRevision
-            else -> null
-        }
-        if (expectedRevision != null) {
-            val runtime = viewModel.sequenceRuntime
-            val review = sequenceRevision.current(runtime)
-            require(review.revision == expectedRevision) { "sequence_changed" }
-            require(!runtime.running() && !runtime.locked.value) { "sequence is running or locked" }
-            require(!runtime.state.value.phase.name.equals("interrupted", true)) { "sequence_interrupted" }
-            if (command is RemoteCommand.StartSequence) {
-                require(review.complete) { "sequence_review_required" }
-                require(!viewModel.sequenceStartBlockedByAutofocus()) { "autofocus_busy" }
-            }
+        if (sequenceCommand) {
+            validateRemoteSequenceRuntimeCommand(
+                command = command,
+                runtime = viewModel.sequenceRuntime,
+                revisions = sequenceRevision,
+                autofocusBusy = viewModel.sequenceStartBlockedByAutofocus()
+            )
         }
         when (command) {
             is RemoteCommand.SetExposure -> {
@@ -1354,7 +1354,10 @@ class RemoteObservatoryController internal constructor(
                 command.ownerToken, request.control.epoch, command.durationMs.toLong()
             )
             is RemoteCommand.StopManualMove -> mountLease.stop(command.ownerToken, request.control.epoch)
-            is RemoteCommand.ConfigureSequence -> configureSequence(command)
+            is RemoteCommand.ConfigureSequence -> {
+                configureSequence(command)
+                result = JSONObject().put("revision", sequenceRevision.current(viewModel.sequenceRuntime).revision)
+            }
             is RemoteCommand.StartSequence -> viewModel.sequenceRuntime.start(
                 settings = viewModel.sequenceSettings.value,
                 confirmRestart = command.confirmRestart
@@ -1395,6 +1398,7 @@ class RemoteObservatoryController internal constructor(
                     "import" -> runtime.importSimpleDraft()
                     else -> error("unknown sequence mode")
                 }
+                result = JSONObject().put("revision", sequenceRevision.current(runtime).revision)
             }
             is RemoteCommand.SetSequenceDocument -> {
                 check(request.checkControl()) { "control authority changed" }
@@ -2190,7 +2194,7 @@ class RemoteObservatoryController internal constructor(
     private fun configureSequence(command: RemoteCommand.ConfigureSequence) {
         val runtime = viewModel.sequenceRuntime
         require(!runtime.running() && !runtime.locked.value) { "sequence is running or locked" }
-        runtime.setMode(SequenceEditorMode.Simple)
+        require(runtime.mode.value == SequenceEditorMode.Simple) { "not a simple sequence" }
         val draft = runtime.draft.value
         val rows: List<SimpleExposureRow> = if (command.rows.isNotEmpty()) {
             command.rows.map { row ->

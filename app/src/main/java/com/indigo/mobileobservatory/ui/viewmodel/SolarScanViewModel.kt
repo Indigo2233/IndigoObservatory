@@ -497,7 +497,7 @@ class SolarScanViewModel(application: Application) : AndroidViewModel(applicatio
             var deletionFailures = 0
             captures.forEachIndexed { index, (sweep, slitTracking, slitReports) ->
                 currentCoroutineContext().ensureActive()
-                val number = index + 1
+                val number: Int = index + 1
                 val direction = sweep.motion.direction.scanDirection()
                 _state.update {
                     it.copy(phase = SolarScanPhase.RECONSTRUCTING, currentLeg = number, currentDirection = direction)

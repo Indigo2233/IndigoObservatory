@@ -3,6 +3,7 @@ package com.indigo.mobileobservatory.remote
 import fi.iki.elonen.NanoHTTPD
 import java.io.ByteArrayInputStream
 import java.io.FileInputStream
+import java.io.IOException
 import java.io.InputStream
 import java.net.URLEncoder
 import java.time.Instant
@@ -17,7 +18,8 @@ internal class RemoteHttpServer(
     private val controlAuthority: RemoteControlAuthority = RemoteControlAuthority(),
     private val commandLedger: RemoteCommandLedger = RemoteCommandLedger(),
     private val webAssets: RemoteWebAssetStore? = null,
-    private val downloadTickets: RemoteDownloadTicketRegistry = RemoteDownloadTicketRegistry()
+    private val downloadTickets: RemoteDownloadTicketRegistry = RemoteDownloadTicketRegistry(),
+    private val bodyDrainTimeoutMs: Long = 500L
 ) : NanoHTTPD(port) {
     @Volatile
     private var lastClientCount = 0
@@ -26,6 +28,9 @@ internal class RemoteHttpServer(
 
     override fun serve(session: IHTTPSession): Response {
         return try {
+            if (session.method != Method.POST && requestHasUnsupportedBody(session)) {
+                return badRequest("request body is not supported")
+            }
             when {
                 session.method == Method.GET && session.uri == "/healthz" ->
                     secure(newFixedLengthResponse(Response.Status.OK, MIME_PLAINTEXT, "ok"))
@@ -67,8 +72,8 @@ internal class RemoteHttpServer(
     private fun servePost(session: IHTTPSession): Response {
         // NanoHTTPD reuses the same input stream for the next request. Even an
         // unauthorized POST must leave it at a clean boundary or close the socket.
-        val length = header(session, "content-length")?.toLongOrNull()
-        if (length == null || length < 0 || header(session, "transfer-encoding") != null) {
+        val length = parseContentLength(header(session, "content-length"))
+        if (length == null || header(session, "transfer-encoding") != null) {
             return badRequest("fixed content-length is required")
         }
         val body = PostBody(session.inputStream, length)
@@ -82,7 +87,17 @@ internal class RemoteHttpServer(
                 else -> notFound()
             }
         }
-        if (!response.isCloseConnection && !body.finish()) response.closeConnection(true)
+        if (body.hasRemaining()) {
+            val closeImmediately = response.isCloseConnection ||
+                response.status == Response.Status.UNAUTHORIZED ||
+                response.status == Response.Status.FORBIDDEN ||
+                response.status == Response.Status.CONFLICT ||
+                response.status == Response.Status.NOT_FOUND ||
+                response.status == Response.Status.PAYLOAD_TOO_LARGE
+            if (closeImmediately || !body.finish(bodyDrainTimeoutMs * 1_000_000L)) {
+                response.closeConnection(true)
+            }
+        }
         return response
     }
 
@@ -111,13 +126,34 @@ internal class RemoteHttpServer(
             return if (remaining == 0L) bytes.decodeToString() else null
         }
 
-        fun finish(): Boolean {
+        fun hasRemaining(): Boolean = remaining > 0L
+
+        fun finish(timeoutNs: Long): Boolean {
             if (remaining == 0L) return true
             // Do not wait for an entire rejected SER upload.
             if (remaining > 64 * 1024L) return false
+            val deadlineNs = System.nanoTime() + timeoutNs.coerceAtLeast(1L)
             val buffer = ByteArray(minOf(remaining, 4096).toInt())
-            while (remaining > 0) if (read(buffer) <= 0) return false
-            return true
+            return try {
+                while (remaining > 0L) {
+                    val available = source.available()
+                    if (available > 0) {
+                        val toRead = minOf(remaining, available.toLong(), buffer.size.toLong()).toInt()
+                        if (read(buffer, 0, toRead) <= 0) return false
+                        continue
+                    }
+                    val waitNs = deadlineNs - System.nanoTime()
+                    if (waitNs <= 0L) return false
+                    val sleepMs = minOf(5L, (waitNs + 999_999L) / 1_000_000L).coerceAtLeast(1L)
+                    Thread.sleep(sleepMs)
+                }
+                true
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                false
+            } catch (_: IOException) {
+                false
+            }
         }
     }
 
@@ -440,6 +476,19 @@ internal class RemoteHttpServer(
             host.clientsChanged(count)
         }
         return block(context, count)
+    }
+
+    private fun parseContentLength(raw: String?): Long? {
+        val text = raw?.trim() ?: return null
+        if (text.isEmpty() || !text.all { it in '0'..'9' }) return null
+        return text.toLongOrNull()
+    }
+
+    private fun requestHasUnsupportedBody(session: IHTTPSession): Boolean {
+        if (header(session, "transfer-encoding") != null) return true
+        val rawLength = header(session, "content-length") ?: return false
+        val length = parseContentLength(rawLength) ?: return true
+        return length > 0L
     }
 
     private fun requestHasJsonContent(session: IHTTPSession): Boolean =
