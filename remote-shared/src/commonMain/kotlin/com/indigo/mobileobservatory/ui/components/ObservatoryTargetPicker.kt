@@ -134,7 +134,7 @@ internal fun formatDec(degrees: Double): String {
 internal fun formatDecimal(value: Double, decimals: Int): String {
     if (!value.isFinite()) return "--"
     var factor = 1.0
-    repeat(decimals.coerceIn(0, 4)) { factor *= 10.0 }
+    repeat(decimals.coerceIn(0, 5)) { factor *= 10.0 }
     val rounded = kotlin.math.round(value * factor) / factor
     val text = rounded.toString()
     if (decimals <= 0) return text.substringBefore('.')

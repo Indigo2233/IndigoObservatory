@@ -153,6 +153,17 @@ class CapturePortraitInstrumentedTest {
         assertEquals(filesBefore, mediaFiles())
     }
 
+    @Test fun reapplyingCurrentExposureKeepsPreviewFramesArriving() {
+        startDemo()
+        val camera = requireNotNull(vm.cameraManager.activeCamera)
+        val before = requireNotNull(vm.capturePreviewFrame.value).sequence
+        compose.runOnIdle { vm.setExposure(camera.currentExposureUs) }
+        // The camera can still emit bytes after its callback was accidentally retired.
+        // Check the rendered frames which also feed the Web preview.
+        compose.waitUntil(8_000) { (vm.capturePreviewFrame.value?.sequence ?: 0L) >= before + 3 }
+        assertSame(camera, vm.cameraManager.activeCamera)
+    }
+
     @Test fun simulatedPlanetFollowsFromCameraMenuAndLocksWindowDuringRecording() {
         startDemo()
         fun openMenu() {
@@ -350,7 +361,25 @@ class CapturePortraitInstrumentedTest {
                 val layouts = mutableListOf<TextLayoutResult>()
                 node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
                 val layout = layouts.single { it.layoutInput.text.text == value }
-                assertFalse("Clipped $value", layout.hasVisualOverflow || layout.isLineEllipsized(0))
+                // Compose reconstructs the semantic paragraph inside horizontalScroll with
+                // Int.MAX_VALUE width. In this case didOverflowWidth compares the node against
+                // infinity, not its glyphs. Check the complete rendered line against both the
+                // node and its visible clip. Keep the normal overflow check for bounded text.
+                val unboundedParagraph = layout.layoutInput.constraints.maxWidth == Int.MAX_VALUE &&
+                    layout.multiParagraph.width == Int.MAX_VALUE.toFloat()
+                val lineWidth = layout.multiParagraph.getLineWidth(0)
+                assertEquals(1, layout.lineCount)
+                assertEquals(value.length, layout.getLineEnd(0, visibleEnd = true))
+                assertTrue("Text wider than node: $value width=$lineWidth size=${layout.size}",
+                    lineWidth > 0 && lineWidth <= layout.size.width + 1)
+                assertFalse(
+                    "Clipped $value: size=${layout.size} " +
+                        "mp=${layout.multiParagraph.width}x${layout.multiParagraph.height} " +
+                        "bounds=${node.getUnclippedBoundsInRoot()} constraints=${layout.layoutInput.constraints} " +
+                        "ellipsis=${layout.isLineEllipsized(0)}",
+                    layout.didOverflowHeight || (!unboundedParagraph && layout.didOverflowWidth) ||
+                        layout.isLineEllipsized(0)
+                )
                 val visible = node.fetchSemanticsNode().boundsInRoot
                 assertTrue("Partially visible $value", visible.height + 1 >= layout.size.height &&
                     visible.width + 1 >= layout.size.width)

@@ -23,7 +23,7 @@ internal data class PlanetCaptureFrame(val crop: Roi? = null, val pause: Boolean
     }
 }
 
-internal enum class PlanetPhase { OFF, SEARCH, TOO_LARGE, SOFTWARE, ARM, CALIBRATING, READY, FAILED }
+internal typealias PlanetPhase = com.indigo.mobileobservatory.planet.PlanetPhase
 
 internal data class PlanetDiagnostics(
     val axis: GuideCalibrationPhase? = null, val step: Int = 0,

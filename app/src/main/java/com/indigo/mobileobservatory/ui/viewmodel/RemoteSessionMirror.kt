@@ -310,7 +310,7 @@ internal fun remoteMountConnectionState(remote: RemoteClientState): MountConnect
     when (remote.mount.state?.lowercase()) {
         "connected" -> MountConnectionState.Connected
         "connecting" -> MountConnectionState.Connecting
-        "error" -> MountConnectionState.Error("Host 赤道仪异常")
+        "error" -> MountConnectionState.Error(remote.mount.connectionMessage.ifBlank { "Host 赤道仪异常" })
         else -> MountConnectionState.Disconnected
     }
 
@@ -324,8 +324,8 @@ internal fun remoteMountMotionState(remote: RemoteClientState): MountMotionState
     return MountMotionState(
         type = type,
         label = mount.motionLabel,
-        slewing = type == MountMotionType.GOTO,
-        holdStop = type != MountMotionType.IDLE && type != MountMotionType.MANUAL,
+        slewing = type == MountMotionType.GOTO && mount.showsGlobalStop != false,
+        holdStop = type != MountMotionType.IDLE && type != MountMotionType.MANUAL && mount.showsGlobalStop != false,
         manualDirection = manual
     )
 }

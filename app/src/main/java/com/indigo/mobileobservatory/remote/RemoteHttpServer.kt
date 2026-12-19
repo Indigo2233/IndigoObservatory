@@ -3,6 +3,7 @@ package com.indigo.mobileobservatory.remote
 import fi.iki.elonen.NanoHTTPD
 import java.io.ByteArrayInputStream
 import java.io.FileInputStream
+import java.io.InputStream
 import java.net.URLEncoder
 import java.time.Instant
 import org.json.JSONObject
@@ -30,34 +31,27 @@ internal class RemoteHttpServer(
                     secure(newFixedLengthResponse(Response.Status.OK, MIME_PLAINTEXT, "ok"))
                 session.method == Method.GET && session.uri == "/session" -> openSession(session)
                 session.method == Method.GET && session.uri == "/" -> indexResponse()
-                session.method == Method.POST && session.uri == "/api/v1/control" ->
-                    authenticated(session) { context, _ ->
-                        control(session, context)
-                    }
+                session.method == Method.POST -> servePost(session)
                 session.method == Method.GET && session.uri == "/api/v1/state" ->
                     authenticated(session) { context, count ->
                         val active = context.control.isController && context.checkControl()
-                        val raw = host.statusJson(context, count)
+                        val panel = if (active && context.role == RemoteSessionRole.CONTROL) {
+                            session.parameters["cameraPanel"]?.singleOrNull()?.takeIf { it == "image" || it == "device" || it == "both" }
+                        } else null
+                        val raw = host.statusJson(context.copy(cameraPanel = panel), count)
                         secure(noStore(newFixedLengthResponse(
                             Response.Status.OK,
                             "application/json; charset=utf-8",
-                            projectRemoteStatus(raw, context, active)
+                            // Gathering telemetry may cross an epoch handoff.
+                            projectRemoteStatus(raw, context, active && context.checkControl())
                         )))
                     }
                 session.method == Method.GET && session.uri.startsWith("/api/v1/frame/") ->
                     authenticated(session) { context, _ -> frame(session, context) }
                 session.method == Method.GET && session.uri == "/api/v1/files" ->
                     authenticated(session) { context, _ -> listFiles(session, context) }
-                session.method == Method.POST && session.uri == "/api/v1/files/import" ->
-                    authenticated(session) { context, _ -> importFile(session, context) }
-                session.method == Method.POST &&
-                    session.uri.startsWith("/api/v1/files/") &&
-                    session.uri.endsWith("/ticket") ->
-                    authenticated(session) { context, _ -> issueDownloadTicket(session, context) }
                 session.method == Method.GET && session.uri.startsWith("/api/v1/files/") ->
                     authenticated(session) { context, _ -> downloadFile(session, context) }
-                session.method == Method.POST && session.uri == "/api/v1/command" ->
-                    authenticated(session) { context, _ -> executeCommand(session, context) }
                 session.method == Method.GET && webAssets != null -> staticAsset(session.uri.removePrefix("/"))
                 else -> secure(newFixedLengthResponse(Response.Status.NOT_FOUND, MIME_PLAINTEXT, "not found"))
             }
@@ -66,7 +60,64 @@ internal class RemoteHttpServer(
                 Response.Status.INTERNAL_ERROR,
                 "application/json; charset=utf-8",
                 RemoteCommandCodec.failure(failure.message ?: "remote request failed")
-            ))
+            )).apply { closeConnection(true) }
+        }
+    }
+
+    private fun servePost(session: IHTTPSession): Response {
+        // NanoHTTPD reuses the same input stream for the next request. Even an
+        // unauthorized POST must leave it at a clean boundary or close the socket.
+        val length = header(session, "content-length")?.toLongOrNull()
+        if (length == null || length < 0 || header(session, "transfer-encoding") != null) {
+            return badRequest("fixed content-length is required")
+        }
+        val body = PostBody(session.inputStream, length)
+        val response = authenticated(session) { context, _ ->
+            when {
+                session.uri == "/api/v1/files/import" -> importFile(session, context, body)
+                session.uri == "/api/v1/control" -> control(session, context, body)
+                session.uri == "/api/v1/command" -> executeCommand(session, context, body)
+                session.uri.startsWith("/api/v1/files/") && session.uri.endsWith("/ticket") ->
+                    issueDownloadTicket(session, context)
+                else -> notFound()
+            }
+        }
+        if (!response.isCloseConnection && !body.finish()) response.closeConnection(true)
+        return response
+    }
+
+    // The media importer reads in small blocks. Track partial consumption as it
+    // can reject a file before reading any bytes, or fail partway through.
+    private class PostBody(private val source: InputStream, val length: Long) : InputStream() {
+        private var remaining = length
+
+        override fun read(): Int {
+            if (remaining == 0L) return -1
+            return source.read().also { if (it >= 0) remaining-- }
+        }
+
+        override fun read(buffer: ByteArray, off: Int, len: Int): Int {
+            if (len == 0) return 0
+            if (remaining == 0L) return -1
+            return source.read(buffer, off, minOf(remaining, len.toLong()).toInt()).also {
+                if (it > 0) remaining -= it
+            }
+        }
+
+        fun json(maxChars: Int): String? {
+            // UTF-8 needs at most three bytes per UTF-16 code unit.
+            if (length > maxChars * 3L) return null
+            val bytes = readBytes()
+            return if (remaining == 0L) bytes.decodeToString() else null
+        }
+
+        fun finish(): Boolean {
+            if (remaining == 0L) return true
+            // Do not wait for an entire rejected SER upload.
+            if (remaining > 64 * 1024L) return false
+            val buffer = ByteArray(minOf(remaining, 4096).toInt())
+            while (remaining > 0) if (read(buffer) <= 0) return false
+            return true
         }
     }
 
@@ -117,7 +168,7 @@ internal class RemoteHttpServer(
         })
     }
 
-    private fun executeCommand(session: IHTTPSession, context: RemoteRequestContext): Response {
+    private fun executeCommand(session: IHTTPSession, context: RemoteRequestContext, input: PostBody): Response {
         if (context.role != RemoteSessionRole.CONTROL) {
             return forbidden("control session required")
         }
@@ -130,7 +181,7 @@ internal class RemoteHttpServer(
         if (!requestHasSameOrigin(session)) {
             return forbidden("cross-origin command rejected")
         }
-        val body = requestBody(session)
+        val body = input.json(512 * 1024) ?: return badRequest("invalid command length")
         val envelope = runCatching { RemoteCommandCodec.parseEnvelope(body) }
             .getOrElse { return badRequest(it.message ?: "invalid command") }
         val scopeKey = "${context.sessionId}:${context.control.epoch}"
@@ -154,7 +205,7 @@ internal class RemoteHttpServer(
         }))
     }
 
-    private fun control(session: IHTTPSession, context: RemoteRequestContext): Response {
+    private fun control(session: IHTTPSession, context: RemoteRequestContext, input: PostBody): Response {
         if (context.role != RemoteSessionRole.CONTROL) {
             return forbidden("control session required")
         }
@@ -164,7 +215,7 @@ internal class RemoteHttpServer(
         if (!requestHasSameOrigin(session)) {
             return forbidden("cross-origin control request rejected")
         }
-        val body = requestBody(session)
+        val body = input.json(4_096) ?: return badRequest("invalid control length")
         if (body.length > 4_096) return badRequest("control request is too large")
         val request = runCatching { JSONObject(body) }.getOrNull()
             ?: return badRequest("invalid control request")
@@ -280,7 +331,6 @@ internal class RemoteHttpServer(
     }
 
     private fun issueDownloadTicket(session: IHTTPSession, context: RemoteRequestContext): Response {
-        requestBody(session)
         if (context.role != RemoteSessionRole.CONTROL) return forbidden("control session required")
         if (!context.checkControl()) return conflict(controlRequiredMessage(context))
         if (!requestHasSameOrigin(session)) return forbidden("cross-origin download ticket rejected")
@@ -311,18 +361,17 @@ internal class RemoteHttpServer(
         val port = host as? RemoteFilePort ?: return notFound()
         val id = session.uri.removePrefix("/api/v1/files/")
         if (id.isEmpty() || id.contains('/')) return notFound()
-        var effective = context
-        var authorized = context.checkControl()
         val ticket = session.parameters["ticket"]?.firstOrNull()
-        if (!authorized && !ticket.isNullOrBlank()) {
-            if (downloadTickets.consume(ticket, context.sessionId, id, context.control.epoch)) {
-                authorized = true
-                effective = context.copy(
-                    control = context.control.copy(isController = true)
-                )
+        val effective = if (ticket != null) {
+            // A client sending both headers and a ticket must still spend the ticket.
+            if (!downloadTickets.consume(ticket, context.sessionId, id, context.control.epoch)) {
+                return conflict("download ticket is invalid or expired")
             }
+            context.copy(control = context.control.copy(isController = true))
+        } else {
+            if (!context.checkControl()) return conflict(controlRequiredMessage(context))
+            context
         }
-        if (!authorized) return conflict(controlRequiredMessage(context))
         val download = port.openRemoteFile(effective, id) ?: return notFound()
         val file = download.file
         if (!file.isFile) return notFound()
@@ -338,7 +387,7 @@ internal class RemoteHttpServer(
         }))
     }
 
-    private fun importFile(session: IHTTPSession, context: RemoteRequestContext): Response {
+    private fun importFile(session: IHTTPSession, context: RemoteRequestContext, input: PostBody): Response {
         if (context.role != RemoteSessionRole.CONTROL) return forbidden("control session required")
         if (!context.checkControl()) return conflict(controlRequiredMessage(context))
         if (!requestHasSameOrigin(session)) return forbidden("cross-origin upload rejected")
@@ -349,11 +398,10 @@ internal class RemoteHttpServer(
             return badRequest("file name is invalid")
         }
         val mime = session.parameters["mime"]?.firstOrNull()?.trim()?.takeIf(String::isNotEmpty)
-        val length = header(session, "content-length")?.toLongOrNull()
-            ?: return badRequest("content-length is required")
+        val length = input.length
         if (length <= 0L) return badRequest("file is empty")
         if (length > MAX_UPLOAD_BYTES) return badRequest("file exceeds upload limit")
-        val result = port.importRemoteMedia(context, name, mime, length, session.inputStream)
+        val result = port.importRemoteMedia(context, name, mime, length, input)
         val status = when (result.status) {
             200 -> Response.Status.OK
             401 -> Response.Status.UNAUTHORIZED
@@ -392,12 +440,6 @@ internal class RemoteHttpServer(
             host.clientsChanged(count)
         }
         return block(context, count)
-    }
-
-    private fun requestBody(session: IHTTPSession): String {
-        val files = HashMap<String, String>()
-        session.parseBody(files)
-        return files["postData"].orEmpty()
     }
 
     private fun requestHasJsonContent(session: IHTTPSession): Boolean =

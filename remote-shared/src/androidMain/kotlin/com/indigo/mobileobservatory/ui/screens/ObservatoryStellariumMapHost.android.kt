@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import com.indigo.mobileobservatory.remote.shared.resources.solved_framing_frame
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -60,6 +61,7 @@ internal actual fun ObservatoryStellariumMapHost(
     cutouts: List<ObservatoryMapCutout>,
     visible: Boolean,
     focusRequest: Int,
+    exposure: com.indigo.mobileobservatory.ui.model.ObservatoryExposureFrame?,
     onSelection: (ObservatorySkySelection) -> Unit,
     modifier: Modifier
 ) {
@@ -189,6 +191,23 @@ internal actual fun ObservatoryStellariumMapHost(
         }
     }
 
+    val exposureLabel = org.jetbrains.compose.resources.stringResource(
+        com.indigo.mobileobservatory.remote.shared.resources.Res.string.solved_framing_frame
+    )
+    LaunchedEffect(webView, ready.value, exposure) {
+        val frame = exposure ?: return@LaunchedEffect
+        if (!ready.value) return@LaunchedEffect
+        val label = org.json.JSONObject.quote(exposureLabel)
+        val span = maxOf(frame.widthDeg, frame.heightDeg) * 1.5
+        val anchor = "${frame.raHours},${frame.decDegrees}"
+        webView?.evaluateJavascript(
+            "if(window.MercStarMap){MercStarMap.setFollowMount(false);" +
+                "MercStarMap.centerOnRaDec($anchor,0,'ICRF');MercStarMap.setFovDegrees($span,0);" +
+                "MercStarMap.setCurrentRectFovOverlay(${frame.widthDeg},${frame.heightDeg}," +
+                "false,$label,$anchor,'ICRF',${frame.positionAngleDeg});}", null
+        )
+    }
+
     LaunchedEffect(
         webView,
         ready.value,
@@ -200,6 +219,7 @@ internal actual fun ObservatoryStellariumMapHost(
     ) {
         if (!ready.value) return@LaunchedEffect
         val view = webView ?: return@LaunchedEffect
+        if (exposure != null && focusRequest == 0) return@LaunchedEffect
         val target = selectedTarget ?: return@LaunchedEffect
         if (target.raHours == 0.0 && target.decDegrees == 0.0) return@LaunchedEffect
         view.evaluateJavascript(

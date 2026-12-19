@@ -258,6 +258,16 @@ class StackingCoordinator(
 
     private fun liveCapture(key: StackSessionKey) = CalibrationCapture.from(key).copy(temperatureC = captureTemperature())
 
+    /** Don't redirect a delayed remote live edit to the offline product selected on the Host. */
+    internal val offlineWorkspaceActive get() = activeMode != StackMode.LIVE &&
+        (_destination.value != null || sourceFile != null || planetaryProduct != null || analysis != null)
+
+    internal fun editLive(generation: Long, target: StackTarget, edit: () -> Unit) = synchronized(stateLock) {
+        check(!closed && generation == liveGeneration() && target == liveTarget.value) { "stack_target_changed" }
+        check(!offlineWorkspaceActive) { "finish_offline_first" }
+        edit()
+    }
+
     private fun liveGeneration(): Long = live.state.value.generation
 
     private fun createLiveEngine(): LiveStackEngine {

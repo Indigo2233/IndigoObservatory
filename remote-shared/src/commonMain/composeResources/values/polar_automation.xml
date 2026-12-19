@@ -1,0 +1,22 @@
+<resources>
+    <string name="polar_refresh_auto">Auto refresh</string>
+    <string name="polar_refresh_manual">Manual refresh</string>
+    <string name="polar_start_auto">Start three-point alignment</string>
+    <string name="polar_workflow_stop">Stop alignment</string>
+    <string name="polar_moves_east">Move east</string>
+    <string name="polar_auto_move">Motorized RA movement</string>
+    <string name="polar_move_distance">Distance (°)</string>
+    <string name="polar_move_rate">Speed (°/s)</string>
+    <string name="polar_adjust_tolerance">Tolerance (arcmin, 0 to keep going)</string>
+    <string name="polar_refresh_once">Measure again</string>
+    <string name="polar_refresh_start">Start updates</string>
+    <string name="polar_confirm_motion">Check for obstructions and cable clearance. The RA axis will move %1$s° twice.</string>
+    <string name="polar_not_now">Cancel</string>
+    <string name="polar_workflow_moving">Moving the RA axis</string>
+    <string name="polar_workflow_unstable">Unstable measurement. Retrying…</string>
+    <string name="polar_workflow_aligned">Two measurements within tolerance</string>
+    <string name="polar_workflow_adjust">Adjust the altitude and azimuth bolts only. Keep the RA and Dec axes fixed.</string>
+    <string name="polar_workflow_camera">Waiting for a solved image</string>
+    <string name="polar_workflow_mount">Connect a writable mount and read its coordinates.</string>
+    <string name="solved_framing_view">Open in star map</string>
+</resources>

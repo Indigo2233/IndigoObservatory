@@ -4,8 +4,6 @@ import com.indigo.mobileobservatory.camera.Roi
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-enum class PlanetTrackingMode { OFF, SOFTWARE, CONTINUOUS }
-
 /** Image coordinates in the current hardware ROI and binning, before any display transform. */
 data class PlanetObservation(
     val x: Double,

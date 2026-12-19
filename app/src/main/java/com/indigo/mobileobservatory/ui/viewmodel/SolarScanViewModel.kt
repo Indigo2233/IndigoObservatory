@@ -74,7 +74,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.abs
 
-internal enum class SolarHistoryAction { TRASH, RESTORE, DELETE }
+internal typealias SolarHistoryAction = com.indigo.mobileobservatory.solar.SolarHistoryAction
 
 internal const val SOLAR_MOUNT_TEST_MS = 10_000L
 
@@ -91,6 +91,7 @@ data class SolarScanUiState(
     val runs: List<SolarScanTaskRecord> = emptyList(),
     val trashedRuns: List<SolarScanTaskRecord> = emptyList(),
     val historyUpdating: Boolean = false,
+    val historyRevision: Long = 0L,
     val historyMessage: String? = null,
     val busy: Boolean = false,
     val progress: Float = 0f,
@@ -699,7 +700,7 @@ class SolarScanViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch(Dispatchers.IO) { refreshInternal() }
     }
 
-    internal fun updateHistory(ids: List<String>, action: SolarHistoryAction) {
+    internal fun updateHistory(ids: List<String>, action: SolarHistoryAction, onChanged: () -> Unit = {}) {
         val repository = repository ?: return
         if (ids.isEmpty() || _state.value.busy || _state.value.historyUpdating) return
         _state.update { it.copy(historyUpdating = true, historyMessage = null) }
@@ -716,6 +717,7 @@ class SolarScanViewModel(application: Application) : AndroidViewModel(applicatio
                     }.onFailure { FileLogger.e("SolarScan", "History update failed for $id", it) }
                         .getOrDefault(false)
                 }.toSet()
+                if (changed.isNotEmpty()) onChanged()
                 refreshInternal()
                 val remaining = ids.distinct().size - changed.size
                 val message = getApplication<Application>().getString(
@@ -1149,7 +1151,7 @@ class SolarScanViewModel(application: Application) : AndroidViewModel(applicatio
         ).filter { it.format == "SER" }
         val runs = repository?.listTasks().orEmpty()
         val trashed = repository?.listTrashedTasks().orEmpty()
-        _state.update { it.copy(files = files, runs = runs, trashedRuns = trashed) }
+        _state.update { it.copy(files = files, runs = runs, trashedRuns = trashed, historyRevision = it.historyRevision + 1L) }
     }
 
     private fun defaultConfiguration(): SolarScanConfiguration {

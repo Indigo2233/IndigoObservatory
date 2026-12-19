@@ -406,6 +406,9 @@ data class RemoteMountTelemetry(
     val state: String? = null,
     val motion: String = "IDLE",
     val motionLabel: String = "",
+    val showsGlobalStop: Boolean? = null,
+    val connectionMessage: String = "",
+    val moveStatus: String = "",
     val manualDirection: String? = null,
     val focusPosition: Int? = null,
     val trackingEnabled: Boolean? = null,
@@ -435,7 +438,7 @@ data class RemoteMountTelemetry(
     val capabilities: RemoteMountCapabilities? = null,
     val canSolarSweep: Boolean = false
 ) {
-    val isConnected: Boolean get() = state == "connected"
+    val isConnected: Boolean get() = state.equals("connected", ignoreCase = true)
 }
 
 data class RemoteFocuserInfoTelemetry(
@@ -866,6 +869,7 @@ data class RemoteClientState(
     val minimumClientVersion: Int? = null,
     val role: RemoteSessionRole? = null,
     val controlHeld: Boolean = false,
+    val controlEpoch: Long = 0L,
     val isController: Boolean = false,
     val controlExpiresAt: String? = null,
     val capabilities: Set<String> = emptySet(),

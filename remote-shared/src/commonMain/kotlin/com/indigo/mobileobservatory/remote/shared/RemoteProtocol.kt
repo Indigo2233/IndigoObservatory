@@ -1,5 +1,10 @@
 package com.indigo.mobileobservatory.remote.shared
 
+import com.indigo.mobileobservatory.guide.GuideHistoryPoint
+import com.indigo.mobileobservatory.guide.GuideStar
+import com.indigo.mobileobservatory.guide.GuideVisuals
+import com.indigo.mobileobservatory.camera.GainPreset
+import com.indigo.mobileobservatory.camera.TempHistoryPoint
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -133,9 +138,12 @@ internal fun parseStateResponse(body: String): RemoteSnapshot {
             imageFps = powerObject?.dbl("imageFps") ?: 0.0
         ),
         camera = parseCamera(cameraObject, captureObject),
+        planet = if (role == RemoteWorkspaceRole.CONTROL && control?.bool("isController") == true)
+            parsePlanetPanel(root.obj("planetTracking")) else null,
         mount = parseMount(mountObject),
         focuser = parseFocuser(focuserObject),
-        guide = parseGuide(guideObject),
+        guide = if (role == RemoteWorkspaceRole.CONTROL && control?.bool("isController") == true)
+            parseGuide(guideObject) else RemoteGuideInfo(),
         sequence = parseSequence(sequenceObject),
         stack = parseStack(stackObject),
         capture = RemoteCaptureInfo(
@@ -149,7 +157,14 @@ internal fun parseStateResponse(body: String): RemoteSnapshot {
             main = framesObject?.long("main") ?: 0L,
             stack = framesObject?.long("stack") ?: 0L,
             guide = framesObject?.long("guide") ?: 0L,
-            preferred = framesObject?.str("preferred") ?: "main"
+            preferred = framesObject?.str("preferred") ?: "main",
+            histogram = parseCameraHistogram(framesObject?.obj("histogram")),
+            coolingHistory = framesObject?.arr("coolingHistory")?.objects().orEmpty().takeLast(120).mapNotNull { sample ->
+                val timestamp = sample.long("ts") ?: return@mapNotNull null
+                val sensor = sample.integer("sensor") ?: return@mapNotNull null
+                val power = sample.dbl("power")?.toFloat()?.takeIf { it.isFinite() } ?: return@mapNotNull null
+                TempHistoryPoint(timestamp, sensor, power)
+            }
         ),
         solveCapture = RemoteSolveCaptureInfo(
             sequence = solveCaptureObject?.long("sequence") ?: 0L,
@@ -158,7 +173,7 @@ internal fun parseStateResponse(body: String): RemoteSnapshot {
         ),
         polarSolve = parsePolarSolve(polarSolveObject),
         plateSolve = parsePlateSolve(plateSolveObject),
-        solarScan = parseSolarScan(solarScanObject),
+        solarScan = parseSolarScan(solarScanObject, mountObject?.bool("canSolarSweep") == true),
         accessories = parseAccessories(accessoriesObject),
         devices = parseDevices(root.obj("devices"))
     )
@@ -221,6 +236,18 @@ internal fun parseErrorMessage(body: String): String? {
     return root.nonEmptyString("message")
 }
 
+private fun parseCameraHistogram(source: JsonObject?): RemoteCameraHistogram? {
+    val raw = source?.arr("bins")?.takeIf { it.size in 1..1024 } ?: return null
+    val bins = raw.map { element ->
+        (element as? JsonPrimitive)?.intOrNull?.takeIf { it >= 0 } ?: return null
+    }
+    return RemoteCameraHistogram(
+        bins, source.integer("maxCount") ?: return null,
+        source.integer("blackPoint") ?: return null,
+        source.integer("whitePoint") ?: return null
+    )
+}
+
 private fun parseCamera(camera: JsonObject?, capture: JsonObject?): RemoteCameraInfo {
     val gainCapabilityObject = camera?.obj("gainCapability")
     val gainCapability = parseGainCapability(gainCapabilityObject)
@@ -247,6 +274,18 @@ private fun parseCamera(camera: JsonObject?, capture: JsonObject?): RemoteCamera
         offsetMax = camera?.dbl("offsetMax"),
         offsetLabel = camera?.str("offsetLabel") ?: "Offset",
         binning = camera?.integer("binning") ?: 1,
+        sensorWidth = camera?.integer("width") ?: 0,
+        sensorHeight = camera?.integer("height") ?: 0,
+        detectedBitDepth = camera?.integer("detectedBitDepth") ?: camera?.integer("maxBitDepth") ?: 0,
+        bayer = camera?.bool("bayer") ?: false,
+        gainBusy = camera?.bool("gainBusy") ?: false,
+        offsetStep = camera?.dbl("offsetStep")?.toFloat()?.takeIf { it.isFinite() && it > 0f } ?: 1f,
+        canSetTarget = coolingInfo?.bool("canSetTarget") ?: false,
+        longExposureProgress = camera?.str("longExposureProgress").orEmpty(),
+        binningUsesHardware = camera?.bool("binningUsesHardware") ?: false,
+        binningUsesSdk = camera?.bool("binningUsesSdk") ?: false,
+        binningUsesSoftware = camera?.bool("binningUsesSoftware") ?: false,
+        roiApplying = camera?.bool("roiApplying") ?: false,
         pixelFormat = camera?.str("pixelFormat") ?: "MONO8",
         supportedPixelFormats = camera?.stringList("supportedPixelFormats").orEmpty(),
         readoutMode = camera?.str("readoutMode") ?: "NORMAL",
@@ -320,7 +359,8 @@ private fun parseMount(mount: JsonObject?): RemoteMountInfo {
         precisionGotoMessage = precisionGoto?.nonEmptyString("message"),
         focusPosition = mount?.integer("focusPosition") ?: 0,
         focusMoving = mount?.bool("focusMoving") ?: false,
-        timeEpochMillis = mount?.long("timeEpochMillis")
+        timeEpochMillis = mount?.long("timeEpochMillis"),
+        details = parseRemoteMountDetails(mount)
     )
 }
 
@@ -336,14 +376,49 @@ private fun parseFocuser(focuser: JsonObject?): RemoteFocuserInfo {
     )
 }
 
+private fun parseGuideVisuals(guide: JsonObject): GuideVisuals {
+    fun star(data: JsonObject): GuideStar? {
+        val x = data.dbl("x")?.toFloat()?.takeIf { it.isFinite() && it >= 0 } ?: return null
+        val y = data.dbl("y")?.toFloat()?.takeIf { it.isFinite() && it >= 0 } ?: return null
+        return GuideStar(x, y, data.dbl("snr")?.toFloat() ?: 0f, saturated = data.bool("saturated") == true)
+    }
+    fun markers(key: String) = guide.arr(key).orEmpty().take(300).mapNotNull { (it as? JsonObject)?.let(::star) }
+    val history = guide.arr("history").orEmpty().takeLast(240).mapNotNull { item ->
+        val row = item as? JsonArray ?: return@mapNotNull null
+        fun number(index: Int) = row.getOrNull(index) as? JsonPrimitive
+        fun pixels(index: Int) = number(index)?.doubleOrNull?.toFloat()?.takeIf { it.isFinite() }
+        GuideHistoryPoint(
+            number(0)?.longOrNull ?: return@mapNotNull null,
+            pixels(1) ?: return@mapNotNull null, pixels(2) ?: return@mapNotNull null,
+            number(3)?.intOrNull ?: 0, number(4)?.intOrNull ?: 0, pixels(5) ?: 0f, pixels(6) ?: 0f
+        )
+    }
+    val windows = guide.obj("rmsByWindow")
+    val rms = listOf(50, 100, 200).mapNotNull { size ->
+        val values = windows?.arr(size.toString()) ?: return@mapNotNull null
+        val finite = values.mapNotNull { (it as? JsonPrimitive)?.doubleOrNull?.toFloat()?.takeIf(Float::isFinite) }
+        if (finite.size != 3 || values.size != 3) return@mapNotNull null
+        size to com.indigo.mobileobservatory.guide.GuideRms(finite[0], finite[1], finite[2])
+    }.toMap()
+    return GuideVisuals(
+        guide.integer("frameWidth") ?: 0, guide.integer("frameHeight") ?: 0,
+        markers("stars"), markers("referenceStars"), guide.obj("primaryStar")?.let(::star), history,
+        guide.obj("profile")?.guideProfile(), guide.obj("measuredStar")?.let(::star), rms
+    )
+}
+
 private fun parseGuide(guide: JsonObject?): RemoteGuideInfo {
     val stars = guide?.arr("stars")
     return RemoteGuideInfo(
+        visuals = guide?.let(::parseGuideVisuals),
+        details = guide?.guideDetails() ?: com.indigo.mobileobservatory.guide.GuideDetails(),
         connected = guide?.bool("connected") ?: false,
         running = guide?.bool("running") ?: false,
         calibrating = guide?.bool("calibrating") ?: false,
         locked = guide?.bool("locked") ?: false,
         exposing = guide?.bool("exposing") ?: false,
+        exposureRequested = guide?.bool("exposureRequested") ?: false,
+        autoStarting = guide?.bool("autoStarting") ?: false,
         status = guide?.str("status") ?: "",
         exposureUs = guide?.dbl("exposureUs") ?: 0.0,
         gain = guide?.dbl("gain") ?: 0.0,
@@ -358,7 +433,8 @@ private fun parseGuide(guide: JsonObject?): RemoteGuideInfo {
         decRmsPx = guide?.dbl("decRmsPx") ?: 0.0,
         totalRmsPx = guide?.dbl("totalRmsPx") ?: 0.0,
         multiStarEnabled = guide?.bool("multiStarEnabled") ?: false,
-        hasPrimaryStar = guide?.obj("primaryStar") != null,
+        hasPrimaryStar = guide?.bool("selectedReference") ?: (guide?.obj("primaryStar") != null),
+        gainBusy = guide?.bool("gainBusy") ?: false,
         starCount = stars?.size ?: 0,
         decAlgorithm = guide?.str("decAlgorithm") ?: "HYSTERESIS",
         calibrationSteps = guide?.integer("calibrationSteps") ?: 10,
@@ -381,7 +457,19 @@ private fun parseGainCapability(cap: JsonObject?): RemoteGainCapabilityInfo? = c
         max = it.dbl("max") ?: 100.0,
         step = it.dbl("step") ?: 1.0,
         defaultValue = it.dbl("defaultValue") ?: 0.0,
-        writable = it.bool("writable") ?: true
+        writable = it.bool("writable") ?: true,
+        kind = it.str("kind") ?: "NATIVE_GAIN",
+        helper = it.str("helper") ?: "NONE",
+        allowedValues = it.arr("allowedValues").orEmpty().mapNotNull { value ->
+            (value as? JsonPrimitive)?.doubleOrNull?.toFloat()?.takeIf { candidate -> candidate.isFinite() }
+        },
+        presets = it.arr("presets")?.objects().orEmpty().mapNotNull { preset ->
+            val value = preset.dbl("value")?.toFloat()?.takeIf { number -> number.isFinite() } ?: return@mapNotNull null
+            val label = preset.nonEmptyString("label") ?: return@mapNotNull null
+            GainPreset(value, label)
+        },
+        decimalPlaces = it.integer("decimalPlaces")?.takeIf { places -> places in 0..6 },
+        continuous = it.bool("continuous") ?: false
     )
 }
 
@@ -390,6 +478,16 @@ private fun parseSequence(sequence: JsonObject?): RemoteSequenceInfo {
     val targets = sequence?.arr("targets")
     val firstRow = rows?.firstOrNull() as? JsonObject
     return RemoteSequenceInfo(
+        treeEditor = sequence?.bool("treeEditor") == true,
+        runNodeId = sequence?.str("runNodeId"),
+        nodeStatus = sequence?.obj("nodeStatus")?.mapValues { (_, value) ->
+            (value as? JsonPrimitive)?.contentOrNull.orEmpty()
+        }.orEmpty(),
+        revision = sequence?.integer("revision"),
+        planTitle = sequence?.str("planTitle").orEmpty(),
+        overviewZh = sequence?.str("overviewZh").orEmpty(),
+        overviewEn = sequence?.str("overviewEn").orEmpty(),
+        overviewComplete = sequence?.bool("overviewComplete") == true,
         phase = sequence?.str("phase") ?: "idle",
         message = sequence?.nonEmptyString("message"),
         framesDone = sequence?.integer("framesDone") ?: 0,
@@ -413,11 +511,13 @@ private fun parseSequence(sequence: JsonObject?): RemoteSequenceInfo {
         autofocusBefore = sequence?.bool("autofocusBefore") ?: false,
         templates = sequence?.stringList("templates").orEmpty(),
         setTemplates = sequence?.stringList("setTemplates").orEmpty(),
-        savedTargets = sequence?.stringList("savedTargets").orEmpty()
+        savedTargets = sequence?.stringList("savedTargets").orEmpty(),
+        draft = sequence?.let(::parseSimpleDraft)
     )
 }
 
 private fun parseStack(stack: JsonObject?): RemoteStackInfo = RemoteStackInfo(
+    workbench = stack?.obj("workbench")?.readStackWorkbench(),
     phase = stack?.str("phase") ?: "idle",
     target = stack?.str("target") ?: "",
     received = stack?.integer("received") ?: 0,
@@ -428,6 +528,9 @@ private fun parseStack(stack: JsonObject?): RemoteStackInfo = RemoteStackInfo(
     stars = stack?.integer("stars") ?: 0,
     rmsPixels = stack?.dbl("rmsPixels") ?: 0.0,
     rotationDegrees = stack?.dbl("rotationDegrees") ?: 0.0,
+    generation = stack?.long("generation") ?: 0L,
+    targetLocked = stack?.bool("targetLocked") ?: false,
+    hasResult = stack?.bool("hasResult") ?: false,
     reason = stack?.nonEmptyString("reason")
 )
 
@@ -469,7 +572,20 @@ private fun parseDevices(devices: JsonObject?): RemoteDevicesInfo {
     )
 }
 
+internal fun JsonObject.polarReading(): com.indigo.mobileobservatory.ui.model.PolarAxisReading? {
+    fun angle(key: String) = dbl(key)?.takeIf(Double::isFinite)
+    return com.indigo.mobileobservatory.ui.model.PolarAxisReading(
+        angle("axisAzimuthDeg") ?: return null, angle("axisAltitudeDeg") ?: return null,
+        angle("azimuthErrorDeg") ?: return null, angle("altitudeErrorDeg") ?: return null,
+        angle("totalErrorDeg") ?: return null, bool("spreadLarge") == true,
+        bool("errorLarge") == true, long("reference") ?: 0
+    )
+}
+
 private fun parsePolarSolve(solve: JsonObject?): RemotePolarSolveInfo = RemotePolarSolveInfo(
+    workflow = solve?.bool("workflow") == true,
+    point = solve?.integer("point") ?: 0,
+    axis = solve?.obj("axis")?.polarReading(),
     sequence = solve?.long("sequence") ?: 0L,
     status = solve?.str("status") ?: "IDLE",
     message = solve?.nonEmptyString("message"),
@@ -490,9 +606,21 @@ private fun parsePolarSolve(solve: JsonObject?): RemotePolarSolveInfo = RemotePo
     previewName = solve?.nonEmptyString("previewName")
 )
 
+internal fun JsonObject.exposureFrame(): com.indigo.mobileobservatory.ui.model.ObservatoryExposureFrame? {
+    if (str("frame") != "J2000") return null
+    return com.indigo.mobileobservatory.ui.model.ObservatoryExposureFrame(
+        dbl("raHours")?.takeIf { it in 0.0..24.0 } ?: return null,
+        dbl("decDegrees")?.takeIf { it in -90.0..90.0 } ?: return null,
+        dbl("widthDeg")?.takeIf { it.isFinite() && it > 0.0 } ?: return null,
+        dbl("heightDeg")?.takeIf { it.isFinite() && it > 0.0 } ?: return null,
+        dbl("positionAngleDeg")?.takeIf(Double::isFinite) ?: return null
+    )
+}
+
 private fun parsePlateSolve(solve: JsonObject?): RemotePlateSolveInfo {
     val hints = solve?.obj("hints")
     return RemotePlateSolveInfo(
+        framing = solve?.obj("framing")?.exposureFrame()?.takeIf { solve.str("status") == "READY" },
         sequence = solve?.long("sequence") ?: 0L,
         status = solve?.str("status") ?: "IDLE",
         message = solve?.nonEmptyString("message"),
@@ -523,7 +651,7 @@ private fun parsePlateSolve(solve: JsonObject?): RemotePlateSolveInfo {
     )
 }
 
-private fun parseSolarScan(solar: JsonObject?): RemoteSolarScanInfo {
+private fun parseSolarScan(solar: JsonObject?, canSolarSweep: Boolean): RemoteSolarScanInfo {
     if (solar == null) return RemoteSolarScanInfo()
     return RemoteSolarScanInfo(
         hardwareActive = solar.bool("hardwareActive") ?: false,
@@ -538,12 +666,17 @@ private fun parseSolarScan(solar: JsonObject?): RemoteSolarScanInfo {
         totalLegs = solar.integer("totalLegs") ?: 0,
         completedLegs = solar.integer("completedLegs") ?: 0,
         currentDirection = solar.nonEmptyString("currentDirection"),
-        slitMode = solar.str("slitMode") ?: "AUTO",
+        slitMode = solar.str("slitMode") ?: "OFF",
         message = solar.nonEmptyString("message"),
         lastManualTrialFileId = solar.nonEmptyString("lastManualTrialFileId"),
         lastManualTrialName = solar.nonEmptyString("lastManualTrialName"),
         weakFrames = solar.integer("weakFrames") ?: 0,
-        hasRuns = solar.bool("hasRuns") ?: false
+        hasRuns = solar.bool("hasRuns") ?: false,
+        details = solar.solarTrialDetails(canSolarSweep),
+        historyUpdating = solar.bool("historyUpdating") == true,
+        historyRevision = solar.long("historyRevision") ?: 0L,
+        historyMessage = solar.nonEmptyString("historyMessage"),
+        lastProducts = solar.obj("lastReconstruction")?.solarProducts()
     )
 }
 

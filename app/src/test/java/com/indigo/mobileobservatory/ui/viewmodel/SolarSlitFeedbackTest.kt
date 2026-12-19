@@ -1,5 +1,7 @@
 package com.indigo.mobileobservatory.ui.viewmodel
 
+import com.indigo.mobileobservatory.solar.json
+import com.indigo.mobileobservatory.solar.fromJson
 import com.indigo.mobileobservatory.solar.SolarScanDirection
 import com.indigo.mobileobservatory.solar.SolarSlitMode
 import com.indigo.mobileobservatory.solar.SolarSlitModeRecord

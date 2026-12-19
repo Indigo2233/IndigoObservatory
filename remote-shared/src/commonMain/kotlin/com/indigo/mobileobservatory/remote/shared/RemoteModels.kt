@@ -55,7 +55,13 @@ data class RemoteGainCapabilityInfo(
     val max: Double = 100.0,
     val step: Double = 1.0,
     val defaultValue: Double = 0.0,
-    val writable: Boolean = true
+    val writable: Boolean = true,
+    val kind: String = "NATIVE_GAIN",
+    val helper: String = "NONE",
+    val allowedValues: List<Float> = emptyList(),
+    val presets: List<com.indigo.mobileobservatory.camera.GainPreset> = emptyList(),
+    val decimalPlaces: Int? = null,
+    val continuous: Boolean = false
 )
 
 data class RemoteCameraInfo(
@@ -63,6 +69,18 @@ data class RemoteCameraInfo(
     val name: String? = null,
     val serialNumber: String? = null,
     val sensorName: String? = null,
+    val sensorWidth: Int = 0,
+    val sensorHeight: Int = 0,
+    val detectedBitDepth: Int = 0,
+    val bayer: Boolean = false,
+    val gainBusy: Boolean = false,
+    val offsetStep: Float = 1f,
+    val canSetTarget: Boolean = false,
+    val binningUsesHardware: Boolean = false,
+    val binningUsesSdk: Boolean = false,
+    val binningUsesSoftware: Boolean = false,
+    val roiApplying: Boolean = false,
+    val longExposureProgress: String = "",
     val exposureUs: Double = 0.0,
     val exposureMinUs: Double? = null,
     val exposureMaxUs: Double? = null,
@@ -144,7 +162,8 @@ data class RemoteMountInfo(
     val precisionGotoMessage: String? = null,
     val focusPosition: Int = 0,
     val focusMoving: Boolean = false,
-    val timeEpochMillis: Long? = null
+    val timeEpochMillis: Long? = null,
+    val details: RemoteMountDetails = RemoteMountDetails()
 ) {
     val connected: Boolean get() = state.equals("Connected", ignoreCase = true)
     val moving: Boolean get() = motion != "idle" && motion.isNotBlank()
@@ -162,11 +181,16 @@ data class RemoteFocuserInfo(
 )
 
 data class RemoteGuideInfo(
+    val details: com.indigo.mobileobservatory.guide.GuideDetails = com.indigo.mobileobservatory.guide.GuideDetails(),
+    val visuals: com.indigo.mobileobservatory.guide.GuideVisuals? = null,
     val connected: Boolean = false,
     val running: Boolean = false,
     val calibrating: Boolean = false,
     val locked: Boolean = false,
     val exposing: Boolean = false,
+    val exposureRequested: Boolean = false,
+    val autoStarting: Boolean = false,
+    val gainBusy: Boolean = false,
     val status: String = "",
     val exposureUs: Double = 0.0,
     val gain: Double = 0.0,
@@ -196,6 +220,14 @@ data class RemoteGuideInfo(
 )
 
 data class RemoteSequenceInfo(
+    val treeEditor: Boolean = false,
+    val runNodeId: String? = null,
+    val nodeStatus: Map<String, String> = emptyMap(),
+    val revision: Int? = null,
+    val planTitle: String = "",
+    val overviewZh: String = "",
+    val overviewEn: String = "",
+    val overviewComplete: Boolean = false,
     val phase: String = "idle",
     val message: String? = null,
     val framesDone: Int = 0,
@@ -218,7 +250,8 @@ data class RemoteSequenceInfo(
     val autofocusBefore: Boolean = false,
     val templates: List<String> = emptyList(),
     val setTemplates: List<String> = emptyList(),
-    val savedTargets: List<String> = emptyList()
+    val savedTargets: List<String> = emptyList(),
+    val draft: com.indigo.mobileobservatory.sequence.SimpleSequenceDraft? = null
 ) {
     val running: Boolean get() = phase.equals("running", ignoreCase = true)
     val paused: Boolean get() = phase.equals("paused", ignoreCase = true) || phase == "pausing"
@@ -229,6 +262,7 @@ data class RemoteSequenceInfo(
 }
 
 data class RemoteStackInfo(
+    val workbench: com.indigo.mobileobservatory.stacking.LiveStackWorkbench? = null,
     val phase: String = "idle",
     val target: String = "",
     val received: Int = 0,
@@ -239,6 +273,9 @@ data class RemoteStackInfo(
     val stars: Int = 0,
     val rmsPixels: Double = 0.0,
     val rotationDegrees: Double = 0.0,
+    val generation: Long = 0L,
+    val targetLocked: Boolean = false,
+    val hasResult: Boolean = false,
     val reason: String? = null
 ) {
     val active: Boolean get() = phase.equals("running", ignoreCase = true) || phase.equals("paused", ignoreCase = true)
@@ -263,11 +300,22 @@ data class RemoteRecordingInfo(
     val bytes: Long = 0L
 )
 
+enum class RemoteCameraPanel { IMAGE, DEVICE, BOTH }
+
+data class RemoteCameraHistogram(
+    val bins: List<Int>,
+    val maxCount: Int,
+    val blackPoint: Int,
+    val whitePoint: Int
+)
+
 data class RemoteFramesInfo(
     val main: Long = 0L,
     val stack: Long = 0L,
     val guide: Long = 0L,
-    val preferred: String = "main"
+    val preferred: String = "main",
+    val histogram: RemoteCameraHistogram? = null,
+    val coolingHistory: List<com.indigo.mobileobservatory.camera.TempHistoryPoint> = emptyList()
 ) {
     val preferredKind: String get() = if (preferred == "stack" && stack > 0L) "stack" else "main"
     val preferredSequence: Long get() = if (preferredKind == "stack") stack else main
@@ -290,6 +338,8 @@ data class RemoteSolveHintsInfo(
 )
 
 data class RemotePolarSolveInfo(
+    val workflow: Boolean = false, val point: Int = 0,
+    val axis: com.indigo.mobileobservatory.ui.model.PolarAxisReading? = null,
     val sequence: Long = 0L,
     val status: String = "IDLE",
     val message: String? = null,
@@ -311,6 +361,7 @@ data class RemotePolarSolveInfo(
 )
 
 data class RemotePlateSolveInfo(
+    val framing: com.indigo.mobileobservatory.ui.model.ObservatoryExposureFrame? = null,
     val sequence: Long = 0L,
     val status: String = "IDLE",
     val message: String? = null,
@@ -350,7 +401,12 @@ data class RemoteSolarScanInfo(
     val lastManualTrialFileId: String? = null,
     val lastManualTrialName: String? = null,
     val weakFrames: Int = 0,
-    val hasRuns: Boolean = false
+    val hasRuns: Boolean = false,
+    val details: com.indigo.mobileobservatory.solar.SolarTrialDetails = com.indigo.mobileobservatory.solar.SolarTrialDetails(),
+    val historyUpdating: Boolean = false,
+    val historyRevision: Long = 0L,
+    val historyMessage: String? = null,
+    val lastProducts: List<com.indigo.mobileobservatory.solar.SolarProductFileUi>? = null
 )
 
 data class RemoteFilterWheelInfo(
@@ -425,6 +481,7 @@ data class RemoteSnapshot(
     val host: RemoteHostInfo = RemoteHostInfo(),
     val power: RemotePowerInfo = RemotePowerInfo(),
     val camera: RemoteCameraInfo = RemoteCameraInfo(),
+    val planet: com.indigo.mobileobservatory.planet.PlanetPanelState? = null,
     val mount: RemoteMountInfo = RemoteMountInfo(),
     val focuser: RemoteFocuserInfo = RemoteFocuserInfo(),
     val guide: RemoteGuideInfo = RemoteGuideInfo(),
@@ -491,6 +548,8 @@ data class RemoteFilesState(
     val limit: Int = 100,
     val total: Int = 0,
     val files: List<RemoteFileEntry> = emptyList(),
+    val importBusy: Boolean = false,
+    val importError: String? = null,
     val error: String? = null
 )
 
@@ -530,8 +589,8 @@ data class RemoteUiState(
     val connectedAtMs: Long? = null
 ) {
     val connected: Boolean get() = phase == RemoteConnectionPhase.CONNECTED || phase == RemoteConnectionPhase.RECONNECTING
-    val canControl: Boolean get() = connected && role == RemoteWorkspaceRole.CONTROL && isController
-    val canClaimControl: Boolean get() = connected && role == RemoteWorkspaceRole.CONTROL && !isController
+    val canControl: Boolean get() = phase == RemoteConnectionPhase.CONNECTED && role == RemoteWorkspaceRole.CONTROL && isController
+    val canClaimControl: Boolean get() = phase == RemoteConnectionPhase.CONNECTED && role == RemoteWorkspaceRole.CONTROL && !isController
 }
 
 internal fun formatExposureSeconds(us: Double): String {

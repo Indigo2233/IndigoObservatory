@@ -206,6 +206,7 @@ class MountModule(
     private var mountConnectJob: kotlinx.coroutines.Job? = null
     private val transportLock = Mutex()
     private var mountConnectionGeneration = 0L
+    internal val connectionGeneration: Long get() = mountConnectionGeneration
 
     private val mountUsbPermissionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -1414,36 +1415,7 @@ class MountModule(
         ) {
             _mountBusy.value = true
             try {
-                ensureMountTracking()
-                controller.virtualSession?.let {
-                    it.observatory.manualDegreesPerSecond = moveRateDegPerSec.coerceIn(.1, 20.0)
-                    it.setMoveRate(MountSlewRate.RATE_MAX)
-                }
-                val startRa = controller.readCoordinates().raDeg
-                val timeoutMs = ((targetDistanceDeg /
-                    moveRateDegPerSec.coerceAtLeast(0.1)) * 2.0 * 1000.0)
-                    .toLong()
-                    .coerceIn(10_000L, 180_000L)
-                val deadline = System.currentTimeMillis() + timeoutMs
-                controller.startRaMove(east)
-                var distance = 0.0
-                while (System.currentTimeMillis() < deadline && distance < targetDistanceDeg) {
-                    kotlinx.coroutines.delay(500)
-                    val coordinates = controller.readCoordinates()
-                    _mountCoordinates.value = coordinates
-                    distance = raDistanceDeg(startRa, coordinates.raDeg)
-                    _mountMoveStatus.value = "RA move %.2f / %.2f deg"
-                        .format(java.util.Locale.US, distance, targetDistanceDeg)
-                }
-                controller.stopRaMove()
-                // Several controllers alter tracking when an axis stop is sent.
-                ensureMountTracking()
-                val finalCoordinates = controller.readCoordinates()
-                _mountCoordinates.value = finalCoordinates
-                val finalDistance = raDistanceDeg(startRa, finalCoordinates.raDeg)
-                _mountMoveStatus.value = "RA move done %.2f / %.2f deg"
-                    .format(java.util.Locale.US, finalDistance, targetDistanceDeg)
-                _statusMessage.value = _mountMoveStatus.value
+                performRaMove(targetDistanceDeg, east, moveRateDegPerSec)
             } finally {
                 _mountBusy.value = false
             }
@@ -1451,6 +1423,52 @@ class MountModule(
         if (!started) {
             _statusMessage.value = "Stop the current mount motion before starting an RA move"
         }
+    }
+
+    // Wait on the actual motion owner, not a delayed UI copy of "busy".
+    // runOwnedMotion aborts only this move on cancellation, even across a handoff.
+    internal suspend fun movePolarRaBy(distance: Double, east: Boolean, rate: Double) {
+        check(controller.isConnected && distance in 1.0..90.0 && rate in 0.1..20.0)
+        runOwnedMotion(MountMotionType.RA_MOVE, "RA move") {
+            val travelled = performRaMove(distance, east, rate)
+            check(travelled > 0.0 && travelled >= distance - 1.0) {
+                application.getString(R.string.polar_short_move, travelled, distance)
+            }
+        }
+    }
+
+    private suspend fun performRaMove(targetDistanceDeg: Double, east: Boolean, moveRateDegPerSec: Double): Double {
+        ensureMountTracking()
+        controller.virtualSession?.let {
+            it.observatory.manualDegreesPerSecond = moveRateDegPerSec.coerceIn(.1, 20.0)
+            it.setMoveRate(MountSlewRate.RATE_MAX)
+        }
+        val startRa = controller.readCoordinates().raDeg
+        val timeoutMs = ((targetDistanceDeg /
+            moveRateDegPerSec.coerceAtLeast(0.1)) * 2.0 * 1000.0)
+            .toLong()
+            .coerceIn(10_000L, 180_000L)
+        val deadline = System.currentTimeMillis() + timeoutMs
+        controller.startRaMove(east)
+        var distance = 0.0
+        while (System.currentTimeMillis() < deadline && distance < targetDistanceDeg) {
+            kotlinx.coroutines.delay(500)
+            val coordinates = controller.readCoordinates()
+            _mountCoordinates.value = coordinates
+            distance = raDistanceDeg(startRa, coordinates.raDeg)
+            _mountMoveStatus.value = "RA move %.2f / %.2f deg"
+                .format(java.util.Locale.US, distance, targetDistanceDeg)
+        }
+        controller.stopRaMove()
+        // Several controllers alter tracking when an axis stop is sent.
+        ensureMountTracking()
+        val finalCoordinates = controller.readCoordinates()
+        _mountCoordinates.value = finalCoordinates
+        val finalDistance = raDistanceDeg(startRa, finalCoordinates.raDeg)
+        _mountMoveStatus.value = "RA move done %.2f / %.2f deg"
+            .format(java.util.Locale.US, finalDistance, targetDistanceDeg)
+        _statusMessage.value = _mountMoveStatus.value
+        return finalDistance
     }
 
     fun stopMountRaMove() {

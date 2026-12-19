@@ -1,16 +1,5 @@
 package com.indigo.mobileobservatory.guide
 
-/** PHD2-compatible filter parameters in guide pixels and seconds. */
-data class GuideFilterParameters(
-    val hysteresis: Double = .1,
-    val slopeWeight: Double = 5.0,
-    val fastSwitch: Boolean = true,
-    val predictionGain: Double = .5,
-    val periodSeconds: Double = 200.0,
-    val estimatePeriod: Boolean = true,
-    val exposureFactor: Double = 2.0
-)
-
 /** Native PHD2 filter state. All numerical history remains inside Rust. */
 internal class Phd2GuideFilter(private val ra: Boolean) {
     private val state = NativeFilterState().also { state ->

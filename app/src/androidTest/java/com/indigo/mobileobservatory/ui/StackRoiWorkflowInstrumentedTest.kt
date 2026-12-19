@@ -91,6 +91,9 @@ class StackRoiWorkflowInstrumentedTest {
             // no live-stack entry any more.
             compose.onNodeWithTag("workspace-TOOLS").performClick()
             compose.onNodeWithTag("tool-live_stack").performScrollTo().performClick()
+            // The live planner lives in the initially collapsed quality panel.
+            compose.onNode(hasText(app.getString(R.string.stack_quality_details)) and hasClickAction())
+                .performScrollTo().performClick()
             compose.onNodeWithTag("stack-roi-open").performScrollTo().performClick()
             compose.onNodeWithTag("stack-roi-planner").assertExists()
             compose.onNodeWithContentDescription(app.getString(R.string.close)).performClick()

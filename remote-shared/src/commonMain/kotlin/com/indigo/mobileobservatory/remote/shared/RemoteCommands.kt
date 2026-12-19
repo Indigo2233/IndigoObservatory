@@ -4,6 +4,8 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
+import com.indigo.mobileobservatory.solar.toRemoteSettings
+
 object RemoteCommands {
     fun setExposure(microseconds: Double): JsonObject = buildJsonObject {
         put("type", "exposure.set")
@@ -213,8 +215,9 @@ object RemoteCommands {
         put("ditherPixels", ditherPixels)
     }
 
-    fun startSequence(confirmRestart: Boolean = false): JsonObject = buildJsonObject {
+    fun startSequence(confirmRestart: Boolean = false, expectedRevision: Int? = null): JsonObject = buildJsonObject {
         put("type", "sequence.start")
+        expectedRevision?.let { put("expectedRevision", it) }
         put("confirmRestart", confirmRestart)
     }
 
@@ -232,6 +235,11 @@ object RemoteCommands {
         put("resetConfirmed", resetConfirmed)
     }
 
+    fun setGuideExposureRunning(enabled: Boolean) = buildJsonObject {
+        put("type", "guide.exposure.setRunning")
+        put("enabled", enabled)
+    }
+
     fun startGuiding(): JsonObject = buildJsonObject { put("type", "guide.start") }
     fun setGuideRunning(enabled: Boolean): JsonObject = buildJsonObject {
         put("type", "guide.running.set")
@@ -239,6 +247,7 @@ object RemoteCommands {
     }
 
     fun startGuideCalibration(): JsonObject = buildJsonObject { put("type", "guide.calibration.start") }
+    fun clearGuideHistory() = buildJsonObject { put("type", "guide.history.clear") }
     fun clearGuideCalibration(): JsonObject = buildJsonObject { put("type", "guide.calibration.clear") }
     fun autoSelectGuideStar(): JsonObject = buildJsonObject { put("type", "guide.star.autoSelect") }
     fun selectGuideStar(x: Double, y: Double): JsonObject = buildJsonObject {
@@ -362,6 +371,38 @@ object RemoteCommands {
         put("blindFallback", blindFallback)
     }
 
+    fun polarWorkflow(request: com.indigo.mobileobservatory.ui.model.PolarWorkflowRequest): JsonObject = buildJsonObject {
+        put("type", "polar.workflow")
+        put("reference", request.reference)
+        put("continuous", request.continuous)
+        put("toleranceArcMin", request.toleranceArcMin)
+        put("exposureUs", request.exposureUs)
+        put("focalLengthMm", request.focalLengthMm)
+        put("pixelSizeUm", request.pixelSizeUm)
+        if (request.reference == 0L) {
+            put("latitudeDeg", request.latitude)
+            put("longitudeDeg", request.longitude)
+            put("distanceDeg", request.distance)
+            put("east", request.east)
+            put("rateDegPerSec", request.rate)
+        }
+    }
+
+    fun cancelPolar(sequence: Long) = buildJsonObject {
+        put("type", "polar.cancel")
+        put("sequence", sequence)
+    }
+
+    fun calculatePolarAxis(samples: List<Long>, latitude: Double, longitude: Double): JsonObject = buildJsonObject {
+        require(samples.size == 3)
+        put("type", "polar.axis")
+        put("first", samples[0])
+        put("second", samples[1])
+        put("third", samples[2])
+        put("latitudeDeg", latitude)
+        put("longitudeDeg", longitude)
+    }
+
     fun capturePolarSolve(
         focalLengthMm: Double,
         pixelSizeUm: Double,
@@ -389,7 +430,28 @@ object RemoteCommands {
         put("direction", direction.uppercase())
     }
 
+    fun solarFinishTrial(): JsonObject = buildJsonObject { put("type", "solar.trial.finish") }
+    fun solarTestMountMotion(direction: String): JsonObject = buildJsonObject {
+        put("type", "solar.mountTest")
+        put("direction", direction.uppercase())
+    }
     fun solarCenter(): JsonObject = buildJsonObject { put("type", "solar.center") }
+    fun solarReconstruct(fileId: String, settings: com.indigo.mobileobservatory.solar.SolarReconstructionSettings,
+        flatFileId: String?): JsonObject = buildJsonObject {
+        require(fileId.isNotBlank() && fileId != flatFileId && settings.hasRequiredDispersion)
+        require(flatFileId == null || !settings.flat.synthetic && flatFileId.isNotBlank())
+        put("type", "solar.reconstruct")
+        put("fileId", fileId)
+        put("settings", settings.toRemoteSettings())
+        flatFileId?.let { put("flatFileId", it) }
+    }
+
+    fun solarHistory(operation: String, ids: List<String> = emptyList()): JsonObject = buildJsonObject {
+        put("type", "solar.history")
+        put("operation", operation)
+        put("ids", kotlinx.serialization.json.JsonArray(ids.map { kotlinx.serialization.json.JsonPrimitive(it) }))
+    }
+
     fun solarCancel(): JsonObject = buildJsonObject { put("type", "solar.cancel") }
     fun solarCancelHardware(): JsonObject = buildJsonObject { put("type", "solar.cancelHardware") }
     fun solarPrepareManualTrial(): JsonObject = buildJsonObject { put("type", "solar.manual.prepare") }
@@ -543,6 +605,15 @@ object RemoteCommands {
         put("mode", mode.uppercase())
     }
 
+    fun configurePlanetTracking(mode: String, fraction: Double, intervalMs: Int): JsonObject = buildJsonObject {
+        put("type", "planetTracking.configure")
+        put("mode", mode)
+        put("fraction", fraction)
+        put("detectionIntervalMs", intervalMs)
+    }
+
+    fun armPlanetTracking(): JsonObject = buildJsonObject { put("type", "planetTracking.arm") }
+
     fun setCameraCfa(mode: String, resetLiveStack: Boolean = false): JsonObject = buildJsonObject {
         put("type", "camera.cfa.set")
         put("mode", mode.uppercase())
@@ -558,6 +629,38 @@ object RemoteCommands {
         put("type", "camera.recordLimit.set")
         put("limitType", type.uppercase())
         put("value", value)
+    }
+
+    fun setGuideNativeReadoutMode(id: String) = buildJsonObject {
+        put("type", "guide.nativeReadoutMode.set")
+        put("id", id)
+    }
+
+    fun setGuideRateSidereal(value: Float) = buildJsonObject {
+        put("type", "guide.rateSidereal.set")
+        put("value", value)
+    }
+
+    fun setGuideBacklash(enabled: Boolean) = buildJsonObject {
+        put("type", "guide.backlashEnabled.set")
+        put("enabled", enabled)
+    }
+
+    fun setGuideFocalLength(value: Float) = buildJsonObject {
+        put("type", "guide.focalLength.set")
+        put("value", value)
+    }
+
+    fun setGuideFilter(dec: Boolean, parameters: com.indigo.mobileobservatory.guide.GuideFilterParameters) = buildJsonObject {
+        put("type", "guide.filter.set")
+        put("dec", dec)
+        put("hysteresis", parameters.hysteresis)
+        put("slopeWeight", parameters.slopeWeight)
+        put("fastSwitch", parameters.fastSwitch)
+        put("predictionGain", parameters.predictionGain)
+        put("periodSeconds", parameters.periodSeconds)
+        put("estimatePeriod", parameters.estimatePeriod)
+        put("exposureFactor", parameters.exposureFactor)
     }
 
     fun setGuideCalibrationSteps(value: Int): JsonObject = buildJsonObject {
@@ -624,8 +727,42 @@ object RemoteCommands {
         put("toleranceArcmin", toleranceArcmin)
     }
 
-    fun loadSequenceTemplate(kind: String, name: String): JsonObject = buildJsonObject {
+    fun readSequencePointing() = buildJsonObject { put("type", "sequence.pointing.get") }
+
+    fun readSequenceAltitude(raHours: Double, decDegrees: Double) = buildJsonObject {
+        put("type", "sequence.altitude.get")
+        put("raHours", raHours)
+        put("decDegrees", decDegrees)
+    }
+
+    fun readSequenceDocument(revision: Int) = buildJsonObject {
+        put("type", "sequence.document.get")
+        put("expectedRevision", revision)
+    }
+
+    fun setSequenceMode(mode: String, revision: Int) = buildJsonObject {
+        put("type", "sequence.mode.set")
+        put("mode", mode)
+        put("expectedRevision", revision)
+    }
+
+    fun writeSequenceDocument(json: String, revision: Int) = buildJsonObject {
+        put("type", "sequence.document.set")
+        put("json", json)
+        put("expectedRevision", revision)
+    }
+
+    fun saveSequenceTemplate(kind: String, name: String, json: String, revision: Int) = buildJsonObject {
+        put("type", "sequence.template.save")
+        put("kind", kind)
+        put("name", name)
+        put("json", json)
+        put("expectedRevision", revision)
+    }
+
+    fun loadSequenceTemplate(kind: String, name: String, applyRevision: Int? = null): JsonObject = buildJsonObject {
         put("type", "sequence.template.load")
+        applyRevision?.let { put("applyRevision", it) }
         put("kind", kind)
         put("name", name)
     }

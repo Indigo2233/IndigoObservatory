@@ -42,6 +42,8 @@ data class ObservatoryCapabilities(
     val liveStack: Boolean = true,
     val plateSolve: Boolean = true,
     val polarSolve: Boolean = true,
+    val polarAxis: Boolean = false,
+    val polarWorkflow: Boolean = false,
     val solarScan: Boolean = true,
     val accessories: Boolean = true,
     val filesRead: Boolean = true,
@@ -84,6 +86,7 @@ data class ObservatoryRecordingUi(
 )
 
 data class ObservatoryCameraUi(
+    val planet: com.indigo.mobileobservatory.planet.PlanetPanelState? = null,
     val connected: Boolean = false,
     val connecting: Boolean = false,
     val error: String? = null,
@@ -91,6 +94,14 @@ data class ObservatoryCameraUi(
     val name: String? = null,
     val serialNumber: String? = null,
     val sensorName: String? = null,
+    val sensorWidth: Int = 0,
+    val sensorHeight: Int = 0,
+    val detectedBitDepth: Int = 0,
+    val bayer: Boolean = false,
+    val canSetTarget: Boolean = false,
+    val binningUsesHardware: Boolean = false,
+    val binningUsesSdk: Boolean = false,
+    val binningUsesSoftware: Boolean = false,
     val simulated: Boolean = false,
     val exposureUs: Float = 0f,
     val exposureMinUs: Float = 100f,
@@ -146,6 +157,41 @@ data class ObservatoryCameraUi(
     val recording: ObservatoryRecordingUi = ObservatoryRecordingUi()
 )
 
+data class ObservatoryMountUsbDevice(val deviceId: Int, val label: String)
+data class ObservatoryMountBluetoothDevice(val address: String, val label: String)
+
+/** Private connection settings. Never keep these on a viewing or revoked session. */
+data class ObservatoryMountSetupUi(
+    val transport: String,
+    val protocol: String,
+    val host: String,
+    val port: String,
+    val synScanHost: String,
+    val synScanPort: String,
+    val skyWatcherMode: String,
+    val usbDevices: List<ObservatoryMountUsbDevice>,
+    val usbDeviceId: Int?,
+    val baudRate: String,
+    val bluetoothDevices: List<ObservatoryMountBluetoothDevice>,
+    val bluetoothAddress: String,
+    val showSetupPanel: Boolean,
+    val canScan: Boolean,
+    val scanUsbOnOpen: Boolean = false,
+    val stageEndpointEdits: Boolean = false,
+    val bluetoothPermissionDenied: Boolean = false,
+    val bluetoothNeedsSettings: Boolean = false
+)
+
+/** Text edits are explicit on asynchronous transports; never commit on blur or disposal. */
+data class MountEndpointEdit(
+    val transport: String,
+    val host: String? = null,
+    val port: String? = null,
+    val baudRate: String? = null
+)
+
+enum class MountControlRestriction { VIEW, WAITING, OCCUPIED, RECONNECTING }
+
 data class ObservatoryMountUi(
     val connected: Boolean = false,
     val connecting: Boolean = false,
@@ -163,18 +209,70 @@ data class ObservatoryMountUi(
     val siteLatitudeDeg: Double? = null,
     val siteLongitudeDeg: Double? = null,
     val timeEpochMillis: Long? = null,
-    val canGoto: Boolean = true,
-    val canManualMove: Boolean = true,
-    val canStop: Boolean = true,
-    val canHome: Boolean = true,
-    val canSync: Boolean = true,
+    val canGoto: Boolean = false,
+    val canManualMove: Boolean = false,
+    val canStop: Boolean = false,
+    val canHome: Boolean = false,
+    val canSync: Boolean = false,
     val manualDirection: String? = null,
     val precisionGotoPhase: String? = null,
     val precisionGotoMessage: String? = null,
-    val precisionGotoActive: Boolean = false
-)
+    val precisionGotoActive: Boolean = false,
+    val authorized: Boolean = false,
+    val controlRestriction: MountControlRestriction = MountControlRestriction.VIEW,
+    val sessionId: Long? = null,
+    val controlEpoch: Long = 0L,
+    val setup: ObservatoryMountSetupUi? = null,
+    val readOnly: Boolean? = null,
+    val connectionMessage: String = "",
+    val detectedInfo: String = "",
+    val moveStatus: String = "",
+    val canConnect: Boolean = false,
+    val canSetSlewRate: Boolean = false,
+    val canTrack: Boolean = false,
+    val canSetHome: Boolean = false,
+    val canReadCoordinates: Boolean = false,
+    val canReadSite: Boolean = false,
+    val canWriteSite: Boolean = false,
+    val siteUsesLocalConfiguration: Boolean = false,
+    val canUsePhoneSite: Boolean = false,
+    val canReadTime: Boolean = false,
+    val canWriteTime: Boolean = false,
+    val showMotionStop: Boolean? = null,
+    val shellShowsMotionStop: Boolean = false
+) {
+    val manualMotion: Boolean get() = motion.equals("manual", ignoreCase = true)
+    val automaticMotion: Boolean get() = precisionGotoActive || (moving && !manualMotion)
+    private val idle: Boolean get() = !busy && !moving && !precisionGotoActive && manualDirection == null
+    val canConfigure: Boolean get() = authorized && canConnect && setup != null && readOnly != null &&
+        !connected && !connecting && idle
+    val canDisconnect: Boolean get() = authorized && canConnect && connected && idle
+    val canCancelConnection: Boolean get() = authorized && canConnect && connecting && setup?.transport == "BLUETOOTH"
+    // Switching to read-only must remain available during motion; the mount stops owned motion on downgrade.
+    val canToggleReadOnly: Boolean get() = authorized && canConnect && readOnly != null &&
+        (readOnly == false || (!connecting && idle))
+    val canRead: Boolean get() = authorized && connected && !busy
+    val canWrite: Boolean get() = authorized && connected && readOnly == false
+    val canStopMotion: Boolean get() = authorized && canStop &&
+        (connected || moving || precisionGotoActive || manualDirection != null)
+    // A manual press itself changes busy/moving. Neither is a reason to abandon the owned hold.
+    val canHoldManualMove: Boolean get() = canWrite && canManualMove && !automaticMotion
+    val canStartManualMove: Boolean get() = canHoldManualMove && idle
+    val canChangeMotion: Boolean get() = canWrite && idle
+    val selectedTrackingRate: String? get() = when (trackingEnabled) {
+        null -> null
+        false -> "OFF"
+        true -> trackingRate?.takeUnless { it == "OFF" }
+    }
+    val canSetSite: Boolean get() = authorized && connected && readOnly != null &&
+        (siteUsesLocalConfiguration || (canWrite && canWriteSite))
+    val canSubmitSite: Boolean get() = canSetSite && idle
+    val canUseSiteTime: Boolean get() = authorized && connected &&
+        (canReadSite || canSetSite || canReadTime || (canWrite && canWriteTime))
+}
 
 data class ObservatoryGuideUi(
+    val details: com.indigo.mobileobservatory.guide.GuideDetails = com.indigo.mobileobservatory.guide.GuideDetails(),
     val connected: Boolean = false,
     val connecting: Boolean = false,
     val error: String? = null,
@@ -182,6 +280,8 @@ data class ObservatoryGuideUi(
     val calibrating: Boolean = false,
     val locked: Boolean = false,
     val exposing: Boolean = false,
+    val exposureRequested: Boolean = false,
+    val autoStarting: Boolean = false,
     val status: String = "",
     val exposureUs: Float = 0f,
     val exposureMinUs: Float = 50_000f,
@@ -214,6 +314,14 @@ data class ObservatoryGuideUi(
 )
 
 data class ObservatorySequenceUi(
+    val treeEditor: Boolean = false,
+    val runNodeId: String? = null,
+    val nodeStatus: Map<String, String> = emptyMap(),
+    val revision: Int? = null,
+    val planTitle: String = "",
+    val overviewZh: String = "",
+    val overviewEn: String = "",
+    val overviewComplete: Boolean = false,
     val phase: String = "idle",
     val message: String? = null,
     val framesDone: Int = 0,
@@ -236,7 +344,9 @@ data class ObservatorySequenceUi(
     val autofocusBefore: Boolean = false,
     val templates: List<String> = emptyList(),
     val setTemplates: List<String> = emptyList(),
-    val savedTargets: List<String> = emptyList()
+    val savedTargets: List<String> = emptyList(),
+    val draft: com.indigo.mobileobservatory.sequence.SimpleSequenceDraft? = null,
+    val applying: Boolean = false
 ) {
     val running: Boolean get() = phase.equals("running", ignoreCase = true)
     val paused: Boolean get() = phase.equals("paused", ignoreCase = true) || phase == "pausing"
@@ -248,6 +358,7 @@ data class ObservatorySequenceUi(
 }
 
 data class ObservatoryStackUi(
+    val workbench: com.indigo.mobileobservatory.stacking.LiveStackWorkbench? = null,
     val phase: String = "idle",
     val target: String = "",
     val received: Int = 0,
@@ -258,6 +369,9 @@ data class ObservatoryStackUi(
     val stars: Int = 0,
     val rmsPixels: Double = 0.0,
     val rotationDegrees: Double = 0.0,
+    val generation: Long = 0L,
+    val targetLocked: Boolean = false,
+    val hasResult: Boolean = false,
     val reason: String? = null
 ) {
     val running: Boolean get() = phase.equals("running", ignoreCase = true)
@@ -275,7 +389,14 @@ data class ObservatorySolveHintsUi(
     val instrumentName: String? = null
 )
 
+/** J2000 exposure footprint, never used as a live pointing or a slew target. */
+data class ObservatoryExposureFrame(
+    val raHours: Double, val decDegrees: Double, val widthDeg: Double,
+    val heightDeg: Double, val positionAngleDeg: Double
+)
+
 data class ObservatoryPlateSolveUi(
+    val framing: ObservatoryExposureFrame? = null,
     val status: String = "IDLE",
     val message: String? = null,
     val raDeg: Double? = null,
@@ -297,7 +418,20 @@ data class ObservatoryPlateSolveUi(
     val sequence: Long = 0L
 )
 
+data class PolarWorkflowRequest(
+    val reference: Long, val continuous: Boolean, val toleranceArcMin: Double,
+    val exposureUs: Double, val focalLengthMm: Double, val pixelSizeUm: Double,
+    val latitude: Double, val longitude: Double, val distance: Double, val east: Boolean, val rate: Double
+)
+
+data class PolarAxisReading(
+    val axisAzimuth: Double, val axisAltitude: Double,
+    val azimuthError: Double, val altitudeError: Double, val totalError: Double,
+    val spreadLarge: Boolean, val errorLarge: Boolean, val reference: Long = 0
+)
+
 data class ObservatoryPolarSolveUi(
+    val workflow: Boolean = false, val point: Int = 0, val axis: PolarAxisReading? = null,
     val sequence: Long = 0L,
     val status: String = "IDLE",
     val message: String? = null,
@@ -333,7 +467,16 @@ data class ObservatorySolarScanUi(
     val message: String? = null,
     val weakFrames: Int = 0,
     val hasRuns: Boolean = false,
-    val manualDirection: String? = null
+    val manualDirection: String? = null,
+    val details: com.indigo.mobileobservatory.solar.SolarTrialDetails = com.indigo.mobileobservatory.solar.SolarTrialDetails(),
+    val supportsReconstruct: Boolean = false,
+    val supportsHistory: Boolean = false,
+    val lastManualTrialFileId: String? = null,
+    val lastManualTrialName: String? = null,
+    val historyUpdating: Boolean = false,
+    val historyRevision: Long = 0L,
+    val historyMessage: String? = null,
+    val lastProducts: List<com.indigo.mobileobservatory.solar.SolarProductFileUi>? = null
 )
 
 data class ObservatoryFocuserUi(
@@ -538,7 +681,7 @@ data class ObservatorySessionUi(
     val connected: Boolean
         get() = phase == ObservatorySessionPhase.CONNECTED || phase == ObservatorySessionPhase.RECONNECTING
     val canControl: Boolean
-        get() = connected && (role == ObservatoryRole.HOST || (role == ObservatoryRole.CONTROL && control.isController))
+        get() = phase == ObservatorySessionPhase.CONNECTED && (role == ObservatoryRole.HOST || (role == ObservatoryRole.CONTROL && control.isController))
     val canReadRestricted: Boolean
         get() = role == ObservatoryRole.HOST || canControl
 
@@ -572,4 +715,3 @@ fun defaultObservatoryTargets(): List<ObservatoryTargetUi> = listOf(
     ObservatoryTargetUi("Saturn", "Saturn", "Solar system", 0.0, 0.0, hasPosition = false),
     ObservatoryTargetUi("Mars", "Mars", "Solar system", 0.0, 0.0, hasPosition = false)
 )
-

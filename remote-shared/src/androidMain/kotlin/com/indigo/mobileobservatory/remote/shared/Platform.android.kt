@@ -179,7 +179,10 @@ internal fun copyRemoteDownloadStream(input: InputStream, output: OutputStream):
     return copied
 }
 
-actual fun observeRemoteForeground(onChange: (Boolean) -> Unit): RemoteForegroundObservation {
+actual fun observeRemoteForeground(
+    onChange: (Boolean) -> Unit,
+    onMotionInterrupted: () -> Unit
+): RemoteForegroundObservation {
     val lifecycle = ProcessLifecycleOwner.get().lifecycle
     val observer = object : DefaultLifecycleObserver {
         override fun onStart(owner: LifecycleOwner) {

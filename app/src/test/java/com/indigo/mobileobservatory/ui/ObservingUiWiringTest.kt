@@ -23,12 +23,12 @@ class ObservingUiWiringTest {
     @Test
     fun cameraControlPanelKeepsBinningInRoiAndUsesCompactInlineReadouts() {
         val panel = read(
-            "src/main/java/com/indigo/mobileobservatory/ui/components/ControlPanel.kt"
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/components/ControlPanel.kt"
         )
         val roiIndex = panel.indexOf("if (activeSection == ControlPanelSection.ROI)")
-        val binIndex = panel.indexOf("R.string.bin_label")
+        val binIndex = panel.indexOf("Res.string.panel_bin_label")
         assertTrue(roiIndex >= 0 && binIndex > roiIndex)
-        assertTrue(panel.indexOf("R.string.bin_label", binIndex + 1) < 0)
+        assertTrue(panel.indexOf("Res.string.panel_bin_label", binIndex + 1) < 0)
         assertTrue(panel.contains(".width(280.dp)"))
         assertTrue(panel.contains(".heightIn(min = 32.dp)"))
         assertTrue(panel.contains("ObservatoryType.readoutMedium.copy(fontSize = 11.sp)"))
@@ -65,14 +65,12 @@ class ObservingUiWiringTest {
 
     @Test
     fun mountScreensHideThePickerWhileConnected() {
-        val mountScreen = read(
-            "src/main/java/com/indigo/mobileobservatory/ui/screens/MountControlScreen.kt"
-        )
-        val controlPanel = read(
-            "src/main/java/com/indigo/mobileobservatory/ui/components/ControlPanel.kt"
-        )
-        assertTrue(mountScreen.contains("connectionUi.showSetupPanel"))
-        assertTrue(controlPanel.contains("if (!mountConnected)"))
+        val mountScreen = read("../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/SharedMountControlScreen.kt")
+        val cameraScreen = read("src/main/java/com/indigo/mobileobservatory/ui/screens/CameraScreen.kt")
+        val webCapture = read("../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/ObservatoryCaptureScreen.kt")
+        assertTrue(mountScreen.contains("setup.showSetupPanel && !mount.connected"))
+        assertTrue(cameraScreen.contains("MountControlScreen(mount = binding.state"))
+        assertTrue(webCapture.contains("MountControlScreen(mount = mount"))
     }
 
     @Test
@@ -271,7 +269,12 @@ class ObservingUiWiringTest {
         assertTrue(screen.contains("measuredFocalLengthMm"))
         assertTrue(screen.contains("solved_focal_length_mm"))
         assertTrue(screen.contains("onViewFraming"))
-        assertTrue(screen.contains("plate-solve-view-framing"))
+        assertTrue(screen.contains("onOpenStarMap?.let { SolvedFrameAction(it) }"))
+        val sharedSolve = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/ObservatorySolveScreens.kt"
+        )
+        assertTrue(sharedSolve.contains("fun SolvedFrameAction("))
+        assertTrue(sharedSolve.contains("plate-solve-view-framing"))
         assertTrue(screen.contains("SolvedFrameFraming.fromSolveResult"))
         assertTrue(!screen.contains("estimated_field_height_deg"))
         val optics = read(
@@ -841,11 +844,13 @@ class ObservingUiWiringTest {
         val screen = read("src/main/java/com/indigo/mobileobservatory/ui/screens/SolarScanScreen.kt")
         val mount = read("src/main/java/com/indigo/mobileobservatory/mount/MountModule.kt")
         assertTrue(screen.contains("camera.setMountTrackingRate(MountTrackingRate.SOLAR)"))
-        val mountSetup = screen.substringAfter("val mountSetupBlocker = when {").substringBefore("val timedBlocker")
-        assertTrue(mountSetup.contains("!solarTracking -> R.string.solar_hardware_tracking_required"))
-        assertTrue(screen.substringAfter("val timedBlocker =").substringBefore("val canSetRate")
+        assertTrue(screen.contains("SharedSolarHardwareTab("))
+        val shared = read("../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/SharedSolarHardwareTab.kt")
+        val mountSetup = shared.substringAfter("val mountSetupBlocker = when {").substringBefore("val timedBlocker")
+        assertTrue(mountSetup.contains("!solarTracking -> Res.string.solar_hardware_tracking_required"))
+        assertTrue(shared.substringAfter("val timedBlocker =").substringBefore("val canSetRate")
             .contains("mountSetupBlocker"))
-        val timedActions = screen.substringAfter("internal fun SolarTrialActions(")
+        val timedActions = shared.substringAfter("fun SolarTrialActions(")
             .substringBefore("private fun SolarPreviewButton(")
         assertTrue(timedActions.contains("enabled = timedBlocker == null, onClick = { onTrial(MountDirection.WEST) }"))
         assertTrue(timedActions.contains("enabled = timedBlocker == null, onClick = { onTrial(MountDirection.EAST) }"))
@@ -879,11 +884,13 @@ class ObservingUiWiringTest {
     @Test
     fun solarMountTestCanRunWithoutCameraAndUsesTheOwnedTimedMotion() {
         val screen = read("src/main/java/com/indigo/mobileobservatory/ui/screens/SolarScanScreen.kt")
-        val controls = screen.substringAfter("val testEnabled =").substringBefore("trials.forEach")
-        assertTrue(controls.contains("mountSetupBlocker == null && !state.busy && !mountBusy && !motion.isActive"))
+        assertTrue(screen.contains("viewModel.testMountMotion(camera, direction)"))
+        val shared = read("../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/SharedSolarHardwareTab.kt")
+        val controls = shared.substringAfter("val testEnabled =").substringBefore("trials.forEach")
+        assertTrue(controls.contains("mountSetupBlocker == null && !state.busy && !mountBusy && !motionActive"))
         assertTrue(controls.contains("!recording && !finalizing"))
-        assertTrue(controls.contains("viewModel.testMountMotion(camera, MountDirection.WEST)"))
-        assertTrue(controls.contains("viewModel.testMountMotion(camera, MountDirection.EAST)"))
+        assertTrue(controls.contains("actions.onTest(MountDirection.WEST)"))
+        assertTrue(controls.contains("actions.onTest(MountDirection.EAST)"))
         val viewModel = read("src/main/java/com/indigo/mobileobservatory/ui/viewmodel/SolarScanViewModel.kt")
         val testMotion = viewModel.substringAfter("internal fun testMountMotion(").substringBefore("internal fun finishTrial(")
         assertTrue(testMotion.contains("camera.withSolarMount"))

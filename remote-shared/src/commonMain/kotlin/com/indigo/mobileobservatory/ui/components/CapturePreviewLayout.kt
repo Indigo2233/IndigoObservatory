@@ -134,9 +134,10 @@ fun PortraitCaptureControls(
     onStopRecording: () -> Unit,
     longExposureEnabled: Boolean,
     onToggleLongExposure: () -> Unit,
+    canControl: Boolean = true,
     safetyControls: @Composable () -> Unit = {}
 ) {
-    var edit by rememberSaveable { mutableStateOf<String?>(null) }
+    var edit by rememberSaveable(canControl) { mutableStateOf<String?>(null) }
     val largeText = LocalDensity.current.fontScale > 1.35f
     Surface(color = MaterialTheme.colorScheme.surfaceVariant) {
         Row(
@@ -148,7 +149,7 @@ fun PortraitCaptureControls(
                 if (manualEnabled) ObservatoryExposureFormat.format(exposureUs)
                 else stringResource(Res.string.observatory_capture_mode_auto),
                 Modifier.weight(if (largeText) 1.4f else 1.12f).testTag("capture-exposure"),
-                enabled = manualEnabled,
+                enabled = canControl && manualEnabled,
                 selected = edit == "exposure"
             ) { edit = "exposure" }
             CaptureParameterCell(
@@ -156,7 +157,7 @@ fun PortraitCaptureControls(
                 if (manualEnabled) gain.toString().removeSuffix(".0")
                 else stringResource(Res.string.observatory_capture_mode_auto),
                 Modifier.weight(1f).testTag("capture-gain"),
-                enabled = manualEnabled && capability != null && !gainBusy,
+                enabled = canControl && manualEnabled && capability != null && !gainBusy,
                 selected = edit == "gain"
             ) { edit = "gain" }
             CaptureParameterCell(
@@ -166,6 +167,7 @@ fun PortraitCaptureControls(
                     else Res.string.observatory_capture_off
                 ),
                 Modifier.weight(1f).testTag("capture-stretch"),
+                enabled = canControl,
                 selected = autoStretch,
                 disclosure = false
             ) { onStretch(!autoStretch) }
@@ -187,7 +189,7 @@ fun PortraitCaptureControls(
             }
         }
     }
-    if (edit != null) {
+    if (canControl && edit != null) {
         ModalBottomSheet(
             onDismissRequest = { edit = null },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -212,7 +214,7 @@ fun PortraitCaptureControls(
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
                                 .testTag("capture-long-exposure")
                                 .toggleable(
-                                    value = longExposureEnabled, enabled = manualEnabled,
+                                    value = longExposureEnabled, enabled = canControl && manualEnabled,
                                     role = Role.Switch, onValueChange = { onToggleLongExposure() }
                                 ),
                             verticalAlignment = Alignment.CenterVertically
@@ -222,17 +224,17 @@ fun PortraitCaptureControls(
                                 modifier = Modifier.weight(1f),
                                 style = MaterialTheme.typography.labelMedium
                             )
-                            Switch(checked = longExposureEnabled, onCheckedChange = null, enabled = manualEnabled)
+                            Switch(checked = longExposureEnabled, onCheckedChange = null, enabled = canControl && manualEnabled)
                         }
                         ExposureSlider(
                             exposureUs, exposureMin, exposureMax,
                             longExposure = longExposureEnabled,
-                            enabled = manualEnabled, onExposureChange = onExposure
+                            enabled = canControl && manualEnabled, onExposureChange = onExposure
                         )
                     } else capability?.let {
                         GainControl(
                             capability = it, gain = gain, onGainChange = onGain,
-                            enabled = manualEnabled, writeInProgress = gainBusy
+                            enabled = canControl && manualEnabled, writeInProgress = gainBusy
                         )
                     }
                 }

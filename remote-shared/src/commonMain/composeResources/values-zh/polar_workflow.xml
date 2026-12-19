@@ -1,0 +1,25 @@
+<resources>
+    <string name="altitude">高度</string>
+    <string name="axis_altitude">极轴高度角</string>
+    <string name="axis_azimuth">极轴方位角</string>
+    <string name="azimuth">方位</string>
+    <string name="calculate">计算</string>
+    <string name="point_number">第 %1$d 点</string>
+    <string name="polar_capture_no_camera">主相机已断开，请重新连接后再拍摄采样图像。</string>
+    <string name="polar_correction_sample">最近一次调整图像</string>
+    <string name="polar_exposure_out_of_range">请输入 %1$s 至 %2$s 秒之间的曝光时间。</string>
+    <string name="polar_exposure_presets">常用曝光时间</string>
+    <string name="polar_exposure_seconds">曝光时间（秒）</string>
+    <string name="polar_exposure_value">%1$s 秒</string>
+    <string name="polar_recapture_sample">在当前位置重新拍摄</string>
+    <string name="polar_sample_details">采样详情</string>
+    <string name="polar_test_capture">试拍预览</string>
+    <string name="result">结果</string>
+    <string name="total">总误差</string>
+    <string name="polar_manual_instructions">每拍一张，只转动赤经轴。保持赤纬轴和脚架不动。采用标准大气折射修正。</string>
+    <string name="polar_axis_reset">清空测量点</string>
+    <string name="polar_site_latitude">纬度（°）</string>
+    <string name="polar_site_longitude">经度（东经为正）</string>
+    <string name="polar_quality_warning">测量偏差较大，调整前请检查测量点和架台。</string>
+    <string name="polar_camera_live">相机实时预览</string>
+</resources>

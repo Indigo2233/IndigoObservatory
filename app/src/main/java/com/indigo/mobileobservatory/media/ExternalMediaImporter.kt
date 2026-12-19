@@ -51,7 +51,8 @@ object ExternalMediaImporter {
         displayName: String,
         mime: String?,
         length: Long,
-        input: InputStream
+        input: InputStream,
+        checkControl: () -> Boolean
     ): File {
         val extension = supportedExtension(displayName, mime)
             ?: throw ExternalMediaImportException(ExternalMediaImportError.UNSUPPORTED)
@@ -90,6 +91,7 @@ object ExternalMediaImporter {
                 var count = 0L
                 while (count < length) {
                     coroutine.ensureActive()
+                    if (!checkControl()) throw SecurityException("control authority changed")
                     val wanted = minOf(buffer.size.toLong(), length - count).toInt()
                     val read = input.read(buffer, 0, wanted)
                     if (read < 0) throw ExternalMediaImportException(ExternalMediaImportError.INVALID_FILE)
@@ -105,6 +107,7 @@ object ExternalMediaImporter {
             coroutine.ensureActive()
             validateContent(partial, extension)
             coroutine.ensureActive()
+            if (!checkControl()) throw SecurityException("control authority changed")
             if (!partial.renameTo(result)) throw ExternalMediaImportException(ExternalMediaImportError.COPY_FAILED)
             return result
         } finally {

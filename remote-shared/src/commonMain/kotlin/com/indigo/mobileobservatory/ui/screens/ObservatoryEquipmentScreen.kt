@@ -44,7 +44,6 @@ import com.indigo.mobileobservatory.ui.components.ObservatoryChoiceRow
 import com.indigo.mobileobservatory.ui.components.ObservatoryDivider
 import com.indigo.mobileobservatory.ui.components.ObservatoryItemLine
 import com.indigo.mobileobservatory.ui.components.ObservatoryMetric
-import com.indigo.mobileobservatory.ui.components.ObservatoryMountStatusCard
 import com.indigo.mobileobservatory.ui.components.ObservatoryNotice
 import com.indigo.mobileobservatory.ui.components.ObservatoryNumberField
 import com.indigo.mobileobservatory.ui.components.ObservatoryPopupBackHandler
@@ -84,7 +83,7 @@ fun ObservatoryEquipmentScreen(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        if (!state.canControl) {
+        if (!state.canControl && selectedKey != "mount") {
             ObservatoryNotice(
                 title = stringResource(Res.string.observatory_read_only),
                 body = state.control.reason ?: stringResource(Res.string.observatory_read_only),
@@ -240,7 +239,7 @@ private fun EquipmentDetail(
     when (deviceKey) {
         "main_camera" -> MainCameraEquipment(state, actions, device)
         "guide_camera" -> GuideCameraEquipment(state, actions, device)
-        "mount" -> ObservatoryMountStatusCard(state = state, actions = actions)
+        "mount" -> MountControlScreen(mount = state.mount, actions = actions.mount)
         "cooler" -> CameraCoolingEquipment(state, actions)
         "filter_wheel" -> FilterWheelEquipment(state, actions, device)
         "focuser" -> FocuserEquipment(state, actions, device)
@@ -254,7 +253,7 @@ private fun EquipmentDetail(
             )
         }
     }
-    if (onOpenDeviceSettings != null) {
+    if (onOpenDeviceSettings != null && deviceKey != "mount") {
         ObservatoryActionButton(
             text = stringResource(Res.string.observatory_equipment_settings),
             onClick = onOpenDeviceSettings,
@@ -265,7 +264,7 @@ private fun EquipmentDetail(
 }
 
 @Composable
-private fun DeviceConnectionCard(
+internal fun DeviceConnectionCard(
     device: ObservatoryEquipmentDevice?,
     state: ObservatorySessionUi,
     actions: ObservatoryActions,

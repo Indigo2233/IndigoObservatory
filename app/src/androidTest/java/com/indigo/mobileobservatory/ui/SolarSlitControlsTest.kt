@@ -52,7 +52,7 @@ class SolarSlitControlsTest {
 
     @Test fun manualTrialIsAvailableBeforeAnyTimedTrialAndAfterARateMismatch() {
         val directions = mutableListOf<MountDirection>()
-        var blocker by mutableStateOf<Int?>(R.string.solar_trial_camera_required)
+        var blocker by mutableStateOf<String?>(context.getString(R.string.solar_trial_camera_required))
         var failure by mutableStateOf<String?>(null)
         var timedExpanded by mutableStateOf(false)
         var manualPrepares = 0
@@ -97,7 +97,7 @@ class SolarSlitControlsTest {
                     SolarManualTrialControls(
                         recording = recording,
                         canUseArrows = true,
-                        startBlocker = R.string.solar_trial_wait_for_stop.takeIf { moving },
+                        startBlocker = context.getString(R.string.solar_trial_wait_for_stop).takeIf { moving },
                         onStart = { starts++; recording = true },
                         onFinish = { finishes++; recording = false; preparing = false }
                     ) { raOnly ->

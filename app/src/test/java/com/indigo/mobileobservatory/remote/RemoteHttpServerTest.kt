@@ -1,13 +1,18 @@
 package com.indigo.mobileobservatory.remote
 
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
+import java.io.OutputStream
 import java.net.HttpURLConnection
+import java.net.Socket
 import java.net.URI
 import java.nio.file.Files
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -302,6 +307,10 @@ class RemoteHttpServerTest {
                 input: java.io.InputStream
             ): RemoteImportResult {
                 called = true
+                if (name == "partial.jpg") {
+                    input.read()
+                    return RemoteImportResult(415, """{"ok":false}""")
+                }
                 val bytes = ByteArray(length.toInt())
                 var offset = 0
                 while (offset < bytes.size) {
@@ -372,6 +381,26 @@ class RemoteHttpServerTest {
             assertEquals(200, uploaded.first)
             assertTrue(called)
             assertEquals("hello", received)
+
+            // A port may reject the stream after inspecting only its first byte.
+            val port = server.listeningPort
+            val address = "127.0.0.1:$port"
+            val responses = keepAliveSequence(port) { completed ->
+                when (completed.size) {
+                    0 -> webRequest(
+                        "POST", "/api/v1/files/import?name=partial.jpg", address, controlCookie, "upload-tab",
+                        credential, "application/octet-stream", base, "remainder"
+                    )
+                    1 -> webRequest(
+                        "POST", "/api/v1/files/import?name=good.jpg", address, controlCookie, "upload-tab",
+                        credential, "application/octet-stream", base, "recovered"
+                    )
+                    2 -> webRequest("GET", "/healthz", address, controlCookie, "upload-tab")
+                    else -> null
+                }
+            }
+            assertEquals(listOf(415, 200, 200), responses.map { it.status })
+            assertEquals("recovered", received)
         } finally {
             server.stop()
         }
@@ -513,6 +542,294 @@ class RemoteHttpServerTest {
     }
 
     @Test
+    fun revocationWhileBuildingStateStripsPrivateWorkflowResults() {
+        val authority = RemoteControlAuthority()
+        val host = object : RemoteHostPort {
+            override fun statusJson(context: RemoteRequestContext, clients: Int): String {
+                check(context.checkControl())
+                authority.revoke()
+                return """{"host":{"plateSolve":{"framing":"private-frame"},"polarSolve":{"axis":"private-axis"}}}"""
+            }
+            override fun frame(kind: String): EncodedRemoteFrame? = null
+            override fun execute(context: RemoteRequestContext, command: RemoteCommandEnvelope) =
+                error("unexpected command")
+            override fun clientsChanged(clients: Int) = Unit
+        }
+        val server = RemoteHttpServer(0, RemoteCredentials("control", "view"), host, "", controlAuthority = authority)
+        server.start(3_000, true)
+        try {
+            val base = "http://127.0.0.1:${server.listeningPort}"
+            val cookie = request("$base/session?token=control", followRedirects = false).second["Set-Cookie"]!!.single()
+            val key = claimCredential(base, cookie, "workflow-handoff")
+            val response = request("$base/api/v1/state", cookie = cookie, headers = mapOf(
+                "X-Indigo-Instance" to "workflow-handoff", "X-Indigo-Control" to key
+            ))
+            assertEquals(200, response.first)
+            val json = JSONObject(response.second.body)
+            assertFalse(json.getJSONObject("control").getBoolean("isController"))
+            assertFalse(json.toString().contains("private-"))
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test
+    fun deniedPostsLeaveConnectionReadyForPreview() {
+        val host = object : RemoteHostPort {
+            override fun statusJson(context: RemoteRequestContext, clients: Int) = "{}"
+            override fun frame(kind: String) = EncodedRemoteFrame(1, 0, byteArrayOf(1, 2, 3))
+            override fun execute(context: RemoteRequestContext, command: RemoteCommandEnvelope) =
+                error("unexpected command")
+            override fun clientsChanged(clients: Int) = Unit
+        }
+        val server = RemoteHttpServer(0, RemoteCredentials("control", "view"), host, "")
+        server.start(3_000, true)
+        try {
+            val port = server.listeningPort
+            val address = "127.0.0.1:$port"
+            fun cookie(token: String) = request("http://$address/session?token=$token", followRedirects = false)
+                .second["Set-Cookie"]!!.single()
+            val view = cookie("view")
+            val passive = cookie("control")
+            val cases = listOf(
+                Triple("control", view, 403),
+                Triple("command", view, 403),
+                Triple("command", passive, 409),
+                Triple("files/import?name=shot.jpg", view, 403),
+                Triple("files/import?name=shot.jpg", passive, 409),
+                Triple("control", "indigo_remote=expired", 401)
+            )
+            val outcomes = cases.map { (path, cookie, _) ->
+                val binary = path.startsWith("files")
+                keepAliveSequence(port) { completed ->
+                    when (completed.size) {
+                        0 -> webRequest(
+                            "POST", "/api/v1/$path", address, cookie, "web",
+                            contentType = if (binary) "application/octet-stream" else "application/json",
+                            body = if (binary) "image-data" else """{"action":"claim"}"""
+                        )
+                        1 -> webRequest("GET", "/api/v1/frame/main.jpg", address, view, "web")
+                        else -> null
+                    }
+                }.map { it.status }
+            }
+            assertEquals(cases.map { listOf(it.third, 200) }, outcomes)
+
+            // A large denied upload must close promptly without reading the body.
+            Socket("127.0.0.1", port).use { socket ->
+                socket.soTimeout = 2_000
+                val headers = listOf(
+                    "POST /api/v1/files/import?name=recording.ser HTTP/1.1",
+                    "Host: $address", "Cookie: ${view.substringBefore(';')}",
+                    "Content-Type: application/octet-stream", "Content-Length: 8589934592",
+                    "Connection: keep-alive", "", ""
+                ).joinToString("\r\n")
+                socket.outputStream.write(headers.toByteArray())
+                val denied = checkNotNull(readRawResponse(socket.inputStream))
+                assertEquals(403, denied.status)
+                assertEquals("close", denied.header("Connection")?.lowercase())
+                assertEquals(-1, socket.inputStream.read())
+            }
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test
+    fun webTicketDownloadAndFramePreviewShareOneKeepAliveConnection() {
+        val root = Files.createTempDirectory("indigo-http-keepalive").toFile()
+        val captures = File(root, "captures").apply { mkdirs() }
+        val jpeg = byteArrayOf(
+            0xff.toByte(), 0xd8.toByte(), 0xff.toByte(), 0xe0.toByte(),
+            0x4a, 0x46, 0x49, 0x46, 0x00, 0x01
+        )
+        File(captures, "JPG/shot.jpg").apply {
+            parentFile?.mkdirs()
+            writeBytes(jpeg)
+        }
+        val repository = RemoteFileRepository(captures, null)
+        val frameKinds = mutableListOf<String>()
+        val host = object : RemoteHostPort, RemoteFilePort {
+            override fun statusJson(context: RemoteRequestContext, clients: Int): String =
+                JSONObject()
+                    .put("ok", true)
+                    .put("role", context.role.name.lowercase())
+                    .put("protocol", JSONObject().put("version", 2))
+                    .toString()
+
+            override fun frame(kind: String): EncodedRemoteFrame? {
+                frameKinds += kind
+                return EncodedRemoteFrame(21, 1_000, jpeg)
+            }
+
+            override fun execute(context: RemoteRequestContext, command: RemoteCommandEnvelope): String =
+                RemoteCommandCodec.accepted("accepted", command.commandId)
+
+            override fun clientsChanged(clients: Int) = Unit
+
+            override fun listRemoteFiles(
+                context: RemoteRequestContext,
+                scope: String?,
+                offset: Int,
+                limit: Int,
+                query: String?
+            ): String = RemoteFileRepository.pageJson(repository.list(scope, offset, limit, query))
+
+            override fun openRemoteFile(context: RemoteRequestContext, id: String): RemoteFileDownload? {
+                val entry = repository.find(id) ?: return null
+                return RemoteFileDownload(entry.file, RemoteFileRepository.mimeType(entry.kind), entry.name)
+            }
+        }
+        val server = RemoteHttpServer(
+            0,
+            RemoteCredentials("control-token", "view-token"),
+            host,
+            "<!doctype html><title>remote</title>"
+        )
+        server.start(1_000, true)
+        try {
+            val port = server.listeningPort
+            val base = "http://127.0.0.1:$port"
+            val hostHeader = "127.0.0.1:$port"
+            val cookie = request("$base/session?token=control-token", followRedirects = false)
+                .second["Set-Cookie"]!!.singleOrNull().orEmpty()
+            // Both a header-authenticated preview and an anchor use the same web session.
+            val instance = "web-1766000000000-9f3c1a"
+            val credential = claimCredential(base, cookie, instance)
+            val listing = request(
+                "$base/api/v1/files?scope=captures",
+                cookie = cookie,
+                headers = mapOf(
+                    "X-Indigo-Instance" to instance,
+                    "X-Indigo-Control" to credential
+                )
+            )
+            assertEquals(200, listing.first)
+            val fileId = JSONObject(listing.second.body)
+                .getJSONArray("files").getJSONObject(0).getString("id")
+
+            // The browser reuses one connection for the media preview
+            // (RemoteWorkspaceController -> RemoteApi.fetchFileBytes) and for the frame
+            // polling loop, so every POST body has to leave the socket. An unread ticket
+            // body leaves "{}" in front of the next request line and the host answers 400.
+            val responses = keepAliveSequence(port) { completed ->
+                when (completed.size) {
+                    0 -> webRequest(
+                        method = "POST",
+                        target = "/api/v1/control",
+                        hostHeader = hostHeader,
+                        cookie = cookie,
+                        instance = instance,
+                        credential = credential,
+                        contentType = "application/json",
+                        origin = "http://$hostHeader",
+                        body = """{"action":"heartbeat"}"""
+                    )
+                    1 -> webRequest(
+                        method = "POST",
+                        target = "/api/v1/files/$fileId/ticket",
+                        hostHeader = hostHeader,
+                        cookie = cookie,
+                        instance = instance,
+                        credential = credential,
+                        contentType = "application/json",
+                        origin = "http://$hostHeader",
+                        body = "{}"
+                    )
+                    2 -> webRequest(
+                        method = "GET",
+                        target = JSONObject(completed[1].body).getString("url"),
+                        hostHeader = hostHeader,
+                        cookie = cookie,
+                        instance = instance,
+                        credential = credential
+                    )
+                    3 -> webRequest(
+                        method = "POST",
+                        target = "/api/v1/files/$fileId/ticket",
+                        hostHeader = hostHeader,
+                        cookie = cookie,
+                        instance = instance,
+                        credential = credential,
+                        contentType = "application/json",
+                        origin = "http://$hostHeader",
+                        body = "{}"
+                    )
+                    4 -> webRequest(
+                        method = "GET",
+                        target = JSONObject(completed[3].body).getString("url"),
+                        hostHeader = hostHeader,
+                        cookie = cookie,
+                        instance = instance
+                    )
+                    5 -> webRequest(
+                        method = "GET",
+                        target = "/api/v1/frame/main.jpg",
+                        hostHeader = hostHeader,
+                        cookie = cookie,
+                        instance = instance,
+                        credential = credential
+                    )
+                    else -> null
+                }
+            }
+
+            assertEquals(6, responses.size)
+            val heartbeat = responses[0]
+            assertEquals(200, heartbeat.status)
+            val heartbeatJson = JSONObject(heartbeat.body)
+            assertTrue(heartbeatJson.getBoolean("ok"))
+            assertTrue(heartbeatJson.getJSONObject("control").getBoolean("isController"))
+
+            val ticket = responses[1]
+            assertEquals(200, ticket.status)
+            assertFalse(
+                "ticket response must keep the connection reusable",
+                ticket.header("Connection").orEmpty().contains("close", ignoreCase = true)
+            )
+            val ticketJson = JSONObject(ticket.body)
+            assertTrue(ticketJson.getBoolean("ok"))
+            val ticketUrl = ticketJson.getString("url")
+            assertTrue(ticketUrl.startsWith("/api/v1/files/$fileId?ticket="))
+            assertTrue(ticketJson.getString("expiresAt").isNotBlank())
+            assertFalse(ticketUrl.contains(credential))
+
+            // 400 here means the ticket POST body never left the socket.
+            val download = responses[2]
+            assertEquals(200, download.status)
+            assertEquals("image/jpeg", download.header("Content-Type"))
+            assertTrue(download.bodyBytes.contentEquals(jpeg))
+            assertTrue(download.header("Content-Disposition").orEmpty().contains("shot.jpg"))
+
+            // The first GET also sent the control header. Its ticket is still single use.
+            assertEquals(409, request("$base$ticketUrl", cookie = cookie).first)
+            assertEquals(409, request(
+                "$base$ticketUrl", cookie = cookie,
+                headers = mapOf("X-Indigo-Instance" to instance, "X-Indigo-Control" to credential)
+            ).first)
+
+            val secondTicket = JSONObject(responses[3].body).getString("url")
+            assertEquals(200, responses[3].status)
+            assertNotEquals(ticketUrl, secondTicket)
+
+            // A browser anchor cannot add a control header: the ticket alone authorizes.
+            val anchored = responses[4]
+            assertEquals(200, anchored.status)
+            assertEquals("image/jpeg", anchored.header("Content-Type"))
+            assertTrue(anchored.bodyBytes.contentEquals(jpeg))
+
+            val preview = responses[5]
+            assertEquals(200, preview.status)
+            assertEquals("image/jpeg", preview.header("Content-Type"))
+            assertTrue(preview.bodyBytes.contentEquals(jpeg))
+            assertEquals(listOf("main"), frameKinds)
+        } finally {
+            server.stop()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun publicStatusProjectionHidesPrivateTelemetryAndGuideChannel() {
         var frameCalls = 0
         val host = object : RemoteHostPort {
@@ -603,6 +920,9 @@ class RemoteHttpServerTest {
                         .put("raRmsPx", 0.3)
                         .put("calibrationSteps", 12)
                         .put("algorithm", "HYSTERESIS")
+                        .put("filterParameters", JSONObject().put("hysteresis", .12))
+                        .put("rmsByWindow", JSONObject().put("100", JSONArray().put(.21).put(.31).put(.38)))
+                        .put("profile", JSONObject().put("pixels", JSONArray().put("SECRET-STAR-SAMPLE")))
                         .put("primaryStar", JSONObject().put("x", 100).put("y", 100))
                         .put("stars", JSONArray().put(JSONObject().put("x", 100).put("y", 100))))
                     .put("sequence", JSONObject()
@@ -618,6 +938,8 @@ class RemoteHttpServerTest {
                     .put("stack", JSONObject()
                         .put("phase", "running")
                         .put("target", "SECRET-STACK-TARGET")
+                        .put("workbench", JSONObject().put("calibration", JSONObject()
+                            .put("selectedIds", JSONObject().put("DARK", "SECRET-DARK-ID"))))
                         .put("received", 10)
                         .put("accepted", 9)
                         .put("rejected", 1)
@@ -708,6 +1030,10 @@ class RemoteHttpServerTest {
             assertFalse(viewerJson.getJSONObject("mount").has("site"))
             assertFalse(viewerJson.getJSONObject("guide").has("totalRmsPx"))
             assertFalse(viewerJson.getJSONObject("guide").has("stars"))
+            assertFalse(viewerJson.getJSONObject("guide").has("filterParameters"))
+            assertFalse(viewerJson.getJSONObject("guide").has("rmsByWindow"))
+            assertFalse(viewerJson.getJSONObject("guide").has("profile"))
+            assertFalse(viewerJson.getJSONObject("stack").has("workbench"))
             assertFalse(viewerJson.getJSONObject("sequence").has("title"))
             assertFalse(viewerJson.getJSONObject("sequence").has("templates"))
             assertFalse(viewerJson.getJSONObject("stack").has("target"))
@@ -747,6 +1073,8 @@ class RemoteHttpServerTest {
             assertTrue(activeBody.contains("31.123456"))
             assertTrue(activeBody.contains("SECRET-TARGET"))
             assertTrue(activeBody.contains("SECRET-TEMPLATE"))
+            assertTrue(activeBody.contains("SECRET-STAR-SAMPLE"))
+            assertTrue(activeBody.contains("SECRET-DARK-ID"))
             assertTrue(activeBody.contains("SECRET-SSID"))
             assertFalse(activeBody.contains(controlCookie.substringAfter("indigo_remote=").substringBefore(';')))
             val activeJson = JSONObject(activeBody)
@@ -894,5 +1222,133 @@ class RemoteHttpServerTest {
     ) {
         operator fun get(name: String): List<String>? =
             headers.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value
+    }
+
+    /** Sends every request over one TCP connection, the way the browser does. */
+    private fun keepAliveSequence(
+        port: Int,
+        next: (List<RawResponse>) -> RawRequest?
+    ): List<RawResponse> {
+        val responses = mutableListOf<RawResponse>()
+        val socket = Socket("127.0.0.1", port)
+        try {
+            socket.tcpNoDelay = true
+            socket.soTimeout = 5_000
+            while (true) {
+                val request = next(responses) ?: break
+                request.writeTo(socket.outputStream)
+                socket.outputStream.flush()
+                val response = readRawResponse(socket.inputStream)
+                    ?: throw AssertionError(
+                        "host closed the connection after ${responses.size} response(s)"
+                    )
+                responses += response
+            }
+        } finally {
+            socket.close()
+        }
+        return responses
+    }
+
+    private fun webRequest(
+        method: String,
+        target: String,
+        hostHeader: String,
+        cookie: String,
+        instance: String,
+        credential: String? = null,
+        contentType: String? = null,
+        origin: String? = null,
+        body: String = ""
+    ): RawRequest {
+        val headers = linkedMapOf(
+            "Host" to hostHeader,
+            "Accept" to "*/*",
+            "Cookie" to cookie.substringBefore(';')
+        )
+        headers["X-Indigo-Instance"] = instance
+        if (credential != null) headers["X-Indigo-Control"] = credential
+        if (contentType != null) headers["Content-Type"] = contentType
+        if (origin != null) headers["Origin"] = origin
+        return RawRequest(method, target, headers, body.toByteArray(Charsets.ISO_8859_1))
+    }
+
+    private fun readRawResponse(input: InputStream): RawResponse? {
+        val statusLine = readAsciiLine(input) ?: return null
+        val status = statusLine.split(' ').getOrNull(1)?.toIntOrNull()
+            ?: throw AssertionError("malformed status line: $statusLine")
+        val headers = linkedMapOf<String, MutableList<String>>()
+        while (true) {
+            val line = readAsciiLine(input) ?: break
+            if (line.isEmpty()) break
+            val name = line.substringBefore(':', line)
+            headers.getOrPut(name) { mutableListOf() } += line.substringAfter(':', "").trim()
+        }
+        val length = headers.entries.firstOrNull { it.key.equals("Content-Length", true) }
+            ?.value?.firstOrNull()?.toLongOrNull() ?: 0L
+        return RawResponse(
+            status,
+            headers.mapValues { it.value.toList() },
+            readExactly(input, length)
+        )
+    }
+
+    private fun readAsciiLine(input: InputStream): String? {
+        val bytes = ByteArrayOutputStream()
+        while (true) {
+            val value = input.read()
+            if (value < 0) {
+                return if (bytes.size() == 0) null else String(bytes.toByteArray(), Charsets.ISO_8859_1)
+            }
+            if (value == '\r'.code) {
+                input.read()
+                break
+            }
+            bytes.write(value)
+        }
+        return String(bytes.toByteArray(), Charsets.ISO_8859_1)
+    }
+
+    private fun readExactly(input: InputStream, length: Long): ByteArray {
+        val bytes = ByteArrayOutputStream()
+        var remaining = length
+        while (remaining > 0) {
+            val value = input.read()
+            if (value < 0) break
+            bytes.write(value)
+            remaining -= 1
+        }
+        return bytes.toByteArray()
+    }
+
+    private class RawRequest(
+        val method: String,
+        val target: String,
+        val headers: Map<String, String>,
+        val body: ByteArray
+    ) {
+        fun writeTo(out: OutputStream) {
+            val head = StringBuilder()
+            head.append(method).append(' ').append(target).append(" HTTP/1.1\r\n")
+            headers.forEach { (name, value) ->
+                head.append(name).append(": ").append(value).append("\r\n")
+            }
+            head.append("Content-Length: ").append(body.size).append("\r\n")
+            head.append("Connection: keep-alive\r\n")
+            head.append("\r\n")
+            out.write(head.toString().toByteArray(Charsets.ISO_8859_1))
+            out.write(body)
+        }
+    }
+
+    private class RawResponse(
+        val status: Int,
+        val headers: Map<String, List<String>>,
+        val bodyBytes: ByteArray
+    ) {
+        val body: String get() = String(bodyBytes, Charsets.ISO_8859_1)
+
+        fun header(name: String): String? =
+            headers.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value?.firstOrNull()
     }
 }
