@@ -704,4 +704,9 @@
     <string name="lp750_author_url">https://space.bilibili.com/455218677</string>
     <string name="lp750_author_link">Open the author’s Bilibili profile</string>
     <string name="lp750_link_failed">Unable to open the link. Check that a browser is available.</string>
+    <string name="observatory_tool_horizon_profile">Site horizon</string>
+    <string name="observatory_tool_horizon_profile_hint">Scan or edit local sky obstructions</string>
+    <string name="sky_custom_horizon">Site horizon</string>
+    <string name="sky_manage_horizon">Manage site horizon</string>
+    <string name="sky_scan_horizon">Scan site horizon</string>
 </resources>

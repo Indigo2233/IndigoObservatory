@@ -14,7 +14,9 @@ data class SequenceSignals(
     val minutesSinceAutofocus: Double = Double.POSITIVE_INFINITY,
     val temperatureAtAutofocus: Double? = null,
     val filterAtAutofocus: String? = null,
-    val hfrAtAutofocus: Double? = null
+    val hfrAtAutofocus: Double? = null,
+    val azimuthDeg: Double? = null,
+    val horizonAltitudeDeg: Double? = null
 )
 
 enum class TriggerMoment { Before, After }
@@ -62,6 +64,8 @@ fun compareOrdered(value: Double, threshold: Double, comparator: Int): Boolean =
 fun altitudeComparator(condition: NinaNode): Int = SequenceRustPolicy.altitudeComparator(condition)
 
 fun altitudeOffset(condition: NinaNode): Double = SequenceRustPolicy.altitudeOffset(condition)
+
+fun aboveHorizonOffset(node: NinaNode): Double = SequenceRustPolicy.aboveHorizonOffset(node)
 
 fun insertedInstructions(trigger: NinaNode, settings: SequenceSettings = SequenceSettings()): List<String> =
     SequenceRustPolicy.insertedInstructions(trigger, settings)

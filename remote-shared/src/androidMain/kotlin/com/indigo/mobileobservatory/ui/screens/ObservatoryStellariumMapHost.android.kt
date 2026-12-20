@@ -54,6 +54,8 @@ internal actual fun ObservatoryStellariumMapHost(
     skyStyle: ObservatorySkyStyle,
     atmosphereVisible: Boolean,
     landscapeVisible: Boolean,
+    horizonProfileJson: String?,
+    showHorizonProfile: Boolean,
     timeEpochMillis: Long?,
     followMount: Boolean,
     mountFocusRequest: Int,
@@ -133,6 +135,20 @@ internal actual fun ObservatoryStellariumMapHost(
         )
     }
 
+    LaunchedEffect(webView, ready.value, horizonProfileJson, showHorizonProfile) {
+        if (!ready.value) return@LaunchedEffect
+        val view = webView ?: return@LaunchedEffect
+        val payload = if (horizonProfileJson.isNullOrBlank()) {
+            "null"
+        } else {
+            org.json.JSONObject.quote(horizonProfileJson)
+        }
+        view.evaluateJavascript(
+            "window.MercStarMap && window.MercStarMap.setHorizonProfile(" +
+                "$payload,${showHorizonProfile.toString().lowercase()});",
+            null
+        )
+    }
     LaunchedEffect(
         webView,
         ready.value,

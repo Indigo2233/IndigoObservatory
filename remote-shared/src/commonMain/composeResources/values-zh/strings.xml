@@ -704,4 +704,9 @@
     <string name="lp750_author_url">https://space.bilibili.com/455218677</string>
     <string name="lp750_author_link">打开作者的 B 站主页</string>
     <string name="lp750_link_failed">无法打开链接，请检查浏览器是否可用。</string>
+    <string name="observatory_tool_horizon_profile">观测点地平线</string>
+    <string name="observatory_tool_horizon_profile_hint">扫描或编辑周边遮挡轮廓</string>
+    <string name="sky_custom_horizon">站点地平线</string>
+    <string name="sky_manage_horizon">管理站点地平线</string>
+    <string name="sky_scan_horizon">扫描站点地平线</string>
 </resources>

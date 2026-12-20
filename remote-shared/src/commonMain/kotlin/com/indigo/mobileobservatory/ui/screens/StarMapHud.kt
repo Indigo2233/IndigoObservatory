@@ -109,6 +109,7 @@ import org.jetbrains.compose.resources.StringResource
 
 enum class StarMapCornerPanel { NONE, OBSERVING, SKY }
 
+private val DEFAULT_HORIZON_PROFILE_ACTION: () -> Unit = {}
 /** Both sets of map actions remain directly accessible at high font scales. */
 @Composable
 fun StarMapActionStrip(content: @Composable RowScope.() -> Unit) {
@@ -206,7 +207,11 @@ fun StarMapCornerControls(
     showFovSection: Boolean = true,
     showTimeSettings: Boolean = true,
     showImageryTools: Boolean = true,
-    showOverlayLock: Boolean = true
+    showOverlayLock: Boolean = true,
+    hasCustomHorizon: Boolean = false,
+    showCustomHorizon: Boolean = true,
+    onShowCustomHorizonChange: (Boolean) -> Unit = {},
+    onOpenHorizonProfile: () -> Unit = DEFAULT_HORIZON_PROFILE_ACTION
 ) {
     fun toggle(target: StarMapCornerPanel) {
         onPanelChange(if (panel == target) StarMapCornerPanel.NONE else target)
@@ -323,6 +328,24 @@ fun StarMapCornerControls(
                     SkyLayer(Icons.Outlined.Landscape, stringResource(Res.string.sky_simulated_landscape),
                         landscapeVisible, onLandscapeChange, "sky-landscape")
                 )
+                if (hasCustomHorizon) {
+                    PanelSwitch(
+                        icon = Icons.Outlined.Landscape,
+                        label = stringResource(Res.string.sky_custom_horizon),
+                        checked = showCustomHorizon,
+                        modifier = Modifier.testTag("sky-custom-horizon"),
+                        onCheckedChange = onShowCustomHorizonChange
+                    )
+                }
+                if (onOpenHorizonProfile !== DEFAULT_HORIZON_PROFILE_ACTION) {
+                    PanelAction(
+                        icon = Icons.Outlined.CenterFocusStrong,
+                        label = stringResource(
+                            if (hasCustomHorizon) Res.string.sky_manage_horizon else Res.string.sky_scan_horizon
+                        ),
+                        onClick = onOpenHorizonProfile
+                    )
+                }
                 if (!hasObserverSite) {
                     PanelAction(Icons.Outlined.LocationOn, stringResource(Res.string.sky_layers_location), onSetObserverSite)
                 }

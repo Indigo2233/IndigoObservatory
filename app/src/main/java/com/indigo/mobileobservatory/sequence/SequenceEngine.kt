@@ -1,7 +1,11 @@
 package com.indigo.mobileobservatory.sequence
 
+import com.indigo.mobileobservatory.astro.CoordinateTransform
+import com.indigo.mobileobservatory.astro.EquatorialCoordinates
+import com.indigo.mobileobservatory.astro.ObserverSite
 import com.indigo.mobileobservatory.mount.MountMotionStopped
 
+import java.time.Instant
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.AbstractCoroutineContextElement
@@ -384,7 +388,7 @@ class SequenceEngine(
             var ran = false
             while (true) {
                 val next = nextChild(container) ?: break
-                if (!canContinue(container)) break
+                if (!canContinue(container, activeChild = next)) break
                 ran = true
                 fireTriggers(previous, next, TriggerMoment.Before)
                 when (val outcome = runNode(next)) {
@@ -451,14 +455,21 @@ class SequenceEngine(
         return Outcome.Continue
     }
 
-    private fun canContinue(container: NinaNode): Boolean {
+    private fun canContinue(container: NinaNode, activeChild: NinaNode? = null): Boolean {
         val chain = generateSequence(container) { parents[it] }.toList()
         val snapshots = chain.map { current ->
             ContainerSnapshot(
                 iterations = iterations[current] ?: 0,
                 startedAtMillis = containerStartedAt[current] ?: world.nowMillis(),
                 conditions = current.collectionNodes("Conditions").map { condition ->
-                    val conditionStatus = entityStatus(condition)
+                    val conditionStatus = if (
+                        activeChild?.className == "WaitUntilAboveHorizon" &&
+                        condition.className == "AboveHorizonCondition"
+                    ) {
+                        EntityStatus.SKIPPED
+                    } else {
+                        entityStatus(condition)
+                    }
                     val completed = if (condition.className == "LoopCondition") {
                         completedIterations.getOrPut(condition) {
                             condition.intField("CompletedIterations") ?: 0
@@ -592,7 +603,7 @@ class SequenceEngine(
     /** Applies the same stop, skip and deadline checks to captures and trigger plate solves. */
     private suspend fun <T> monitored(node: NinaNode, operation: suspend () -> T): T = coroutineScope {
         val parent = parents[node]
-        if (parent != null && !canContinue(parent)) throw SequenceConditionExpired()
+        if (parent != null && !canContinue(parent, activeChild = node)) throw SequenceConditionExpired()
         val job = async { operation() }
         val watch = launch {
             while (job.isActive) {
@@ -605,7 +616,7 @@ class SequenceEngine(
                     break
                 }
                 if (control.consumeSkip(node) { job.cancel(SequenceInstructionSkipped()) }) break
-                if (parent != null && !canContinue(parent)) {
+                if (parent != null && !canContinue(parent, activeChild = node)) {
                     job.cancel(SequenceConditionExpired())
                     break
                 }
@@ -660,6 +671,8 @@ class SequenceEngine(
             "AltitudeCondition", "AboveHorizonCondition" -> altitudeConditionTarget(node)
             else -> inheritedTarget(node)
         }
+        val azimuth = world.resolveAzimuthDeg(target)
+        val horizonAltitude = azimuth?.let { world.horizonAltitudeDeg(it) }
         return SequenceSignals(
             nowMillis = now,
             altitudeDeg = world.altitudeDeg(target),
@@ -674,7 +687,9 @@ class SequenceEngine(
             minutesSinceAutofocus = (now - (if (lastAutofocusAt == 0L) runStartedAt else lastAutofocusAt)) / 60_000.0,
             temperatureAtAutofocus = temperatureAtAutofocus,
             filterAtAutofocus = filterAtAutofocus,
-            hfrAtAutofocus = hfrAtAutofocus
+            hfrAtAutofocus = hfrAtAutofocus,
+            azimuthDeg = azimuth,
+            horizonAltitudeDeg = horizonAltitude
         )
     }
 
@@ -922,6 +937,9 @@ interface SequenceWorld {
     fun nowMillis(): Long = java.lang.System.currentTimeMillis()
     fun altitudeDeg(): Double? = null
     fun altitudeDeg(target: Pair<Double, Double>?): Double? = altitudeDeg()
+    fun azimuthDeg(): Double? = null
+    fun azimuthDeg(target: Pair<Double, Double>?): Double? = azimuthDeg()
+    fun horizonAltitudeDeg(azimuthDeg: Double): Double? = null
     fun altitudeRising(): Boolean? = null
     fun altitudeRising(target: Pair<Double, Double>?): Boolean? = altitudeRising()
     fun minutesToMeridian(): Double? = null
@@ -938,6 +956,19 @@ interface SequenceWorld {
     companion object {
         val System = object : SequenceWorld {}
     }
+}
+
+internal fun SequenceWorld.resolveAzimuthDeg(target: Pair<Double, Double>?): Double? {
+    azimuthDeg(target)?.let { return it }
+    val (raHours, decDeg) = target ?: return null
+    val lat = observerLatitudeDeg() ?: return null
+    val lon = observerLongitudeDeg() ?: return null
+    return CoordinateTransform.j2000ToTopocentric(
+        coordinates = EquatorialCoordinates(raHours * 15.0, decDeg),
+        instant = Instant.ofEpochMilli(nowMillis()),
+        site = ObserverSite(lat, lon),
+        refraction = null
+    ).azimuthDeg
 }
 
 private fun isContainer(node: NinaNode): Boolean = SequenceRustPolicy.isContainer(node.className)

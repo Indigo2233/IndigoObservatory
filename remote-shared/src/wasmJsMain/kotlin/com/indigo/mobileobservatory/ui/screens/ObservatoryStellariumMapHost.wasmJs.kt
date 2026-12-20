@@ -118,6 +118,11 @@ private external fun jsSetLandscape(visible: Boolean): Boolean
 private external fun jsSetAtmosphere(visible: Boolean): Boolean
 
 @JsFun(
+    "(pointsJson, visible) => window.IndigoStellariumHost && " +
+        "window.IndigoStellariumHost.call('setHorizonProfile', [pointsJson, visible])"
+)
+private external fun jsSetHorizonProfile(pointsJson: String, visible: Boolean): Boolean
+@JsFun(
     "() => window.IndigoStellariumHost && " +
         "window.IndigoStellariumHost.call('setOnlineSurveyEnabled', [false])"
 )
@@ -148,6 +153,8 @@ internal actual fun ObservatoryStellariumMapHost(
     skyStyle: ObservatorySkyStyle,
     atmosphereVisible: Boolean,
     landscapeVisible: Boolean,
+    horizonProfileJson: String?,
+    showHorizonProfile: Boolean,
     timeEpochMillis: Long?,
     followMount: Boolean,
     mountFocusRequest: Int,
@@ -241,6 +248,10 @@ internal actual fun ObservatoryStellariumMapHost(
         )
     }
 
+    LaunchedEffect(hostId, engineReady, horizonProfileJson, showHorizonProfile) {
+        if (!engineReady) return@LaunchedEffect
+        jsSetHorizonProfile(horizonProfileJson.orEmpty(), showHorizonProfile)
+    }
     LaunchedEffect(
         hostId,
         engineReady,

@@ -6,7 +6,13 @@
     const fovCurrentElement = document.getElementById("fov-current");
     const fovTargetElement = document.getElementById("fov-target");
     const canvas = document.getElementById("stel-canvas");
+    const horizonFillCanvas = document.getElementById("horizon-fill-canvas");
+    const horizonLineCanvas = document.getElementById("horizon-line-canvas");
     let stel = null;
+    let pendingHorizonAlts = null;
+    let pendingHorizonVisible = true;
+    let horizonCanvasesDrawn = false;
+    let horizonRefreshScheduled = false;
     let lastSelectionKey = "";
     let lastViewKey = "";
     let lastViewPublishedAt = 0;
@@ -88,6 +94,7 @@
         canvas.style.height = height + "px";
         applyFovOverlay(fovCurrentElement, pendingCurrentFov);
         applyFovOverlay(fovTargetElement, pendingTargetFov);
+        renderHorizonOverlay();
         scheduleFovOverlayRefresh();
     }
 
@@ -359,6 +366,291 @@
         const offsetRightDeg = Math.atan2(view[0], depth) * 180 / Math.PI;
         const offsetUpDeg = Math.atan2(view[1], depth) * 180 / Math.PI;
         return skyOffsetToPixels(offsetRightDeg, offsetUpDeg);
+    }
+
+    const HORIZON_SLICE_COUNT = 180;
+    const HORIZON_MIN_ALT_DEG = -89.5;
+    const HORIZON_NEAR_DEPTH = 0.04;
+    const HORIZON_BAND_STEPS = 3;
+
+    function normalizeHorizonProfile(pointsJson) {
+        if (pointsJson == null || pointsJson === "") return null;
+        let parsed;
+        try {
+            parsed = typeof pointsJson === "string" ? JSON.parse(pointsJson) : pointsJson;
+        } catch (_) {
+            return null;
+        }
+        if (!Array.isArray(parsed) || parsed.length === 0) return null;
+        const raw = [];
+        for (let i = 0; i < parsed.length; i += 1) {
+            const item = parsed[i];
+            if (!item || typeof item !== "object") continue;
+            const azRaw = Number(item.azimuthDeg);
+            const altRaw = Number(item.altitudeDeg);
+            if (!isFinite(azRaw) || !isFinite(altRaw)) continue;
+            const az = ((azRaw % 360) + 360) % 360;
+            const alt = Math.max(HORIZON_MIN_ALT_DEG, Math.min(89.5, altRaw));
+            raw.push({az: az, alt: alt});
+        }
+        if (raw.length === 0) return null;
+        raw.sort(function (a, b) {
+            return a.az - b.az;
+        });
+        const pts = [];
+        for (let i = 0; i < raw.length; i += 1) {
+            if (pts.length > 0 && Math.abs(raw[i].az - pts[pts.length - 1].az) < 1e-4) {
+                pts[pts.length - 1].alt = raw[i].alt;
+            } else {
+                pts.push({az: raw[i].az, alt: raw[i].alt});
+            }
+        }
+        const out = new Float64Array(HORIZON_SLICE_COUNT);
+        if (pts.length === 1) {
+            for (let k = 0; k < HORIZON_SLICE_COUNT; k += 1) {
+                out[k] = pts[0].alt;
+            }
+            return out;
+        }
+        const n = pts.length;
+        let seg = 0;
+        for (let k = 0; k < HORIZON_SLICE_COUNT; k += 1) {
+            const az = k * (360 / HORIZON_SLICE_COUNT);
+            if (az <= pts[0].az || az >= pts[n - 1].az) {
+                const prev = pts[n - 1];
+                const next = pts[0];
+                const span = (next.az + 360) - prev.az;
+                const pos = az >= prev.az ? (az - prev.az) : (az + 360 - prev.az);
+                const t = span > 1e-6 ? Math.max(0, Math.min(1, pos / span)) : 0;
+                out[k] = prev.alt + (next.alt - prev.alt) * t;
+            } else {
+                while (seg + 1 < n && pts[seg + 1].az < az) {
+                    seg += 1;
+                }
+                const a = pts[seg];
+                const b = pts[seg + 1];
+                const span = b.az - a.az;
+                const t = span > 1e-6 ? Math.max(0, Math.min(1, (az - a.az) / span)) : 0;
+                out[k] = a.alt + (b.alt - a.alt) * t;
+            }
+        }
+        return out;
+    }
+
+    function observedToViewPoint(observer, forwardSign, azDeg, altDeg) {
+        let view;
+        try {
+            view = stel.convertFrame(
+                observer,
+                "OBSERVED",
+                "VIEW",
+                stel.s2c(azDeg * stel.D2R, altDeg * stel.D2R)
+            );
+        } catch (_) {
+            try {
+                view = stel.convertFrame(
+                    observer,
+                    "OBSERVED",
+                    "view",
+                    stel.s2c(azDeg * stel.D2R, altDeg * stel.D2R)
+                );
+            } catch (__) {
+                return null;
+            }
+        }
+        if (!view) return null;
+        const vx = typeof view[0] === "number" ? view[0] : view.x;
+        const vy = typeof view[1] === "number" ? view[1] : view.y;
+        const vz = typeof view[2] === "number" ? view[2] : view.z;
+        if (!isFinite(vx) || !isFinite(vy) || !isFinite(vz)) return null;
+        return [vx, vy, vz * forwardSign];
+    }
+
+    function clipPolygonNearDepth(poly, nearDepth) {
+        const count = poly.length;
+        if (count < 3) return null;
+        const out = [];
+        for (let i = 0; i < count; i += 1) {
+            const a = poly[i];
+            const b = poly[(i + 1) % count];
+            const inA = a[2] >= nearDepth;
+            const inB = b[2] >= nearDepth;
+            if (inA && inB) {
+                out.push(b);
+            } else if (inA && !inB) {
+                const denom = b[2] - a[2];
+                if (Math.abs(denom) > 1e-9) {
+                    const t = (nearDepth - a[2]) / denom;
+                    out.push([
+                        a[0] + (b[0] - a[0]) * t,
+                        a[1] + (b[1] - a[1]) * t,
+                        nearDepth
+                    ]);
+                }
+            } else if (!inA && inB) {
+                const denom = b[2] - a[2];
+                if (Math.abs(denom) > 1e-9) {
+                    const t = (nearDepth - a[2]) / denom;
+                    out.push([
+                        a[0] + (b[0] - a[0]) * t,
+                        a[1] + (b[1] - a[1]) * t,
+                        nearDepth
+                    ]);
+                }
+                out.push(b);
+            }
+        }
+        return out.length >= 3 ? out : null;
+    }
+
+    function clipSegmentNearDepth(a, b, nearDepth) {
+        const inA = a[2] >= nearDepth;
+        const inB = b[2] >= nearDepth;
+        if (!inA && !inB) return null;
+        if (inA && inB) return [a, b];
+        const denom = b[2] - a[2];
+        if (Math.abs(denom) <= 1e-9) return null;
+        const t = (nearDepth - a[2]) / denom;
+        const clipped = [
+            a[0] + (b[0] - a[0]) * t,
+            a[1] + (b[1] - a[1]) * t,
+            nearDepth
+        ];
+        return inA ? [a, clipped] : [clipped, b];
+    }
+
+    function prepareHorizonCanvas(el, viewW, viewH, dpr) {
+        if (!el) return null;
+        const targetW = Math.max(1, Math.round(viewW * dpr));
+        const targetH = Math.max(1, Math.round(viewH * dpr));
+        if (el.width !== targetW || el.height !== targetH) {
+            el.width = targetW;
+            el.height = targetH;
+        }
+        const ctx = el.getContext("2d");
+        if (!ctx) return null;
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.clearRect(0, 0, viewW, viewH);
+        return ctx;
+    }
+
+    function clearHorizonCanvases() {
+        if (!horizonCanvasesDrawn) return;
+        const viewW = Math.max(window.innerWidth || document.documentElement.clientWidth || 1, 1);
+        const viewH = Math.max(window.innerHeight || document.documentElement.clientHeight || 1, 1);
+        const dpr = Math.min(Math.max(window.devicePixelRatio || 1, 1), 3);
+        prepareHorizonCanvas(horizonFillCanvas, viewW, viewH, dpr);
+        prepareHorizonCanvas(horizonLineCanvas, viewW, viewH, dpr);
+        horizonCanvasesDrawn = false;
+    }
+
+    function renderHorizonOverlay() {
+        if (!horizonFillCanvas || !horizonLineCanvas) return;
+        if (!pendingHorizonVisible || !pendingHorizonAlts || !stel) {
+            clearHorizonCanvases();
+            return;
+        }
+        const observer = (stel.core && stel.core.observer) || stel.observer;
+        if (!observer || typeof stel.convertFrame !== "function" || typeof stel.s2c !== "function") {
+            clearHorizonCanvases();
+            return;
+        }
+        const coreFovDeg = coreFovDegrees();
+        if (!(coreFovDeg > 0)) {
+            clearHorizonCanvases();
+            return;
+        }
+        const viewW = Math.max(window.innerWidth || document.documentElement.clientWidth || 1, 1);
+        const viewH = Math.max(window.innerHeight || document.documentElement.clientHeight || 1, 1);
+        const dpr = Math.min(Math.max(window.devicePixelRatio || 1, 1), 3);
+        const fillCtx = prepareHorizonCanvas(horizonFillCanvas, viewW, viewH, dpr);
+        const lineCtx = prepareHorizonCanvas(horizonLineCanvas, viewW, viewH, dpr);
+        if (!fillCtx || !lineCtx) return;
+
+        const halfFovRad = Math.min(Math.max(coreFovDeg * 0.5 * Math.PI / 180, 1e-4), Math.PI * 0.495);
+        const scale = Math.min(viewW, viewH) * 0.5 / Math.tan(halfFovRad);
+        const halfW = viewW * 0.5;
+        const halfH = viewH * 0.5;
+        const forwardSign = viewForwardSign(observer);
+
+        const grid = new Array(HORIZON_SLICE_COUNT);
+        for (let i = 0; i < HORIZON_SLICE_COUNT; i += 1) {
+            const azDeg = i * (360 / HORIZON_SLICE_COUNT);
+            const topAlt = pendingHorizonAlts[i];
+            const column = new Array(HORIZON_BAND_STEPS + 1);
+            for (let b = 0; b <= HORIZON_BAND_STEPS; b += 1) {
+                const t = b / HORIZON_BAND_STEPS;
+                const altDeg = topAlt + (HORIZON_MIN_ALT_DEG - topAlt) * t;
+                column[b] = observedToViewPoint(observer, forwardSign, azDeg, altDeg);
+            }
+            grid[i] = column;
+        }
+
+        fillCtx.fillStyle = "#0a101d";
+        fillCtx.strokeStyle = "#0a101d";
+        fillCtx.lineWidth = 1;
+        fillCtx.lineJoin = "round";
+
+        for (let i = 0; i < HORIZON_SLICE_COUNT; i += 1) {
+            const next = (i + 1) % HORIZON_SLICE_COUNT;
+            const colA = grid[i];
+            const colB = grid[next];
+            for (let b = 0; b < HORIZON_BAND_STEPS; b += 1) {
+                const p0 = colA[b];
+                const p1 = colB[b];
+                const p2 = colB[b + 1];
+                const p3 = colA[b + 1];
+                if (!p0 || !p1 || !p2 || !p3) continue;
+                const clipped = clipPolygonNearDepth([p0, p1, p2, p3], HORIZON_NEAR_DEPTH);
+                if (!clipped) continue;
+                fillCtx.beginPath();
+                for (let k = 0; k < clipped.length; k += 1) {
+                    const pt = clipped[k];
+                    const sx = halfW + (pt[0] / pt[2]) * scale;
+                    const sy = halfH - (pt[1] / pt[2]) * scale;
+                    if (k === 0) fillCtx.moveTo(sx, sy);
+                    else fillCtx.lineTo(sx, sy);
+                }
+                fillCtx.closePath();
+                fillCtx.fill();
+                fillCtx.stroke();
+            }
+        }
+
+        lineCtx.strokeStyle = "#67D2FF";
+        lineCtx.lineWidth = 2;
+        lineCtx.lineCap = "round";
+        lineCtx.lineJoin = "round";
+        lineCtx.shadowColor = "rgba(103, 210, 255, 0.5)";
+        lineCtx.shadowBlur = 4;
+        lineCtx.beginPath();
+        for (let i = 0; i < HORIZON_SLICE_COUNT; i += 1) {
+            const next = (i + 1) % HORIZON_SLICE_COUNT;
+            const a = grid[i][0];
+            const b = grid[next][0];
+            if (!a || !b) continue;
+            const seg = clipSegmentNearDepth(a, b, HORIZON_NEAR_DEPTH);
+            if (!seg) continue;
+            const p0 = seg[0];
+            const p1 = seg[1];
+            lineCtx.moveTo(halfW + (p0[0] / p0[2]) * scale, halfH - (p0[1] / p0[2]) * scale);
+            lineCtx.lineTo(halfW + (p1[0] / p1[2]) * scale, halfH - (p1[1] / p1[2]) * scale);
+        }
+        lineCtx.stroke();
+        horizonCanvasesDrawn = true;
+    }
+
+    function scheduleHorizonOverlayRefresh() {
+        if (!stel || horizonRefreshScheduled) return;
+        if (!pendingHorizonVisible || !pendingHorizonAlts) {
+            clearHorizonCanvases();
+            return;
+        }
+        horizonRefreshScheduled = true;
+        window.requestAnimationFrame(function () {
+            horizonRefreshScheduled = false;
+            renderHorizonOverlay();
+        });
     }
 
     function overlayCenter(spec) {
@@ -634,6 +926,7 @@
         if (coreFov != null) pendingFovDegrees = coreFov;
         applyFovOverlay(fovCurrentElement, pendingCurrentFov);
         applyFovOverlay(fovTargetElement, pendingTargetFov);
+        renderHorizonOverlay();
     }
 
     let fovRefreshScheduled = false;
@@ -995,6 +1288,13 @@
             pendingLandscapeVisible = Boolean(visible);
             applyLandscapeVisibility();
         },
+        setHorizonProfile: function (pointsJson, visible) {
+            pendingHorizonAlts = normalizeHorizonProfile(pointsJson);
+            pendingHorizonVisible = visible === undefined ? true : Boolean(visible);
+            renderHorizonOverlay();
+            scheduleFovOverlayRefresh();
+            return Boolean(pendingHorizonAlts);
+        },
         setPhoneFollow: function (enabled) {
             if (userPointerActive && enabled) return;
             followPhone = Boolean(enabled);
@@ -1236,11 +1536,13 @@
                 applyFovDegrees(pendingFovDegrees, 0);
                 applyFovOverlay(fovCurrentElement, pendingCurrentFov);
                 applyFovOverlay(fovTargetElement, pendingTargetFov);
+                renderHorizonOverlay();
                 engine.change(function () {
                     window.requestAnimationFrame(function () {
                         publishSelection();
                         publishView();
                     });
+                    scheduleHorizonOverlayRefresh();
                     scheduleFovOverlayRefresh();
                 });
                 scheduleFovOverlayRefresh();

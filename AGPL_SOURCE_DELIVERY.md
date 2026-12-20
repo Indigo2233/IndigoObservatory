@@ -15,8 +15,8 @@ APK 使用的 `stellarium-web-engine.js`、`stellarium-web-engine.wasm`、许可
 引擎二进制文件。
 
 本仓库在 `app/src/stellarium/assets/stellarium/` 中同时交付 Android 集成层的
-`app.js`、`fov-position-angle.js`、`sky-tap.js` 和 `styles.css` 源码。星图短按识别、
-目标选择/坐标刷新事件分离与视图恢复、独立有效光路跟随与过龄停止（保留拖动暂停、缩放及手指按下保护）、可保存的模拟地景显示与独立手机罗盘/陀螺仪浏览跟随、未设地点时禁用真实本地地平网格与光路跟随，以及视场四角投影与马赛克
+`index.html`、`app.js`、`fov-position-angle.js`、`sky-tap.js` 和 `styles.css` 源码。星图短按识别、
+目标选择/坐标刷新事件分离与视图恢复、独立有效光路跟随与过龄停止（保留拖动暂停、缩放及手指按下保护）、可保存的模拟地景显示与独立手机罗盘/陀螺仪浏览跟随、未设地点时禁用真实本地地平网格与光路跟随、自定义观测点地平线遮挡剪影叠加（`#horizon-fill-canvas`、`#horizon-line-canvas` 与 `window.MercStarMap.setHorizonProfile`），以及视场四角投影与马赛克
 构图、逐行/蛇形/逐列面板编号，以及渲染帧完成后的视场投影刷新属于该集成层；上述固定上游引擎二进制未作修改。
 
 视场圈和矩形框的说明按屏幕宽度换行，给星图中心的天体名称留出空间。赤道仪坐标栏使用应用语言显示设备名称。加载时仅显示 Android 本地化进度提示，保留引擎错误提示。这些调整仅涉及集成层的 `app.js`、`styles.css` 和 Android 调用端，未改动上游引擎或星表。

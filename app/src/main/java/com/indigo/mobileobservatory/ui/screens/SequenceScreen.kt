@@ -38,6 +38,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -479,7 +480,10 @@ fun SequenceScreen(
                     Card(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(12.dp)) {
                             Text(stringResource(R.string.sequence_target_altitude))
-                            val curve = if (site != null) {
+                            val activeHorizon by remember {
+                                com.indigo.mobileobservatory.horizon.HorizonProfileRepository.shared(context)
+                            }.activeProfile.collectAsState()
+                            val samples = if (site != null) {
                                 val window = tonightWindow(Instant.now())
                                 targetAltitudeCurve(
                                     raHours = draft.raHours,
@@ -487,12 +491,20 @@ fun SequenceScreen(
                                     latitudeDeg = site!!.latitudeDeg,
                                     longitudeDeg = site!!.longitudeDeg,
                                     from = window.first,
-                                    until = window.second
-                                ).map { it.altitudeDeg }
+                                    until = window.second,
+                                    horizonProfile = activeHorizon
+                                )
                             } else {
                                 emptyList()
                             }
-                            MetricChart(curve, chartColor, Modifier.fillMaxWidth().height(120.dp))
+                            val curve = samples.map { it.altitudeDeg }
+                            val horizonCurve = samples.map { it.horizonAltitudeDeg }
+                            MetricChart(
+                                values = curve,
+                                color = chartColor,
+                                modifier = Modifier.fillMaxWidth().height(120.dp),
+                                horizonValues = horizonCurve
+                            )
                         }
                     }
                     if (autofocus.isNotEmpty()) Card(Modifier.fillMaxWidth()) {
@@ -966,6 +978,7 @@ internal fun SimpleEditor(
         )
     }
     val finish = listOfNotNull(
+        R.string.sequence_respect_site_horizon.takeIf { draft.respectSiteHorizon },
         R.string.sequence_altitude_end.takeIf { draft.altitudeEndDeg != null },
         R.string.sequence_end_guide.takeIf { draft.endStopGuide },
         R.string.sequence_end_warm.takeIf { draft.endWarm },
@@ -974,6 +987,11 @@ internal fun SimpleEditor(
         R.string.sequence_end_cover.takeIf { draft.endCloseCover }
     ).joinToString(" · ") { context.getString(it) }
     SequenceDisclosure(stringResource(R.string.seq_finish), finish) {
+        ToggleLine(
+            label = stringResource(R.string.sequence_respect_site_horizon),
+            checked = draft.respectSiteHorizon,
+            enabled = enabled
+        ) { onChange(draft.copy(respectSiteHorizon = it)) }
         OptionalDecimalInputField(
             value = draft.altitudeEndDeg,
             onValueChange = { onChange(draft.copy(altitudeEndDeg = it)) },
@@ -982,8 +1000,6 @@ internal fun SimpleEditor(
             modifier = Modifier.fillMaxWidth()
         )
         ToggleLine(stringResource(R.string.sequence_end_guide), draft.endStopGuide, enabled) { onChange(draft.copy(endStopGuide = it)) }
-        ToggleLine(stringResource(R.string.sequence_end_warm), draft.endWarm, enabled) { onChange(draft.copy(endWarm = it)) }
-        ToggleLine(stringResource(R.string.sequence_end_tracking), draft.endStopTracking, enabled) { onChange(draft.copy(endStopTracking = it)) }
         ToggleLine(stringResource(R.string.sequence_end_home), draft.endGoHome, enabled) { onChange(draft.copy(endGoHome = it)) }
         ToggleLine(stringResource(R.string.sequence_end_cover), draft.endCloseCover, enabled) { onChange(draft.copy(endCloseCover = it)) }
     }
@@ -1191,18 +1207,56 @@ internal fun sessionHfrPoints(frames: List<SessionFrame>): List<Pair<Int, Double
 }
 
 @Composable
-private fun MetricChart(values: List<Double?>, color: Color, modifier: Modifier) {
+private fun MetricChart(
+    values: List<Double?>,
+    color: Color,
+    modifier: Modifier,
+    horizonValues: List<Double?> = emptyList()
+) {
     val points = values.mapIndexedNotNull { index, value -> value?.let { index to it } }
-    MetricChart(points, values.size, color, modifier)
+    val horizonPoints = horizonValues.mapIndexedNotNull { index, value -> value?.let { index to it } }
+    MetricChart(points, values.size, color, modifier, horizonPoints)
 }
 
 @Composable
-private fun MetricChart(points: List<Pair<Int, Double>>, sampleCount: Int, color: Color, modifier: Modifier) {
+private fun MetricChart(
+    points: List<Pair<Int, Double>>,
+    sampleCount: Int,
+    color: Color,
+    modifier: Modifier,
+    horizonPoints: List<Pair<Int, Double>> = emptyList()
+) {
     Canvas(modifier) {
         if (points.size < 2) return@Canvas
-        val min = points.minOf { it.second }
-        val max = points.maxOf { it.second }
+        val allValues = points.map { it.second } + horizonPoints.map { it.second }
+        val min = allValues.min()
+        val max = allValues.max()
         val span = (max - min).takeIf { it > 1e-6 } ?: 1.0
+        if (horizonPoints.size >= 2) {
+            val fillPath = Path()
+            val ridgePath = Path()
+            var firstX = 0f
+            var lastX = 0f
+            horizonPoints.forEachIndexed { drawn, (index, value) ->
+                val x = size.width * index / (sampleCount - 1).coerceAtLeast(1)
+                val y = size.height - ((value - min) / span).toFloat() * size.height
+                if (drawn == 0) {
+                    firstX = x
+                    fillPath.moveTo(x, size.height)
+                    fillPath.lineTo(x, y)
+                    ridgePath.moveTo(x, y)
+                } else {
+                    fillPath.lineTo(x, y)
+                    ridgePath.lineTo(x, y)
+                }
+                lastX = x
+            }
+            fillPath.lineTo(lastX, size.height)
+            fillPath.lineTo(firstX, size.height)
+            fillPath.close()
+            drawPath(fillPath, Color(0x55E65100))
+            drawPath(ridgePath, Color(0xCCFF9800), style = Stroke(width = 2f))
+        }
         val path = Path()
         points.forEachIndexed { drawn, (index, value) ->
             val x = size.width * index / (sampleCount - 1).coerceAtLeast(1)

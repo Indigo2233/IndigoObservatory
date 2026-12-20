@@ -39,8 +39,15 @@ internal fun rememberSavedObserverSite(): PhoneSiteProvider.SavedSite? {
 }
 
 @Composable
-internal fun ObserverSiteDialog(initial: ObserverSite?, onDismiss: () -> Unit) {
+internal fun ObserverSiteDialog(
+    initial: ObserverSite?,
+    onOpenHorizonProfile: (() -> Unit)? = null,
+    onDismiss: () -> Unit
+) {
     val context = LocalContext.current
+    val activeHorizon by remember {
+        com.indigo.mobileobservatory.horizon.HorizonProfileRepository.shared(context)
+    }.activeProfile.collectAsState()
     val scope = rememberCoroutineScope()
     var manual by rememberSaveable { mutableStateOf(false) }
     var latitude by rememberSaveable { mutableStateOf(initial?.latitudeDeg?.toString().orEmpty()) }
@@ -74,6 +81,22 @@ internal fun ObserverSiteDialog(initial: ObserverSite?, onDismiss: () -> Unit) {
                     label = { Text(stringResource(R.string.wf_observer_longitude)) }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text))
             }
             error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+            HorizontalDivider(Modifier.padding(vertical = 4.dp))
+            val horizonSummary = activeHorizon?.let {
+                stringResource(R.string.horizon_site_summary_active, it.name)
+            } ?: stringResource(R.string.horizon_site_summary_open)
+            Text(horizonSummary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (onOpenHorizonProfile != null) {
+                TextButton(
+                    onClick = {
+                        onDismiss()
+                        onOpenHorizonProfile()
+                    },
+                    enabled = !busy
+                ) {
+                    Text(stringResource(R.string.horizon_manage_action))
+                }
+            }
         }
     }, confirmButton = { if (manual) TextButton(enabled = valid && !busy, onClick = {
         PhoneSiteProvider.saveSite(context, ObserverSite(requireNotNull(lat), requireNotNull(lon)))

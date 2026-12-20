@@ -44,6 +44,7 @@ internal fun SkyWorkspaceScreen(viewModel: CameraViewModel, selectedTarget: Star
     redNightMode: Boolean, useWebMap: Boolean, setWebMap: (Boolean) -> Unit,
     onTargets: () -> Unit, onPreparation: () -> Unit, onPushTo: (StarMapTarget) -> Unit,
     onOpenPushTo: () -> Unit,
+    onOpenHorizonProfile: () -> Unit = {},
     onTargetSelected: (StarMapTarget) -> Unit, onBack: () -> Unit,
     pointingSources: List<FovPointingCandidate> = emptyList(),
     solvedFraming: SolvedFrameFraming? = null,
@@ -203,6 +204,7 @@ internal fun SkyWorkspaceScreen(viewModel: CameraViewModel, selectedTarget: Star
                         onOpenTargets = onTargets,
                         onOpenPreparation = onPreparation,
                         onOpenPushTo = onOpenPushTo,
+                        onOpenHorizonProfile = onOpenHorizonProfile,
                         onPushTo = onPushTo,
                         selectedObservationTarget = selectedTarget,
                         pointingSources = pointingSources,
@@ -309,7 +311,11 @@ internal fun SkyWorkspaceScreen(viewModel: CameraViewModel, selectedTarget: Star
             }
         }
     }
-    if (siteDialog && pageForeground) ObserverSiteDialog(observerSite, onDismiss = { siteDialog = false })
+    if (siteDialog && pageForeground) ObserverSiteDialog(
+        initial = observerSite,
+        onOpenHorizonProfile = onOpenHorizonProfile,
+        onDismiss = { siteDialog = false }
+    )
     androidx.activity.compose.BackHandler(enabled = pageForeground && siteDialog) { siteDialog = false }
 }
 

@@ -126,6 +126,11 @@ internal object SequenceRustPolicy {
             .observatoryDouble()
             ?: throw IllegalStateException("Rust sequence altitude offset returned no number")
 
+    fun aboveHorizonOffset(condition: NinaNode): Double =
+        call("aboveHorizonOffset") { put("node", condition.toRustJson()) }
+            .observatoryDouble()
+            ?: throw IllegalStateException("Rust sequence above-horizon offset returned no number")
+
     fun insertedInstructions(trigger: NinaNode, settings: SequenceSettings): List<String> {
         val array = call("insertedInstructions") {
             put("node", trigger.toRustJson())
@@ -302,6 +307,8 @@ internal fun SequenceSignals.toRustJson(deadlineMillis: Long? = null): JSONObjec
         rustNumber("temperatureAtAutofocus", temperatureAtAutofocus)
         filterAtAutofocus?.let { put("filterAtAutofocus", it) }
         rustNumber("hfrAtAutofocus", hfrAtAutofocus)
+        rustNumber("azimuthDeg", azimuthDeg)
+        rustNumber("horizonAltitudeDeg", horizonAltitudeDeg)
         deadlineMillis?.let { put("timeDeadlineMillis", it) }
     }
 
