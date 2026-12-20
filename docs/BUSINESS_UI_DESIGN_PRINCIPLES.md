@@ -162,10 +162,11 @@ WebView 星图和 Web 的同源 iframe 星图是独立宿主实现，共用目�
 
 ## 8. 本轮源码状态（2026-12-20，PR #50 基线 `9e0c2cb`）
 
-以下为按当前源码核对的状态，分项实测与复审记录见
-[验证记录](remote-client/05-validation.md#合并后待验收)。统一构建、自动化与真机验收尚未完成。
+当前受审代码为 `b56db857be6f5014cb5d893ee9d7ab24ac476f89`（`review3.log` 无新发现）。分项实测与复审记录见
+[验证记录](remote-client/05-validation.md#合并后验收结果)；最终 Web 12/12 组与 S22 最终独立包均通过，本轮受审代码验收完成；Safari 与真实器材长时验收另列。
 
-- Android 本机、Android 远程和 Web 远程共用导航规则与工作区壳层。页面参数保存来源、
+- Android 本机、Android 远程和 Web 远程共用导航模型、状态接口和 `ObservatoryWorkspaceFrame`；Android 本机的
+  `ObservatoryShell`/`CameraScreen` 壳层与未迁移原生页面仍独立维护。页面参数保存来源、
   太阳标签、媒体选择和后期素材；Tools 后期入口只复用无来源任务，Media 入口绑定具体
   `ObservatoryMediaItem` 和稳定文件 ID，避免工具与媒体任务互相劫持。
 - 拍摄页接入共享预览工具、对焦辅助、太阳 ROI 推荐和虚拟观测菜单。Host 对焦接口
@@ -185,21 +186,34 @@ WebView 星图和 Web 的同源 iframe 星图是独立宿主实现，共用目�
   Android 经平台槽位下载授权副本后复用原生编辑和 SER/PSER 后期叠加，结果在页内复用
   `PlayerScreen` 并处理任务缓存生命周期；Web 提供预览、播放、下载和上传，编辑与后期
   入口显式不可用。
+- **仍独立的业务代码与适配。** 共享层覆盖导航/状态/动作契约、远程页面和部分共享组件；
+  Android 本机仍维护 `ObservatoryShell`/`CameraScreen` 及原生拍摄、星图宿主、序列、叠加、
+  极轴、太阳等页面和旧版远程工作台。Host 的设备驱动、任务编排、HTTP/文件/对焦/FOV 端点
+  和前台服务，Android 的 WebView、`MainActivity` 槽位、任务缓存/文件选择，以及 Web 的
+  iframe、浏览器下载/上传和无 Rust 计算均属独立适配；不能称为全应用只有一份实现。
 
 ### 2026-12-20 分项验收里程碑
 
 - `planetary_stack` Rust 测试 17/17、`observatory_domain` Rust 测试 42/42 通过，覆盖
   对焦测量、预览亮度 16 位、星图光学 FOV 与无效几何拒绝。
-- 共享模块 114 项 JVM 测试通过，0 失败、0 错误、0 跳过；应用 JVM 与完整仪器测试未完成。
-- `instrument3.log` 星图面板 14 项与 NINA 往返 1 项，共 15 项通过；覆盖按住跨空闲截止、
-  松开重新计时和桌面 NINA 序列往返，对应星图按下/松开计时修复。
+- 应用 2175 项、共享 114 项 JVM 测试通过，均为 0 失败、0 错误、0 跳过（`emu6`/XML 核对）。
+- API 34 x86_64 模拟器仪器测试：`instrument3.log` 15 项（星图面板 14 项 + NINA 往返 1 项）
+  与 `instrument4.log` 117 项均 OK、无跳过；NINA 一项重复，去重后 131 项唯一并已确认导出。
+  模拟器 APK 内嵌 Web 资源沿用此前产物，最终浏览器验收见下条。
+- 最终 Web 验收：`webFinal.log` 12/12 组通过，Wasm `7ea8690c9aca84cc90ec.wasm`，Chromium 使用
+  模拟 Host；赤道仪与竖屏点动各 9/9。`final-web-media_frames.log` 覆盖连续前后步进、长按释放
+  停止、滑块定位、播放/暂停/续播、MP4 节拍、FITS 静帧、撤权停止并关闭播放器及返回。
+- S22 最终验收：SM-S9010 独立测试包 `v1.2.0-sequence` build 80，APK SHA-256
+  `5C27734C0EC0CE96552B16F59EE73A3BCBF05CEA75F0FB39A21450BC5C8F5A05`，包内 Wasm 与浏览器
+  验证产物逐字节相同；`liveFinal.log` 可见 Chromium 与 S22 全通过，含两次 JPEG 预览
+  （每次 HTTP 200、8,409 字节）、赤道仪详情、返回、控制释放转只读与星图显式导航。
 - 旧包 S22 独立包 `v1.2.0-sequence` build 80（APK SHA-256 `986546F0A1DE3EA2D3C781E4266892C772D68CC5164A32A085B02EF363FD476E`，
   浏览器 Wasm `b50308c8275a411da63b.wasm`）经 `live6.log` 验证了两次 JPEG 授权预览（每次 8,409 字节、
   HTTP 200）与返回、五个工作区、赤道仪详情和控制释放。该旧包早于复审修复，结果保留为历史，不计为最终包。
-- 旧包 `webS22.log` 11/12 组通过；`media_frames` 连续上一帧在帧 98 超时失败。当前源码已补
-  逐帧回调更新修复和回归测试，待复测，不记为通过。
-- `review2.log` 对提交 `bffa2ab6d300b283ffe3990a570b992ddce9e941` 复核 `review1.log`
-  六项 findings（2 项 P1、4 项 P2），确认全部修复且无新发现；新一轮构建最终结果与统一验收仍未完成。
+- 旧包 `webS22.log` 11/12 组通过，`media_frames` 连续上一帧在帧 98 超时失败；该旧包结果保留为历史。
+  最终 Web 版 `webFinal.log` 已通过 12/12 组。
+- `review2.log` 在 `bffa2ab` 上确认初审六项全部修复；`review3.log` 在 `b56db85` 上无新发现。
+  Safari 和真实器材长时验收另列。
 
 ## 9. 文案与信息密度
 

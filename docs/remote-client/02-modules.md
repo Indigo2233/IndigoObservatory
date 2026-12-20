@@ -20,7 +20,7 @@
 
 | 页面或任务 | `commonMain` 共享实现 | Android 本机与兼容入口 | 平台或 Host 边界 |
 |---|---|---|---|
-| 拍摄 | `ControlPanel`、`CapturePreviewLayout`、`RecordBar`、`CameraPreviewTools`、`CameraCfaDialog`、`HistogramChart`、`RoiEditing`、`PlanetTrackingControls`、`SharedFocusAssistOverlay`、`PreviewFocusAssist`、`CaptureVirtualObservationMenu`、`ObservatoryCaptureScreen` | `CameraScreen.kt` 与 `AndroidObservatorySession.kt` 复用共享参数、预览、ROI、记录、行星控件、对焦辅助与虚拟观测菜单。`CaptureWorkspaceScreen` 保留本机编排 | 采集、设备读回、USB 与相机 SDK、原生预览和方向变化留在 Android 或 Host；Host `/api/v1/focus/preview` 与 Android 本机 `FocusMeter` 均经 Rust `planetary_stack`，远程受 `camera.preview.focus` 门控，旧 Host 缺少能力时不提供读数 |
+| 拍摄 | `ControlPanel`、`CapturePreviewLayout`、`RecordBar`、`CameraPreviewTools`、`CameraCfaDialog`、`HistogramChart`、`RoiEditing`、`PlanetTrackingControls`、`SharedFocusAssistOverlay`、`PreviewFocusAssist`、`CaptureVirtualObservationMenu`、`ObservatoryCaptureScreen` | `CameraScreen.kt` 与 `AndroidObservatorySession.kt` 复用共享参数、预览、ROI、记录、行星控件、对焦辅助与虚拟观测菜单；本机 `CaptureWorkspaceScreen` 仍保留独立容器和编排，`ObservatoryCaptureScreen` 用于共享远程页面 | 采集、设备读回、USB 与相机 SDK、原生预览和方向变化留在 Android 或 Host；Host `/api/v1/focus/preview` 与 Android 本机 `FocusMeter` 均经 Rust `planetary_stack`，远程受 `camera.preview.focus` 门控，旧 Host 缺少能力时不提供读数 |
 | 导星 | `GuideWorkbench`、`SharedGuideImage`、`SharedGuidePlots`、`SharedGuideSettingsDialog`、`ObservatoryGuideScreen` | `GuideScreen.kt` 与 `GuideSettingsDialog.kt` 使用同一工作台、图像、曲线和设置组件 | 采样、闭环、校准和安全判断留在 Host |
 | 架台、器材与工具 | `SharedMountControlScreen.kt`、`ObservatoryEquipmentScreen`、`ObservatoryEquipmentSettings`、`ObservatoryToolsScreen`、`ObservatoryMountUi`、`ObservatoryMountActions` | `MountControlScreen.kt` 构建共享状态并调用共享 `MountControlScreen`。`AndroidEquipmentWorkspace`、`DeviceSettingsScreen` 与 `ToolsScreen` 复用共享设备和设置页面；Host 通过 `RemoteEquipmentSettingsHost` 投影并保存可远程字段 | 连接、设备能力、运动安全、系统 USB 授权与同步由 Android 或 Host 执行 |
 | 序列 | `SimpleSequenceEditor`、`SharedSequenceAdvancedEditor`、`SequenceTree`、`SequenceEditorDocument`、目录与校验模型、`ObservatorySequenceScreen` | `SequenceScreen.kt` 复用 `SimpleEditor`，`SequenceAdvancedEditor.kt` 复用 `SharedSequenceAdvancedEditor`。`SequenceRuntime` 保留执行、文件和硬件预检 | 运行、恢复、模板持久化和设备调度留在 Android 或 Host |
@@ -33,11 +33,12 @@
 
 ## 本轮源码与验证状态（2026-12-20）
 
-- 远程导航统一为 `RemoteWorkspaceNavigation` 与 `ObservatoryNavigation` 返回栈；Android 本机与远程共用 `ObservatoryWorkspaceFrame`。页面参数携带来源、太阳标签、媒体选择和后期素材；Tools 与 Media 的后期任务按来源隔离，Media 入口绑定具体 `ObservatoryMediaItem`。`review2.log` 已在提交 `bffa2ab6d300b283ffe3990a570b992ddce9e941` 上确认 `review1` 的导航、媒体逐帧回调、媒体类型过滤、旋转器部分保存、Android 方向传感器和会话光学几何六项修复全部通过，且无新发现。
+- 当前受审代码 `b56db857be6f5014cb5d893ee9d7ab24ac476f89`；`review2.log` 在 `bffa2ab` 确认初审六项全部通过，`review3.log` 在 `b56db85` 无新发现。远程导航统一为 `RemoteWorkspaceNavigation` 与 `ObservatoryNavigation`，Android 本机与远程共用 `ObservatoryWorkspaceFrame`；页面参数携带来源、太阳标签、媒体选择和后期素材，Tools/Media 后期任务按来源隔离并绑定具体 `ObservatoryMediaItem`。
 - Android 远程与 Web 共用媒体详情、帧播放、星图表单、设备设置和拍摄预览组件。Android 通过平台槽位提供后期叠加与编辑，Web 未提供槽位。媒体列表和编辑器都按 `mediaKindSupportsClientEdit` 过滤，编辑限定 JPG/JPEG/PNG/FIT/FITS，后期叠加媒体入口限定 SER/PSER。
 - Host 授权预览帧和原片下载分开。预览按活动控制权和 `files.preview` 能力控制，原片下载使用一次性票据；旧 Host 缺少预览能力时仅对受限大小静态图片回退字节预览。
 - 星图 FOV 由 Host `POST /api/v1/star-map/fov` 或 Android 本机 JNI 调用 Rust `observatory_domain`；Host 校验活动控制、同源 JSON 与请求大小。对焦由 Host `/api/v1/focus/preview` 和 Android 本机 `FocusMeter` 调用 Rust `planetary_stack`，远程受 `camera.preview.focus` 门控。Web 不编译 Rust Wasm。星图按下/松开状态由共享 `StarMapPage` 监听并经 `onHudPointerStateChange` 回传，Android 本机与远程页统一更新 `hudPointerActive`，按住期间不超时、松开重新计时。
-- 分项实测：`planetary_stack` 17/17、`observatory_domain` 42/42、共享模块 114 项 JVM 测试和 `instrument3.log` 15 项（星图面板 14 项、NINA 往返 1 项）通过；应用 JVM 与完整仪器测试未完成。旧包 S22 独立包 `v1.2.0-sequence` build 80（SHA-256 `986546...`，Wasm `b50308...`）的两次 JPEG 预览、`live6.log` 工作区与控制释放，以及旧包 `webS22.log` 11/12 组结果保留为历史；`media_frames` 连续步进失败项已在源码修复待复测。新一轮构建最终结果与统一验收未完成。
+- **仍独立维护的业务代码与适配。** Android 本机的 `ObservatoryShell`/`CameraScreen` 壳层、未迁移原生拍摄/星图宿主/序列/叠加/极轴/太阳页面及旧版远程工作台仍独立；Host 的设备驱动、`RemoteObservatoryController`、`RemoteHttpServer` 与文件/对焦/FOV 端点独立；Android 的 WebView、`MainActivity` 槽位、`RemotePostStackScreen`/`RemoteMediaEditor`/`PlayerScreen`、缓存/文件选择和 Web 的 iframe/下载上传属于平台适配。共享页面与组件是局部复用，不能表述为全应用合并。
+- 分项实测：`planetary_stack` 17/17、`observatory_domain` 42/42、应用 2175 项与共享 114 项 JVM 测试（均 0 失败/错误/跳过）通过；API 34 x86_64 的 `instrument3.log` 15 项和 `instrument4.log` 117 项均 OK、无跳过，NINA 往返 1 项重复，去重后 131 项唯一并已确认导出。浏览器最终验收 `webFinal.log` 12/12 组通过（Wasm `7ea8690c9aca84cc90ec.wasm`，Chromium + 模拟 Host，赤道仪/竖屏各 9/9），`final-web-media_frames.log` 覆盖连续前后步进、长按释放停止、滑块、播放、MP4、FITS、撤权和返回。S22 最终包 `v1.2.0-sequence` build 80（SHA-256 `5C27734C0EC0CE96552B16F59EE73A3BCBF05CEA75F0FB39A21450BC5C8F5A05`）经 `liveFinal.log` 验证，包内 Wasm 与浏览器验证产物逐字节相同。旧包 S22/webS22 结果保留为历史。
 
 ## 状态与动作归属
 

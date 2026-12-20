@@ -20,9 +20,11 @@
 | 能力 `camera.virtualObservation` 与 `virtualObservation.*` 命令 | Host；仅控制端 | 保留虚拟观测启停、极轴误差预设/步进、星点显示、模拟解算失败和 Dec 回差控制；状态按活动控制端裁剪。 |
 | 设备设置投影 | Host `/api/v1/state` | 活动控制端快照增加设备设置字段；非控制端和观看端不返回。保存仍提交 Host 校验和持久化。 |
 
-`/api/v1/focus/preview` 的 `sequence` 必须对应当前已下发主画面帧，Host 只使用与授权代次匹配的缓存帧。`POST /api/v1/star-map/fov` 在每次调用前验证活动控制权；Android 本机 FOV 由 JNI 计算，Android 远程与 Web 由 Host RPC 计算，Web 不包含 Rust Wasm 或 JS 数值回退。`review2.log` 已在提交 `bffa2ab6d300b283ffe3990a570b992ddce9e941` 上确认 `review1.log` 六项修复全部通过，无新发现。
+`/api/v1/focus/preview` 的 `sequence` 必须对应当前已下发主画面帧，Host 只使用与授权代次匹配的缓存帧。`POST /api/v1/star-map/fov` 在每次调用前验证活动控制权；Android 本机 FOV 由 JNI 计算，Android 远程与 Web 由 Host RPC 计算，Web 不包含 Rust Wasm 或 JS 数值回退。`review2.log` 在 `bffa2ab` 上确认初审六项全部修复；`review3.log` 在 `b56db85` 上无新发现。
 
-分项实测：`planetary_stack` 17/17、`observatory_domain` 42/42、共享模块 114 项 JVM 测试和 `instrument3.log` 15 项（星图面板 14 项、NINA 往返 1 项）通过；应用 JVM 与完整仪器测试未完成。旧包 S22 独立包 `v1.2.0-sequence` build 80（APK SHA-256 `986546F0A1DE3EA2D3C781E4266892C772D68CC5164A32A085B02EF363FD476E`，浏览器 Wasm `b50308c8275a411da63b.wasm`）的 `live6.log` 两次 JPEG 授权预览（每次 HTTP 200、8,409 字节）与返回、五个工作区、赤道仪详情和控制释放，以及旧包 `webS22.log` 11/12 组结果保留为历史；`media_frames` 连续步进在帧 98 超时失败，当前源码已修复待复测。新一轮构建最终结果、应用 JVM、AndroidTest、浏览器全量和真机结果待[验收](05-validation.md#合并后待验收)，当前不宣称最终通过。
+分项实测：`planetary_stack` 17/17、`observatory_domain` 42/42、应用 2175 项与共享 114 项 JVM 测试（均 0 失败/错误/跳过）通过；API 34 x86_64 的 `instrument3.log` 15 项与 `instrument4.log` 117 项均 OK、无跳过，NINA 往返 1 项重复，去重后 131 项唯一并已确认导出。浏览器最终验收 `webFinal.log` 12/12 组通过（Wasm `7ea8690c9aca84cc90ec.wasm`，Chromium + 模拟 Host，赤道仪/竖屏各 9/9），`final-web-media_frames.log` 覆盖连续前后步进、长按释放停止、滑块、播放、MP4、FITS、撤权与返回。S22 最终独立包 `v1.2.0-sequence` build 80（APK SHA-256 `5C27734C0EC0CE96552B16F59EE73A3BCBF05CEA75F0FB39A21450BC5C8F5A05`）经 `liveFinal.log` 通过，包内 Wasm 与浏览器验证产物逐字节相同；旧包 S22/webS22 结果保留为历史。
+
+共享范围是协议、状态/动作契约和远程页面；Android 本机的 `ObservatoryShell`/`CameraScreen`、旧版远程工作台、Host 的 `RemoteObservatoryController`/`RemoteHttpServer`/文件、对焦、FOV 端点及设备服务仍独立维护；Android 的 WebView/槽位/缓存/文件选择与 Web 的 iframe/下载上传/无 Rust 适配分别保留。
 
 ## 1. 协议现状与共用方式
 
@@ -93,7 +95,7 @@
 
 - 本轮已实现 `POST /api/v1/star-map/fov`：`HostStarMapFovEndpoint` 只接受活动控制端、同源 `application/json` 且正文不超过 8,192 字符，调用 `optics.computeFov` 返回 FOV 值；客户端 `RemoteWorkspaceController.computeStarMapFov` 在调用前后核对授权。Android 本机使用 `observatory_domain` JNI，浏览器和 Android 远程使用 Host RPC，浏览器不编译 Rust Wasm。
 - `/api/v1/focus/preview` 的 Host 测量路径已统一到 Rust `planetary_stack`（`FocusMeter`/`RemoteFocusAssist`），Android 本机对焦也使用同一 JNI；预览对焦受 `camera.preview.focus` 门控并校验已下发主画面序号。
-- 文件预览、独立票据、设备设置分步回读、媒体类型过滤和后期叠加任务缓存已接入；`review2.log` 已确认 `review1.log` 六项修复通过且无新发现。共享模块 114 项测试、`instrument3.log` 15 项分项通过，应用 JVM 与完整仪器测试未完成；旧包 S22、Chromium 双开 JPEG、11/12 Web 业务组与 `media_frames` 待复测事实见顶部和[验证记录](05-validation.md#合并后待验收)。
+- 文件预览、独立票据、设备设置分步回读、媒体类型过滤和后期叠加任务缓存已接入；`review2.log` 确认初审六项通过，`review3.log` 在 `b56db85` 无新发现。应用 2175 项、共享 114 项 JVM 测试、模拟器 15+117 项仪器测试、最终 Web 12/12 组和 S22 最终包通过；旧包 S22/Chromium 结果保留为历史，详见顶部和[验证记录](05-validation.md#合并后验收结果)。
 
 ## 实现记录（2026-12-19，历史）
 

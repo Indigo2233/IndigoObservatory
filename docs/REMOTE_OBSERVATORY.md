@@ -2,28 +2,33 @@
 
 后续产品设计、Client 工作区、控制权和分阶段验收目标见[远程观测设计与发展目标](REMOTE_OBSERVATORY_ROADMAP.md)。
 
-> 当前说明以 PR #50 合并提交 `9e0c2cb` 为基线，并标注 2026-12-20 的源码变化、Rust/FOV 授权接口、分项实测和 `review2` 复审结果。已发布的 v1.2.0 预发布包早于这次合并；旧包 S22/Chromium 结果保留为历史，`instrument3.log` 15 项仪器分项和共享测试见[验证记录](remote-client/05-validation.md#合并后待验收)，新一轮构建最终结果待补。
+> 当前说明以 PR #50 合并提交 `9e0c2cb` 为基线。当前受审代码 `b56db85`（`review3.log` 无新发现），初审六项已由 `review2.log` 复审通过。应用 2175 项、共享 114 项 JVM 测试，API 34 x86_64 模拟器 15+117 项仪器测试，最终 Web 12/12 组及 S22 最终独立包均通过；旧包 S22/Chromium 结果保留为历史，详见[验证记录](remote-client/05-validation.md#合并后验收结果)。
 
 ## 共享远程工作区
 
 远程客户端现以 `remote-shared/` 中的 Kotlin Multiplatform 模块为核心：Android 与浏览器共用同一套 Compose Multiplatform 界面、状态模型、导航返回栈、命令编码、Ktor 会话与轮询逻辑。Host 继续由 Android 端 `RemoteObservatoryController` 驱动设备与计算，并在 `/` 提供随 APK 分发的 Compose Web 产物（`assets/remote/compiled/`）。浏览器地址仍是 Host 的局域网或热点地址，iPhone 扫码后直接进入共享工作区。
 
-Android 端在设置 → 远程观测 → 远程工作区中扫码或粘贴链接。浏览器直接打开 Host 链接。两端共用星图、拍摄、影像、器材和工具五个工作区及统一子页返回栈；Android 本机通过 `ObservatoryWorkspaceFrame` 复用同一导航规则。使用控制链接连接后，在顶部连接栏选择“申请控制权”。观看链接只允许查看。Android 设置页另有“使用旧版远程界面”入口。
+Android 端在设置 → 远程观测 → 远程工作区中扫码或粘贴链接。浏览器直接打开 Host 链接。两端共用星图、拍摄、影像、器材和工具五个工作区及统一子页返回栈；Android 本机通过 `ObservatoryWorkspaceFrame` 复用导航状态与壳层，但 `ObservatoryShell`/`CameraScreen` 的本地壳层、未迁移原生页面及旧版远程工作台仍独立维护。使用控制链接连接后，在顶部连接栏选择“申请控制权”。观看链接只允许查看。Android 设置页另有“使用旧版远程界面”入口。
 
 观看端（观看二维码会话，以及尚未取得租约的控制资格会话）只接收公开白名单状态、主画面与实时叠加，不接收设备序列号、精确台址、热点 SSID 与内网地址、设备列表、序列目标与模板、导星细节或导星画面、解算与太阳线扫诊断、文件标识、设备设置投影和文件历史。命令、文件列表、授权文件预览、导入、重命名、删除、下载和编辑所需副本均要求当前活动控制端。
 
 Host 提供授权预览帧 `/api/v1/files/{id}/preview?frame=N`（JPEG/PNG/FITS/SER/PSER/MP4，实现同时支持 WebP），原片下载仍通过 `POST /api/v1/files/{id}/ticket` 获取 60 秒一次性票据；旧 Host 缺少 `files.preview` 时仅对受限大小的静态图片回退字节预览。对焦读数由 `GET /api/v1/focus/preview` 在已下发主画面序号与 ROI 上调用 Rust `planetary_stack` 测量，受 `camera.preview.focus` 门控。星图 FOV 由 Rust `observatory_domain` 的 `optics.computeFov` 计算；Android 本机走 JNI，Android 远程与 Web 走 `POST /api/v1/star-map/fov`，Host 要求活动控制端、同源 JSON 和请求大小上限。Web 不编译 Rust Wasm；Android 远程可在有平台槽位且持有控制权时下载副本并复用本机编辑或 SER/PSER 后期叠加，结果在页内复用 `PlayerScreen`。设备采集、导星、叠加、极轴、解算、太阳线扫、重建和预览渲染继续在 Host 执行。完整设计、实现记录和后续验收见[远程客户端架构研究](remote-client/README.md)。
+
+共享范围是导航/状态/动作接口、远程页面和共享组件。Android 本机仍由 `ObservatoryShell`/`CameraScreen` 维护本地壳层、原生拍摄/星图宿主及序列、叠加、极轴、太阳等页面，旧版远程工作台保留 `RemoteClientController`/`RemoteSessionMirror` 兼容路径；Host 的 `RemoteObservatoryController`、`RemoteHttpServer`、文件/对焦/FOV 端点、设备驱动与前台服务独立。Android 的 WebView、`MainActivity` 槽位、`RemotePostStackScreen`/`RemoteMediaEditor`/`PlayerScreen`、缓存和文件选择属于平台适配；Web 的 iframe、浏览器下载/上传及无 Rust 计算属于 Web 适配。上述复用不等于全应用或全部业务界面已合并。
 
 ## 2026-12-20 验证里程碑与复审状态
 
 以下为分项证据，不构成统一最终验收通过。
 
 - **Rust 模块**：`rust2.log` 的 `planetary_stack` 17/17 通过，覆盖焦点 HFD、预览亮度 16 位与画质；`domain1.log` 的 `observatory_domain` 42/42 通过，覆盖目镜/传感器 FOV 与无效几何拒绝。结果只对应这两个 crate。
-- **共享模块测试**：114 项 JVM 测试通过，0 失败、0 错误、0 跳过；应用 JVM 与完整仪器测试未完成。
-- **仪器分项**：`instrument3.log` 中星图面板 14 项与 NINA 往返 1 项，共 15 项通过；覆盖按住跨空闲截止/松开重新计时和桌面 NINA 序列往返，对应星图按下/松开计时修复。
+- **JVM 测试**：`emu6`/XML 核对应用 2175 项、共享 114 项，均为 0 失败、0 错误、0 跳过。
+- **API 34 x86_64 仪器测试**：`instrument3.log` 15 项（星图面板 14 项 + NINA 往返 1 项）和 `instrument4.log` 117 项均 OK、无跳过；NINA 一项重复，去重后 131 项唯一，已确认导出。模拟器 APK 的内嵌 Web 资源沿用此前构建产物，最终浏览器验收见下条。
+- **最终 Web 验收（`webFinal.log`）**：12/12 组通过，Wasm `7ea8690c9aca84cc90ec.wasm`，Chromium 使用模拟 Host；赤道仪与竖屏点动各 9/9。`final-web-media_frames.log` 覆盖连续前后步进、长按释放停止、滑块、播放/暂停/续播、MP4 节拍、FITS 静帧、撤权停止并关闭播放器及返回。
+- **S22 最终验收（`liveFinal.log`）**：S22 SM-S9010 独立测试包 `v1.2.0-sequence` build 80，APK SHA-256 `5C27734C0EC0CE96552B16F59EE73A3BCBF05CEA75F0FB39A21450BC5C8F5A05`；包内 Wasm 与浏览器验证产物逐字节相同。可见 Chromium 与 S22 全通过：两次 JPEG 预览均为 HTTP 200、8,409 字节且播放器正常，赤道仪详情、返回、控制释放转只读及星图显式导航均重验通过。
 - **S22 独立包（旧包，历史）**：`v1.2.0-sequence` build 80，APK SHA-256 `986546F0A1DE3EA2D3C781E4266892C772D68CC5164A32A085B02EF363FD476E`，浏览器 Wasm `b50308c8275a411da63b.wasm`。旧包在初审源码构建期间生成，早于复审修复。`live6.log` 验证五个工作区、控制申请与释放、两次 JPEG 授权预览（均 HTTP 200、8,409 字节）与返回、赤道仪详情返回，且无未捕获页面错误；结果保留为历史。
-- **Chromium 业务组（旧包，历史）**：`webS22.log` 11/12 组通过；`media_frames` 连续上一帧在帧 98 超时失败。当前源码已补 `rememberUpdatedState` 与回归测试，待复测，不记为通过。
-- **复审**：`review2.log` 对提交 `bffa2ab6d300b283ffe3990a570b992ddce9e941` 复核 `review1.log` 的六项 findings（2 项 P1、4 项 P2），确认全部修复且无新发现。新一轮构建最终结果、完整应用 JVM、AndroidTest、Safari 与真机长时验收仍待完成。
+- **Chromium 业务组（旧包，历史）**：`webS22.log` 11/12 组通过；`media_frames` 连续上一帧在帧 98 超时失败；该旧包结果保留为历史，最终 Web 已通过 12/12 组。
+- **复审**：`review2.log` 在 `bffa2ab` 上确认初审六项全部修复；`review3.log` 在受审提交 `b56db857be6f5014cb5d893ee9d7ab24ac476f89` 上未发现新问题。
+- **验收边界**：Safari 18.2+ 真机、真实相机/赤道仪/导星/太阳器材、USB Hub 供电和 6～8 小时息屏稳定性属于独立现场验收，不由本轮模拟器与 S22/Web 验证替代。
 
 ## 角色
 
@@ -52,7 +57,7 @@ Host 和浏览器客户端共用 `CameraViewModel` 中的设备状态、采集�
 
 ### Android 旧版远程界面（历史兼容入口）
 
-远程观测设置保留“使用旧版远程界面”，用于进入 PR #50 前的原生远程工作台。旧入口仍校验控制链接、交换独立会话 Cookie，并在用户显式连接控制链接时通过 `/api/v1/control` 申请一次控制权、每 5 秒显式心跳；释放、接管、租约到期或会话失效后不自动重新申请。该旧入口曾覆盖拍摄、导星、器材、赤道仪、太阳线扫、序列、实时叠加、极轴、解析、文件和下载等能力，相关实现保留为历史兼容代码；当前默认共享远程工作的能力、授权与 FOV/对焦计算以本文和[验证记录](remote-client/05-validation.md#合并后待验收)为准。
+远程观测设置保留“使用旧版远程界面”，用于进入 PR #50 前的原生远程工作台。旧入口仍校验控制链接、交换独立会话 Cookie，并在用户显式连接控制链接时通过 `/api/v1/control` 申请一次控制权、每 5 秒显式心跳；释放、接管、租约到期或会话失效后不自动重新申请。该旧入口曾覆盖拍摄、导星、器材、赤道仪、太阳线扫、序列、实时叠加、极轴、解析、文件和下载等能力，相关实现保留为历史兼容代码；当前默认共享远程工作的能力、授权与 FOV/对焦计算以本文和[验证记录](remote-client/05-validation.md#合并后验收结果)为准。
 
 ## HTTP 接口
 
@@ -135,7 +140,7 @@ Android 共享远程工作区和浏览器的赤道仪点动均请求 1.2 秒运�
 
 ## 验收边界
 
-即使 Rust 模块、共享模块、HTTP 协议或分项仪器/浏览器脚本通过，仍需以下真机证据。`review2` 已确认初审六项修复通过且无新发现，`instrument3.log` 15 项分项通过；旧包 S22/Chromium 结果保留为历史，`media_frames`、应用 JVM、完整仪器测试与新一轮构建最终结果待完成，均不计入最终通过。
+受审代码 `b56db85` 的本轮自动化、模拟器与 S22/Web 分项验收已完成；以下为独立现场验收边界，S22/Web 结果不替代这些真实器材与长时证据。
 
 1. Host 息屏运行 6～8 小时，相机、导星、序列和网络服务不中断。
 2. USB 相机与供电 Hub 并发运行，手机保持供电。

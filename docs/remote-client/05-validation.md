@@ -2,9 +2,9 @@
 
 [研究索引](README.md) · 新旧版本分开记录。模拟 Host、模拟器与连接器材的真机是三种不同的验收环境。
 
-## 合并后待验收
+## 合并后验收结果
 
-2026-12-20 以 PR #50 合并提交 `9e0c2cb` 为基线核对源码与分项日志。`review2.log` 已在提交 `bffa2ab6d300b283ffe3990a570b992ddce9e941` 上确认 `review1.log` 六项修复全部通过且无新发现；共享模块 114 项 JVM 测试通过；`instrument3.log` 的星图面板 14 项和 NINA 往返 1 项（共 15 项）通过。旧包 S22/Chromium 结果保留为历史；新一轮构建完成后补充最终结果。以下记录仍为分项证据，**尚未形成统一构建后的最终验收结论，不宣称最终通过**；应用 JVM、完整仪器测试、Chromium 全量、Safari 与真机长时验收仍待完成。复测时应记录提交、APK SHA-256、浏览器实际加载的 Wasm 文件名和设备。
+2026-12-20 以 PR #50 合并提交 `9e0c2cb` 为基线，受审代码为 `b56db857be6f5014cb5d893ee9d7ab24ac476f89`（`review3.log` 无新发现，`review2.log` 已确认初审六项修复）。本轮已通过 Rust、应用/共享 JVM、API 34 x86_64 模拟器仪器、最终 Web 与 S22 最终包验收；Safari、真实器材长时运行、USB Hub 供电与整夜稳定性仍属独立现场验收。详细分项见下表及本文件后文。
 
 ### 2026-12-20 已取得的分项里程碑
 
@@ -12,19 +12,25 @@
 |---|---|---|
 | Rust `planetary_stack` | `out/parity/rust2.log`：17/17 通过，0 失败 | 覆盖焦点星点 HFD、预览亮度 16 位通道权重与上限、画质 ROI、取消等；只代表该 crate |
 | Rust `observatory_domain` | `out/parity/domain1.log`：42/42 通过，0 失败 | 覆盖目镜真实视场/放大倍率、传感器 FOV 与 binning、无效几何拒绝等；只代表该 crate |
-| 共享模块 JVM 测试 | 共享模块 114 项通过，0 失败、0 错误、0 跳过 | 覆盖共享协议、状态、媒体、导航、设备设置与星图等测试；应用 JVM 与仪器测试未完成，不能替代整体验收 |
-| 仪器分项（`instrument3.log`） | 星图面板 14 项 + NINA 往返 1 项，共 15 项通过（`OK (15 tests)`） | 覆盖 `StarMapPanelInteractionTest` 14 项（含按住跨空闲截止后松开重新计时、面板锁定、竖屏大字体、目标卡与无障碍）及 `SequencePortraitUsabilityTest.importAndExportDesktopSequence` 1 项；该结果对应 `bffa2ab` 后的星图按下/松开计时修复，不能替代新一轮完整构建与全量仪器验收 |
-| S22 独立包（旧包，历史） | `v1.2.0-sequence` build 80；APK SHA-256 `986546F0A1DE3EA2D3C781E4266892C772D68CC5164A32A085B02EF363FD476E`；浏览器 Wasm `b50308c8275a411da63b.wasm` | 旧包在初审源码构建期间生成，早于 `review1` 六项修复。`out/parity/live6.log` 验证五个工作区、控制申请/释放、两次 JPEG 授权预览与返回、赤道仪详情返回和无未捕获页面错误；历史结果不代表复审后源码或新一轮构建通过 |
-| Chromium 业务组（旧包，历史） | `out/parity/webS22.log`：11/12 组通过 | 旧包 `media_frames` 失败，等待连续 `prev` 帧 98 超时；通过组为赤道仪、竖屏、拍摄面板、媒体上传、观测工具、序列叠加、极轴采样、导星叠加详情、高级序列、太阳重建和空闲重绘。当前源码已补 `rememberUpdatedState` 等修复与回归测试，待复测，不能记为通过 |
-| `review1.log` / `review2.log` | `review2.log` 对 `bffa2ab6d300b283ffe3990a570b992ddce9e941` 复核确认 6 项 findings 全部修复，无新发现 | 2 项 P1、4 项 P2；属于源码复审结论，不替代应用 JVM、仪器、浏览器或真机验收 |
+| JVM 测试（`emu6`/XML） | 应用 2175 项、共享 114 项通过，均 0 失败、0 错误、0 跳过 | 覆盖共享协议、状态、媒体、导航、设备设置、星图及 Android 业务与接线测试；不等同于浏览器或真机验收 |
+| API 34 x86_64 仪器测试（`instrument3.log`、`instrument4.log`） | 15 项 + 117 项均通过（`OK (15 tests)`、`OK (117 tests)`），无跳过 | 星图面板 14 项、NINA 往返 1 项及 117 项界面/权限/任务仪器流程；`importAndExportDesktopSequence` 两次出现，去重后 131 项唯一，已确认导出。模拟器 APK 内嵌 Web 资源沿用此前产物，浏览器最终验收见下条 |
+| S22 独立包（旧包，历史） | `v1.2.0-sequence` build 80；APK SHA-256 `986546F0A1DE3EA2D3C781E4266892C772D68CC5164A32A085B02EF363FD476E`；浏览器 Wasm `b50308c8275a411da63b.wasm` | 旧包在初审源码构建期间生成，早于 `review1` 六项修复。`out/parity/live6.log` 验证五个工作区、控制申请/释放、两次 JPEG 授权预览与返回、赤道仪详情返回和无未捕获页面错误；历史结果不代表复审后源码或最终 S22 包通过 |
+| Chromium 业务组（旧包，历史） | `out/parity/webS22.log`：11/12 组通过 | 旧包 `media_frames` 失败，等待连续 `prev` 帧 98 超时；通过组为赤道仪、竖屏、拍摄面板、媒体上传、观测工具、序列叠加、极轴采样、导星叠加详情、高级序列、太阳重建和空闲重绘。该旧包结果保留为历史，不作为最终 Web 通过依据；当前最终 Web 见下行 |
+| 最终 Web 验收（`webFinal.log`、`final-web-media_frames.log`） | `webFinal.log` 12/12 组通过；Wasm `7ea8690c9aca84cc90ec.wasm`；赤道仪与竖屏点动各 9/9 | Chromium 使用模拟 Host；`final-web-media_frames.log` 覆盖连续前后步进、长按释放停止、滑块、播放/暂停/续播、MP4 节拍、FITS 静帧、撤权停止并关闭播放器与返回；浏览器测试独立于模拟器 APK 内嵌 Web 资源 |
+| S22 最终验收（`liveFinal.log`） | SM-S9010 独立测试包 `v1.2.0-sequence` build 80；APK SHA-256 `5C27734C0EC0CE96552B16F59EE73A3BCBF05CEA75F0FB39A21450BC5C8F5A05` | 包内 Wasm 与浏览器验证产物逐字节相同；可见 Chromium 与 S22 全通过：两次 JPEG 预览均为 HTTP 200、8,409 字节且播放器正常，赤道仪详情、返回、控制释放转只读及星图显式导航均重验通过 |
+| `review1.log` / `review2.log` / `review3.log` | `review2.log` 在 `bffa2ab` 确认初审 6 项 findings 全部修复；`review3.log` 在 `b56db85` 无新发现 | 2 项 P1、4 项 P2；属于源码复审结论，不替代 S22、Web、浏览器或真机验收 |
 
-`live6.log` 的旧包 S22 阶段已完成：二维码与会话验证、页面加载与共享工作区导航、控制申请与释放、Capture/Media/Equipment/Tools 工作区、赤道仪详情进入与返回、星图仅显式导航后渲染、控制释放后的只读提示。`parity-check.jpg` 连续打开两次，每次经真实 `GET /api/v1/files/{id}/preview?frame=0` 返回 HTTP 200 JPEG（8,409 字节，`X-Indigo-Frame-Count=1`），播放器可见且无错误；浏览器返回后再次验证两次预览 GET，随后完成赤道仪返回与只读提示检查。该结果属于旧包历史，复审后需在统一包上复测；共享模块 114 项测试通过，应用 JVM 与完整仪器测试仍未完成。
+`live6.log` 的旧包 S22 阶段已完成：二维码与会话验证、页面加载与共享工作区导航、控制申请与释放、Capture/Media/Equipment/Tools 工作区、赤道仪详情进入与返回、星图仅显式导航后渲染、控制释放后的只读提示。`parity-check.jpg` 连续打开两次，每次经真实 `GET /api/v1/files/{id}/preview?frame=0` 返回 HTTP 200 JPEG（8,409 字节，`X-Indigo-Frame-Count=1`），播放器可见且无错误；浏览器返回后再次验证两次预览 GET，随后完成赤道仪返回与只读提示检查。该结果属于旧包历史。
 
-`instrument3.log` 在当前源码修复后的仪器分项中通过 15 项：`StarMapPanelInteractionTest` 14 项和 `SequencePortraitUsabilityTest.importAndExportDesktopSequence` 1 项。星图面板覆盖按下跨空闲截止、松开重新计时、空白点击、锁定、目标卡显示与无障碍语义；NINA 项完成桌面序列文件往返。星图按下/松开计时修复包括：移除 Android `StarMapScreen` 外层重复 `pointerInput` 观察，由共享 `StarMapPage` 的 `PointerEventPass.Initial` 监听统一发出 `onHudPointerStateChange(pressed)`，Android 本机与远程星图页据此更新 `hudPointerActive` 并参与 4 秒空闲定时器判断。旧包分项历史保留，新一轮构建的完整结果待补。
+`instrument3.log` 在当前源码修复后的仪器分项中通过 15 项：`StarMapPanelInteractionTest` 14 项和 `SequencePortraitUsabilityTest.importAndExportDesktopSequence` 1 项；`instrument4.log` 再通过 117 项，两者均无跳过。NINA 往返在两次运行中重复 1 项，合并去重为 131 项唯一，已确认导出。星图按下/松开计时修复包括：移除 Android `StarMapScreen` 外层重复 `pointerInput` 观察，由共享 `StarMapPage` 的 `PointerEventPass.Initial` 监听统一发出 `onHudPointerStateChange(pressed)`，Android 本机与远程星图页据此更新 `hudPointerActive` 并参与 4 秒空闲定时器判断。模拟器 APK 的 `assets/remote/compiled/` 沿用此前构建产物，浏览器另行测试。
 
-### `review1.log` 六项修复复审结果（`review2.log` 已通过）
+最终 Web 验收 `webFinal.log` 12/12 组通过：Wasm `7ea8690c9aca84cc90ec.wasm`，Chromium 使用模拟 Host，赤道仪与竖屏点动各 9/9。`final-web-media_frames.log` 验证滑块定位、连续播放/暂停/续播、连续同向前后帧步进、长按 Prev/Next 并在松手停止、MP4 节拍、FITS 静帧、撤权后停止播放并关闭播放器及返回媒体列表。
 
-`review2.log` 在提交 `bffa2ab6d300b283ffe3990a570b992ddce9e941` 上重新核对六项修复，结论为全部修复且无新发现。以下为实现摘要，复审结论不替代构建与设备验收。
+S22 最终验收 `liveFinal.log` 通过：SM-S9010 独立测试包 `v1.2.0-sequence` build 80，APK SHA-256 `5C27734C0EC0CE96552B16F59EE73A3BCBF05CEA75F0FB39A21450BC5C8F5A05`；包内 Wasm 与浏览器验证产物逐字节相同。可见 Chromium 与 S22 验证两次 JPEG 预览（每次 HTTP 200、8,409 字节且播放器正常）、赤道仪详情、浏览器与屏幕返回、控制释放后的只读提示及星图显式导航，无未捕获页面错误。
+
+### 初审六项修复复审结果（`review2.log` 已通过，`review3.log` 无新发现）
+
+`review2.log` 在 `bffa2ab` 上重新核对六项修复，确认全部修复且无新发现；`review3.log` 在 `b56db85` 上未发现新问题。以下为实现摘要，复审结论不替代 S22、Web、浏览器与真机验收。
 
 1. **P1 Tools 与 Media 后期任务互相劫持**：`RemoteWorkspaceNavigation` 按来源分流，Tools 只复用无来源任务，Media 只复用当前工作区中稳定文件 ID 相同的页面并绑定 `ObservatoryMediaItem`；相关导航回归测试已补。
 2. **P1 媒体逐帧回调为首次组合旧值**：`ObservatoryMediaPlayer` 使用 `rememberUpdatedState`，`RepeatableMediaButton` 与滑块读取最新回调和启用状态；`test_media_frames.py` 覆盖连续逐帧、长按和滑块定位。
@@ -51,7 +57,7 @@
 | 4. 运动安全与设备设置 | 先在模拟器材，再在有人值守且可立即急停时接真实架台；测试指针移出、失焦、切页、断网和另一端接管，覆盖旋转器分步保存失败/换机/撤权 | 记录最后续租、Host 停止动作和实际停机时间；旧控制端不能恢复运动；设置失败显示部分应用/读回或设备变化提示 |
 | 5. 预览、权限与长时运行 | 同源/跨源、只读/控制端、旧 Host 与当前 Host；局域网与热点各测试单控制端加多个观看端、弱网大文件、USB 拔插、息屏 6～8 小时 | 授权预览与原片票据分离，观看端拿不到私有字段；断线恢复不重复执行任务；文件完整、热状态与供电稳定 |
 
-本轮文档更新按最新源码和上述实际日志核对，没有重新运行完整构建、应用 JVM、AndroidTest、Chromium 全量、Safari 或真机长时测试。共享模块 114 项测试与 `instrument3.log` 15 项分项已通过，应用 JVM 与完整仪器测试仍待完成；待统一复测完成后再更新本表，不以分项通过代替最终验收。
+本轮文档更新按最新源码和上述实际日志核对，没有重新运行构建或测试。受审代码 `b56db85` 的应用/共享 JVM、API 34 模拟器仪器、最终 Web 与 S22 验收均已通过；Safari 与真实器材长时验收另列。
 
 ## 2026-12-20 Web 远控 P1 复验（历史）
 
@@ -180,9 +186,8 @@ Rust 模块测试在统一提交上重跑并分别保存日志，当前分项记
 
 ### 未验收
 
-- 应用 JVM 测试、完整仪器测试、新一轮构建的 Android 最终包、Chromium 业务组（尤其 `media_frames`）、Safari 与真机验收仍待完成。共享模块 114 项测试、`instrument3.log` 15 项分项与 `review2` 源码复审已通过；旧包 S22 `v1.2.0-sequence` build 80、`live6.log` 与 `webS22.log` 保留为历史证据，不能代替统一提交验收。
-- Safari 18.2+ 真机、S22/真实相机/赤道仪/导星与太阳器材、弱网大文件、USB Hub 供电、连续 6 至 8 小时息屏与热稳定性。真实架台测试必须有人值守并能立即停止。单反 Live View 接入滤镜轮后切换滤镜和复位的回调恢复路径尚未验证，需要单独观察是否持续出帧。
-- 共享页面未覆盖的原生能力见[三端差距](README.md#pr-50-合并后的差距与本轮变化)。
+- Safari 18.2+ 真机、真实相机/赤道仪/导星/太阳器材、弱网大文件、USB Hub 供电、连续 6 至 8 小时息屏与热稳定性属于独立现场验收，不由本轮模拟器与 S22/Web 自动化替代。真实架台测试必须有人值守并能立即停止；单反 Live View 接入滤镜轮后切换滤镜和复位的回调恢复路径也需单独观察。应用 2175 项与共享 114 项 JVM、API 34 x86_64 的 15+117 项仪器、最终 Web 12/12 组和 S22 最终包（Wasm 与浏览器验证产物逐字节一致）均已通过，`review3` 在 `b56db85` 无新发现；旧包 S22/webS22 结果仅保留为历史。
+- 共享页面未覆盖的原生能力见[三端差距](README.md#pr-50-合并后的差距与本轮变化)。Android 本机的 `ObservatoryShell`/`CameraScreen` 壳层与未迁移原生页面、旧版远程工作台、Host 业务端点/设备服务、Android WebView/槽位/缓存与 Web iframe/下载上传等仍独立维护；共享页面与组件不代表全部业务代码已合并。
 
 ## 2026-12-19 历史验证（不计入本轮）
 
