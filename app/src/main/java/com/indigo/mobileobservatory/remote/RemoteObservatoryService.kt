@@ -1,5 +1,6 @@
 package com.indigo.mobileobservatory.remote
 
+import android.app.ActivityManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -16,6 +17,7 @@ import android.os.BatteryManager
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.StatFs
 import android.os.SystemClock
 import com.indigo.mobileobservatory.MainActivity
 import com.indigo.mobileobservatory.R
@@ -142,11 +144,28 @@ class RemoteObservatoryService : Service() {
         val scale = battery?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
         val plugged = (battery?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0) != 0
         val power = getSystemService(PowerManager::class.java)
+        val activity = getSystemService(ActivityManager::class.java)
+        val backgroundRestricted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            activity?.isBackgroundRestricted == true
+        } else {
+            false
+        }
+        val storageRoot = selectRemoteStorageRoot(
+            recordingsDir = getExternalFilesDir("recordings"),
+            capturesDir = getExternalFilesDir("captures"),
+            internalFilesDir = filesDir
+        )
+        val storageLow = runCatching {
+            val stats = StatFs(storageRoot.absolutePath)
+            isRemoteStorageLow(stats.availableBytes, stats.totalBytes)
+        }.getOrDefault(false)
         return RemotePowerSnapshot(
             batteryPercent = if (level >= 0 && scale > 0) level * 100 / scale else null,
             externalPower = plugged,
             batteryOptimized = !power.isIgnoringBatteryOptimizations(packageName),
-            thermalStatus = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) power.currentThermalStatus else 0
+            thermalStatus = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) power.currentThermalStatus else 0,
+            backgroundRestricted = backgroundRestricted,
+            storageLow = storageLow
         )
     }
 

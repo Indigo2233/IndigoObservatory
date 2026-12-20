@@ -288,7 +288,7 @@ private fun RemoteWorkspaceContent(
                                         ObservatoryTargetLibraryPage(
                                             targets = session.targets.catalog,
                                             selectedId = session.targets.selected?.id,
-                                            showSequenceActions = session.canControl && session.capabilities.sequence,
+                                            showSequenceActions = session.canAddTargetToSequence,
                                             onSelect = { target ->
                                                 if (session.canControl) actions.mount.selectTarget(target)
                                                 navigation.closePage()
@@ -394,6 +394,7 @@ private fun RemoteWorkspaceContent(
 
                                     @Composable
                                     override fun polarAlignment(route: ObservatoryResolvedRoute, onBack: () -> Unit) {
+                                        MainPreviewDemand(controller)
                                         ObservatoryPolarSolveScreen(
                                             state = session,
                                             actions = actions,
@@ -408,6 +409,7 @@ private fun RemoteWorkspaceContent(
 
                                     @Composable
                                     override fun guide(route: ObservatoryResolvedRoute, onBack: () -> Unit) {
+                                        GuidePreviewDemand(controller)
                                         ObservatoryGuideScreen(
                                             state = session,
                                             actions = actions,
@@ -425,6 +427,7 @@ private fun RemoteWorkspaceContent(
 
                                     @Composable
                                     override fun solarScan(route: ObservatoryResolvedRoute, onBack: () -> Unit) {
+                                        MainPreviewDemand(controller)
                                         ObservatorySolarScanScreen(
                                             selectedTab = SolarTab.entries.firstOrNull {
                                                 it.name == route.page?.category
@@ -672,6 +675,7 @@ private fun WorkspaceRoot(
     }
     key(workspace) {
         if (workspace == ObservatoryWorkspace.CAPTURE) {
+            MainPreviewDemand(controller)
             ObservatoryCaptureScreen(
                 state = state,
                 actions = actions,
@@ -771,16 +775,19 @@ private fun RemoteToolPageContent(
 ) {
     when (page) {
         ObservatoryDestination.SEQUENCE -> ObservatorySequenceScreen(state = state, actions = actions)
-        ObservatoryDestination.STACK -> ObservatoryStackScreen(
-            state = state,
-            actions = actions,
-            onSelectPreview = controller::selectStackPreview,
-            onFullscreen = onFullscreen,
-            accumulatedPreview = {
-                controller.state.collectRemote { it.preview?.takeIf { frame -> frame.kind == "stack" }?.bitmap }.value
-            },
-            preview = { controller.state.collectRemote { it.preview?.bitmap }.value }
-        )
+        ObservatoryDestination.STACK -> {
+            MainPreviewDemand(controller)
+            ObservatoryStackScreen(
+                state = state,
+                actions = actions,
+                onSelectPreview = controller::selectStackPreview,
+                onFullscreen = onFullscreen,
+                accumulatedPreview = {
+                    controller.state.collectRemote { it.preview?.takeIf { frame -> frame.kind == "stack" }?.bitmap }.value
+                },
+                preview = { controller.state.collectRemote { it.preview?.bitmap }.value }
+            )
+        }
         ObservatoryDestination.PLATE_SOLVE -> ObservatoryPlateSolveScreen(
             state = state,
             actions = actions,
@@ -1050,5 +1057,21 @@ private fun CameraChartRequest(controller: RemoteWorkspaceController, panel: Rem
     DisposableEffect(controller, panel) {
         controller.requestCameraPanel(panel)
         onDispose { controller.requestCameraPanel(null) }
+    }
+}
+
+@Composable
+private fun MainPreviewDemand(controller: RemoteWorkspaceController) {
+    DisposableEffect(controller) {
+        controller.setPreviewVisible(true)
+        onDispose { controller.setPreviewVisible(false) }
+    }
+}
+
+@Composable
+private fun GuidePreviewDemand(controller: RemoteWorkspaceController) {
+    DisposableEffect(controller) {
+        controller.setGuidePreviewVisible(true)
+        onDispose { controller.setGuidePreviewVisible(false) }
     }
 }

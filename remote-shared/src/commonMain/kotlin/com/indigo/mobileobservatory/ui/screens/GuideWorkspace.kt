@@ -63,6 +63,8 @@ data class GuideWorkspaceUi(
     val guidePickerOpen: Boolean = false,
     val allowDirectGuideConnect: Boolean = false,
     val canControl: Boolean = true,
+    val canGuideControl: Boolean = true,
+    val canCameraSettings: Boolean = true,
     val readOnlyReason: String? = null,
     val preview: ImageBitmap? = null,
     val visuals: GuideVisuals? = null,
@@ -100,6 +102,8 @@ fun GuidePage(
 ) {
     val guide = state.guide
     val canControl = state.canControl
+    val canGuide = canControl && state.canGuideControl
+    val canSettings = canControl && state.canCameraSettings
     val busy = guide.running || guide.calibrating || guide.autoStarting
     val exposing = guide.exposing || guide.exposureRequested
     var panel by rememberSaveable(state.sessionKey, state.controlEpoch, canControl) { mutableStateOf("") }
@@ -118,8 +122,8 @@ fun GuidePage(
         stringResource(Res.string.gw_calibration_advisory_status).trimStart(' ', '·') + "\n" + baseStatus
     } else baseStatus
 
-    LaunchedEffect(canControl) {
-        if (!canControl && panel == "settings") panel = ""
+    LaunchedEffect(canControl, canSettings) {
+        if ((!canControl || !canSettings) && panel == "settings") panel = ""
     }
 
     if (state.guidePickerOpen && canControl) {
@@ -150,9 +154,9 @@ fun GuidePage(
         )
     }
 
-    if (panel == "settings" && canControl) {
+    if (panel == "settings" && canSettings) {
         SharedGuideSettingsDialog(guide, actions.guide, onDismiss = { panel = "" },
-            guiding = busy, exposing = exposing)
+            guiding = busy, exposing = exposing, canGuideControl = canGuide)
     }
 
     if (panel in listOf("devices", "star", "plots")) {
@@ -179,10 +183,10 @@ fun GuidePage(
                 }
             },
             confirmButton = {
-                if (canControl && busy) {
+                if (canGuide && busy) {
                     TextButton(onClick = actions.guide::stopGuiding) { Text(stringResource(Res.string.gw_stop_guiding)) }
                 }
-                if (canControl && exposing) {
+                if (canGuide && exposing) {
                     TextButton(onClick = { actions.guide.setExposureRunning(false) }) {
                         Text(stringResource(Res.string.gw_stop_exposure))
                     }
@@ -212,10 +216,11 @@ fun GuidePage(
             writing = guide.gainBusy,
             hasStars = guide.starCount > 0,
             selected = guide.hasPrimaryStar,
-            writable = canControl,
+            writable = canGuide,
+            settingsEnabled = canSettings,
             onBack = actions.back,
             onDevices = { panel = "devices" },
-            onSettings = { panel = "settings" },
+            onSettings = { if (canSettings) panel = "settings" },
             setExposureRunning = actions.guide::setExposureRunning,
             autoSelect = actions.guide::autoSelectStar,
             onGuiding = { active ->
@@ -236,12 +241,12 @@ fun GuidePage(
                             frame = imageFrame,
                             references = visuals?.references.orEmpty(),
                             onSelect = { x, y ->
-                                if (canControl && guide.connected && !busy) {
+                                if (canGuide && guide.connected && !busy) {
                                     actions.guide.selectStar(x.toDouble(), y.toDouble())
                                 }
                             },
                             modifier = Modifier.fillMaxSize(),
-                            active = canControl && guide.connected && !busy,
+                            active = canGuide && guide.connected && !busy,
                             quarterTurns = turns
                         )
                         if (imageFrame == null) {
@@ -263,7 +268,7 @@ fun GuidePage(
                     SharedGuidePlots(
                         window, factor, unit, range, pulses, plotHeight,
                         onSettings = { panel = "plots" },
-                        onClear = if (canControl) actions.guide::clearHistory else null,
+                            onClear = if (canGuide) actions.guide::clearHistory else null,
                         rmsText = stringResource(
                             Res.string.gw_rms_compact,
                             formatDecimal(rms.raPx.toDouble() * factor, 2),

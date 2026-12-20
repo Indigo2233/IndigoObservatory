@@ -3,6 +3,7 @@ package com.indigo.mobileobservatory.remote
 import android.graphics.BitmapFactory
 import android.content.Context
 import android.net.Uri
+import android.os.SystemClock
 import android.provider.OpenableColumns
 import com.indigo.mobileobservatory.astrometry.PlateSolveResult
 import com.indigo.mobileobservatory.astrometry.FitsSolveHints
@@ -94,6 +95,8 @@ class RemoteClientController(
     private var previewSequence: Long = 0L
     @Volatile
     private var guidePreviewSequence: Long = 0L
+    private var lastPreviewRequestAtMs: Long = 0L
+    private var lastGuideRequestAtMs: Long = 0L
 
     private val previewLock = Any()
     private var previewJob: Job? = null
@@ -553,6 +556,8 @@ class RemoteClientController(
         previewKind = null
         previewSequence = 0L
         guidePreviewSequence = 0L
+        lastPreviewRequestAtMs = 0L
+        lastGuideRequestAtMs = 0L
         _previewFrame.value = null
         _guideFrame.value = null
     }
@@ -592,15 +597,21 @@ class RemoteClientController(
     ) {
         val kind = frames.preferredKind
         val sequence = frames.preferredSequence
-        if (sequence <= 0L) {
-            if (_previewFrame.value != null) _previewFrame.value = null
-            previewKind = null
-            previewSequence = 0L
-            return
+        if (sequence <= 0L && _previewFrame.value != null) {
+            _previewFrame.value = null
         }
-        if (previewKind == kind && previewSequence == sequence) return
+        val now = SystemClock.elapsedRealtime()
+        val changed = previewKind != kind || previewSequence != sequence
+        if (!changed && lastPreviewRequestAtMs != 0L &&
+            now - lastPreviewRequestAtMs < PREVIEW_DEMAND_REFRESH_MS
+        ) return
+        val cachedSequence = _previewFrame.value
+            ?.takeIf { it.kind == kind }
+            ?.sequence
+            ?.takeIf { it > 0L }
+        lastPreviewRequestAtMs = now
         val response = try {
-            opened.fetchFrame(kind)
+            opened.fetchFrame(kind, cachedSequence?.let { "\"$it\"" })
         } catch (failure: RemoteClientHttpException) {
             if (failure.requiresNewSession) {
                 expireSession(opened, failure.message ?: "Host 会话已失效，请重新连接")
@@ -616,32 +627,51 @@ class RemoteClientController(
                 previewKind = kind
                 previewSequence = sequence
             }
-            RemoteFrameResponse.NotModified -> Unit
-            is RemoteFrameResponse.Bytes -> {
-                val bitmap = runCatching {
-                    BitmapFactory.decodeByteArray(response.bytes, 0, response.bytes.size)
-                }.getOrNull() ?: return
-                _previewFrame.value = RemotePreviewFrame(
-                    kind = kind,
-                    sequence = sequence,
-                    bitmap = bitmap,
-                    receivedAtMs = System.currentTimeMillis()
-                )
+            RemoteFrameResponse.NotModified -> {
                 previewKind = kind
                 previewSequence = sequence
+            }
+            is RemoteFrameResponse.Bytes -> {
+                val previousKind = previewKind
+                val previousSequence = previewSequence
+                val bitmap = runCatching {
+                    BitmapFactory.decodeByteArray(response.bytes, 0, response.bytes.size)
+                }.getOrNull()
+                previewKind = kind
+                previewSequence = sequence
+                if (bitmap != null) {
+                    _previewFrame.value = RemotePreviewFrame(
+                        kind = kind,
+                        sequence = sequence,
+                        bitmap = bitmap,
+                        receivedAtMs = System.currentTimeMillis()
+                    )
+                } else if (previousKind != kind || previousSequence != sequence) {
+                    _previewFrame.value = null
+                }
             }
         }
     }
 
     private fun fetchGuidePreview(opened: RemoteClientHttpSession, sequence: Long) {
-        if (sequence <= 0L) {
+        if (!_state.value.isController) {
             if (_guideFrame.value != null) _guideFrame.value = null
             guidePreviewSequence = 0L
+            lastGuideRequestAtMs = 0L
             return
         }
-        if (guidePreviewSequence == sequence) return
+        if (sequence <= 0L && _guideFrame.value != null) {
+            _guideFrame.value = null
+        }
+        val now = SystemClock.elapsedRealtime()
+        val changed = guidePreviewSequence != sequence
+        if (!changed && lastGuideRequestAtMs != 0L &&
+            now - lastGuideRequestAtMs < PREVIEW_DEMAND_REFRESH_MS
+        ) return
+        val cachedSequence = _guideFrame.value?.sequence?.takeIf { it > 0L }
+        lastGuideRequestAtMs = now
         val response = try {
-            opened.fetchFrame("guide")
+            opened.fetchFrame("guide", cachedSequence?.let { "\"$it\"" })
         } catch (failure: RemoteClientHttpException) {
             if (failure.requiresNewSession) {
                 expireSession(opened, failure.message ?: "Host 会话已失效，请重新连接")
@@ -656,18 +686,22 @@ class RemoteClientController(
                 _guideFrame.value = null
                 guidePreviewSequence = sequence
             }
-            RemoteFrameResponse.NotModified -> Unit
+            RemoteFrameResponse.NotModified -> {
+                guidePreviewSequence = sequence
+            }
             is RemoteFrameResponse.Bytes -> {
                 val bitmap = runCatching {
                     BitmapFactory.decodeByteArray(response.bytes, 0, response.bytes.size)
-                }.getOrNull() ?: return
-                _guideFrame.value = RemotePreviewFrame(
-                    kind = "guide",
-                    sequence = sequence,
-                    bitmap = bitmap,
-                    receivedAtMs = System.currentTimeMillis()
-                )
+                }.getOrNull()
                 guidePreviewSequence = sequence
+                if (bitmap != null) {
+                    _guideFrame.value = RemotePreviewFrame(
+                        kind = "guide",
+                        sequence = sequence,
+                        bitmap = bitmap,
+                        receivedAtMs = System.currentTimeMillis()
+                    )
+                }
             }
         }
     }
@@ -1669,6 +1703,7 @@ class RemoteClientController(
 
     internal companion object {
         const val STATE_POLL_INTERVAL_MS = 500L
+        const val PREVIEW_DEMAND_REFRESH_MS = 2_000L
         const val MAX_RETRY_DELAY_MS = 8_000L
         const val MANUAL_LEASE_MS = 1_200
         const val MANUAL_RENEW_INTERVAL_MS = 400L
@@ -1821,7 +1856,7 @@ internal class RemoteClientHttpSession private constructor(
         return snapshot
     }
 
-    fun fetchFrame(kind: String): RemoteFrameResponse {
+    fun fetchFrame(kind: String, ifNoneMatch: String? = null): RemoteFrameResponse {
         val connection = URL(baseUrl, "api/v1/frame/$kind.jpg").openConnection() as HttpURLConnection
         connection.requestMethod = "GET"
         connection.instanceFollowRedirects = false
@@ -1830,6 +1865,9 @@ internal class RemoteClientHttpSession private constructor(
         connection.setRequestProperty("Accept", "image/jpeg")
         connection.setRequestProperty("Cookie", cookie)
         connection.setRequestProperty("Connection", "close")
+        ifNoneMatch?.takeIf(String::isNotEmpty)?.let {
+            connection.setRequestProperty("If-None-Match", it)
+        }
         connection.addControlHeaders()
         return try {
             val code = connection.responseCode

@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="live_public_brand">靛空台 Live</string>
+    <string name="live_public_status_live">LIVE</string>
+    <string name="live_public_status_paused">PAUSED</string>
+    <string name="live_public_status_ended">已结束</string>
+    <string name="live_public_status_unavailable">无法连接</string>
+    <string name="live_public_status_connecting">正在连接…</string>
+    <string name="live_public_ended_detail">观看已失效，请重新扫码。</string>
+    <string name="live_public_unavailable_detail">正在重试连接…</string>
+    <string name="live_public_waiting_frame">正在等待画面…</string>
+    <string name="live_public_paused_short">广播已暂停。</string>
+    <string name="live_public_paused_note">广播已暂停，显示上次画面。</string>
+    <string name="live_public_fullscreen">全屏观看</string>
+    <string name="live_public_exit_fullscreen">退出全屏</string>
+    <string name="live_public_rotate_image">旋转画面</string>
+    <string name="live_public_red_mode">红光模式</string>
+    <string name="live_public_normal_mode">标准光</string>
+    <string name="live_public_source_label">画面来源</string>
+    <string name="live_public_source_main">单帧</string>
+    <string name="live_public_source_stack">叠加</string>
+    <string name="live_public_frame_time">画面时间 %1$s</string>
+    <string name="live_public_viewer_count">%1$s 人观看</string>
+    <string name="live_public_stack_stats_title">实时叠加</string>
+    <string name="live_public_stack_count">已叠加 %1$s 张</string>
+    <string name="live_public_exposure_seconds">累计曝光 %1$s 秒</string>
+    <string name="live_public_save_preview">保存预览</string>
+    <string name="live_public_save_started">已开始下载</string>
+    <string name="live_public_save_failed">下载失败</string>
+    <string name="live_public_image_description">%1$s 公开画面</string>
+</resources>

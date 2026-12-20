@@ -132,6 +132,7 @@ class AndroidSharedRemoteInstrumentedTest {
             val controller = RemoteWorkspaceController(pollIntervalMs = 120)
             try {
                 controller.start("$base/session?token=control-token")
+                controller.setPreviewVisible(true)
                 val passive = withTimeout(15_000) {
                     controller.state.first {
                         it.phase == RemoteConnectionPhase.CONNECTED &&

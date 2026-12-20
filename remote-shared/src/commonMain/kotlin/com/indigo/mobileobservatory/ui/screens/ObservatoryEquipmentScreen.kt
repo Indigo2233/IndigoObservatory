@@ -33,6 +33,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.indigo.mobileobservatory.remote.shared.resources.*
+import com.indigo.mobileobservatory.ui.components.CameraEnvironmentCard
 import com.indigo.mobileobservatory.ui.components.NoticeTone
 import com.indigo.mobileobservatory.ui.components.ObservatoryActionButton
 import com.indigo.mobileobservatory.ui.components.ObservatoryButtonTone
@@ -276,6 +277,13 @@ private fun EquipmentDetail(
             if (state.camera.coolingSupported || state.camera.coolerOn || state.camera.sensorTempC != null) {
                 CameraCoolingEquipment(state, actions)
             }
+            CameraEnvironmentCard(
+                environment = state.camera.environment,
+                supported = state.capabilities.cameraEnvironment,
+                enabled = state.canControl,
+                onHeaterLevelChange = actions.equipment::setHeaterLevel,
+                onFanLevelChange = actions.equipment::setFanLevel
+            )
             if (cameraExtras != null) cameraExtras()
         }
         "guide_camera" -> GuideCameraEquipment(state, actions, device)

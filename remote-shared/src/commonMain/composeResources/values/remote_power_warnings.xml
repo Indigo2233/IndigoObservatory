@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="remote_power_background_restricted_title">Background restricted</string>
+    <string name="remote_power_background_restricted_body">Allow background use and turn off battery optimization.</string>
+    <string name="remote_power_storage_low_title">Storage low</string>
+    <string name="remote_power_storage_low_body">Stop new tasks. End safely with Stop remote observatory.</string>
+</resources>

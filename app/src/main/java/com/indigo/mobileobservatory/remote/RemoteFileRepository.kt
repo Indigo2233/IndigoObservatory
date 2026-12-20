@@ -285,7 +285,7 @@ internal class RemoteFileRepository(
         private const val CACHE_TTL_MS = 2_000L
         private const val TRANSIENT_TTL_MS = 10 * 60_000L
         private val ALLOWED_EXTENSIONS = setOf(
-            "jpg", "jpeg", "png", "fit", "fits", "ser", "pser", "mp4"
+            "jpg", "jpeg", "png", "webp", "fit", "fits", "fts", "ser", "pser", "mp4"
         )
 
         private fun stableId(scope: String, relativePath: String): String {
@@ -298,7 +298,8 @@ internal class RemoteFileRepository(
         fun mimeType(kind: String): String = when (kind.uppercase()) {
             "JPG", "JPEG" -> "image/jpeg"
             "PNG" -> "image/png"
-            "FIT", "FITS" -> "application/fits"
+            "WEBP" -> "image/webp"
+            "FIT", "FITS", "FTS" -> "application/fits"
             "SER" -> "application/x-ser"
             "PSER" -> "application/x-pser"
             "MP4" -> "video/mp4"
@@ -348,6 +349,20 @@ internal class RemoteFileRepository(
                 .toString()
         }
     }
+}
+
+internal fun remoteTrashRestoreFallback(
+    entry: RemoteFileRepository.TrashEntry,
+    recordingsDir: File?,
+    capturesDir: File?
+): File? = when (entry.kind.uppercase()) {
+    "SER", "PSER", "MP4" -> recordingsDir?.resolve(entry.kind.uppercase())
+    "FIT", "FITS", "FTS" -> {
+        val root = if (entry.name.startsWith("stack-", ignoreCase = true)) capturesDir else recordingsDir
+        root?.resolve("FITS")
+    }
+    "JPG", "JPEG", "PNG", "WEBP" -> capturesDir?.resolve("JPG")
+    else -> capturesDir?.resolve("JPG")
 }
 
 data class RemoteFileDownload(

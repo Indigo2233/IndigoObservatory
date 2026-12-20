@@ -25,7 +25,9 @@ internal class RemoteHttpServer(
         EncodedRemoteFrame,
         com.indigo.mobileobservatory.camera.Roi,
         com.indigo.mobileobservatory.camera.FocusTarget
-    ) -> String? = ::focusPreview
+    ) -> String? = ::focusPreview,
+    private val liveBroadcast: RemoteLiveBroadcast = RemoteLiveBroadcast(),
+    private val liveStackStats: () -> RemoteLiveStackStats = { RemoteLiveStackStats() }
 ) : NanoHTTPD(port) {
     @Volatile
     private var lastClientCount = 0
@@ -42,6 +44,9 @@ internal class RemoteHttpServer(
                     secure(newFixedLengthResponse(Response.Status.OK, MIME_PLAINTEXT, "ok"))
                 session.method == Method.GET && session.uri == "/session" -> openSession(session)
                 session.method == Method.GET && session.uri == "/" -> indexResponse()
+                session.method == Method.GET && session.uri == "/live" -> liveIndex(session)
+                session.method == Method.GET && session.uri == "/api/v1/live/state" -> liveState(session)
+                session.method == Method.GET && session.uri == "/api/v1/live/frame.jpg" -> liveFrame(session)
                 session.method == Method.POST -> servePost(session)
                 session.method == Method.GET && session.uri == "/api/v1/state" ->
                     authenticated(session) { context, count ->
@@ -198,6 +203,102 @@ internal class RemoteHttpServer(
         }
         response.addHeader("Cache-Control", asset.cacheControl)
         return secure(response)
+    }
+
+    private fun liveIndex(session: IHTTPSession): Response {
+        if (!session.parameters.containsKey("code")) return indexResponse()
+        val result = liveBroadcast.openLiveSession(
+            code = session.parameters["code"]?.singleOrNull(),
+            existingSessionId = liveSessionId(session)
+        )
+        return when (result) {
+            is RemoteLiveOpenResult.Opened -> secure(noStore(newFixedLengthResponse(
+                Response.Status.REDIRECT_SEE_OTHER,
+                MIME_PLAINTEXT,
+                ""
+            ).apply {
+                addHeader("Location", "/live")
+                addHeader(
+                    "Set-Cookie",
+                    "$REMOTE_LIVE_COOKIE=${result.sessionId}; Path=/; HttpOnly; SameSite=Strict"
+                )
+            }))
+            RemoteLiveOpenResult.AtCapacity ->
+                liveError(Response.Status.SERVICE_UNAVAILABLE, REMOTE_LIVE_CODE_LIMIT_REACHED)
+            RemoteLiveOpenResult.InvalidOrRevoked ->
+                liveError(Response.Status.UNAUTHORIZED, REMOTE_LIVE_CODE_REVOKED)
+        }
+    }
+
+    private fun liveState(session: IHTTPSession): Response {
+        val cookie = liveSessionId(session)
+        val initial = liveBroadcast.touchLiveSession(cookie) ?: return liveUnauthorized()
+        val mainFrame = host.frame("main")?.let { RemoteLiveFrameInfo(it.sequence, it.capturedAtMs) }
+        val stackFrame = host.frame("stack")?.let { RemoteLiveFrameInfo(it.sequence, it.capturedAtMs) }
+        val current = liveBroadcast.confirmLiveSession(cookie, initial.generation)
+            ?: return liveUnauthorized()
+        val stats = if (current.config.showStackStats) liveStackStats() else RemoteLiveStackStats()
+        val body = buildRemoteLiveStateJson(
+            snapshot = current,
+            nowMs = liveBroadcast.nowMs(),
+            mainFrame = mainFrame,
+            stackFrame = stackFrame,
+            stackStats = stats
+        )
+        return secure(noStore(newFixedLengthResponse(
+            Response.Status.OK,
+            "application/json; charset=utf-8",
+            body
+        )))
+    }
+
+    private fun liveFrame(session: IHTTPSession): Response {
+        val cookie = liveSessionId(session)
+        val initial = liveBroadcast.touchLiveSession(cookie) ?: return liveUnauthorized()
+        val values = session.parameters["source"]
+        // Malformed source queries are 400; a known source excluded by sourceMode is 403.
+        if (values == null || values.size != 1) {
+            return liveError(Response.Status.BAD_REQUEST, REMOTE_LIVE_CODE_INVALID_SOURCE)
+        }
+        val source = values[0].trim().lowercase()
+        if (source != "main" && source != "stack") {
+            return liveError(Response.Status.BAD_REQUEST, REMOTE_LIVE_CODE_INVALID_SOURCE)
+        }
+        if (source !in initial.config.sourceMode.publicSources) {
+            return liveError(Response.Status.FORBIDDEN, REMOTE_LIVE_CODE_FORBIDDEN_SOURCE)
+        }
+        if (initial.status == RemoteLiveBroadcastStatus.PAUSED) {
+            return liveError(Response.Status.CONFLICT, REMOTE_LIVE_CODE_PAUSED)
+        }
+        // Read the cached frame before the final authority check so a stop,
+        // rotate or pause during the read cannot be answered with 204.
+        val frame = host.frame(source)
+        val current = liveBroadcast.confirmLiveSession(cookie, initial.generation)
+            ?: return liveUnauthorized()
+        if (current.status == RemoteLiveBroadcastStatus.PAUSED) {
+            return liveError(Response.Status.CONFLICT, REMOTE_LIVE_CODE_PAUSED)
+        }
+        if (source !in current.config.sourceMode.publicSources) {
+            return liveError(Response.Status.FORBIDDEN, REMOTE_LIVE_CODE_FORBIDDEN_SOURCE)
+        }
+        if (frame == null) {
+            return secure(noStore(newFixedLengthResponse(
+                Response.Status.NO_CONTENT,
+                MIME_PLAINTEXT,
+                ""
+            ).apply {
+                addHeader("X-Indigo-Live-Generation", current.generation.toString())
+            }))
+        }
+        return secure(noStore(newFixedLengthResponse(
+            Response.Status.OK,
+            "image/jpeg",
+            ByteArrayInputStream(frame.jpeg),
+            frame.jpeg.size.toLong()
+        ).apply {
+            addHeader("ETag", "\"${frame.sequence}\"")
+            addHeader("X-Indigo-Live-Generation", current.generation.toString())
+        }))
     }
 
     private fun openSession(session: IHTTPSession): Response {
@@ -408,6 +509,7 @@ internal class RemoteHttpServer(
         if (!allowed) {
             return forbidden("guide frame requires active host control")
         }
+        host.frameRequested(kind)
         val frame = host.frame(kind)
             ?: return secure(newFixedLengthResponse(Response.Status.NO_CONTENT, MIME_PLAINTEXT, ""))
         if (kind == "main" && active) focusSource = FocusSource(context.control.epoch, frame)
@@ -623,6 +725,14 @@ internal class RemoteHttpServer(
             ?.takeIf(String::isNotEmpty)
     }
 
+    private fun liveSessionId(session: IHTTPSession): String? =
+        header(session, "cookie").orEmpty()
+            .split(';')
+            .map(String::trim)
+            .firstOrNull { it.startsWith("$REMOTE_LIVE_COOKIE=") }
+            ?.substringAfter('=')
+            ?.takeIf(String::isNotEmpty)
+
     private fun header(session: IHTTPSession, name: String): String? =
         session.headers.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value
 
@@ -698,6 +808,16 @@ internal class RemoteHttpServer(
     private fun notFound(): Response =
         secure(noStore(newFixedLengthResponse(Response.Status.NOT_FOUND, "application/json; charset=utf-8",
             RemoteCommandCodec.failure("file not found"))))
+
+    private fun liveUnauthorized(): Response =
+        liveError(Response.Status.UNAUTHORIZED, REMOTE_LIVE_CODE_REVOKED)
+
+    private fun liveError(status: Response.Status, code: String): Response =
+        secure(noStore(newFixedLengthResponse(
+            status,
+            "application/json; charset=utf-8",
+            JSONObject().put("ok", false).put("code", code).toString()
+        )))
 
     private fun noStore(response: Response): Response = response.apply {
         addHeader("Cache-Control", "no-store")

@@ -177,6 +177,7 @@ internal fun rememberAndroidObservatorySession(
     val sequenceMode by viewModel.sequenceRuntime.mode.collectAsStateWithPageLifecycle()
     val sequenceRun by viewModel.sequenceRunState.collectAsStateWithPageLifecycle()
     val sequenceDraft by viewModel.sequenceRuntime.draft.collectAsStateWithPageLifecycle()
+    val sequenceGeneration by viewModel.sequenceRuntime.generation.collectAsStateWithPageLifecycle()
     val sequenceRequiresSkip by viewModel.sequenceRequiresSkip.collectAsStateWithPageLifecycle()
     val sequenceLocked by viewModel.sequenceRuntime.locked.collectAsStateWithPageLifecycle()
 
@@ -375,6 +376,7 @@ internal fun rememberAndroidObservatorySession(
         rowCount = sequenceDraft.rows.size,
         targetCount = sequenceDraft.targets.size,
         mode = sequenceMode.name.lowercase(),
+        revision = sequenceGeneration,
         draft = sequenceDraft,
         slewBefore = sequenceDraft.slewBefore,
         centerBefore = sequenceDraft.centerBefore,

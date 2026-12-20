@@ -1,6 +1,7 @@
 package com.indigo.mobileobservatory.ui.screens
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -22,6 +23,7 @@ import com.indigo.mobileobservatory.sequence.findSequenceNode
 import com.indigo.mobileobservatory.ui.model.ObservatoryActions
 import com.indigo.mobileobservatory.ui.model.ObservatorySessionUi
 import com.indigo.mobileobservatory.ui.model.ObservatorySequenceUi
+import com.indigo.mobileobservatory.ui.model.sequenceAllowsEditing
 import org.jetbrains.compose.resources.stringResource
 
 internal data class PendingSequenceEdit(
@@ -57,7 +59,23 @@ fun ObservatorySequenceScreen(
     val sequence = state.sequence
     val revision = sequence.revision
     val advanced = !sequence.mode.equals("simple", true)
-    val interrupted = sequence.phase.equals("interrupted", true)
+
+    fun sessionAllowsEditing(live: ObservatorySessionUi, requiredMode: String? = null): Boolean {
+        val seq = live.sequence
+        return sequenceAllowsEditing(
+            canControl = live.canControl,
+            sequenceCapability = live.capabilities.sequence,
+            revision = seq.revision,
+            active = seq.active,
+            locked = seq.locked,
+            applying = seq.applying,
+            requiresSkip = seq.requiresSkip,
+            phase = seq.phase,
+            mode = seq.mode,
+            requiredMode = requiredMode
+        )
+    }
+
     var pending by remember(state.mount.sessionId, state.mount.controlEpoch, state.control.isController) {
         mutableStateOf<PendingSequenceEdit?>(null)
     }
@@ -75,8 +93,7 @@ fun ObservatorySequenceScreen(
     val useTree = sequence.treeEditor && revision != null
     val canControl = state.canControl && state.capabilities.sequence
     val draft = edit?.draft ?: sequence.draft
-    val canEdit = canControl && !sequence.active && !sequence.locked && !sequence.applying &&
-        !interrupted && !conflict
+    val canEdit = !conflict && sessionAllowsEditing(state)
     val dirty = edit != null || tree?.dirty == true
     val title = if (advanced) sequence.planTitle else sequence.title
     val overview = if (advanced) {
@@ -99,10 +116,7 @@ fun ObservatorySequenceScreen(
         val live = liveState.value
         val seq = live.sequence
         val rev = seq.revision
-        if (!live.canControl || !live.capabilities.sequence || rev == null ||
-            !seq.mode.equals("advanced", true) || !seq.treeEditor ||
-            seq.active || seq.locked || seq.applying || seq.phase.equals("interrupted", true)
-        ) return
+        if (rev == null || !live.canAcceptAdvancedSequenceResponse) return
         val existing = tree
         if (existing?.dirty == true) return
         // A clean tree acknowledged above the polled revision is waiting for the Host poll.
@@ -111,21 +125,34 @@ fun ObservatorySequenceScreen(
         val epoch = live.mount.controlEpoch
         actions.tasks.readSequenceDocument(rev) { json ->
             val now = liveState.value
-            if (tree !== existing || !now.canControl || !now.capabilities.sequence ||
-                now.mount.sessionId != session || now.mount.controlEpoch != epoch ||
-                now.sequence.revision != rev || !now.sequence.mode.equals("advanced", true)
+            if (tree !== existing || now.mount.sessionId != session || now.mount.controlEpoch != epoch ||
+                now.sequence.revision != rev || !now.sequence.treeEditor ||
+                !now.canAcceptAdvancedSequenceResponse
             ) return@readSequenceDocument
             tree = runCatching { SequenceEditorDocument(json, rev) }.getOrNull()
         }
     }
 
-    fun treeSessionAllowed(doc: SequenceEditorDocument): Boolean {
-        val live = liveState.value
-        return live.canControl && live.capabilities.sequence &&
-            live.sequence.mode.equals("advanced", true) &&
-            live.sequence.revision == doc.base && tree === doc &&
-            !live.sequence.active && !live.sequence.locked && !live.sequence.applying
+    fun treeAllowsEditing(
+        live: ObservatorySessionUi,
+        ignoreApplying: Boolean = false
+    ): Boolean {
+        val seq = live.sequence
+        if (ignoreApplying) return live.canAcceptAdvancedSequenceResponse
+        return seq.treeEditor && sessionAllowsEditing(live, requiredMode = "advanced")
     }
+
+    fun treeSessionAllowed(
+        doc: SequenceEditorDocument,
+        live: ObservatorySessionUi,
+        ignoreApplying: Boolean = false
+    ): Boolean {
+        return treeAllowsEditing(live, ignoreApplying = ignoreApplying) &&
+            live.sequence.revision == doc.base && tree === doc
+    }
+
+    fun treeSessionAllowedNow(doc: SequenceEditorDocument): Boolean =
+        treeSessionAllowed(doc, liveState.value)
 
     val hardware = remoteSequenceHardware(state)
     val advancedUi = currentTree?.let { doc ->
@@ -153,41 +180,39 @@ fun ObservatorySequenceScreen(
         val seq = live.sequence
         val currentEdit = pending?.takeUnless { !seq.mode.equals("simple", true) || it.draft == seq.draft }
         val treeDirty = tree?.dirty == true
-        return live.canControl && live.capabilities.sequence && seq.revision != null &&
-            !seq.active && !seq.locked && !seq.applying && !seq.phase.equals("interrupted", true) &&
-            currentEdit == null && !treeDirty
+        return sessionAllowsEditing(live) && currentEdit == null && !treeDirty
     }
 
     val advancedActions = SequenceAdvancedActions(
         edit = { block ->
             val doc = tree ?: return@SequenceAdvancedActions
-            if (!treeSessionAllowed(doc)) return@SequenceAdvancedActions
+            if (!treeSessionAllowedNow(doc)) return@SequenceAdvancedActions
             doc.edit(block)
         },
-        undo = { tree?.takeIf(::treeSessionAllowed)?.undo() },
-        redo = { tree?.takeIf(::treeSessionAllowed)?.redo() },
+        undo = { tree?.takeIf(::treeSessionAllowedNow)?.undo() },
+        redo = { tree?.takeIf(::treeSessionAllowedNow)?.redo() },
         setLocked = { locked ->
             val doc = tree ?: return@SequenceAdvancedActions
-            if (treeSessionAllowed(doc)) doc.locked = locked
+            if (treeSessionAllowedNow(doc)) doc.locked = locked
         },
         load = { name ->
             val live = liveState.value
             val rev = live.sequence.revision
             val doc = tree ?: return@SequenceAdvancedActions
-            if (rev != null && treeSessionAllowed(doc) && !doc.dirty && !doc.locked) {
+            if (rev != null && treeSessionAllowedNow(doc) && !doc.dirty && !doc.locked) {
                 actions.tasks.loadSequenceTemplate("sequence", name, rev)
             }
         },
         saveSequence = { name, done ->
             val doc = tree ?: return@SequenceAdvancedActions done(false)
-            if (!treeSessionAllowed(doc)) return@SequenceAdvancedActions done(false)
+            if (!treeSessionAllowedNow(doc)) return@SequenceAdvancedActions done(false)
             val live = liveState.value
             val rev = doc.base
             val session = live.mount.sessionId
             val epoch = live.mount.controlEpoch
             actions.tasks.saveSequenceTemplate("sequence", name, doc.root.editorJson(), rev) { newRevision ->
                 val now = liveState.value
-                if (tree === doc && now.canControl && now.capabilities.sequence &&
+                if (tree === doc && treeAllowsEditing(now, ignoreApplying = true) &&
                     now.mount.sessionId == session && now.mount.controlEpoch == epoch
                 ) {
                     doc.acknowledge(rev, newRevision)
@@ -198,14 +223,14 @@ fun ObservatorySequenceScreen(
         saveSet = { id, name, done ->
             val doc = tree ?: return@SequenceAdvancedActions done(false)
             val node = findSequenceNode(doc.root, id)
-            if (node == null || !treeSessionAllowed(doc)) return@SequenceAdvancedActions done(false)
+            if (node == null || !treeSessionAllowedNow(doc)) return@SequenceAdvancedActions done(false)
             val live = liveState.value
             val rev = doc.base
             val session = live.mount.sessionId
             val epoch = live.mount.controlEpoch
             actions.tasks.saveSequenceTemplate("set", name, node.editorJson(), rev) { newRevision ->
                 val now = liveState.value
-                if (tree === doc && now.canControl && now.capabilities.sequence &&
+                if (tree === doc && treeAllowsEditing(now, ignoreApplying = true) &&
                     now.mount.sessionId == session && now.mount.controlEpoch == epoch
                 ) {
                     doc.acknowledge(rev, newRevision)
@@ -216,14 +241,14 @@ fun ObservatorySequenceScreen(
         saveTarget = { id, name, done ->
             val doc = tree ?: return@SequenceAdvancedActions done(false)
             val node = findSequenceNode(doc.root, id)
-            if (node == null || !treeSessionAllowed(doc)) return@SequenceAdvancedActions done(false)
+            if (node == null || !treeSessionAllowedNow(doc)) return@SequenceAdvancedActions done(false)
             val live = liveState.value
             val rev = doc.base
             val session = live.mount.sessionId
             val epoch = live.mount.controlEpoch
             actions.tasks.saveSequenceTemplate("target", name, node.editorJson(), rev) { newRevision ->
                 val now = liveState.value
-                if (tree === doc && now.canControl && now.capabilities.sequence &&
+                if (tree === doc && treeAllowsEditing(now, ignoreApplying = true) &&
                     now.mount.sessionId == session && now.mount.controlEpoch == epoch
                 ) {
                     doc.acknowledge(rev, newRevision)
@@ -233,7 +258,9 @@ fun ObservatorySequenceScreen(
         },
         insertSnippet = { kind, parentId, name, done ->
             val doc = tree ?: return@SequenceAdvancedActions done(false)
-            if (!treeSessionAllowed(doc) || doc.locked) return@SequenceAdvancedActions done(false)
+            if (!treeSessionAllowed(doc, liveState.value, ignoreApplying = true) || doc.locked) {
+                return@SequenceAdvancedActions done(false)
+            }
             val live = liveState.value
             val rev = doc.base
             val generation = doc.generation
@@ -241,7 +268,7 @@ fun ObservatorySequenceScreen(
             val epoch = live.mount.controlEpoch
             actions.tasks.readSequenceSnippet(kind, name) { json ->
                 val now = liveState.value
-                if (tree === doc && now.canControl && now.capabilities.sequence &&
+                if (tree === doc && treeSessionAllowed(doc, now, ignoreApplying = true) &&
                     now.mount.sessionId == session && now.mount.controlEpoch == epoch &&
                     doc.base == rev && doc.generation == generation && !doc.locked
                 ) {
@@ -251,11 +278,11 @@ fun ObservatorySequenceScreen(
         },
         addTarget = { sky ->
             val doc = tree ?: return@SequenceAdvancedActions
-            if (treeSessionAllowed(doc) && !doc.locked) doc.addTarget(sky)
+            if (treeSessionAllowedNow(doc) && !doc.locked) doc.addTarget(sky)
         },
         apply = {
             val doc = tree ?: return@SequenceAdvancedActions
-            if (!treeSessionAllowed(doc) || doc.locked || !doc.dirty) return@SequenceAdvancedActions
+            if (!treeSessionAllowedNow(doc) || doc.locked || !doc.dirty) return@SequenceAdvancedActions
             val live = liveState.value
             val rev = doc.base
             val submitted = doc.json
@@ -263,7 +290,7 @@ fun ObservatorySequenceScreen(
             val epoch = live.mount.controlEpoch
             actions.tasks.writeSequenceDocument(submitted, rev) { newRevision ->
                 val now = liveState.value
-                if (tree === doc && now.canControl && now.capabilities.sequence &&
+                if (tree === doc && treeAllowsEditing(now, ignoreApplying = true) &&
                     now.mount.sessionId == session && now.mount.controlEpoch == epoch
                 ) doc.acknowledge(rev, newRevision, submitted)
             }
@@ -273,7 +300,9 @@ fun ObservatorySequenceScreen(
         },
         readPointing = { id ->
             val doc = tree ?: return@SequenceAdvancedActions
-            if (!treeSessionAllowed(doc) || doc.locked) return@SequenceAdvancedActions
+            if (!treeSessionAllowed(doc, liveState.value, ignoreApplying = true) || doc.locked) {
+                return@SequenceAdvancedActions
+            }
             val live = liveState.value
             val rev = doc.base
             val generation = doc.generation
@@ -281,7 +310,7 @@ fun ObservatorySequenceScreen(
             val epoch = live.mount.controlEpoch
             actions.tasks.readSequencePointing { ra, dec ->
                 val now = liveState.value
-                if (tree === doc && now.canControl && now.capabilities.sequence &&
+                if (tree === doc && treeSessionAllowed(doc, now, ignoreApplying = true) &&
                     now.mount.sessionId == session && now.mount.controlEpoch == epoch &&
                     doc.base == rev && doc.generation == generation && !doc.locked
                 ) {
@@ -297,12 +326,56 @@ fun ObservatorySequenceScreen(
                 }
             }
         },
-        readAltitude = remember(actions.tasks, state.mount.siteLatitudeDeg, state.mount.siteLongitudeDeg) {
-            if (state.mount.siteLatitudeDeg != null && state.mount.siteLongitudeDeg != null) {
+        readAltitude = remember(
+            actions.tasks,
+            Triple(
+                state.canControl,
+                state.capabilities.sequence,
+                state.mount.siteLatitudeDeg to state.mount.siteLongitudeDeg
+            )
+        ) {
+            if (canReadSequenceAltitude(
+                    canControl = state.canControl,
+                    sequenceCapability = state.capabilities.sequence,
+                    siteLatitudeDeg = state.mount.siteLatitudeDeg,
+                    siteLongitudeDeg = state.mount.siteLongitudeDeg
+                )
+            ) {
                 actions.tasks::readSequenceAltitude
             } else null
         }
     )
+
+    val altitudeRequest = remoteSequenceAltitudeRequest(state)
+    val altitudeKey = RemoteSequenceAltitudeKey(
+        canControl = state.canControl,
+        sequenceCapability = state.capabilities.sequence,
+        baseUrl = state.baseUrl,
+        sessionId = state.mount.sessionId,
+        controlEpoch = state.mount.controlEpoch,
+        revision = sequence.revision,
+        raHours = sequence.raHours,
+        decDegrees = sequence.decDegrees,
+        siteLatitudeDeg = state.mount.siteLatitudeDeg,
+        siteLongitudeDeg = state.mount.siteLongitudeDeg,
+        hostCurve = sequence.altitudeCurve
+    )
+    var altitudeCurve by remember(altitudeKey) { mutableStateOf(sequence.altitudeCurve) }
+    val altitudeRequestToken = remember { LongArray(1) }
+    DisposableEffect(Unit) {
+        onDispose { altitudeRequestToken[0] += 1L }
+    }
+    LaunchedEffect(altitudeKey) {
+        altitudeRequestToken[0] += 1L
+        val token = altitudeRequestToken[0]
+        altitudeCurve = sequence.altitudeCurve
+        val request = altitudeRequest ?: return@LaunchedEffect
+        actions.tasks.readSequenceAltitude(request.raHours, request.decDegrees) { values ->
+            if (altitudeRequestToken[0] != token) return@readSequenceAltitude
+            if (!remoteSequenceAltitudeMatches(liveState.value, request)) return@readSequenceAltitude
+            altitudeCurve = values.filter { it.isFinite() && it in -90.0..90.0 }
+        }
+    }
 
     val workspaceUi = SequenceWorkspaceUi(
         canControl = canControl,
@@ -345,6 +418,10 @@ fun ObservatorySequenceScreen(
         siteLongitudeDeg = state.mount.siteLongitudeDeg,
         pointingRaHours = state.mount.raHours.takeIf { state.mount.connected },
         pointingDecDeg = state.mount.decDegrees.takeIf { state.mount.connected },
+        autofocus = sequence.autofocus,
+        autofocusProgress = sequence.autofocusProgress,
+        altitudeCurve = altitudeCurve,
+        executionReady = remoteSequenceExecutionReady(sequence),
         advancedSupported = useTree,
         advancedLoading = false,
         advancedLoadFailed = false,
@@ -460,6 +537,88 @@ fun ObservatorySequenceScreen(
         modifier = modifier.fillMaxWidth()
     )
 }
+
+private data class RemoteSequenceAltitudeKey(
+    val canControl: Boolean,
+    val sequenceCapability: Boolean,
+    val baseUrl: String?,
+    val sessionId: Long?,
+    val controlEpoch: Long,
+    val revision: Int?,
+    val raHours: Double,
+    val decDegrees: Double,
+    val siteLatitudeDeg: Double?,
+    val siteLongitudeDeg: Double?,
+    val hostCurve: List<Double>
+)
+
+internal data class RemoteSequenceAltitudeRequest(
+    val raHours: Double,
+    val decDegrees: Double,
+    val siteLatitudeDeg: Double,
+    val siteLongitudeDeg: Double,
+    val revision: Int,
+    val baseUrl: String? = null,
+    val sessionId: Long? = null,
+    val controlEpoch: Long = 0L
+)
+
+/**
+ * The Host computes the altitude curve through sequence.altitude.get. Only an
+ * active controller with a known target, site and revision may request it.
+ * Viewers, reconnecting sessions and Host summaries without a curve stay empty.
+ */
+internal fun remoteSequenceAltitudeRequest(state: ObservatorySessionUi): RemoteSequenceAltitudeRequest? {
+    if (!state.canControl || !state.capabilities.sequence) return null
+    val sequence = state.sequence
+    if (sequence.altitudeCurve.isNotEmpty()) return null
+    val revision = sequence.revision ?: return null
+    val latitude = state.mount.siteLatitudeDeg ?: return null
+    val longitude = state.mount.siteLongitudeDeg ?: return null
+    if (!sequence.raHours.isFinite() || sequence.raHours !in 0.0..24.0) return null
+    if (!sequence.decDegrees.isFinite() || sequence.decDegrees !in -90.0..90.0) return null
+    if (!latitude.isFinite() || latitude !in -90.0..90.0) return null
+    if (!longitude.isFinite() || longitude !in -180.0..180.0) return null
+    return RemoteSequenceAltitudeRequest(
+        raHours = sequence.raHours,
+        decDegrees = sequence.decDegrees,
+        siteLatitudeDeg = latitude,
+        siteLongitudeDeg = longitude,
+        revision = revision,
+        baseUrl = state.baseUrl,
+        sessionId = state.mount.sessionId,
+        controlEpoch = state.mount.controlEpoch
+    )
+}
+
+internal fun canReadSequenceAltitude(
+    canControl: Boolean,
+    sequenceCapability: Boolean,
+    siteLatitudeDeg: Double?,
+    siteLongitudeDeg: Double?
+): Boolean = canControl && sequenceCapability &&
+    siteLatitudeDeg != null && siteLongitudeDeg != null
+
+internal fun remoteSequenceAltitudeMatches(
+    state: ObservatorySessionUi,
+    request: RemoteSequenceAltitudeRequest
+): Boolean {
+    if (!state.canControl || !state.capabilities.sequence) return false
+    if (state.baseUrl != request.baseUrl ||
+        state.mount.sessionId != request.sessionId ||
+        state.mount.controlEpoch != request.controlEpoch
+    ) return false
+    val sequence = state.sequence
+    return sequence.revision == request.revision &&
+        sequence.raHours == request.raHours &&
+        sequence.decDegrees == request.decDegrees &&
+        state.mount.siteLatitudeDeg == request.siteLatitudeDeg &&
+        state.mount.siteLongitudeDeg == request.siteLongitudeDeg &&
+        sequence.altitudeCurve.isEmpty()
+}
+
+internal fun remoteSequenceExecutionReady(sequence: ObservatorySequenceUi): Boolean =
+    sequence.autofocusProgress?.running != true
 
 private fun remoteSequenceHardware(state: ObservatorySessionUi) = SequenceHardwareSnapshot(
     cameraConnected = state.camera.connected,

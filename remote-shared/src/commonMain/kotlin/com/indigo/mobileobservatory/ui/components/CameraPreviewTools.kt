@@ -22,6 +22,7 @@ import androidx.compose.material.icons.filled.FilterCenterFocus
 import androidx.compose.material.icons.filled.FitScreen
 import androidx.compose.material.icons.filled.HelpOutline
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Search
@@ -110,6 +111,7 @@ fun CameraPreviewTools(
     onPlanetTracking: (() -> Unit)? = null,
     chooseTargetEnabled: Boolean = true,
     virtualControls: (@Composable () -> Unit)? = null,
+    onStartVirtualObservation: (() -> Unit)? = null,
     availability: CameraPreviewToolsAvailability = CameraPreviewToolsAvailability()
 ) {
     var menu by rememberSaveable { mutableStateOf<PreviewMenu?>(null) }
@@ -201,6 +203,15 @@ fun CameraPreviewTools(
                     trailingIcon = { Icon(Icons.Default.ChevronRight, null) },
                     modifier = Modifier.testTag("virtual-controls"),
                     onClick = { menu = PreviewMenu.SIMULATION }
+                )
+                if (onStartVirtualObservation != null) DropdownMenuItem(
+                    text = { Text(stringResource(Res.string.capture_virtual_start)) },
+                    leadingIcon = { Icon(Icons.Default.PlayArrow, null) },
+                    modifier = Modifier.testTag("virtual-start"),
+                    onClick = {
+                        menu = null
+                        onStartVirtualObservation()
+                    }
                 )
                 DropdownMenuItem(
                     text = {

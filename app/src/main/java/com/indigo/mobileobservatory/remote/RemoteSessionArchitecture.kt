@@ -3,6 +3,8 @@ package com.indigo.mobileobservatory.remote
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
+import java.util.concurrent.CancellationException
+import java.util.concurrent.CountDownLatch
 
 internal const val REMOTE_PROTOCOL_VERSION = 2
 internal const val REMOTE_MINIMUM_CLIENT_PROTOCOL_VERSION = 2
@@ -274,7 +276,9 @@ internal class RemoteControlAuthority(
  * Caches the first result for a command identifier. Clients can repeat the
  * same request after a timeout without repeating an exposure or mount motion.
  * Entries are scoped to the session and control authorization epoch. Reusing
- * the same command id for a different request is rejected.
+ * the same command id for a different request is rejected. Reservations are
+ * atomic, execution runs outside the ledger lock, and concurrent duplicates
+ * wait for the first result while different command ids proceed independently.
  */
 internal class RemoteCommandLedger(
     private val maxEntries: Int = 512,
@@ -287,45 +291,162 @@ internal class RemoteCommandLedger(
         val storedAtMs: Long
     )
 
-    private val entries = LinkedHashMap<String, Entry>()
+    private sealed class Outcome {
+        data class Success(val result: String) : Outcome()
+        data class Failure(val error: Throwable) : Outcome()
+        object Cleared : Outcome()
+    }
 
-    @Synchronized
+    private class Pending(val fingerprint: String) {
+        val done = CountDownLatch(1)
+        var outcome: Outcome? = null
+    }
+
+    private val lock = Any()
+    private val entries = LinkedHashMap<String, Entry>()
+    private val inFlight = HashMap<String, Pending>()
+
     fun executeOnce(
         scopeKey: String,
         commandId: String,
         fingerprint: String,
         execute: () -> String
     ): RemoteCommandLedgerResult {
-        val now = clock()
-        prune(now)
         val key = "$scopeKey:$commandId"
-        entries[key]?.let {
-            return if (it.fingerprint == fingerprint) {
-                RemoteCommandLedgerResult(it.result, duplicate = true)
+        val now = clock()
+        var immediate: RemoteCommandLedgerResult? = null
+        var owner: Pending? = null
+        var waiter: Pending? = null
+        synchronized(lock) {
+            pruneLocked(now)
+            val completed = entries[key]
+            if (completed != null) {
+                immediate = if (completed.fingerprint == fingerprint) {
+                    RemoteCommandLedgerResult(completed.result, duplicate = true)
+                } else {
+                    RemoteCommandLedgerResult(
+                        body = "",
+                        duplicate = true,
+                        fingerprintMismatch = true
+                    )
+                }
             } else {
-                RemoteCommandLedgerResult(
-                    body = "",
-                    duplicate = true,
-                    fingerprintMismatch = true
-                )
+                val pending = inFlight[key]
+                if (pending != null) {
+                    if (pending.fingerprint == fingerprint) {
+                        waiter = pending
+                    } else {
+                        immediate = RemoteCommandLedgerResult(
+                            body = "",
+                            duplicate = true,
+                            fingerprintMismatch = true
+                        )
+                    }
+                } else {
+                    val created = Pending(fingerprint)
+                    inFlight[key] = created
+                    owner = created
+                }
             }
         }
-        val result = execute()
-        entries[key] = Entry(fingerprint, result, now)
-        trim()
+        immediate?.let { return it }
+
+        val pendingWaiter = waiter
+        if (pendingWaiter != null) {
+            return awaitDuplicate(commandId, pendingWaiter)
+        }
+
+        val pendingOwner = owner
+            ?: throw IllegalStateException("command ledger reservation missing")
+        val result = try {
+            execute()
+        } catch (failure: Throwable) {
+            finishFailure(key, pendingOwner, failure)
+            throw failure
+        }
+        val storedAtMs = try {
+            clock()
+        } catch (failure: Throwable) {
+            finishFailure(key, pendingOwner, failure)
+            throw failure
+        }
+        finishSuccess(key, pendingOwner, result, storedAtMs)
         return RemoteCommandLedgerResult(result, duplicate = false)
     }
 
-    @Synchronized
     fun clear() {
-        entries.clear()
+        val cleared = synchronized(lock) {
+            entries.clear()
+            val pending = inFlight.values.toList()
+            inFlight.clear()
+            pending.forEach { item ->
+                if (item.outcome == null) item.outcome = Outcome.Cleared
+            }
+            pending
+        }
+        cleared.forEach { it.done.countDown() }
     }
 
-    private fun prune(nowMs: Long) {
+    private fun awaitDuplicate(commandId: String, pending: Pending): RemoteCommandLedgerResult {
+        try {
+            pending.done.await()
+        } catch (interrupted: InterruptedException) {
+            Thread.currentThread().interrupt()
+            throw CancellationException("interrupted while waiting for command $commandId").also {
+                it.initCause(interrupted)
+            }
+        }
+        val outcome = synchronized(lock) { pending.outcome }
+            ?: throw IllegalStateException("command $commandId completed without an outcome")
+        return when (outcome) {
+            is Outcome.Success -> RemoteCommandLedgerResult(outcome.result, duplicate = true)
+            is Outcome.Failure -> throw outcome.error
+            Outcome.Cleared -> throw CancellationException("command ledger was cleared")
+        }
+    }
+
+    private fun finishSuccess(
+        key: String,
+        pending: Pending,
+        result: String,
+        storedAtMs: Long
+    ) {
+        try {
+            synchronized(lock) {
+                if (inFlight[key] === pending) {
+                    inFlight.remove(key)
+                    entries[key] = Entry(pending.fingerprint, result, storedAtMs)
+                    trimLocked()
+                    pending.outcome = Outcome.Success(result)
+                } else if (pending.outcome == null) {
+                    pending.outcome = Outcome.Cleared
+                }
+            }
+        } finally {
+            pending.done.countDown()
+        }
+    }
+
+    private fun finishFailure(key: String, pending: Pending, failure: Throwable) {
+        try {
+            synchronized(lock) {
+                if (inFlight[key] === pending) {
+                    inFlight.remove(key)
+                }
+                if (pending.outcome == null) {
+                    pending.outcome = Outcome.Failure(failure)
+                }
+            }
+        } finally {
+            pending.done.countDown()
+        }
+    }
+
+    private fun pruneLocked(nowMs: Long) {
         entries.entries.removeIf { nowMs - it.value.storedAtMs > retentionMs }
     }
 
-    private fun trim() {
+    private fun trimLocked() {
         while (entries.size > maxEntries) {
             val iterator = entries.entries.iterator()
             if (iterator.hasNext()) {

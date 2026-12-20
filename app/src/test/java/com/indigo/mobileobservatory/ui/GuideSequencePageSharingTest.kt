@@ -24,7 +24,10 @@ class GuideSequencePageSharingTest {
         assertTrue(page.contains("SharedGuideSettingsDialog("))
         assertTrue(page.contains("GuidePreviewFrame("))
         assertTrue(page.contains("SharedGuideImage("))
-        assertTrue(page.contains("writable = canControl"))
+        assertTrue(page.contains("val canGuide = canControl && state.canGuideControl"))
+        assertTrue(page.contains("val canSettings = canControl && state.canCameraSettings"))
+        assertTrue(page.contains("writable = canGuide"))
+        assertTrue(page.contains("settingsEnabled = canSettings"))
         listOf("GuideWorkbench(", "GuidePreviewFrame(", "SharedGuideImage(", "SharedGuideSettingsDialog(")
             .forEach { assertFalse("native guide duplicates $it", native.contains(it)) }
         assertFalse(File("src/main/java/com/indigo/mobileobservatory/ui/screens/GuideSettingsDialog.kt").exists())

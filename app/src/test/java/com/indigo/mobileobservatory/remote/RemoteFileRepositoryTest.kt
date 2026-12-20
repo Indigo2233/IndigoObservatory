@@ -31,6 +31,8 @@ class RemoteFileRepositoryTest {
     fun listsOnlyAllowedMediaAndHidesHiddenPartialAndTrash() {
         write(File(captures, "JPG/a.jpg"), "a")
         write(File(captures, "FITS/target.fit"), "fit")
+        write(File(captures, "FITS/alt.fts"), "fts")
+        write(File(captures, "WEBP/preview.webp"), "webp")
         write(File(captures, "JPG/.hidden.jpg"), "hidden")
         write(File(captures, "JPG/b.jpg.partial"), "partial")
         write(File(captures, "JPG/b.partial.jpg"), "partial")
@@ -42,7 +44,7 @@ class RemoteFileRepositoryTest {
         val repository = RemoteFileRepository(captures, recordings)
         val page = repository.list(null, 0, 100, null)
         assertEquals(
-            setOf("a.jpg", "target.fit", "run.ser", "clip.mp4"),
+            setOf("a.jpg", "target.fit", "alt.fts", "preview.webp", "run.ser", "clip.mp4"),
             page.files.map { it.name }.toSet()
         )
         assertTrue(page.files.all { it.id.matches(Regex("f-[0-9a-f]{24}")) })
@@ -83,7 +85,27 @@ class RemoteFileRepositoryTest {
         assertNull(repository.find(file.absolutePath))
         assertNull(repository.find(""))
         assertEquals("image/jpeg", RemoteFileRepository.mimeType("JPG"))
+        assertEquals("image/webp", RemoteFileRepository.mimeType("WEBP"))
         assertEquals("application/fits", RemoteFileRepository.mimeType("FIT"))
+        assertEquals("application/fits", RemoteFileRepository.mimeType("FTS"))
+    }
+
+    @Test
+    fun mediaSuffixedDirectoriesAreNeverListedOrResolvedAsFiles() {
+        val directory = File(captures, "FITS/sequence.fits").apply { mkdirs() }
+        val nested = File(directory, "frame_000001.fits").also { write(it, "frame") }
+        write(File(captures, "WEBP/real.webp"), "webp")
+        val repository = RemoteFileRepository(captures, recordings)
+
+        val page = repository.list("captures", 0, 100, null)
+        assertTrue(page.files.none { it.file.isDirectory })
+        assertEquals(
+            setOf(nested.name, "real.webp"),
+            page.files.map { it.name }.toSet()
+        )
+        assertNull(repository.findByFile(directory, "captures"))
+        assertNull(repository.findByFile(captures, "captures"))
+        assertNull(repository.findByFile(directory, "recordings"))
     }
 
     @Test
@@ -201,6 +223,38 @@ class RemoteFileRepositoryTest {
         val first = json.getJSONArray("files").getJSONObject(0)
         assertEquals("trash", first.getString("scope"))
         assertTrue(first.has("expiresAtMs"))
+    }
+
+    @Test
+    fun trashRestoreFallbacksCoverFtsAndWebpAndDoNotResolveMissingRoots() {
+        fun entry(name: String, kind: String) = RemoteFileRepository.TrashEntry(
+            id = "t-$name",
+            file = File(recordings, ".trash/$name"),
+            name = name,
+            kind = kind,
+            size = 1L,
+            modifiedMs = 1L,
+            expiresAtMs = null
+        )
+
+        assertEquals(
+            File(recordings, "FITS").canonicalPath,
+            remoteTrashRestoreFallback(entry("target.fts", "FTS"), recordings, captures)?.canonicalPath
+        )
+        assertEquals(
+            File(captures, "FITS").canonicalPath,
+            remoteTrashRestoreFallback(entry("stack-target.fts", "FTS"), recordings, captures)?.canonicalPath
+        )
+        assertEquals(
+            File(captures, "JPG").canonicalPath,
+            remoteTrashRestoreFallback(entry("preview.webp", "WEBP"), recordings, captures)?.canonicalPath
+        )
+        assertEquals(
+            File(recordings, "SER").canonicalPath,
+            remoteTrashRestoreFallback(entry("run.ser", "ser"), recordings, captures)?.canonicalPath
+        )
+        assertNull(remoteTrashRestoreFallback(entry("target.fts", "FTS"), null, captures))
+        assertNull(remoteTrashRestoreFallback(entry("preview.webp", "WEBP"), recordings, null))
     }
 
     private fun write(file: File, text: String) {

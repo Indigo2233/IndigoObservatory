@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="remote_power_background_restricted_title">后台受限</string>
+    <string name="remote_power_background_restricted_body">请允许后台运行并关闭电池优化。</string>
+    <string name="remote_power_storage_low_title">存储空间不足</string>
+    <string name="remote_power_storage_low_body">停止新任务，并用“停止远程观测”安全结束。</string>
+</resources>

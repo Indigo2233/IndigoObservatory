@@ -222,6 +222,7 @@ class CapturePortraitInstrumentedTest {
 
     @Test fun imageAndBinningLabelsFitBothOrientationsAtNormalAndDoubleFont() {
         startDemo()
+        pausePreviewForModalChecks()
         for (scale in listOf(1f, 2f)) {
             shell("settings put system font_scale $scale")
             compose.waitUntil(5_000) { compose.activity.resources.configuration.fontScale == scale }
@@ -638,6 +639,31 @@ class CapturePortraitInstrumentedTest {
         compose.onNodeWithText(app.getString(R.string.sim_camera_start)).performClick()
         compose.waitUntil(10_000) { vm.previewBitmap.value != null && (vm.cameraManager.activeCamera as? SimulatedCamera)?.framesEmitted?.let { it >= 4 } == true }
         compose.onNodeWithText(app.getString(R.string.sim_camera_badge)).assertIsDisplayed()
+    }
+
+    /**
+     * The default Compose test dispatcher is unconfined. Stop the simulated
+     * camera producer before modal sheet checks so a background preview frame
+     * cannot run the recomposer and create a Dialog off the main thread.
+     */
+    private fun pausePreviewForModalChecks() {
+        if (!vm.previewPaused.value) {
+            compose.runOnIdle { vm.togglePreviewPause() }
+        }
+        compose.waitUntil(5_000) { vm.previewPaused.value }
+        compose.waitUntil(5_000) {
+            (vm.cameraManager.activeCamera as? SimulatedCamera)?.isCapturing?.value == false
+        }
+        var stableSequence = vm.capturePreviewFrame.value?.sequence ?: -1L
+        var stableSinceNanos = System.nanoTime()
+        compose.waitUntil(5_000) {
+            val sequence = vm.capturePreviewFrame.value?.sequence ?: -1L
+            if (sequence != stableSequence) {
+                stableSequence = sequence
+                stableSinceNanos = System.nanoTime()
+            }
+            System.nanoTime() - stableSinceNanos >= 100_000_000L
+        }
     }
 
     private fun rotate(request: Int, expected: Int) {

@@ -236,7 +236,7 @@ fun ObservatoryMediaDetailScreen(
             media.postStackKinds?.contains(item.kind.uppercase()) != false,
         canPlateSolve = plateSolveAllowed,
         canRename = canControl && state.capabilities.filesWrite && fileEntry,
-        canDelete = canControl && state.capabilities.filesWrite,
+        canDelete = canControl && state.capabilities.filesWrite && state.capabilities.filesTrash,
         canOpenFullscreen = preview?.bitmap != null
     )
     val detailActions = object : ObservatoryMediaDetailActions {

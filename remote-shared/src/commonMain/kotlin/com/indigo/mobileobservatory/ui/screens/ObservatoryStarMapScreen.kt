@@ -858,7 +858,7 @@ private fun ObservatoryStarMapContent(
                 actions.capture.setTargetName(selectedTarget?.name)
             },
             useCaptureEnabled = state.canControl && state.camera.connected,
-            showSequenceAction = state.capabilities.sequenceTargetAdd,
+            showSequenceAction = state.canAddTargetToSequence,
             sequenceEnabled = state.canControl && state.capabilities.sequence,
             onAddToSequence = {
                 selectedTarget?.let(actions.tasks::addToSequence)
@@ -978,9 +978,7 @@ private fun ObservatoryStarMapContent(
                     actions.equipment.moveRotatorTo(target)
                 }
             },
-            onAddMosaicToSequence = if (state.canControl && state.capabilities.sequence &&
-                state.capabilities.sequenceTargetAdd
-            ) {
+            onAddMosaicToSequence = if (state.canAddTargetToSequence) {
                 val target = selectedTarget
                 if (target != null) ({ actions.tasks.addToSequence(target) }) else null
             } else null,
@@ -1145,7 +1143,7 @@ private fun ObservatoryStarMapContent(
         ObservatoryTargetLibraryPage(
             targets = catalog,
             selectedId = selectedTarget?.id,
-            showSequenceActions = state.canControl && state.capabilities.sequence,
+            showSequenceActions = state.canAddTargetToSequence,
             onGuideTo = { target ->
                 selectedTarget = target
                 interaction = interaction.selectTarget()

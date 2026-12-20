@@ -30,6 +30,7 @@ import com.indigo.mobileobservatory.media.MediaNavigationRequest
 import com.indigo.mobileobservatory.remote.RemoteHostPhase
 import com.indigo.mobileobservatory.remote.shared.RemoteWorkspaceController
 import com.indigo.mobileobservatory.remote.shared.SharedRemoteWorkspace
+import com.indigo.mobileobservatory.remote.shared.ProvideAndroidRemoteMediaPicker
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.CompositionLocalProvider
 import com.indigo.mobileobservatory.remote.shared.LocalRemoteEditorSlot
@@ -123,11 +124,13 @@ class MainActivity : ComponentActivity() {
                             }
                         ) {
                             ProvideAndroidStarMapPlatform {
-                                SharedRemoteWorkspace(
-                                    controller = sharedController,
-                                    redNightMode = redNightMode,
-                                    onClose = viewModel::closeSharedRemote
-                                )
+                                ProvideAndroidRemoteMediaPicker {
+                                    SharedRemoteWorkspace(
+                                        controller = sharedController,
+                                        redNightMode = redNightMode,
+                                        onClose = viewModel::closeSharedRemote
+                                    )
+                                }
                             }
                         }
                     } else {

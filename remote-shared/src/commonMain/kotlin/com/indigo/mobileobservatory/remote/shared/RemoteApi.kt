@@ -10,6 +10,8 @@ import com.indigo.mobileobservatory.ui.components.PreviewFocusReading
 import com.indigo.mobileobservatory.ui.components.PreviewFocusIssue
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.plugins.HttpRequestTimeoutException
+import io.ktor.client.network.sockets.ConnectTimeoutException
 import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.get
 import io.ktor.client.request.header
@@ -22,6 +24,9 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.contentType
 import io.ktor.http.encodeURLParameter
+import io.ktor.utils.io.errors.IOException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
@@ -56,7 +61,8 @@ class RemoteApi(
     internal val cookieHeader: String?,
     private val clientKind: String,
     private val commandIdFactory: () -> String = { generateRemoteCommandId(clientKind) },
-    val instanceId: String = generateRemoteInstanceId(clientKind)
+    val instanceId: String = generateRemoteInstanceId(clientKind),
+    private val commandRetryDelaysMs: List<Long> = DEFAULT_COMMAND_RETRY_DELAYS_MS
 ) {
     private val rootUrl: String = baseUrl.trimEnd('/')
 
@@ -83,9 +89,18 @@ class RemoteApi(
             PreviewFocusIssue.entries.firstOrNull { it.name == json.str("issue") })
     }
 
-    suspend fun fetchFrame(kind: String, controlCredential: String? = null,
-                           onSequence: (Long) -> Unit = {}): ByteArray? {
-        val response = get("/api/v1/frame/${kind.encodeURLParameter()}.jpg", controlCredential)
+    suspend fun fetchFrame(
+        kind: String,
+        controlCredential: String? = null,
+        onSequence: (Long) -> Unit = {},
+        ifNoneMatch: String? = null
+    ): ByteArray? {
+        val response = httpClient.get("$rootUrl/api/v1/frame/${kind.encodeURLParameter()}.jpg") {
+            applySessionHeaders(controlCredential)
+            ifNoneMatch?.takeIf(String::isNotEmpty)?.let {
+                header(HttpHeaders.IfNoneMatch, it)
+            }
+        }
         return when (response.status.value) {
             200 -> {
                 response.headers[HttpHeaders.ETag]?.trim('"')?.toLongOrNull()?.let(onSequence)
@@ -102,24 +117,62 @@ class RemoteApi(
 
     suspend fun submitCommand(
         command: JsonObject,
-        controlCredential: String? = null
+        controlCredential: String? = null,
+        isCurrent: () -> Boolean = { true }
     ): RemoteCommandResult {
+        if (!isCurrent()) {
+            return RemoteCommandResult(false, "会话已变更", null)
+        }
+        // Build the envelope once. Every transport retry sends these exact bytes
+        // and this exact commandId so the Host idempotency ledger can replay or
+        // complete the original request without executing it twice.
+        val commandId = commandIdFactory()
         val envelope = JsonObject(
             command.toMutableMap().apply {
-                put("commandId", JsonPrimitive(commandIdFactory()))
+                put("commandId", JsonPrimitive(commandId))
             }
         )
-        val response = httpClient.post("$rootUrl/api/v1/command") {
-            applySessionHeaders(controlCredential)
-            contentType(ContentType.Application.Json)
-            setBody(envelope.toString())
+        val payload = envelope.toString()
+        var retryIndex = 0
+        while (true) {
+            if (!isCurrent()) {
+                return RemoteCommandResult(false, "会话已变更", commandId)
+            }
+            try {
+                val response = httpClient.post("$rootUrl/api/v1/command") {
+                    applySessionHeaders(controlCredential)
+                    contentType(ContentType.Application.Json)
+                    setBody(payload)
+                }
+                val body = response.bodyAsText()
+                if (response.status.value !in 200..299) {
+                    checkResponse(response, body)
+                }
+                val replayed = response.headers["X-Indigo-Command-Replayed"]
+                    ?.equals("true", ignoreCase = true) ?: false
+                // Parsed business rejections return a failed result. They are
+                // deterministic responses and must not enter the retry loop.
+                return parseCommandResponse(body, replayed)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: RemoteApiException) {
+                if (!failure.isRetryableCommandFailure() ||
+                    retryIndex >= commandRetryDelaysMs.size ||
+                    !isCurrent()
+                ) {
+                    throw failure
+                }
+            } catch (failure: Throwable) {
+                if (!failure.isRetryableTransportFailure() ||
+                    retryIndex >= commandRetryDelaysMs.size ||
+                    !isCurrent()
+                ) {
+                    throw failure
+                }
+            }
+            delay(commandRetryDelaysMs[retryIndex])
+            retryIndex += 1
         }
-        val body = response.bodyAsText()
-        if (response.status.value !in 200..299) {
-            checkResponse(response, body)
-        }
-        val replayed = response.headers["X-Indigo-Command-Replayed"]?.equals("true", ignoreCase = true) ?: false
-        return parseCommandResponse(body, replayed)
     }
 
     suspend fun computeStarMapFov(
@@ -287,6 +340,26 @@ class RemoteApi(
             else -> "主机请求失败（HTTP $code）"
         }
         throw RemoteApiException(code, message, requiresNewSession = code == 401)
+    }
+
+    private fun RemoteApiException.isRetryableCommandFailure(): Boolean =
+        !requiresNewSession && statusCode in RETRYABLE_COMMAND_STATUS_CODES
+
+    private fun Throwable.isRetryableTransportFailure(depth: Int = 0): Boolean {
+        if (depth > 3) return false
+        if (this is HttpRequestTimeoutException ||
+            this is ConnectTimeoutException ||
+            this is IOException
+        ) {
+            return true
+        }
+        val next = cause
+        return next != null && next !== this && next.isRetryableTransportFailure(depth + 1)
+    }
+
+    private companion object {
+        val DEFAULT_COMMAND_RETRY_DELAYS_MS = listOf(150L, 350L)
+        val RETRYABLE_COMMAND_STATUS_CODES = setOf(408, 425, 429, 500, 502, 503, 504)
     }
 }
 

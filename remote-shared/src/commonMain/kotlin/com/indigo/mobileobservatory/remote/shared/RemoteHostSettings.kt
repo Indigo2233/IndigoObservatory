@@ -6,13 +6,16 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.indigo.mobileobservatory.remote.shared.resources.*
+import com.indigo.mobileobservatory.ui.components.NoticeTone
 import com.indigo.mobileobservatory.ui.components.ObservatoryActionButton
 import com.indigo.mobileobservatory.ui.components.ObservatoryButtonTone
 import com.indigo.mobileobservatory.ui.components.ObservatoryCard
 import com.indigo.mobileobservatory.ui.components.ObservatoryItemLine
 import com.indigo.mobileobservatory.ui.components.ObservatoryMetric
+import com.indigo.mobileobservatory.ui.components.ObservatoryNotice
 import com.indigo.mobileobservatory.ui.components.ObservatorySubpageHeader
 import org.jetbrains.compose.resources.stringResource
 
@@ -24,8 +27,13 @@ data class RemoteHostSummaryUi(
     val addresses: List<String> = emptyList(),
     val batteryPercent: Int? = null,
     val externalPower: Boolean = false,
-    val thermalStatus: Int = 0
-)
+    val thermalStatus: Int = 0,
+    val backgroundRestricted: Boolean? = null,
+    val storageLow: Boolean? = null
+) {
+    val showsBackgroundRestrictedWarning: Boolean get() = backgroundRestricted == true
+    val showsStorageLowWarning: Boolean get() = storageLow == true
+}
 
 @Composable
 fun SharedRemoteHostStatusCard(
@@ -93,6 +101,22 @@ fun SharedRemoteHostPowerCard(
                 modifier = Modifier.weight(1f)
             )
         }
+        if (summary.showsBackgroundRestrictedWarning) {
+            ObservatoryNotice(
+                title = stringResource(Res.string.remote_power_background_restricted_title),
+                body = stringResource(Res.string.remote_power_background_restricted_body),
+                tone = NoticeTone.WARNING,
+                modifier = Modifier.testTag("remote-power-background-restricted")
+            )
+        }
+        if (summary.showsStorageLowWarning) {
+            ObservatoryNotice(
+                title = stringResource(Res.string.remote_power_storage_low_title),
+                body = stringResource(Res.string.remote_power_storage_low_body),
+                tone = NoticeTone.ERROR,
+                modifier = Modifier.testTag("remote-power-storage-low")
+            )
+        }
     }
 }
 
@@ -122,7 +146,9 @@ fun RemoteHostSettingsPanel(
         addresses = snapshot.host.addresses,
         batteryPercent = snapshot.power.batteryPercent,
         externalPower = snapshot.power.externalPower,
-        thermalStatus = snapshot.power.thermalStatus
+        thermalStatus = snapshot.power.thermalStatus,
+        backgroundRestricted = snapshot.power.backgroundRestricted,
+        storageLow = snapshot.power.storageLow
     )
     Column(
         modifier = modifier.fillMaxWidth(),

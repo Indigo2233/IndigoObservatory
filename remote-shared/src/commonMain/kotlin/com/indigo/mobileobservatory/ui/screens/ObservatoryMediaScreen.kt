@@ -124,6 +124,8 @@ fun ObservatoryMediaScreen(
     val selectedSet = remember(selectedIds) { selectedIds.toSet() }
     val selectedItems = remember(shown, selectedSet) { shown.filter { it.id in selectedSet } }
     val canWrite = state.canControl && state.capabilities.filesWrite
+    val canTrash = canWrite && state.capabilities.filesTrash
+    val canOpenTrash = extras.canOpenTrash && state.capabilities.filesTrash
     val allSelected = shown.isNotEmpty() && selectedItems.size == shown.size
     val failedCount = extras.batchFailedCount?.takeIf { it > 0 }
     val closeSelection: () -> Unit = {
@@ -168,14 +170,24 @@ fun ObservatoryMediaScreen(
         closeSelection()
     }
     // Revocation closes destructive confirmations immediately; the controller rejects late writes.
-    LaunchedEffect(state.canControl, state.capabilities.filesWrite) {
+    LaunchedEffect(state.canControl, state.capabilities.filesWrite, state.capabilities.filesTrash) {
         if (!canWrite) {
             renameTarget = null
+            closeSelection()
+        }
+        if (!canTrash) {
             trashTarget = null
             deleteTarget = null
             pendingBatchTrash = false
             pendingEmptyTrash = false
-            closeSelection()
+            if (category == ObservatoryMediaCategory.TRASH) {
+                val target = lastNonTrash.takeUnless { it == ObservatoryMediaCategory.TRASH }
+                    ?: ObservatoryMediaCategory.RECENT
+                category = target
+                query = ""
+                actions.media.selectCategory(target)
+                closeSelection()
+            }
         }
     }
     ObservatoryPopupBackHandler(
@@ -237,7 +249,7 @@ fun ObservatoryMediaScreen(
                         actions.media.moveToTrash(item)
                         trashTarget = null
                     },
-                    enabled = canWrite && !extras.busy,
+                    enabled = canTrash && !extras.busy,
                     modifier = Modifier.testTag("media-confirm-trash")
                 ) { Text(stringResource(Res.string.observatory_media_move_trash)) }
             },
@@ -259,7 +271,7 @@ fun ObservatoryMediaScreen(
                         actions.media.deleteFromTrash(item)
                         deleteTarget = null
                     },
-                    enabled = canWrite && !extras.busy
+                    enabled = canTrash && !extras.busy
                 ) { Text(stringResource(Res.string.observatory_media_delete_trash)) }
             },
             dismissButton = {
@@ -282,7 +294,7 @@ fun ObservatoryMediaScreen(
                         closeSelection()
                         libraryActions.moveManyToTrash(items)
                     },
-                    enabled = items.isNotEmpty() && canWrite && !extras.busy,
+                    enabled = items.isNotEmpty() && canTrash && !extras.busy,
                     modifier = Modifier.testTag("media-confirm-trash")
                 ) { Text(stringResource(Res.string.observatory_media_move_trash)) }
             },
@@ -304,7 +316,7 @@ fun ObservatoryMediaScreen(
                         pendingEmptyTrash = false
                         libraryActions.deleteManyFromTrash(shown)
                     },
-                    enabled = shown.isNotEmpty() && canWrite && !extras.busy
+                    enabled = shown.isNotEmpty() && canTrash && !extras.busy
                 ) { Text(stringResource(Res.string.observatory_media_delete_trash)) }
             },
             dismissButton = {
@@ -345,7 +357,7 @@ fun ObservatoryMediaScreen(
                     if (extras.canBatchTrash) {
                         IconButton(
                             onClick = { pendingBatchTrash = true },
-                            enabled = selectedItems.isNotEmpty() && canWrite && !extras.busy,
+                            enabled = selectedItems.isNotEmpty() && canTrash && !extras.busy,
                             modifier = Modifier.testTag("media-batch-trash")
                         ) {
                             Icon(
@@ -466,7 +478,7 @@ fun ObservatoryMediaScreen(
                         }
                     }
                     val showHeaderMenu = if (isTrash) {
-                        canWrite && shown.isNotEmpty() && (extras.canRestoreAllTrash || extras.canEmptyTrash)
+                        canTrash && shown.isNotEmpty() && (extras.canRestoreAllTrash || extras.canEmptyTrash)
                     } else {
                         true
                     }
@@ -482,7 +494,7 @@ fun ObservatoryMediaScreen(
                             }
                             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                                 if (isTrash) {
-                                    if (extras.canRestoreAllTrash && canWrite) {
+                                    if (extras.canRestoreAllTrash && canTrash) {
                                         DropdownMenuItem(
                                             text = { Text(stringResource(Res.string.restore_all)) },
                                             enabled = shown.isNotEmpty() && !extras.busy,
@@ -492,7 +504,7 @@ fun ObservatoryMediaScreen(
                                             }
                                         )
                                     }
-                                    if (extras.canEmptyTrash && canWrite) {
+                                    if (extras.canEmptyTrash && canTrash) {
                                         DropdownMenuItem(
                                             text = { Text(stringResource(Res.string.empty_trash)) },
                                             enabled = shown.isNotEmpty() && !extras.busy,
@@ -536,7 +548,7 @@ fun ObservatoryMediaScreen(
                                     },
                                     modifier = Modifier.testTag("media-refresh")
                                 )
-                                if (!isTrash && extras.canOpenTrash) {
+                                if (!isTrash && canOpenTrash) {
                                     DropdownMenuItem(
                                         text = { Text(stringResource(Res.string.trash)) },
                                         enabled = !extras.busy,
@@ -757,7 +769,7 @@ fun ObservatoryMediaScreen(
                         if (isTrash) {
                             TrashMediaRow(
                                 item = item,
-                                canWrite = canWrite,
+                                canWrite = canTrash,
                                 busy = extras.busy,
                                 onRestore = { actions.media.restoreFromTrash(item) },
                                 onDelete = { deleteTarget = item }
@@ -767,7 +779,7 @@ fun ObservatoryMediaScreen(
                                 item = item,
                                 canControl = state.canControl,
                                 canWrite = canWrite,
-                                canTrash = extras.canBatchTrash && canWrite,
+                                canTrash = extras.canBatchTrash && canTrash,
                                 canDownload = state.canControl && media.canDownload &&
                                     mediaItemIsFile(item),
                                 canShare = state.canControl && media.canShare &&

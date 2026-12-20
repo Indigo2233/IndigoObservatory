@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="remote_live_broadcast_title">直播广播</string>
+    <string name="remote_live_broadcast_source">画面来源</string>
+    <string name="remote_live_broadcast_source_main">主画面</string>
+    <string name="remote_live_broadcast_source_stack">实时叠加</string>
+    <string name="remote_live_broadcast_source_compare">对比</string>
+    <string name="remote_live_broadcast_title_label">标题</string>
+    <string name="remote_live_broadcast_object_type">天体类型</string>
+    <string name="remote_live_broadcast_distance">距离</string>
+    <string name="remote_live_broadcast_description">介绍</string>
+    <string name="remote_live_broadcast_show_viewers">显示观众数</string>
+    <string name="remote_live_broadcast_show_stats">显示叠加统计</string>
+    <string name="remote_live_broadcast_allow_save">允许保存预览</string>
+    <string name="remote_live_broadcast_start">开始</string>
+    <string name="remote_live_broadcast_pause">暂停</string>
+    <string name="remote_live_broadcast_resume">恢复</string>
+    <string name="remote_live_broadcast_stop">停止</string>
+    <string name="remote_live_broadcast_rotate_code">换发观看码</string>
+    <string name="remote_live_broadcast_status_stopped">未广播</string>
+    <string name="remote_live_broadcast_status_starting">正在开始…</string>
+    <string name="remote_live_broadcast_status_live">直播中</string>
+    <string name="remote_live_broadcast_status_paused">已暂停</string>
+    <string name="remote_live_broadcast_status_stopping">正在停止…</string>
+    <string name="remote_live_broadcast_status_rotating">正在换码…</string>
+    <string name="remote_live_broadcast_status_error">出错</string>
+    <string name="remote_live_broadcast_viewers">观众：%1$d</string>
+    <string name="remote_live_broadcast_stack_count">叠加：%1$d 帧</string>
+    <string name="remote_live_broadcast_exposure">累计曝光：%1$s 秒</string>
+    <string name="remote_live_broadcast_watch_link">观看链接</string>
+    <string name="remote_live_broadcast_copy_link">复制</string>
+    <string name="remote_live_broadcast_qr_placeholder">二维码占位</string>
+    <string name="remote_live_broadcast_qr_description">直播二维码</string>
+    <string name="remote_live_broadcast_permission">需要权限</string>
+    <string name="remote_live_broadcast_open_settings">打开设置</string>
+    <string name="remote_live_broadcast_error_dismiss">忽略</string>
+    <string name="remote_live_broadcast_start_hint">开始后生效。</string>
+</resources>

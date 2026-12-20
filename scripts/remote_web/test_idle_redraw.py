@@ -1,4 +1,4 @@
-"""Compare WebGL draws on an idle mount detail page and a live preview.
+"""Verify an idle telemetry page stays static and the live preview keeps drawing.
 
 Run with python -B after wasmJsBrowserDistribution. This counts Skiko draw calls,
 not vsyncs, frames or Compose recompositions. Capture is the positive control.
@@ -50,7 +50,7 @@ def main():
             c.getContext('2d').fillRect(0,0,320,180);
             return c.toDataURL('image/jpeg').split(',')[1];
         })()"""))
-        def sample(name):
+        def sample(name, *, expect_preview_jpeg):
             time.sleep(1.8)
             before = host.state.state_poll_count(role='control')
             page.evaluate("performance.clearResourceTimings();window.draws=0")
@@ -59,8 +59,13 @@ def main():
                 .filter(x=>x.name.includes('/frame/main.jpg')).length})""")
             result.update(page=name, polls=host.state.state_poll_count(role='control') - before)
             print(json.dumps(result), flush=True)
-            if min(result["polls"], result["jpeg"]) < 5:
-                raise AssertionError(f"Insufficient polling or JPEG activity on {name}")
+            if result["polls"] < 5:
+                raise AssertionError(f"Insufficient state polling on {name}: {result}")
+            if expect_preview_jpeg:
+                if result["jpeg"] < 5:
+                    raise AssertionError(f"Insufficient live preview JPEG activity on {name}: {result}")
+            elif result["jpeg"] != 0:
+                raise AssertionError(f"Idle telemetry page requested remote JPEG frames: {result}")
             return result
         try:
             page.send("Page.addScriptToEvaluateOnNewDocument", {"source":PROBE})
@@ -69,10 +74,10 @@ def main():
             page.click(btn.x,btn.y)
             page.wait_for_target(LABELS_RELEASE)
             _navigate_to_mount_manual_card(page)
-            idle = sample('mount')
+            idle = sample('mount', expect_preview_jpeg=False)
             btn = page.wait_for_target(['拍摄','Capture'], timeout=15, exact=True)
             page.click(btn.x,btn.y)
-            capture = sample('capture')
+            capture = sample('capture', expect_preview_jpeg=True)
             _assert_no_browser_errors(page, 'preview isolation')
             if not capture["draws"]:
                 raise AssertionError("Live preview made no detectable WebGL draws")

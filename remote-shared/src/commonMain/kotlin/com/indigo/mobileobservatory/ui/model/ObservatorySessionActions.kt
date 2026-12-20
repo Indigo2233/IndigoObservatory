@@ -273,6 +273,8 @@ interface ObservatoryEquipmentActions {
     fun setPowerDewEnabled(index: Int, enabled: Boolean) {}
     fun setPowerDewMode(index: Int, mode: String) {}
     fun setPowerDewPower(index: Int, value: Int) {}
+    fun setHeaterLevel(level: Int) {}
+    fun setFanLevel(level: Int) {}
 }
 
 interface ObservatoryMediaActions {

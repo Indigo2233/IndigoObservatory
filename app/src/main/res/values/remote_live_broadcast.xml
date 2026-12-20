@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="remote_live_broadcast_title">Live broadcast</string>
+    <string name="remote_live_broadcast_source">Source</string>
+    <string name="remote_live_broadcast_source_main">Main</string>
+    <string name="remote_live_broadcast_source_stack">Stack</string>
+    <string name="remote_live_broadcast_source_compare">Compare</string>
+    <string name="remote_live_broadcast_title_label">Title</string>
+    <string name="remote_live_broadcast_object_type">Object type</string>
+    <string name="remote_live_broadcast_distance">Distance</string>
+    <string name="remote_live_broadcast_description">Description</string>
+    <string name="remote_live_broadcast_show_viewers">Show viewers</string>
+    <string name="remote_live_broadcast_show_stats">Show stack stats</string>
+    <string name="remote_live_broadcast_allow_save">Allow saving previews</string>
+    <string name="remote_live_broadcast_start">Start</string>
+    <string name="remote_live_broadcast_pause">Pause</string>
+    <string name="remote_live_broadcast_resume">Resume</string>
+    <string name="remote_live_broadcast_stop">Stop</string>
+    <string name="remote_live_broadcast_rotate_code">New watch code</string>
+    <string name="remote_live_broadcast_status_stopped">Stopped</string>
+    <string name="remote_live_broadcast_status_starting">Starting…</string>
+    <string name="remote_live_broadcast_status_live">Live</string>
+    <string name="remote_live_broadcast_status_paused">Paused</string>
+    <string name="remote_live_broadcast_status_stopping">Stopping…</string>
+    <string name="remote_live_broadcast_status_rotating">Changing code…</string>
+    <string name="remote_live_broadcast_status_error">Error</string>
+    <string name="remote_live_broadcast_viewers">Viewers: %1$d</string>
+    <string name="remote_live_broadcast_stack_count">Stack frames: %1$d</string>
+    <string name="remote_live_broadcast_exposure">Total exposure: %1$s s</string>
+    <string name="remote_live_broadcast_watch_link">Watch link</string>
+    <string name="remote_live_broadcast_copy_link">Copy</string>
+    <string name="remote_live_broadcast_qr_placeholder">QR placeholder</string>
+    <string name="remote_live_broadcast_qr_description">Live broadcast QR code</string>
+    <string name="remote_live_broadcast_permission">Permission required</string>
+    <string name="remote_live_broadcast_open_settings">Open settings</string>
+    <string name="remote_live_broadcast_error_dismiss">Dismiss</string>
+    <string name="remote_live_broadcast_start_hint">Changes apply when broadcast starts.</string>
+</resources>

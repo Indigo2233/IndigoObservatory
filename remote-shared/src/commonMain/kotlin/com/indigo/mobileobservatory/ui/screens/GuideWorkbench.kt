@@ -26,7 +26,7 @@ import org.jetbrains.compose.resources.stringResource
 fun GuideWorkbench(
     connected: Boolean, exposing: Boolean, exposureRequested: Boolean, running: Boolean,
     calibrating: Boolean, autoStarting: Boolean, writing: Boolean, hasStars: Boolean,
-    selected: Boolean, writable: Boolean = true,
+    selected: Boolean, writable: Boolean = true, settingsEnabled: Boolean = true,
     onBack: () -> Unit, onDevices: () -> Unit, onSettings: () -> Unit,
     setExposureRunning: (Boolean) -> Unit, autoSelect: () -> Unit, onGuiding: (Boolean) -> Unit,
     preview: @Composable (Modifier) -> Unit, diagnostics: @Composable (Dp) -> Unit
@@ -59,7 +59,9 @@ fun GuideWorkbench(
                     button.testTag("guide-start-stop"), stacked) {
                     onGuiding(!busy)
                 }
-                GuideAction(Res.string.observatory_settings, Icons.Default.Settings, writable, button, stacked) { onSettings() }
+                // Settings remain usable when only guide camera settings are available.
+                GuideAction(Res.string.observatory_settings, Icons.Default.Settings,
+                    settingsEnabled, button, stacked) { onSettings() }
             }
         }
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {

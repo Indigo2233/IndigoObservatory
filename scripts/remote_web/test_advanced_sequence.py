@@ -12,6 +12,15 @@ from mock_host import MockRemoteHost, validate_production_dist
 from test_mount_manual_move import LABELS_CLAIM, LABELS_RELEASE, wait_until, _assert_no_browser_errors
 
 
+READ_ONLY_COMMANDS = frozenset({
+    "sequence.document.get",
+    "sequence.altitude.get",
+})
+AUTO_BACKGROUND_READS = frozenset({
+    "sequence.altitude.get",
+})
+
+
 def tree():
     def area(name, items):
         return {"$type": name + "AreaContainer", "$id": name, "Parent": {"$ref": "root"},
@@ -61,6 +70,24 @@ def run(dist, artifacts, chrome, *, portrait=False):
         def command_types():
             return [item.command_type for item in commands()]
 
+        def audited_commands():
+            # The automatic Host altitude read is the only background command
+            # excluded from exact action sequences. Keep document reads, loads
+            # and every state-changing command in the audit stream.
+            return [
+                item for item in commands()
+                if item.command_type not in AUTO_BACKGROUND_READS
+            ]
+
+        def audited_command_types():
+            return [item.command_type for item in audited_commands()]
+
+        def altitude_queries():
+            return [
+                item for item in commands()
+                if item.command_type in AUTO_BACKGROUND_READS
+            ]
+
         try:
             page.navigate(host.control_url, wait_load_s=30)
             tap(*LABELS_CLAIM)
@@ -94,13 +121,15 @@ def run(dist, artifacts, chrome, *, portrait=False):
                 page.send("Input.insertText", {"text": "26"})
                 find("开始曝光 26", "Take Exposure 26")
                 page.screenshot(artifacts / "sequence-tree-portrait.png")
-                assert command_types() == ["sequence.document.get"], command_types()
+                wait_until(altitude_queries, timeout=4, description="shared sequence altitude query")
+                assert all(item.command_type in READ_ONLY_COMMANDS for item in commands()), command_types()
+                assert audited_command_types() == ["sequence.document.get"], command_types()
                 page.scroll(6, 197, 1300)
                 time.sleep(0.5)
                 tap("应用到主机", "Apply to host")
-                wait_until(lambda: len(commands()) >= 2, timeout=6, description="apply portrait field edit")
-                assert command_types() == ["sequence.document.get", "sequence.document.set"], command_types()
-                assert commands()[-1].payload["expectedRevision"] == 1
+                wait_until(lambda: len(audited_commands()) >= 2, timeout=6, description="apply portrait field edit")
+                assert audited_command_types() == ["sequence.document.get", "sequence.document.set"], command_types()
+                assert audited_commands()[-1].payload["expectedRevision"] == 1
                 item = json.loads(host.state.sequence_tree)["Items"]["$values"][0]["Items"]["$values"][0]
                 assert item["ExposureTime"] == 26 and item["VendorExtension"] == [1, None, "keep"]
                 _assert_no_browser_errors(page, "portrait sequence field")
@@ -116,8 +145,10 @@ def run(dist, artifacts, chrome, *, portrait=False):
             handle = find("拖动", "Drag")
             end = find("序列结束区", "End-of-sequence area")
             page.screenshot(artifacts / "sequence-tree.png")
-            assert command_types() == ["sequence.document.get"], command_types()
-            assert commands()[0].payload["expectedRevision"] == 1
+            wait_until(altitude_queries, timeout=4, description="shared sequence altitude query")
+            assert all(item.command_type in READ_ONLY_COMMANDS for item in commands()), command_types()
+            assert audited_command_types() == ["sequence.document.get"], command_types()
+            assert audited_commands()[0].payload["expectedRevision"] == 1
             page.mouse_move(handle.x, handle.y)
             page.mouse_down(handle.x, handle.y)
             try:
@@ -137,19 +168,19 @@ def run(dist, artifacts, chrome, *, portrait=False):
             # Closing the drag Popup can leave a stale Skiko accessibility subtree.
             # The mock exposes one set, directly under the Templates header.
             page.click(template.x, template.y + 76)
-            wait_until(lambda: len(commands()) >= 2, timeout=4, description="read instruction set")
+            wait_until(lambda: len(audited_commands()) >= 2, timeout=4, description="read instruction set")
             polls = host.state.state_poll_count()
             wait_until(lambda: host.state.state_poll_count() >= polls + 2, timeout=6, description="two polls")
-            assert command_types() == ["sequence.document.get", "sequence.template.load"], command_types()
+            assert audited_command_types() == ["sequence.document.get", "sequence.template.load"], command_types()
             page.scroll(150, 250, 950)
             time.sleep(0.5)
             page.screenshot(artifacts / "sequence-tree-apply.png")
             # The drag Popup leaves a stale accessibility subtree. Apply now sits
             # inside the scrollable body above Discard and Start in this viewport.
             page.click(page.viewport[0] / 2, page.viewport[1] - 144)
-            wait_until(lambda: len(commands()) >= 3, timeout=4, description="apply document")
-            assert commands()[2].command_type == "sequence.document.set", command_types()
-            assert commands()[2].payload["expectedRevision"] == 1
+            wait_until(lambda: len(audited_commands()) >= 3, timeout=4, description="apply document")
+            assert audited_commands()[2].command_type == "sequence.document.set", command_types()
+            assert audited_commands()[2].payload["expectedRevision"] == 1
             start_area, targets, end_area = json.loads(host.state.sequence_tree)["Items"]["$values"]
             inserted, = start_area["Items"]["$values"]
             assert inserted["$id"] != "template" and inserted["Parent"] == {"$ref": "Start"}
@@ -187,11 +218,11 @@ def run(dist, artifacts, chrome, *, portrait=False):
                  "The plan changed on the host. Your edits are kept and cannot overwrite the newer plan.")
             find("放弃当前修改并载入主机版本", "Discard local edits and reload")
             page.screenshot(artifacts / "sequence-tree-conflict.png")
-            assert len(commands()) == 4 and commands()[3].payload["expectedRevision"] == 2, command_types()
+            assert len(audited_commands()) == 4 and audited_commands()[3].payload["expectedRevision"] == 2, command_types()
             tap("放弃当前修改并载入主机版本", "Discard local edits and reload")
-            wait_until(lambda: len(commands()) >= 5, timeout=6, description="read changed document")
-            assert command_types()[-1] == "sequence.document.get"
-            assert commands()[-1].payload["expectedRevision"] == 3
+            wait_until(lambda: len(audited_commands()) >= 5, timeout=6, description="read changed document")
+            assert audited_command_types()[-1] == "sequence.document.get"
+            assert audited_commands()[-1].payload["expectedRevision"] == 3
             assert "sequence.start" not in command_types()
             print("[PASS] Advanced conflict blocks write and start, explicit discard reloads current revision")
             find("全部折叠", "Collapse all")
@@ -204,7 +235,7 @@ def run(dist, artifacts, chrome, *, portrait=False):
             find("测试曝光 12.5 s", "Test exposure 12.5 s")
             page.screenshot(artifacts / "sequence-tree-review.png")
             tap("取消", "Cancel")
-            assert len(commands()) == 5 and "sequence.start" not in command_types()
+            assert len(audited_commands()) == 5 and "sequence.start" not in command_types()
             _assert_no_browser_errors(page, "advanced sequence")
             print("[PASS] Start reviews the active plan and cancellation sends no device commands")
         except Exception:

@@ -29,15 +29,34 @@ import java.net.URL
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+internal data class AndroidRemoteUploadSession(
+    val baseUrl: String,
+    val cookieHeader: String?
+)
+
 object AndroidRemotePlatformRuntime {
     @Volatile
     private var appContext: Context? = null
+
+    @Volatile
+    private var uploadSession: AndroidRemoteUploadSession? = null
 
     fun initialize(context: Context) {
         appContext = context.applicationContext
     }
 
     internal fun contextOrNull(): Context? = appContext
+
+    /** In-memory only: the upload picker needs the current session for one Host request. */
+    internal fun rememberRemoteSession(session: RemoteOpenedSession) {
+        uploadSession = AndroidRemoteUploadSession(session.baseUrl, session.cookieHeader)
+    }
+
+    internal fun currentRemoteSession(): AndroidRemoteUploadSession? = uploadSession
+
+    internal fun clearRemoteSession() {
+        uploadSession = null
+    }
 }
 
 actual fun createRemotePlatformHttpClient(): HttpClient =
@@ -71,7 +90,9 @@ actual suspend fun openRemoteSession(client: HttpClient, link: String?): RemoteO
         throw RemoteApiException(code, "连接 Host 失败（HTTP $code）")
     }
     val baseUrl = "${sessionUrl.protocol}://${sessionUrl.authority}"
-    return RemoteOpenedSession(baseUrl = baseUrl, cookieHeader = cookie, clientKind = "android")
+    return RemoteOpenedSession(baseUrl = baseUrl, cookieHeader = cookie, clientKind = "android").also {
+        AndroidRemotePlatformRuntime.rememberRemoteSession(it)
+    }
 }
 
 actual suspend fun saveRemoteFileToDevice(

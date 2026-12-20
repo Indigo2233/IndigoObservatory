@@ -1,5 +1,6 @@
 package com.indigo.mobileobservatory.remote.shared
 
+import androidx.compose.ui.graphics.ImageBitmap
 import com.indigo.mobileobservatory.ui.model.ObservatoryMediaCategory
 import com.indigo.mobileobservatory.ui.model.ObservatoryMediaItem
 import com.indigo.mobileobservatory.ui.model.ObservatoryMediaUi
@@ -30,7 +31,8 @@ import kotlin.random.Random
 class RemoteWorkspaceController(
     private val httpClient: HttpClient = createRemotePlatformHttpClient(),
     private val pollIntervalMs: Long = 500L,
-    private val statePollRetryMaxMs: Long = 8_000L
+    private val statePollRetryMaxMs: Long = 8_000L,
+    private val decodePreviewImage: (ByteArray) -> ImageBitmap? = ::decodeRemoteImage
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val _state = MutableStateFlow(RemoteUiState())
@@ -76,9 +78,22 @@ class RemoteWorkspaceController(
     private var solarManualOwnerToken: String? = null
     private var lastPreviewKey: String? = null
     private var lastGuideSequence: Long = 0L
+    private var lastPreviewRequestAtMs: Long = 0L
+    private var lastGuideRequestAtMs: Long = 0L
     private var lastLink: String? = null
     @Volatile
     private var foreground: Boolean = true
+    @Volatile
+    private var mainPreviewVisible: Boolean = false
+    @Volatile
+    private var guidePreviewVisible: Boolean = false
+    private val previewVisibilityLock = Mutex()
+    private var mainPreviewHolders: Int = 0
+    private var guidePreviewHolders: Int = 0
+    @Volatile
+    private var resetPreviewRequest: Boolean = false
+    @Volatile
+    private var resetGuidePreviewRequest: Boolean = false
     private var closed = false
 
     fun start(link: String? = null) {
@@ -157,10 +172,44 @@ class RemoteWorkspaceController(
         _state.update { it.copy(feedback = null) }
     }
 
+    /**
+     * Preview views call this while an image is actually visible. State-only
+     * sessions keep both flags false and do not create Host frame demand.
+     */
+    fun setPreviewVisible(visible: Boolean) {
+        val changed = withPreviewVisibilityLock {
+            val wasVisible = mainPreviewHolders > 0
+            mainPreviewHolders = (mainPreviewHolders + if (visible) 1 else -1).coerceAtLeast(0)
+            val isVisible = mainPreviewHolders > 0
+            if (wasVisible != isVisible) {
+                resetPreviewRequest = true
+                mainPreviewVisible = isVisible
+            }
+            wasVisible != isVisible
+        }
+        if (changed) refreshSignal.trySend(Unit)
+    }
+
+    fun setGuidePreviewVisible(visible: Boolean) {
+        val changed = withPreviewVisibilityLock {
+            val wasVisible = guidePreviewHolders > 0
+            guidePreviewHolders = (guidePreviewHolders + if (visible) 1 else -1).coerceAtLeast(0)
+            val isVisible = guidePreviewHolders > 0
+            if (wasVisible != isVisible) {
+                resetGuidePreviewRequest = true
+                guidePreviewVisible = isVisible
+            }
+            wasVisible != isVisible
+        }
+        if (changed) refreshSignal.trySend(Unit)
+    }
+
     fun setForeground(foreground: Boolean) {
         if (closed) return
         if (this.foreground == foreground) return
         this.foreground = foreground
+        resetPreviewRequest = true
+        resetGuidePreviewRequest = true
         if (!foreground) {
             stopManualMove()
             stopSolarManualMove()
@@ -320,7 +369,9 @@ class RemoteWorkspaceController(
             if (api !== currentApi || credential != controlCredential) return@launch
             _state.update { it.copy(busyCommand = type) }
             try {
-                val result = currentApi.submitCommand(command, credential)
+                val result = currentApi.submitCommand(command, credential) {
+                    api === currentApi && controlCredential == credential && !closed
+                }
                 if (api !== currentApi || credential != controlCredential) return@launch
                 _state.update {
                     it.copy(
@@ -382,7 +433,9 @@ class RemoteWorkspaceController(
             return RemoteEquipmentCommandOutcome.Rejected("device_changed")
         }
         return try {
-            val result = currentApi.submitCommand(command, authorization.credential)
+            val result = currentApi.submitCommand(command, authorization.credential) {
+                authorization.isStillAuthorized(currentApi, controlCredential, _state.value)
+            }
             if (!authorization.isStillAuthorized(api, controlCredential, _state.value)) {
                 RemoteEquipmentCommandOutcome.Rejected("device_changed")
             } else if (result.ok) {
@@ -394,6 +447,9 @@ class RemoteWorkspaceController(
         } catch (failure: CancellationException) {
             throw failure
         } catch (failure: RemoteApiException) {
+            if (!authorization.isStillAuthorized(api, controlCredential, _state.value)) {
+                return RemoteEquipmentCommandOutcome.Rejected("device_changed")
+            }
             if (failure.requiresNewSession) {
                 val message = failure.message ?: "连接已失效，请重新扫码"
                 handleSessionInvalid(message)
@@ -405,6 +461,9 @@ class RemoteWorkspaceController(
                 )
             }
         } catch (failure: Throwable) {
+            if (!authorization.isStillAuthorized(api, controlCredential, _state.value)) {
+                return RemoteEquipmentCommandOutcome.Rejected("device_changed")
+            }
             RemoteEquipmentCommandOutcome.Rejected(failure.message ?: "命令发送失败")
         }
     }
@@ -517,7 +576,13 @@ class RemoteWorkspaceController(
                     } else {
                         RemoteCommands.renewManualMove(token, MANUAL_LEASE_MS)
                     }
-                    val result = currentApi.submitCommand(command, credential)
+                    val result = currentApi.submitCommand(command, credential) {
+                        foreground &&
+                            _state.value.canControl &&
+                            controlCredential === credential &&
+                            _state.value.snapshot?.control?.epoch == current.snapshot?.control?.epoch &&
+                            manualOwnerToken == token
+                    }
                     if (manualOwnerToken != token || controlCredential !== credential) return@launch
                     if (!result.ok) {
                         _state.update {
@@ -562,7 +627,9 @@ class RemoteWorkspaceController(
         val credential = controlCredential
         scope.launch {
             runCatching {
-                currentApi.submitCommand(RemoteCommands.stopManualMove(token), credential)
+                currentApi.submitCommand(RemoteCommands.stopManualMove(token), credential) {
+                    api === currentApi && controlCredential == credential && !closed
+                }
             }
             refreshSignal.trySend(Unit)
         }
@@ -594,7 +661,13 @@ class RemoteWorkspaceController(
                         _state.value.snapshot?.control?.epoch != current.snapshot?.control?.epoch
                     ) break
                     val command = RemoteCommands.solarHoldManualMove(normalized, token, manualMode)
-                    val result = currentApi.submitCommand(command, credential)
+                    val result = currentApi.submitCommand(command, credential) {
+                        foreground &&
+                            _state.value.canControl &&
+                            controlCredential === credential &&
+                            _state.value.snapshot?.control?.epoch == current.snapshot?.control?.epoch &&
+                            solarManualOwnerToken == token
+                    }
                     if (solarManualOwnerToken != token || controlCredential !== credential) return@launch
                     if (!result.ok) {
                         _state.update {
@@ -637,7 +710,9 @@ class RemoteWorkspaceController(
         val credential = controlCredential
         scope.launch {
             runCatching {
-                currentApi.submitCommand(RemoteCommands.solarReleaseManualMove(token), credential)
+                currentApi.submitCommand(RemoteCommands.solarReleaseManualMove(token), credential) {
+                    api === currentApi && controlCredential == credential && !closed
+                }
             }
             refreshSignal.trySend(Unit)
         }
@@ -729,7 +804,9 @@ class RemoteWorkspaceController(
         fun authorized() = api === currentApi && controlCredential == credential && _state.value.canControl
         if (!authorized()) return null
         return try {
-            val reply = currentApi.submitCommand(edit.toCommandJson(), credential)
+            val reply = currentApi.submitCommand(edit.toCommandJson(), credential) {
+                authorized() && !closed
+            }
             if (!authorized() || !reply.ok) return null
             if (preview) reply.result else {
                 refreshSignal.trySend(Unit)
@@ -1079,6 +1156,11 @@ class RemoteWorkspaceController(
                 "主机版本过旧，请更新靛空台"
             )
         }
+        if (snapshot.minimumClientVersion > CLIENT_PROTOCOL_VERSION) {
+            throw RemoteProtocolException(
+                "客户端版本过旧，请更新客户端"
+            )
+        }
     }
 
     private var stackPreviewOverride: Boolean? = null
@@ -1088,7 +1170,9 @@ class RemoteWorkspaceController(
         if (stackPreviewOverride == accumulated) return
         stackPreviewOverride = accumulated
         previewJob?.cancel()
+        previewJob = null
         lastPreviewKey = null
+        lastPreviewRequestAtMs = 0L
         _state.update { it.copy(preview = null) }
         refreshSignal.trySend(Unit)
     }
@@ -1122,81 +1206,162 @@ class RemoteWorkspaceController(
         snapshot: RemoteSnapshot,
         controlCredential: String?
     ) {
-        if (!foreground) return
-        val frames = snapshot.frames
-        val kind = frames.currentKind()
-        val sequence = if (kind == "stack") frames.stack else frames.main
-        if (sequence <= 0L) {
+        if (!foreground || !mainPreviewVisible) {
+            previewJob?.cancel()
+            previewJob = null
             lastPreviewKey = null
+            lastPreviewRequestAtMs = 0L
+            resetPreviewRequest = false
             if (_state.value.preview != null) {
                 _state.update { it.copy(preview = null) }
             }
         } else {
-            val key = "$kind:$sequence"
-            if (key != lastPreviewKey) {
-                lastPreviewKey = key
-                previewJob?.cancel()
-                previewJob = scope.launch {
-                    try {
-                        var actualSequence = sequence
-                        val bytes = currentApi.fetchFrame(kind, controlCredential) { actualSequence = it } ?: return@launch
-                        val bitmap = decodeRemoteImage(bytes) ?: return@launch
-                        _state.update { state ->
-                            if (api === currentApi && lastPreviewKey == key &&
-                                state.snapshot?.frames?.currentKind() == kind) {
-                                state.copy(
-                                    preview = RemotePreviewImage(
-                                        kind = kind,
-                                        sequence = actualSequence,
-                                        bitmap = bitmap,
-                                        receivedAtMs = remoteEpochMillis()
-                                    )
-                                )
-                            } else state
-                        }
-                    } catch (failure: CancellationException) {
-                        throw failure
-                    } catch (failure: RemoteApiException) {
-                        if (failure.requiresNewSession) handleSessionInvalid(failure.message ?: "连接已失效，请重新扫码")
-                    } catch (_: Throwable) {
-                        // A missed preview is retried when the Host publishes the next frame.
-                    }
-                }
-            }
+            updateMainPreview(currentApi, snapshot.frames, controlCredential)
         }
-
-        val guideSequence = frames.guide
-        if (guideSequence <= 0L || controlCredential == null) {
+        if (!foreground || !guidePreviewVisible || controlCredential == null) {
             guidePreviewJob?.cancel()
+            guidePreviewJob = null
             lastGuideSequence = 0L
+            lastGuideRequestAtMs = 0L
+            resetGuidePreviewRequest = false
             if (_state.value.guidePreview != null) {
                 _state.update { it.copy(guidePreview = null) }
             }
-        } else if (guideSequence != lastGuideSequence) {
-            lastGuideSequence = guideSequence
-            guidePreviewJob?.cancel()
-            guidePreviewJob = scope.launch {
-                try {
-                    val bytes = currentApi.fetchFrame("guide", controlCredential) ?: return@launch
-                    val bitmap = decodeRemoteImage(bytes) ?: return@launch
-                    _state.update {
-                        if (api !== currentApi || controlCredential != this@RemoteWorkspaceController.controlCredential ||
-                            !it.isController || lastGuideSequence != guideSequence) return@update it
-                        it.copy(
-                            guidePreview = RemotePreviewImage(
-                                kind = "guide",
-                                sequence = guideSequence,
+        } else {
+            updateGuidePreview(currentApi, snapshot.frames, controlCredential)
+        }
+    }
+
+    private fun updateMainPreview(
+        currentApi: RemoteApi,
+        frames: RemoteFramesInfo,
+        controlCredential: String?
+    ) {
+        val kind = frames.currentKind()
+        val sequence = if (kind == "stack") frames.stack else frames.main
+        val now = remoteEpochMillis()
+        if (resetPreviewRequest) {
+            resetPreviewRequest = false
+            previewJob?.cancel()
+            previewJob = null
+            lastPreviewKey = null
+            lastPreviewRequestAtMs = 0L
+        }
+        if (sequence <= 0L) {
+            if (_state.value.preview != null) {
+                _state.update { it.copy(preview = null) }
+            }
+        }
+        val key = "$kind:$sequence"
+        if (key != lastPreviewKey) {
+            previewJob?.cancel()
+            previewJob = null
+            lastPreviewKey = key
+            lastPreviewRequestAtMs = 0L
+        }
+        if (previewJob?.isActive == true) return
+        val elapsed = now - lastPreviewRequestAtMs
+        if (lastPreviewRequestAtMs != 0L &&
+            elapsed >= 0L && elapsed < PREVIEW_DEMAND_REFRESH_MS
+        ) return
+        lastPreviewRequestAtMs = now
+        previewJob = scope.launch {
+            try {
+                var actualSequence = sequence
+                val cachedSequence = _state.value.preview
+                    ?.takeIf { it.kind == kind }
+                    ?.sequence
+                    ?.takeIf { it > 0L }
+                val bytes = currentApi.fetchFrame(
+                    kind = kind,
+                    controlCredential = controlCredential,
+                    onSequence = { actualSequence = it },
+                    ifNoneMatch = cachedSequence?.let { "\"$it\"" }
+                ) ?: return@launch
+                val bitmap = decodePreviewImage(bytes) ?: return@launch
+                _state.update { state ->
+                    if (api === currentApi && lastPreviewKey == key &&
+                        state.snapshot?.frames?.currentKind() == kind
+                    ) {
+                        state.copy(
+                            preview = RemotePreviewImage(
+                                kind = kind,
+                                sequence = actualSequence,
                                 bitmap = bitmap,
                                 receivedAtMs = remoteEpochMillis()
                             )
                         )
-                    }
-                } catch (failure: CancellationException) {
-                    throw failure
-                } catch (failure: RemoteApiException) {
-                    if (failure.requiresNewSession) handleSessionInvalid(failure.message ?: "连接已失效，请重新扫码")
-                } catch (_: Throwable) {
+                    } else state
                 }
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: RemoteApiException) {
+                if (failure.requiresNewSession) handleSessionInvalid(failure.message ?: "连接已失效，请重新扫码")
+            } catch (_: Throwable) {
+                // The heartbeat retries a missed preview without polling every frame.
+            }
+        }
+    }
+
+    private fun updateGuidePreview(
+        currentApi: RemoteApi,
+        frames: RemoteFramesInfo,
+        controlCredential: String
+    ) {
+        val guideSequence = frames.guide
+        val now = remoteEpochMillis()
+        if (resetGuidePreviewRequest) {
+            resetGuidePreviewRequest = false
+            guidePreviewJob?.cancel()
+            guidePreviewJob = null
+            lastGuideSequence = 0L
+            lastGuideRequestAtMs = 0L
+        }
+        if (guideSequence <= 0L) {
+            if (_state.value.guidePreview != null) {
+                _state.update { it.copy(guidePreview = null) }
+            }
+        }
+        if (guideSequence != lastGuideSequence) {
+            guidePreviewJob?.cancel()
+            guidePreviewJob = null
+            lastGuideSequence = guideSequence
+            lastGuideRequestAtMs = 0L
+        }
+        if (guidePreviewJob?.isActive == true) return
+        val elapsed = now - lastGuideRequestAtMs
+        if (lastGuideRequestAtMs != 0L &&
+            elapsed >= 0L && elapsed < PREVIEW_DEMAND_REFRESH_MS
+        ) return
+        lastGuideRequestAtMs = now
+        guidePreviewJob = scope.launch {
+            try {
+                val cachedSequence = _state.value.guidePreview?.sequence?.takeIf { it > 0L }
+                val bytes = currentApi.fetchFrame(
+                    kind = "guide",
+                    controlCredential = controlCredential,
+                    ifNoneMatch = cachedSequence?.let { "\"$it\"" }
+                ) ?: return@launch
+                val bitmap = decodePreviewImage(bytes) ?: return@launch
+                _state.update {
+                    if (api !== currentApi || controlCredential != this@RemoteWorkspaceController.controlCredential ||
+                        !it.isController || lastGuideSequence != guideSequence
+                    ) return@update it
+                    it.copy(
+                        guidePreview = RemotePreviewImage(
+                            kind = "guide",
+                            sequence = guideSequence,
+                            bitmap = bitmap,
+                            receivedAtMs = remoteEpochMillis()
+                        )
+                    )
+                }
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: RemoteApiException) {
+                if (failure.requiresNewSession) handleSessionInvalid(failure.message ?: "连接已失效，请重新扫码")
+            } catch (_: Throwable) {
+                // The heartbeat retries a missed guide preview.
             }
         }
     }
@@ -1247,7 +1412,7 @@ class RemoteWorkspaceController(
         }
     }
 
-    private fun publishFeedback(ok: Boolean, message: String) {
+    internal fun publishFeedback(ok: Boolean, message: String) {
         _state.update {
             it.copy(feedback = RemoteFeedback(ok, message, remoteEpochMillis()))
         }
@@ -1262,6 +1427,8 @@ class RemoteWorkspaceController(
         guidePreviewJob = null
         lastPreviewKey = null
         lastGuideSequence = 0L
+        lastPreviewRequestAtMs = 0L
+        lastGuideRequestAtMs = 0L
     }
 
     private fun clearManualLease(notifyHost: Boolean) {
@@ -1276,7 +1443,9 @@ class RemoteWorkspaceController(
             if (currentApi != null) {
                 scope.launch {
                     runCatching {
-                        currentApi.submitCommand(RemoteCommands.stopManualMove(token), credential)
+                        currentApi.submitCommand(RemoteCommands.stopManualMove(token), credential) {
+                            api === currentApi && controlCredential == credential && !closed
+                        }
                     }
                 }
             }
@@ -1298,7 +1467,9 @@ class RemoteWorkspaceController(
                         currentApi.submitCommand(
                             RemoteCommands.solarReleaseManualMove(token),
                             credential
-                        )
+                        ) {
+                            api === currentApi && controlCredential == credential && !closed
+                        }
                     }
                 }
             }
@@ -1377,6 +1548,7 @@ class RemoteWorkspaceController(
         cancelControlHeartbeat()
         guidePreviewJob?.cancel()
         lastGuideSequence = 0L
+        lastGuideRequestAtMs = 0L
         cancelFileRequests()
         _state.update { previous ->
             if (!previous.isController) previous else previous.copy(
@@ -1431,6 +1603,17 @@ class RemoteWorkspaceController(
         }
     }
 
+    private fun <T> withPreviewVisibilityLock(block: () -> T): T {
+        while (!previewVisibilityLock.tryLock()) {
+            // Visibility changes only update in-memory holders and flags.
+        }
+        return try {
+            block()
+        } finally {
+            previewVisibilityLock.unlock()
+        }
+    }
+
     private fun publishFilesIfCurrent(
         generation: Long,
         transform: (RemoteFilesState) -> RemoteFilesState
@@ -1477,11 +1660,13 @@ class RemoteWorkspaceController(
 
     private companion object {
         const val REQUIRED_PROTOCOL_VERSION = 2
+        const val CLIENT_PROTOCOL_VERSION = 2
         const val MAX_TARGET_QUERY_LENGTH = 80
         const val MANUAL_LEASE_MS = 1_200
         const val MANUAL_RENEW_INTERVAL_MS = 400L
         const val CONTROL_HEARTBEAT_INTERVAL_MS = 5_000L
         const val CONTROL_RELEASE_TIMEOUT_MS = 1_500L
+        const val PREVIEW_DEMAND_REFRESH_MS = 2_000L
     }
 }
 

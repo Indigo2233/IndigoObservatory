@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="live_public_brand">Indigo Observatory · Live</string>
+    <string name="live_public_status_live">LIVE</string>
+    <string name="live_public_status_paused">PAUSED</string>
+    <string name="live_public_status_ended">ENDED</string>
+    <string name="live_public_status_unavailable">UNAVAILABLE</string>
+    <string name="live_public_status_connecting">Connecting…</string>
+    <string name="live_public_ended_detail">Viewing access ended. Scan the current live code.</string>
+    <string name="live_public_unavailable_detail">Retrying connection…</string>
+    <string name="live_public_waiting_frame">Waiting for image…</string>
+    <string name="live_public_paused_short">Broadcast paused.</string>
+    <string name="live_public_paused_note">Broadcast paused. Showing the last image.</string>
+    <string name="live_public_fullscreen">Full screen</string>
+    <string name="live_public_exit_fullscreen">Exit full screen</string>
+    <string name="live_public_rotate_image">Rotate image</string>
+    <string name="live_public_red_mode">Red light</string>
+    <string name="live_public_normal_mode">Normal light</string>
+    <string name="live_public_source_label">Image source</string>
+    <string name="live_public_source_main">Single frame</string>
+    <string name="live_public_source_stack">Stack</string>
+    <string name="live_public_frame_time">Captured %1$s</string>
+    <string name="live_public_viewer_count">%1$s watching</string>
+    <string name="live_public_stack_stats_title">Live stack</string>
+    <string name="live_public_stack_count">Frames %1$s</string>
+    <string name="live_public_exposure_seconds">Exposure %1$s s</string>
+    <string name="live_public_save_preview">Save preview</string>
+    <string name="live_public_save_started">Download started</string>
+    <string name="live_public_save_failed">Download failed</string>
+    <string name="live_public_image_description">%1$s live image</string>
+</resources>

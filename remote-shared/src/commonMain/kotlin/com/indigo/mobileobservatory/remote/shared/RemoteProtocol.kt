@@ -5,6 +5,7 @@ import com.indigo.mobileobservatory.guide.GuideStar
 import com.indigo.mobileobservatory.guide.GuideVisuals
 import com.indigo.mobileobservatory.camera.GainPreset
 import com.indigo.mobileobservatory.camera.TempHistoryPoint
+import com.indigo.mobileobservatory.sequence.AutofocusRun
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -106,6 +107,7 @@ internal fun parseStateResponse(body: String): RemoteSnapshot {
     val stackObject = root.obj("stack")
     val captureObject = root.obj("capture")
     val recordingObject = root.obj("recording")
+    val autofocusObject = root.obj("autofocus")
     val framesObject = root.obj("frames")
     val solveCaptureObject = root.obj("solveCapture")
     val polarSolveObject = hostObject?.obj("polarSolve")
@@ -152,7 +154,9 @@ internal fun parseStateResponse(body: String): RemoteSnapshot {
             externalPower = powerObject?.bool("externalPower") ?: false,
             batteryOptimized = powerObject?.bool("batteryOptimized") ?: false,
             thermalStatus = powerObject?.integer("thermalStatus") ?: 0,
-            imageFps = powerObject?.dbl("imageFps") ?: 0.0
+            imageFps = powerObject?.dbl("imageFps") ?: 0.0,
+            backgroundRestricted = powerObject?.bool("backgroundRestricted"),
+            storageLow = powerObject?.bool("storageLow")
         ),
         camera = parseCamera(cameraObject, captureObject, activeController),
         planet = if (activeController)
@@ -161,7 +165,7 @@ internal fun parseStateResponse(body: String): RemoteSnapshot {
         focuser = parseFocuser(focuserObject),
         guide = if (activeController)
             parseGuide(guideObject) else RemoteGuideInfo(),
-        sequence = parseSequence(sequenceObject),
+        sequence = parseSequence(sequenceObject, activeController),
         stack = parseStack(stackObject),
         capture = RemoteCaptureInfo(
             targetName = captureObject?.nonEmptyString("targetName"),
@@ -170,6 +174,7 @@ internal fun parseStateResponse(body: String): RemoteSnapshot {
             recordFormat = captureObject?.str("recordFormat") ?: "MP4"
         ),
         recording = parseRecording(recordingObject),
+        autofocus = if (activeController) parseAutofocus(autofocusObject) else null,
         frames = RemoteFramesInfo(
             main = framesObject?.long("main") ?: 0L,
             stack = framesObject?.long("stack") ?: 0L,
@@ -492,7 +497,7 @@ private fun parseGainCapability(cap: JsonObject?): RemoteGainCapabilityInfo? = c
     )
 }
 
-private fun parseSequence(sequence: JsonObject?): RemoteSequenceInfo {
+private fun parseSequence(sequence: JsonObject?, activeController: Boolean): RemoteSequenceInfo {
     val rows = sequence?.arr("rows")
     val targets = sequence?.arr("targets")
     val firstRow = rows?.firstOrNull() as? JsonObject
@@ -531,9 +536,89 @@ private fun parseSequence(sequence: JsonObject?): RemoteSequenceInfo {
         templates = sequence?.stringList("templates").orEmpty(),
         setTemplates = sequence?.stringList("setTemplates").orEmpty(),
         savedTargets = sequence?.stringList("savedTargets").orEmpty(),
-        draft = sequence?.let(::parseSimpleDraft)
+        draft = sequence?.let(::parseSimpleDraft),
+        autofocus = if (activeController) parseAutofocusRuns(sequence?.arr("autofocus")) else emptyList(),
+        altitudeCurve = if (activeController) parseAltitudeCurve(sequence?.arr("altitudeCurve")) else emptyList()
     )
 }
+
+internal fun parseAltitudeCurve(values: JsonArray?): List<Double> =
+    values?.mapNotNull { element ->
+        val value = (element as? JsonPrimitive)?.doubleOrNull ?: return@mapNotNull null
+        value.takeIf { it.isFinite() && it in -90.0..90.0 }
+    }.orEmpty()
+
+private fun parseAutofocusMeasurement(obj: JsonObject?): RemoteAutofocusMeasurementInfo? {
+    if (obj == null) return null
+    val hfr = obj.dbl("hfr")?.takeIf { it.isFinite() && it >= 0.0 } ?: return null
+    val uncertainty = obj.dbl("uncertainty")?.takeIf { it.isFinite() && it >= 0.0 } ?: return null
+    val stars = obj.integer("stars")?.takeIf { it >= 0 } ?: return null
+    return RemoteAutofocusMeasurementInfo(hfr, uncertainty, stars)
+}
+
+private fun parseAutofocusFit(obj: JsonObject?): RemoteAutofocusFitInfo? {
+    if (obj == null) return null
+    val center = obj.dbl("center")?.takeIf(Double::isFinite) ?: return null
+    val scale = obj.dbl("scale")?.takeIf(Double::isFinite) ?: return null
+    val a = obj.dbl("a")?.takeIf(Double::isFinite) ?: return null
+    val b = obj.dbl("b")?.takeIf(Double::isFinite) ?: return null
+    val c = obj.dbl("c")?.takeIf(Double::isFinite) ?: return null
+    return RemoteAutofocusFitInfo(center, scale, a, b, c)
+}
+
+private fun parseAutofocus(obj: JsonObject?): RemoteAutofocusInfo? {
+    if (obj == null) return null
+    val phase = obj.nonEmptyString("phase")?.uppercase() ?: return null
+    val samples = obj.arr("samples")?.mapNotNull { element ->
+        val sample = element as? JsonObject ?: return@mapNotNull null
+        val position = sample.integer("position") ?: return@mapNotNull null
+        val hfr = sample.dbl("hfr")?.takeIf { it.isFinite() && it >= 0.0 } ?: return@mapNotNull null
+        val uncertainty = sample.dbl("uncertainty")?.takeIf { it.isFinite() && it >= 0.0 }
+            ?: return@mapNotNull null
+        val stars = sample.integer("stars")?.takeIf { it >= 0 } ?: return@mapNotNull null
+        RemoteAutofocusSampleInfo(position, hfr, uncertainty, stars)
+    }.orEmpty()
+    return RemoteAutofocusInfo(
+        phase = phase,
+        samples = samples,
+        baseline = parseAutofocusMeasurement(obj.obj("baseline")),
+        fit = parseAutofocusFit(obj.obj("fit")),
+        target = obj.integer("target"),
+        validation = parseAutofocusMeasurement(obj.obj("validation")),
+        sampledPositions = obj.integer("sampledPositions")?.coerceAtLeast(0) ?: samples.size,
+        plannedPositions = obj.integer("plannedPositions")?.coerceAtLeast(0) ?: 0,
+        positionRestored = obj.bool("positionRestored") == true,
+        issue = obj.nonEmptyString("issue")?.uppercase(),
+        detail = obj.nonEmptyString("detail")
+    )
+}
+
+private fun parseAutofocusRuns(values: JsonArray?): List<AutofocusRun> =
+    values?.mapNotNull { element ->
+        val run = element as? JsonObject ?: return@mapNotNull null
+        val atMillis = run.long("atMillis") ?: return@mapNotNull null
+        val position = run.integer("position") ?: return@mapNotNull null
+        val hfr = run.dbl("hfr")?.takeIf { it.isFinite() && it >= 0.0 } ?: return@mapNotNull null
+        val temperatureC = run.dbl("temperatureC")?.takeIf(Double::isFinite)
+        val filter = run.nonEmptyString("filter")
+        val curve = parseAutofocusCurve(run.arr("curve"))
+        AutofocusRun(
+            atMillis = atMillis,
+            temperatureC = temperatureC,
+            filter = filter,
+            position = position,
+            hfr = hfr,
+            curve = curve
+        )
+    }.orEmpty()
+
+private fun parseAutofocusCurve(values: JsonArray?): List<Pair<Int, Double>> =
+    values?.mapNotNull { pointElement ->
+        val point = pointElement as? JsonObject ?: return@mapNotNull null
+        val position = point.integer("position") ?: return@mapNotNull null
+        val hfr = point.dbl("hfr")?.takeIf { it.isFinite() && it >= 0.0 } ?: return@mapNotNull null
+        position to hfr
+    }.orEmpty()
 
 private fun parseStack(stack: JsonObject?): RemoteStackInfo = RemoteStackInfo(
     workbench = stack?.obj("workbench")?.readStackWorkbench(),
@@ -704,8 +789,11 @@ private fun parseAccessories(accessories: JsonObject?): RemoteAccessoriesInfo {
     val cover = accessories?.obj("cover")
     val rotator = accessories?.obj("rotator")
     val powerBox = accessories?.obj("powerBox")
+    val environment = accessories?.obj("environment")
     val powerCapabilities = powerBox?.obj("capabilities")
     val powerTelemetry = powerBox?.obj("telemetry")
+    val heaterMaxLevel = (environment?.integer("heaterMaxLevel") ?: 0).coerceAtLeast(0)
+    val fanMaxLevel = (environment?.integer("fanMaxLevel") ?: 0).coerceAtLeast(0)
     val dcCapabilityCount = powerCapabilities?.arr("dcOutputs")?.size ?: 0
     val usbCapabilityCount = powerCapabilities?.arr("usbOutputs")?.size ?: 0
     val dcOutputs = powerTelemetry?.arr("dcOutputs")?.mapNotNull { element ->
@@ -786,6 +874,14 @@ private fun parseAccessories(accessories: JsonObject?): RemoteAccessoriesInfo {
             usbMasterEnabled = powerTelemetry?.bool("usbMasterEnabled"),
             usbMasterSupported = powerCapabilities?.obj("usbMasterOutput") != null,
             dewHeaters = dewHeaters
+        ),
+        environment = RemoteCameraEnvironmentInfo(
+            heaterSupported = environment?.bool("heaterSupported") ?: false,
+            heaterLevel = (environment?.integer("heaterLevel") ?: 0).coerceIn(0, heaterMaxLevel),
+            heaterMaxLevel = heaterMaxLevel,
+            fanSupported = environment?.bool("fanSupported") ?: false,
+            fanLevel = (environment?.integer("fanLevel") ?: 0).coerceIn(0, fanMaxLevel),
+            fanMaxLevel = fanMaxLevel
         )
     )
 }

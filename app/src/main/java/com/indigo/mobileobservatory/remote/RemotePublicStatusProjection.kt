@@ -64,7 +64,9 @@ private fun buildPublicStatus(root: JSONObject, context: RemoteRequestContext): 
         "batteryPercent",
         "externalPower",
         "thermalStatus",
-        "imageFps"
+        "imageFps",
+        "backgroundRestricted",
+        "storageLow"
     )
     result.put("power", power)
 

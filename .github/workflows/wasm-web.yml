@@ -1,0 +1,211 @@
+name: Wasm Web CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wasm-web-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-unit:
+    name: Wasm build, unit tests, and bundle verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+        with:
+          submodules: recursive
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android,i686-linux-android
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --version 4.1.2 --locked
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Set up Python 3.12.10
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12.10"
+
+      - name: Make Gradle wrapper executable
+        run: chmod +x ./gradlew
+
+      - name: Test automation scripts
+        run: |
+          python -B scripts/tests/test_verify_remote_web_bundle.py
+          python -B scripts/tests/test_run_strict_csp_suite.py
+
+      - name: Compile Kotlin/Wasm and build production distribution
+        run: >-
+          ./gradlew --console=plain
+          -PstellariumNonCommercial=true
+          -PsequenceEnabled=true
+          :remote-shared:compileKotlinWasmJs
+          :remote-shared:wasmJsBrowserDistribution
+
+      - name: Run existing shared and app JVM unit tests
+        run: >-
+          ./gradlew --console=plain --continue
+          -PstellariumNonCommercial=true
+          -PsequenceEnabled=true
+          :remote-shared:testDebugUnitTest
+          :app:testDebugUnitTest
+
+      - name: Prepare packaged Web assets
+        run: >-
+          ./gradlew --console=plain
+          -PstellariumNonCommercial=true
+          -PsequenceEnabled=true
+          :app:prepareRemoteWebAssets
+
+      - name: Verify production bundle, hashes, and packaged assets
+        run: >-
+          python -B scripts/verify_remote_web_bundle.py
+          --dist-dir remote-shared/build/dist/wasmJs/productionExecutable
+          --app-assets-dir app/build/generated/remoteWebAssets/remote/compiled
+          --manifest-out build/remote-web-ci/production-web-manifest.json
+          --report-out build/remote-web-ci/bundle-verification.json
+
+      - name: Upload production Wasm distribution
+        uses: actions/upload-artifact@v4
+        with:
+          name: remote-web-production
+          path: remote-shared/build/dist/wasmJs/productionExecutable/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload bundle verification manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: remote-web-bundle-report
+          path: build/remote-web-ci/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload JVM unit test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wasm-web-jvm-reports
+          path: |
+            app/build/test-results/testDebugUnitTest/
+            app/build/reports/tests/testDebugUnitTest/
+            remote-shared/build/test-results/testDebugUnitTest/
+            remote-shared/build/reports/tests/testDebugUnitTest/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  browser-strict-csp:
+    name: Strict CSP Chromium (15 groups) and WebKit smoke
+    needs: build-and-unit
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+
+      - name: Set up Python 3.12.10
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12.10"
+
+      - name: Install pinned Chrome for Testing
+        id: setup-chrome
+        uses: browser-actions/setup-chrome@v2
+        with:
+          chrome-version: "159.0.8154.112"
+          install-dependencies: true
+
+      - name: Download production Wasm distribution
+        uses: actions/download-artifact@v4
+        with:
+          name: remote-web-production
+          path: remote-shared/build/dist/wasmJs/productionExecutable
+
+      - name: Download bundle verification manifest
+        uses: actions/download-artifact@v4
+        with:
+          name: remote-web-bundle-report
+          path: build/remote-web-ci
+
+      - name: Verify downloaded production bundle hashes
+        run: >-
+          python -B scripts/verify_remote_web_bundle.py
+          --dist-dir remote-shared/build/dist/wasmJs/productionExecutable
+          --expected-manifest build/remote-web-ci/production-web-manifest.json
+          --report-out build/remote-web-ci/browser-bundle-verification.json
+
+      - name: Print browser and Python versions
+        env:
+          CHROME_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
+        run: |
+          python --version
+          "$CHROME_PATH" --version
+
+      - name: Run all 15 strict-CSP browser groups
+        env:
+          CHROME_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
+          PYTHONUNBUFFERED: "1"
+        run: >-
+          python -B scripts/remote_web/run_strict_csp_suite.py
+          --repo-root "$GITHUB_WORKSPACE"
+          --chrome "$CHROME_PATH"
+          --logs-dir "$GITHUB_WORKSPACE/build/remote-web-ci/logs"
+          --artifacts-dir "$GITHUB_WORKSPACE/build/remote-web-ci/artifacts"
+
+      - name: Install pinned Playwright and Pillow
+        run: |
+          python -m pip install --disable-pip-version-check playwright==1.58.0 pillow==12.3.0
+
+      - name: Install Playwright WebKit with Linux dependencies
+        run: python -m playwright install --with-deps webkit
+
+      - name: Run Playwright WebKit strict-CSP smoke
+        env:
+          PYTHONUNBUFFERED: "1"
+        run: >-
+          python -B scripts/remote_web/test_webkit_smoke.py
+          --dist-dir "$GITHUB_WORKSPACE/remote-shared/build/dist/wasmJs/productionExecutable"
+          --mode both
+          --timeout 60
+          --artifacts-dir "$GITHUB_WORKSPACE/build/remote-web-ci/artifacts/webkit_smoke"
+
+      - name: Publish browser summary
+        if: always()
+        run: |
+          if [ -f build/remote-web-ci/logs/summary.md ]; then
+            cat build/remote-web-ci/logs/summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload browser logs and artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wasm-web-browser-results
+          path: |
+            build/remote-web-ci/
+            build/remote-web-polar/
+          if-no-files-found: ignore
+          retention-days: 7

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="camera_environment_title">相机环境</string>
+    <string name="camera_environment_hint">更改立即生效。</string>
+    <string name="camera_environment_heater">防结露加热</string>
+    <string name="camera_environment_fan">风扇速度</string>
+</resources>

@@ -47,8 +47,38 @@ actual fun parseStarMapTime(text: String): Long? {
 
 private val STAR_MAP_TIME_PATTERN = Regex("""^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})$""")
 
+private const val STAR_MAP_STORAGE_KEY = "indigo-observatory.star-map.preferences.v1"
+
+@JsFun(
+    "(key) => { try { const storage = globalThis.localStorage; " +
+        "return storage ? (storage.getItem(key) || '') : ''; } catch (_) { return ''; } }"
+)
+private external fun readStarMapLocalStorage(key: String): String
+
+@JsFun(
+    "(key, value) => { try { const storage = globalThis.localStorage; " +
+        "if (storage) storage.setItem(key, value); } catch (_) { } }"
+)
+private external fun writeStarMapLocalStorage(key: String, value: String)
+
+@JsFun(
+    "(key) => { try { const storage = globalThis.localStorage; " +
+        "if (storage) storage.removeItem(key); } catch (_) { } }"
+)
+private external fun removeStarMapLocalStorage(key: String)
+
+private class LocalStorageStarMapPreferenceStorage : StarMapPreferenceStorage {
+    override fun read(): String? =
+        readStarMapLocalStorage(STAR_MAP_STORAGE_KEY).takeIf { it.isNotEmpty() }
+
+    override fun write(value: String?) {
+        if (value == null) removeStarMapLocalStorage(STAR_MAP_STORAGE_KEY)
+        else writeStarMapLocalStorage(STAR_MAP_STORAGE_KEY, value)
+    }
+}
+
 private class WasmStarMapPlatform : StarMapPlatform {
-    private val preferences = mutableMapOf<String, String>()
+    private val preferences = StarMapPreferenceStore(LocalStorageStarMapPreferenceStorage())
 
     override val supportsOrientationSensor: Boolean = false
     override val supportsOnlineSurvey: Boolean = false
@@ -56,10 +86,10 @@ private class WasmStarMapPlatform : StarMapPlatform {
 
     override fun nowEpochMillis(): Long = starMapJsNow().toLong()
 
-    override fun getPreference(key: String): String? = preferences[key]
+    override fun getPreference(key: String): String? = preferences.get(key)
 
     override fun putPreference(key: String, value: String?) {
-        if (value == null) preferences.remove(key) else preferences[key] = value
+        preferences.put(key, value)
     }
 
 }

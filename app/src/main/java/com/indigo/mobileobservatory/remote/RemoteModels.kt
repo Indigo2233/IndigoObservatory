@@ -123,7 +123,9 @@ data class RemoteObservatoryState(
     val externalPower: Boolean = false,
     val batteryOptimized: Boolean = false,
     val thermalStatus: Int = 0,
-    val message: String? = null
+    val message: String? = null,
+    val backgroundRestricted: Boolean? = null,
+    val storageLow: Boolean? = null
 )
 
 internal data class RemoteCredentials(
@@ -147,12 +149,15 @@ data class RemotePowerSnapshot(
     val batteryPercent: Int? = null,
     val externalPower: Boolean = false,
     val batteryOptimized: Boolean = false,
-    val thermalStatus: Int = 0
+    val thermalStatus: Int = 0,
+    val backgroundRestricted: Boolean = false,
+    val storageLow: Boolean = false
 )
 
 internal interface RemoteHostPort {
     fun statusJson(context: RemoteRequestContext, clients: Int): String
     fun frame(kind: String): EncodedRemoteFrame?
+    fun frameRequested(kind: String) {}
     fun execute(context: RemoteRequestContext, command: RemoteCommandEnvelope): String
     fun clientsChanged(clients: Int)
 }

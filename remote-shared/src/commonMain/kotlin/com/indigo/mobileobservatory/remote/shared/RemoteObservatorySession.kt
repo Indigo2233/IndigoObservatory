@@ -8,8 +8,13 @@ import com.indigo.mobileobservatory.camera.GainValueNormalizer
 import com.indigo.mobileobservatory.stacking.CalibrationType
 import com.indigo.mobileobservatory.ui.components.RecordLimit
 import com.indigo.mobileobservatory.ui.components.RecordLimitType
+import com.indigo.mobileobservatory.ui.model.ObservatoryCameraEnvironmentUi
 import com.indigo.mobileobservatory.ui.model.ObservatoryCameraUi
 import com.indigo.mobileobservatory.ui.model.ObservatoryCapabilities
+import com.indigo.mobileobservatory.ui.model.ObservatoryAutofocusFitUi
+import com.indigo.mobileobservatory.ui.model.ObservatoryAutofocusMeasurementUi
+import com.indigo.mobileobservatory.ui.model.ObservatoryAutofocusProgressUi
+import com.indigo.mobileobservatory.ui.model.ObservatoryAutofocusSampleUi
 import com.indigo.mobileobservatory.ui.model.ObservatoryControlActions
 import com.indigo.mobileobservatory.ui.model.ObservatoryControlUi
 import com.indigo.mobileobservatory.ui.model.ObservatoryCoverUi
@@ -88,8 +93,11 @@ fun RemoteUiState.toObservatorySessionUi(includePreviews: Boolean = true): Obser
     val privateAccess = canControl && snap?.role == RemoteWorkspaceRole.CONTROL && snap.control.isController
     val capabilities = if (snap == null) ObservatoryCapabilities() else ObservatoryCapabilities(
         camera = snap.supports("camera.exposure") || snap.supports("camera.gain"),
+        cameraEnvironment = snap.supports("camera.environment"),
         mount = snap.supports("mount.goto") || snap.supports("mount.connect"),
         guide = snap.supports("guide.control") || snap.supports("guide.cameraSettings"),
+        guideControl = snap.supports("guide.control"),
+        guideSettings = snap.supports("guide.cameraSettings"),
         planTasks = snap.supports("sequence.simple") || snap.supports("stack.control"),
         sequence = snap.supports("sequence.simple"),
         sequenceTargetAdd = false,
@@ -99,6 +107,8 @@ fun RemoteUiState.toObservatorySessionUi(includePreviews: Boolean = true): Obser
         polarAxis = snap.supports("polar.axis"),
         polarWorkflow = snap.supports("polar.workflow"),
         solarScan = snap.supports("solar.scan"),
+        solarRoi = snap.supports("solar.roi"),
+        virtualObservation = snap.supports("camera.virtualObservation"),
         accessories = snap.supports("filterWheel.control") ||
             snap.supports("cover.control") ||
             snap.supports("rotator.control") ||
@@ -107,6 +117,7 @@ fun RemoteUiState.toObservatorySessionUi(includePreviews: Boolean = true): Obser
         filesWrite = privateAccess && snap.supports("files.browse"),
         filesImport = privateAccess && snap.supports("files.import"),
         filesDownload = privateAccess && snap.supports("files.browse"),
+        filesTrash = privateAccess && snap.supports("files.browse") && snap.supports("files.trash"),
         imageEdit = false,
         postStack = false,
         starMap = snap.supports("mount.goto") || snap.supports("mount.manualLease"),
@@ -122,6 +133,9 @@ fun RemoteUiState.toObservatorySessionUi(includePreviews: Boolean = true): Obser
     val camera = snap?.let { mapCamera(it, this) } ?: ObservatoryCameraUi()
     val mount = snap?.let { mapMount(it, this) } ?: ObservatoryMountUi()
     val guide = snap?.let { mapGuide(it, privateAccess) } ?: ObservatoryGuideUi()
+    val autofocusProgress = if (privateAccess) {
+        snap?.autofocus?.toObservatoryAutofocusUi()
+    } else null
     val sequence = snap?.sequence?.let {
         ObservatorySequenceUi(
             treeEditor = it.treeEditor,
@@ -156,6 +170,9 @@ fun RemoteUiState.toObservatorySessionUi(includePreviews: Boolean = true): Obser
             setTemplates = it.setTemplates,
             savedTargets = it.savedTargets,
             draft = it.draft,
+            autofocus = if (privateAccess) it.autofocus else emptyList(),
+            autofocusProgress = autofocusProgress,
+            altitudeCurve = if (privateAccess) it.altitudeCurve else emptyList(),
             applying = busyCommand?.startsWith("sequence.") == true
         )
     } ?: ObservatorySequenceUi()
@@ -309,6 +326,43 @@ fun RemoteUiState.toObservatorySessionUi(includePreviews: Boolean = true): Obser
     )
 }
 
+private fun RemoteAutofocusInfo.toObservatoryAutofocusUi(): ObservatoryAutofocusProgressUi? {
+    val phase = phase.takeIf(String::isNotBlank) ?: return null
+    fun RemoteAutofocusMeasurementInfo.toUi() = ObservatoryAutofocusMeasurementUi(
+        hfr = hfr,
+        uncertainty = uncertainty,
+        stars = stars
+    )
+    return ObservatoryAutofocusProgressUi(
+        phase = phase,
+        samples = samples.map { sample ->
+            ObservatoryAutofocusSampleUi(
+                position = sample.position,
+                hfr = sample.hfr,
+                uncertainty = sample.uncertainty,
+                stars = sample.stars
+            )
+        },
+        baseline = baseline?.toUi(),
+        fit = fit?.let { value ->
+            ObservatoryAutofocusFitUi(
+                center = value.center,
+                scale = value.scale,
+                a = value.a,
+                b = value.b,
+                c = value.c
+            )
+        },
+        target = target,
+        validation = validation?.toUi(),
+        sampledPositions = sampledPositions.coerceAtLeast(0),
+        plannedPositions = plannedPositions.coerceAtLeast(0),
+        positionRestored = positionRestored,
+        issue = issue,
+        detail = detail
+    )
+}
+
 private fun mapCamera(snapshot: RemoteSnapshot, state: RemoteUiState): ObservatoryCameraUi {
     val camera = snapshot.camera
     val gain = camera.gainCapability?.let { info ->
@@ -423,7 +477,18 @@ private fun mapCamera(snapshot: RemoteSnapshot, state: RemoteUiState): Observato
             frameCount = recording.frameCount,
             durationMs = recording.durationMs,
             bytes = recording.bytes
-        )
+        ),
+        environment = if (snapshot.supports("camera.environment")) {
+            val env = snapshot.accessories.environment
+            ObservatoryCameraEnvironmentUi(
+                heaterSupported = env.heaterSupported,
+                heaterLevel = env.heaterLevel,
+                heaterMaxLevel = env.heaterMaxLevel,
+                fanSupported = env.fanSupported,
+                fanLevel = env.fanLevel,
+                fanMaxLevel = env.fanMaxLevel
+            )
+        } else ObservatoryCameraEnvironmentUi()
     )
 }
 

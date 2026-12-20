@@ -46,7 +46,14 @@ private val focalSpec = GuideNumberSpec("0", "10000", "1", 2, blankIsZero = true
 private val guideRateSpec = GuideNumberSpec("0.1", "1", "0.1", 2)
 
 @Composable
-fun SharedGuideSettingsDialog(guide: ObservatoryGuideUi, actions: ObservatoryGuideActions, onDismiss: () -> Unit, guiding: Boolean, exposing: Boolean) {
+fun SharedGuideSettingsDialog(
+    guide: ObservatoryGuideUi,
+    actions: ObservatoryGuideActions,
+    onDismiss: () -> Unit,
+    guiding: Boolean,
+    exposing: Boolean,
+    canGuideControl: Boolean = true
+) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     val labels = listOf(Res.string.guide_camera, Res.string.calibration, Res.string.gw_algorithms, Res.string.gw_optics)
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -71,7 +78,7 @@ fun SharedGuideSettingsDialog(guide: ObservatoryGuideUi, actions: ObservatoryGui
                                 }
                             }
                             Divider(Modifier.width(1.dp).fillMaxHeight())
-                            GuideSettingsContent(guide, actions, tab, Modifier.weight(1f).fillMaxHeight())
+                            GuideSettingsContent(guide, actions, tab, canGuideControl, Modifier.weight(1f).fillMaxHeight())
                         }
                     } else {
                         Column(Modifier.fillMaxSize()) {
@@ -81,7 +88,7 @@ fun SharedGuideSettingsDialog(guide: ObservatoryGuideUi, actions: ObservatoryGui
                                     GuideSettingsCategory(stringResource(label), tab == index, { tab = index })
                                 }
                             }
-                            GuideSettingsContent(guide, actions, tab, Modifier.weight(1f).fillMaxWidth())
+                            GuideSettingsContent(guide, actions, tab, canGuideControl, Modifier.weight(1f).fillMaxWidth())
                         }
                     }
                 }
@@ -89,8 +96,8 @@ fun SharedGuideSettingsDialog(guide: ObservatoryGuideUi, actions: ObservatoryGui
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (guiding) OutlinedButton(onClick = { actions.stopGuiding() }) { Text(stringResource(Res.string.gw_stop_guiding)) }
-                        if (exposing) OutlinedButton(onClick = { actions.setExposureRunning(false) }) { Text(stringResource(Res.string.gw_stop_exposure)) }
+                        if (canGuideControl && guiding) OutlinedButton(onClick = { actions.stopGuiding() }) { Text(stringResource(Res.string.gw_stop_guiding)) }
+                        if (canGuideControl && exposing) OutlinedButton(onClick = { actions.setExposureRunning(false) }) { Text(stringResource(Res.string.gw_stop_exposure)) }
                     }
                     TextButton(onClick = onDismiss, modifier = Modifier.testTag("guide-settings-close")) { Text(stringResource(Res.string.close)) }
                 }
@@ -109,14 +116,20 @@ private fun GuideSettingsCategory(label: String, selected: Boolean, onSelect: ()
 }
 
 @Composable
-private fun GuideSettingsContent(guide: ObservatoryGuideUi, actions: ObservatoryGuideActions, tab: Int, modifier: Modifier) {
+private fun GuideSettingsContent(
+    guide: ObservatoryGuideUi,
+    actions: ObservatoryGuideActions,
+    tab: Int,
+    canGuideControl: Boolean,
+    modifier: Modifier
+) {
     // Each category owns its scroll position; selecting a category starts at its heading.
     key(tab) {
         Column(modifier.verticalScroll(rememberScrollState()).padding(20.dp).testTag("guide-settings-content"),
             verticalArrangement = Arrangement.spacedBy(16.dp)) {
             when (tab) {
                 0 -> GuideCameraSettings(guide, actions)
-                1 -> GuideCalibrationSettings(guide, actions)
+                1 -> GuideCalibrationSettings(guide, actions, canGuideControl)
                 2 -> GuideAlgorithmSettings(guide, actions)
                 3 -> GuideOpticsSettings(guide, actions)
             }
@@ -145,7 +158,11 @@ private fun GuideCameraSettings(guide: ObservatoryGuideUi, actions: ObservatoryG
 }
 
 @Composable
-private fun GuideCalibrationSettings(guide: ObservatoryGuideUi, actions: ObservatoryGuideActions) {
+private fun GuideCalibrationSettings(
+    guide: ObservatoryGuideUi,
+    actions: ObservatoryGuideActions,
+    canGuideControl: Boolean
+) {
     val details = guide.details
     val calibrating = guide.calibrating
     val running = guide.running || guide.autoStarting
@@ -192,7 +209,8 @@ private fun GuideCalibrationSettings(guide: ObservatoryGuideUi, actions: Observa
         }), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary) }
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedButton(onClick = { if (calibrating) actions.stopGuiding() else actions.startCalibration() }, enabled = !running) {
+        OutlinedButton(onClick = { if (calibrating) actions.stopGuiding() else actions.startCalibration() },
+            enabled = canGuideControl && !running) {
             Text(stringResource(if (calibrating) Res.string.gw_stop_guiding else Res.string.calibration))
         }
         TextButton(onClick = actions::clearCalibration, enabled = !calibrating && !running) { Text(stringResource(Res.string.clear)) }

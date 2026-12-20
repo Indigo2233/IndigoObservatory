@@ -961,9 +961,27 @@
     const $ = id => document.getElementById(id);
     let state = null;
     let polling = false;
+    let refreshTimer = null;
+    let stateAbort = null;
+    let authRequired = false;
+    let connected = false;
+    let pageDisposed = false;
     let retryMs = 500;
-    let lastImageKey = "";
-    let lastGuideSequence = -1;
+    const STATE_POLL_MS = 1000;
+    const FRAME_HEARTBEAT_MS = 3000;
+    const FRAME_REQUEST_TIMEOUT_MS = 4000;
+    const frameChannels = {
+      main: {etag: "", objectUrl: "", lastStateSequence: 0},
+      stack: {etag: "", objectUrl: "", lastStateSequence: 0},
+      guide: {etag: "", objectUrl: "", lastStateSequence: 0}
+    };
+    let frameTimer = null;
+    let framePumpAbort = null;
+    let framePumpInFlight = false;
+    let framePumpImmediate = false;
+    let activePreferredSource = "";
+    let hadMainDemand = false;
+    let hadGuideDemand = false;
     let sequenceInputsReady = false;
     let sequenceInputsRevision = null;
     let holdOwner = null;
@@ -1008,30 +1026,330 @@
       return result;
     }
 
+    function canPoll() {
+      return !pageDisposed && !document.hidden && !authRequired;
+    }
+
+    function canUseFrames() {
+      return !pageDisposed && state !== null && connected && !authRequired && !document.hidden;
+    }
+
+    function preferredFrameSource() {
+      return state?.frames?.preferred === "stack" ? "stack" : "main";
+    }
+
+    function isActiveController() {
+      return state?.role === "control" && state?.control?.isController === true;
+    }
+
+    function hasMainFrameDemand() {
+      return canUseFrames() && state?.camera?.previewPaused !== true;
+    }
+
+    function hasGuideFrameDemand() {
+      if (!hasMainFrameDemand() || !isActiveController()) return false;
+      return state?.guide?.running === true ||
+        state?.guide?.calibrating === true ||
+        Number(state?.frames?.guide || 0) > 0;
+    }
+
+    function stopFramePump() {
+      if (frameTimer !== null) {
+        clearTimeout(frameTimer);
+        frameTimer = null;
+      }
+      if (framePumpAbort) {
+        framePumpAbort.abort();
+        framePumpAbort = null;
+      }
+      framePumpImmediate = false;
+    }
+
+    function stopAllRequests() {
+      if (refreshTimer !== null) {
+        clearTimeout(refreshTimer);
+        refreshTimer = null;
+      }
+      if (stateAbort) {
+        stateAbort.abort();
+        stateAbort = null;
+      }
+      stopFramePump();
+    }
+
+    function clearFrameChannel(kind) {
+      const channel = frameChannels[kind];
+      if (!channel) return;
+      if (channel.objectUrl) URL.revokeObjectURL(channel.objectUrl);
+      channel.objectUrl = "";
+      channel.etag = "";
+      channel.lastStateSequence = 0;
+      const image = kind === "guide" ? $("guideImage") : $("mainImage");
+      if (image) image.removeAttribute("src");
+    }
+
+    function clearAllFrames() {
+      Object.keys(frameChannels).forEach(clearFrameChannel);
+      $("mainImage").style.visibility = "hidden";
+      $("noImage").style.display = "grid";
+    }
+
+    function handleUnauthorized() {
+      authRequired = true;
+      connected = false;
+      stopAllRequests();
+      state = null;
+      clearAllFrames();
+      $("auth").classList.add("show");
+      $("connection").textContent = "连接中断";
+      $("connection").className = "offline";
+    }
+
+    function scheduleRefresh(delay) {
+      if (refreshTimer !== null) {
+        clearTimeout(refreshTimer);
+        refreshTimer = null;
+      }
+      if (!canPoll()) return;
+      refreshTimer = setTimeout(() => {
+        refreshTimer = null;
+        refresh();
+      }, Math.max(0, delay));
+    }
+
     async function refresh() {
-      if (polling) return;
+      if (polling || !canPoll()) return;
       polling = true;
+      if (refreshTimer !== null) {
+        clearTimeout(refreshTimer);
+        refreshTimer = null;
+      }
+      const controller = new AbortController();
+      stateAbort = controller;
       try {
-        const response = await fetch("/api/v1/state", {cache: "no-store", credentials: "same-origin"});
+        const response = await fetch("/api/v1/state", {
+          cache: "no-store",
+          credentials: "same-origin",
+          signal: controller.signal
+        });
+        if (controller.signal.aborted || !canPoll()) return;
         if (response.status === 401) {
-          $("auth").classList.add("show");
-          throw new Error("unauthorized");
+          handleUnauthorized();
+          return;
         }
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const nextState = await response.json();
+        if (controller.signal.aborted || !canPoll()) return;
         $("auth").classList.remove("show");
-        state = await response.json();
+        state = nextState;
+        authRequired = false;
+        connected = true;
         retryMs = 500;
         $("connection").textContent = "已连接";
         $("connection").className = "online";
         render(state);
       } catch (error) {
+        if (controller.signal.aborted || !canPoll() || error?.name === "AbortError") return;
+        connected = false;
+        stopFramePump();
         $("connection").textContent = "连接中断";
         $("connection").className = "offline";
         retryMs = Math.min(8000, retryMs * 1.7);
       } finally {
+        if (stateAbort === controller) stateAbort = null;
         polling = false;
-        setTimeout(refresh, retryMs);
+        if (canPoll()) {
+          scheduleRefresh(connected ? STATE_POLL_MS : retryMs);
+        }
       }
+    }
+
+    function syncFrameDisplay() {
+      if (isActiveController()) {
+        const guide = frameChannels.guide;
+        const guideImage = $("guideImage");
+        if (guide.objectUrl) {
+          if (guideImage.getAttribute("src") !== guide.objectUrl) guideImage.src = guide.objectUrl;
+        } else {
+          guideImage.removeAttribute("src");
+        }
+      } else {
+        clearFrameChannel("guide");
+      }
+
+      const preferred = preferredFrameSource();
+      const channel = frameChannels[preferred];
+      const image = $("mainImage");
+      if (channel.objectUrl) {
+        if (image.getAttribute("src") !== channel.objectUrl) image.src = channel.objectUrl;
+        image.style.visibility = "visible";
+        $("noImage").style.display = "none";
+      } else {
+        image.removeAttribute("src");
+        image.style.visibility = "hidden";
+        $("noImage").style.display = "grid";
+      }
+    }
+
+    function syncFrameDemand() {
+      const mainDemand = hasMainFrameDemand();
+      const guideDemand = hasGuideFrameDemand();
+      const preferred = preferredFrameSource();
+      const preferredChannel = frameChannels[preferred];
+      const preferredSequence = Number(state?.frames?.[preferred] || 0);
+      const guideSequence = Number(state?.frames?.guide || 0);
+
+      let immediate = false;
+      if (mainDemand) {
+        if (!hadMainDemand || activePreferredSource !== preferred) immediate = true;
+        if (preferredSequence !== preferredChannel.lastStateSequence) immediate = true;
+        preferredChannel.lastStateSequence = preferredSequence;
+        activePreferredSource = preferred;
+      } else {
+        activePreferredSource = "";
+      }
+      if (guideDemand) {
+        if (!hadGuideDemand) immediate = true;
+        if (guideSequence !== frameChannels.guide.lastStateSequence) immediate = true;
+        frameChannels.guide.lastStateSequence = guideSequence;
+      }
+      hadMainDemand = mainDemand;
+      hadGuideDemand = guideDemand;
+
+      if (!mainDemand && !guideDemand) {
+        stopFramePump();
+        return;
+      }
+      if (framePumpInFlight) {
+        if (immediate) framePumpImmediate = true;
+        return;
+      }
+      if (immediate || frameTimer === null) {
+        if (frameTimer !== null) {
+          clearTimeout(frameTimer);
+          frameTimer = null;
+        }
+        pumpFrames();
+      }
+    }
+
+    function scheduleFrameHeartbeat(delay) {
+      if (frameTimer !== null) {
+        clearTimeout(frameTimer);
+        frameTimer = null;
+      }
+      if (!hasMainFrameDemand() && !hasGuideFrameDemand()) return;
+      frameTimer = setTimeout(() => {
+        frameTimer = null;
+        pumpFrames();
+      }, Math.max(0, delay));
+    }
+
+    async function pumpFrames() {
+      if (framePumpInFlight) {
+        framePumpImmediate = true;
+        return;
+      }
+      if (!hasMainFrameDemand() && !hasGuideFrameDemand()) {
+        stopFramePump();
+        return;
+      }
+      if (frameTimer !== null) {
+        clearTimeout(frameTimer);
+        frameTimer = null;
+      }
+      framePumpInFlight = true;
+      framePumpImmediate = false;
+      const controller = new AbortController();
+      framePumpAbort = controller;
+      const startedAt = Date.now();
+      const timeout = setTimeout(() => controller.abort(), FRAME_REQUEST_TIMEOUT_MS);
+      try {
+        if (hasMainFrameDemand()) {
+          await requestLiveFrame(preferredFrameSource(), controller.signal);
+        }
+        if (!controller.signal.aborted && hasGuideFrameDemand()) {
+          await requestLiveFrame("guide", controller.signal);
+        }
+      } finally {
+        clearTimeout(timeout);
+        if (framePumpAbort === controller) framePumpAbort = null;
+        framePumpInFlight = false;
+        if (hasMainFrameDemand() || hasGuideFrameDemand()) {
+          if (framePumpImmediate || controller.signal.aborted) {
+            framePumpImmediate = false;
+            pumpFrames();
+          } else {
+            const elapsed = Date.now() - startedAt;
+            scheduleFrameHeartbeat(Math.max(0, FRAME_HEARTBEAT_MS - elapsed));
+          }
+        } else {
+          framePumpImmediate = false;
+        }
+      }
+    }
+
+    async function requestLiveFrame(kind, signal) {
+      const channel = frameChannels[kind];
+      if (!channel) return;
+      const headers = {};
+      if (channel.etag) headers["If-None-Match"] = channel.etag;
+      let response;
+      try {
+        response = await fetch(`/api/v1/frame/${kind}.jpg`, {
+          method: "GET",
+          cache: "no-store",
+          credentials: "same-origin",
+          headers,
+          signal
+        });
+      } catch (_) {
+        return;
+      }
+      if (signal.aborted) return;
+      if (response.status === 304) {
+        const etag = response.headers.get("ETag");
+        if (etag) channel.etag = etag;
+        return;
+      }
+      if (response.status === 204) return;
+      if (response.status === 401) {
+        handleUnauthorized();
+        return;
+      }
+      if (response.status === 403) {
+        if (kind !== "guide") handleUnauthorized();
+        return;
+      }
+      if (!response.ok) return;
+      let blob;
+      try {
+        blob = await response.blob();
+      } catch (_) {
+        return;
+      }
+      if (signal.aborted || blob.size <= 0) return;
+      if (kind === "guide" && !hasGuideFrameDemand()) return;
+      if (kind !== "guide" && !hasMainFrameDemand()) return;
+
+      const nextUrl = URL.createObjectURL(blob);
+      const previousUrl = channel.objectUrl;
+      channel.objectUrl = nextUrl;
+      const etag = response.headers.get("ETag");
+      if (etag) channel.etag = etag;
+
+      if (kind === "guide") {
+        if (isActiveController()) {
+          $("guideImage").src = nextUrl;
+        } else {
+          URL.revokeObjectURL(nextUrl);
+          channel.objectUrl = previousUrl;
+          return;
+        }
+      } else if (kind === preferredFrameSource()) {
+        syncFrameDisplay();
+      }
+      if (previousUrl) URL.revokeObjectURL(previousUrl);
     }
 
     function selectTool(name) {
@@ -1081,22 +1399,8 @@
       setText("cameraFps", `${Number(s.camera.fps || 0).toFixed(1)} FPS`);
       setText("frameMode", s.frames.preferred === "stack" ? `叠加 · ${s.stack.accepted} 张` : "相机预览");
 
-      const preferred = s.frames.preferred || "main";
-      const sequence = s.frames[preferred] || 0;
-      const imageKey = `${preferred}:${sequence}`;
-      if (sequence > 0 && imageKey !== lastImageKey) {
-        lastImageKey = imageKey;
-        $("mainImage").src = `/api/v1/frame/${preferred}.jpg?v=${sequence}`;
-        $("mainImage").style.visibility = "visible";
-        $("noImage").style.display = "none";
-      } else if (!sequence) {
-        $("mainImage").style.visibility = "hidden";
-        $("noImage").style.display = "grid";
-      }
-      if (s.frames.guide > 0 && s.frames.guide !== lastGuideSequence) {
-        lastGuideSequence = s.frames.guide;
-        $("guideImage").src = `/api/v1/frame/guide.jpg?v=${s.frames.guide}`;
-      }
+      syncFrameDisplay();
+      syncFrameDemand();
 
       $("guideBadge").textContent = s.guide.calibrating ? "校准中" : s.guide.running ? (s.guide.locked ? "锁定" : "丢星") : "未运行";
       $("guideBadge").className = `badge ${s.guide.running && s.guide.locked ? "good" : s.guide.running ? "warn" : ""}`;
@@ -1278,13 +1582,33 @@
     });
     window.addEventListener("blur", releaseHold);
     document.addEventListener("visibilitychange", () => {
-      if (document.hidden) releaseHold();
+      if (document.hidden) {
+        releaseHold();
+        stopAllRequests();
+      } else if (!authRequired) {
+        refresh();
+        syncFrameDemand();
+      }
+    });
+    window.addEventListener("pagehide", () => {
+      pageDisposed = true;
+      releaseHold();
+      stopAllRequests();
+      clearAllFrames();
+    });
+    window.addEventListener("pageshow", event => {
+      if (!event.persisted) return;
+      pageDisposed = false;
+      if (!document.hidden && !authRequired) {
+        refresh();
+        syncFrameDemand();
+      }
     });
     window.addEventListener("resize", () => {
       if (state) drawGuide(state.guide.history || []);
     });
 
-    setInterval(refresh, 1000);
+    syncFrameDisplay();
     refresh();
   </script>
 </body>

@@ -28,6 +28,13 @@ import com.indigo.mobileobservatory.ui.model.ObservatoryVirtualObservationAction
 import com.indigo.mobileobservatory.ui.model.ObservatoryVirtualObservationUi
 import org.jetbrains.compose.resources.stringResource
 
+/** The shared preview menu offers Start only while an authorized virtual session is idle. */
+internal fun canStartVirtualObservation(
+    capability: Boolean,
+    canControl: Boolean,
+    virtual: ObservatoryVirtualObservationUi?
+): Boolean = capability && canControl && virtual?.active != true && virtual?.busy != true
+
 /** Direct migration of the capture-preview virtual observation controls. */
 @Composable
 fun CaptureVirtualObservationMenu(

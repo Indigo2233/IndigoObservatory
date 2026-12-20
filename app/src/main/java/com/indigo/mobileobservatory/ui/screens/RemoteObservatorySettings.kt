@@ -10,6 +10,8 @@ import android.os.PowerManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -18,8 +20,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -27,8 +31,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -39,6 +45,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -72,6 +79,119 @@ internal fun RemoteObservatorySettingsPage(viewModel: CameraViewModel) {
     val powerManager = remember { context.getSystemService(PowerManager::class.java) }
     val state by viewModel.remoteObservatory.state.collectAsStateWithPageLifecycle()
     val clientState by viewModel.remoteClient.state.collectAsStateWithPageLifecycle()
+    val liveBroadcast = viewModel.remoteObservatory.liveBroadcast
+    val liveBroadcastState by liveBroadcast.state.collectAsStateWithPageLifecycle()
+    val liveStack by viewModel.liveStackState.collectAsStateWithPageLifecycle()
+    val chineseUi = context.resources.configuration.locales[0].language.startsWith("zh")
+    val liveActionFailed = if (chineseUi) {
+        "直播操作失败，请重试。"
+    } else {
+        "Live broadcast action failed. Try again."
+    }
+    val remoteControlCardTitle = if (chineseUi) "远程控制权" else "Remote control"
+    val revokeControlLabel = if (chineseUi) "收回远程控制权" else "Revoke remote control"
+    val revokeControlDialogTitle = if (chineseUi) "收回远程控制权？" else "Revoke remote control?"
+    val revokeControlHint = if (chineseUi) {
+        "旧远程控制会立即失效，手动移动会停止；本机摄影继续。"
+    } else {
+        "Remote control ends and manual motion stops. Host capture continues."
+    }
+    val revokeControlConfirm = if (chineseUi) "收回" else "Revoke"
+    var liveDraft by remember(liveBroadcast) { mutableStateOf(liveBroadcastState.config.toUiDraft()) }
+    var livePending by remember(liveBroadcast) { mutableStateOf<RemoteLiveBroadcastUiStatus?>(null) }
+    var liveError by remember(liveBroadcast) { mutableStateOf<String?>(null) }
+    var confirmRevokeControl by remember { mutableStateOf(false) }
+    val revokeAvailable = remoteControlRevokeAvailable(state)
+    LaunchedEffect(state.phase) {
+        if (state.phase != RemoteHostPhase.RUNNING) {
+            livePending = null
+            liveError = null
+        }
+    }
+    LaunchedEffect(revokeAvailable) {
+        if (!revokeAvailable) confirmRevokeControl = false
+    }
+    val liveUiState = mapRemoteLiveBroadcastUiState(
+        backend = liveBroadcastState,
+        draft = liveDraft,
+        controlUrl = state.controlUrl,
+        viewUrl = state.viewUrl,
+        pendingStatus = livePending,
+        errorMessage = liveError,
+        stackCount = liveStack.accepted.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt(),
+        totalExposureSeconds = liveStack.exposureSeconds.takeIf { it.isFinite() && it >= 0.0 }
+    )
+    val liveCallbacks = RemoteLiveBroadcastCallbacks(
+        onDraftChange = { next ->
+            val bounded = next.bounded()
+            liveDraft = bounded
+            liveError = null
+            runCatching { liveBroadcast.updateConfig(bounded.toHostConfig()) }
+                .onFailure { liveError = liveActionFailed }
+        },
+        onStart = { submitted ->
+            val normalized = submitted.normalized()
+            val hostConfig = normalizedRemoteLiveHostConfig(submitted)
+            if (hostConfig == null) {
+                liveError = liveActionFailed
+            } else {
+                liveError = null
+                livePending = RemoteLiveBroadcastUiStatus.STARTING
+                try {
+                    if (liveBroadcast.start(hostConfig)) {
+                        liveDraft = normalized
+                    } else {
+                        liveError = liveActionFailed
+                    }
+                } catch (_: Throwable) {
+                    liveError = liveActionFailed
+                } finally {
+                    livePending = null
+                }
+            }
+        },
+        onPause = {
+            liveError = null
+            runCatching { liveBroadcast.pause() }
+                .onFailure { liveError = liveActionFailed }
+                .onSuccess { if (!it) liveError = liveActionFailed }
+        },
+        onResume = {
+            liveError = null
+            runCatching { liveBroadcast.resume() }
+                .onFailure { liveError = liveActionFailed }
+                .onSuccess { if (!it) liveError = liveActionFailed }
+        },
+        onStop = {
+            if (livePending == null) {
+                liveError = null
+                livePending = RemoteLiveBroadcastUiStatus.STOPPING
+                try {
+                    if (!liveBroadcast.stop()) liveError = liveActionFailed
+                } catch (_: Throwable) {
+                    liveError = liveActionFailed
+                } finally {
+                    livePending = null
+                }
+            }
+        },
+        onRotateWatchCode = {
+            if (livePending == null) {
+                liveError = null
+                livePending = RemoteLiveBroadcastUiStatus.ROTATING_CODE
+                try {
+                    if (liveBroadcast.rotateWatchCode().isBlank()) {
+                        liveError = liveActionFailed
+                    }
+                } catch (_: Throwable) {
+                    liveError = liveActionFailed
+                } finally {
+                    livePending = null
+                }
+            }
+        },
+        onDismissError = { liveError = null }
+    )
     val hostSummary = RemoteHostSummaryUi(
         phaseText = remotePhaseLabel(state),
         clients = state.clientCount,
@@ -83,7 +203,9 @@ internal fun RemoteObservatorySettingsPage(viewModel: CameraViewModel) {
         addresses = state.addresses,
         batteryPercent = state.batteryPercent,
         externalPower = state.externalPower,
-        thermalStatus = state.thermalStatus
+        thermalStatus = state.thermalStatus,
+        backgroundRestricted = state.backgroundRestricted,
+        storageLow = state.storageLow
     )
     var startHotspotAfterPermission by remember { mutableStateOf(false) }
     var nearbyPermissionDenied by remember { mutableStateOf(false) }
@@ -268,6 +390,35 @@ internal fun RemoteObservatorySettingsPage(viewModel: CameraViewModel) {
 
         if (state.phase == RemoteHostPhase.RUNNING) {
             SharedRemoteHostPowerCard(hostSummary)
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant
+                ),
+                modifier = Modifier.fillMaxWidth().testTag("remote-revoke-card")
+            ) {
+                Column(
+                    Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(remoteControlCardTitle, style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        stringResource(R.string.remote_clients, state.clientCount),
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Text(
+                        revokeControlHint,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedButton(
+                        onClick = { confirmRevokeControl = true },
+                        enabled = revokeAvailable,
+                        modifier = Modifier.fillMaxWidth().testTag("remote-revoke-control")
+                    ) {
+                        Text(revokeControlLabel)
+                    }
+                }
+            }
             state.hotspotSsid?.let { ssid ->
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
                     Text(
@@ -287,6 +438,12 @@ internal fun RemoteObservatorySettingsPage(viewModel: CameraViewModel) {
                 stringResource(R.string.remote_control_qr_desc)) }
             state.viewUrl?.let { QrCodeCard(stringResource(R.string.remote_view_qr), it,
                 stringResource(R.string.remote_view_qr_desc)) }
+            RemoteLiveBroadcastSettingsPanel(
+                state = liveUiState,
+                callbacks = liveCallbacks,
+                modifier = Modifier.fillMaxWidth(),
+                qrSlot = { url, contentDescription -> LiveWatchQr(url, contentDescription) }
+            )
         }
 
         if (!batteryOptimizationIgnored) {
@@ -316,6 +473,32 @@ internal fun RemoteObservatorySettingsPage(viewModel: CameraViewModel) {
                 }
             }
         }
+    }
+    if (confirmRevokeControl && revokeAvailable) {
+        AlertDialog(
+            onDismissRequest = { confirmRevokeControl = false },
+            title = { Text(revokeControlDialogTitle) },
+            text = { Text(revokeControlHint) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        confirmRevokeControl = false
+                        viewModel.remoteObservatory.revokeRemoteControl()
+                    },
+                    modifier = Modifier.testTag("remote-revoke-confirm")
+                ) {
+                    Text(revokeControlConfirm)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { confirmRevokeControl = false },
+                    modifier = Modifier.testTag("remote-revoke-cancel")
+                ) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
     }
 }
 
@@ -407,6 +590,35 @@ private fun QrCodeCard(title: String, value: String, contentDescription: String)
                     modifier = Modifier.size(232.dp)
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun LiveWatchQr(url: String, contentDescription: String) {
+    val bitmap = remember(url) { createQrBitmap(url) }
+    DisposableEffect(bitmap) {
+        onDispose { bitmap?.recycle() }
+    }
+    if (bitmap != null) {
+        Image(
+            bitmap = bitmap.asImageBitmap(),
+            contentDescription = contentDescription,
+            modifier = Modifier.size(176.dp).testTag("remote-live-qr")
+        )
+    } else {
+        Box(
+            modifier = Modifier
+                .size(176.dp)
+                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
+                .testTag("remote-live-qr-placeholder"),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                stringResource(R.string.remote_live_broadcast_qr_placeholder),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }

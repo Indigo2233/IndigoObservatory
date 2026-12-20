@@ -33,6 +33,19 @@ COOKIE_NAME = "indigo_remote"
 CONTROL_HEADER = "x-indigo-control"
 INSTANCE_HEADER = "x-indigo-instance"
 
+# Chromium net/base/port_util.cc restricted ports (ERR_UNSAFE_PORT).
+CHROMIUM_RESTRICTED_PORTS = frozenset({
+    1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53,
+    69, 77, 79, 87, 95, 101, 102, 103, 104, 109, 110, 111, 113, 115,
+    117, 119, 123, 135, 137, 139, 143, 161, 179, 389, 427, 465, 512,
+    513, 514, 515, 526, 530, 531, 532, 540, 548, 554, 556, 563, 587,
+    601, 636, 989, 990, 993, 995, 1719, 1720, 1723, 2049, 3659, 4045,
+    4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6697,
+    10080,
+})
+MOCK_SAFE_PORT_MIN = 20000
+MOCK_SAFE_PORT_MAX = 60000
+
 STRICT_CSP = (
     "default-src 'self'; img-src 'self' data: blob:; "
     "style-src 'self' 'unsafe-inline'; "
@@ -246,6 +259,54 @@ def validate_production_dist(dist_dir: pathlib.Path) -> Dict[str, Any]:
             "Build it with: .\\gradlew :remote-shared:wasmJsBrowserDistribution"
         )
     return {"files": len(index), "wasms": wasms}
+
+
+def is_chromium_restricted_port(port: int) -> bool:
+    return int(port) in CHROMIUM_RESTRICTED_PORTS
+
+
+def _random_safe_loopback_port() -> int:
+    for _ in range(256):
+        candidate = MOCK_SAFE_PORT_MIN + secrets.randbelow(
+            MOCK_SAFE_PORT_MAX - MOCK_SAFE_PORT_MIN + 1
+        )
+        if not is_chromium_restricted_port(candidate):
+            return candidate
+    raise RuntimeError("Unable to choose a Chromium-safe loopback port")
+
+
+def _bind_loopback_server(
+    host: str,
+    port: int,
+    handler: type,
+) -> _ThreadingServer:
+    if port != 0:
+        if port < 0 or port > 65535:
+            raise ValueError(f"Invalid loopback port: {port}")
+        if is_chromium_restricted_port(port):
+            raise ValueError(
+                f"Port {port} is blocked by Chromium (ERR_UNSAFE_PORT); choose another"
+            )
+        return _ThreadingServer((host, port), handler)
+
+    last_error: Optional[OSError] = None
+    for _ in range(64):
+        candidate = _random_safe_loopback_port()
+        try:
+            return _ThreadingServer((host, candidate), handler)
+        except OSError as exc:
+            last_error = exc
+    for _ in range(64):
+        try:
+            server = _ThreadingServer((host, 0), handler)
+        except OSError as exc:
+            last_error = exc
+            continue
+        assigned = int(server.server_address[1])
+        if not is_chromium_restricted_port(assigned):
+            return server
+        server.server_close()
+    raise OSError("Unable to bind a Chromium-safe loopback port") from last_error
 
 
 class MockHostState:
@@ -1060,7 +1121,7 @@ class MockRemoteHost:
             view_token=view_token,
         )
         self.host = host
-        self._server = _ThreadingServer((host, port), self._make_handler())
+        self._server = _bind_loopback_server(host, port, self._make_handler())
         self.port = int(self._server.server_address[1])
         self._thread: Optional[threading.Thread] = None
 

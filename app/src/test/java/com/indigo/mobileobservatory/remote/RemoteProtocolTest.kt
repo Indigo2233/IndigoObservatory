@@ -3,10 +3,19 @@ package com.indigo.mobileobservatory.remote
 import com.indigo.mobileobservatory.mount.MountDirection
 import com.indigo.mobileobservatory.solar.SolarReconstructionSettings
 import com.indigo.mobileobservatory.solar.SolarReconstructionSettingsCodec
+import java.util.concurrent.Callable
+import java.util.concurrent.CancellationException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.json.JSONObject
@@ -831,6 +840,234 @@ class RemoteProtocolTest {
         }
         assertFalse(next.duplicate)
         assertEquals(3, executions)
+    }
+
+    @Test
+    fun commandLedgerRunsDifferentCommandIdsWhileAnotherIsBlocked() {
+        val ledger = RemoteCommandLedger()
+        val pool = Executors.newFixedThreadPool(2)
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        try {
+            val first = pool.submit(Callable {
+                ledger.executeOnce("sid:1", "command-a", "payload-a") {
+                    entered.countDown()
+                    check(release.await(5, TimeUnit.SECONDS))
+                    "result-a"
+                }
+            })
+            assertTrue("command A did not enter execute", entered.await(3, TimeUnit.SECONDS))
+
+            val second = pool.submit(Callable {
+                ledger.executeOnce("sid:1", "command-b", "payload-b") { "result-b" }
+            })
+            val secondResult = second.get(3, TimeUnit.SECONDS)
+            assertEquals("result-b", secondResult.body)
+            assertFalse(secondResult.duplicate)
+            assertFalse("command A must remain blocked while B completes", first.isDone)
+
+            release.countDown()
+            val firstResult = first.get(3, TimeUnit.SECONDS)
+            assertEquals("result-a", firstResult.body)
+            assertFalse(firstResult.duplicate)
+        } finally {
+            release.countDown()
+            pool.shutdownNow()
+        }
+    }
+
+    @Test
+    fun commandLedgerCoalescesConcurrentSameIdAndReplaysCompletedResult() {
+        val ledger = RemoteCommandLedger(maxEntries = 2, retentionMs = 10 * 60_000L)
+        val pool = Executors.newFixedThreadPool(2)
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val executions = AtomicInteger()
+        val waiterResult = AtomicReference<RemoteCommandLedgerResult?>()
+        val waiterError = AtomicReference<Throwable?>()
+        val waiterDone = CountDownLatch(1)
+        var waiter: Thread? = null
+        try {
+            val first = pool.submit(Callable {
+                ledger.executeOnce("sid:1", "same-command", "payload") {
+                    executions.incrementAndGet()
+                    entered.countDown()
+                    check(release.await(5, TimeUnit.SECONDS))
+                    """{"ok":true,"message":"first"}"""
+                }
+            })
+            assertTrue("first command did not enter execute", entered.await(3, TimeUnit.SECONDS))
+
+            val mismatch = ledger.executeOnce("sid:1", "same-command", "other-payload") {
+                executions.incrementAndGet()
+                "unexpected"
+            }
+            assertTrue(mismatch.fingerprintMismatch)
+            assertEquals(1, executions.get())
+
+            waiter = Thread({
+                try {
+                    waiterResult.set(
+                        ledger.executeOnce("sid:1", "same-command", "payload") {
+                            executions.incrementAndGet()
+                            "unexpected"
+                        }
+                    )
+                } catch (failure: Throwable) {
+                    waiterError.set(failure)
+                } finally {
+                    waiterDone.countDown()
+                }
+            }, "command-ledger-waiter").apply { start() }
+            val waiting = checkNotNull(waiter)
+            awaitThreadState(waiting, waiterDone, Thread.State.WAITING)
+            assertFalse(waiterDone.await(100, TimeUnit.MILLISECONDS))
+
+            release.countDown()
+            val firstResult = first.get(3, TimeUnit.SECONDS)
+            assertTrue(waiterDone.await(3, TimeUnit.SECONDS))
+            waiting.join(1_000)
+            assertNull(waiterError.get())
+            val secondResult = checkNotNull(waiterResult.get())
+            assertEquals(firstResult.body, secondResult.body)
+            assertFalse(firstResult.duplicate)
+            assertTrue(secondResult.duplicate)
+            assertEquals(1, executions.get())
+
+            val replay = ledger.executeOnce("sid:1", "same-command", "payload") {
+                executions.incrementAndGet()
+                "unexpected"
+            }
+            assertTrue(replay.duplicate)
+            assertEquals(firstResult.body, replay.body)
+            assertEquals(1, executions.get())
+        } finally {
+            release.countDown()
+            waiter?.interrupt()
+            waiter?.join(1_000)
+            pool.shutdownNow()
+        }
+    }
+
+    @Test
+    fun commandLedgerClearsInFlightEntryAfterFailureOrCancellation() {
+        val ledger = RemoteCommandLedger()
+        val pool = Executors.newFixedThreadPool(2)
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val waiterFailure = AtomicReference<Throwable?>()
+        val waiterDone = CountDownLatch(1)
+        var waiter: Thread? = null
+        try {
+            val first = pool.submit(Callable {
+                ledger.executeOnce("sid:1", "cancel-command", "payload") {
+                    entered.countDown()
+                    check(release.await(5, TimeUnit.SECONDS))
+                    throw CancellationException("execution cancelled")
+                }
+            })
+            assertTrue(entered.await(3, TimeUnit.SECONDS))
+            waiter = Thread({
+                try {
+                    ledger.executeOnce("sid:1", "cancel-command", "payload") {
+                        throw AssertionError("waiter must not execute")
+                    }
+                } catch (failure: Throwable) {
+                    waiterFailure.set(failure)
+                } finally {
+                    waiterDone.countDown()
+                }
+            }, "command-ledger-cancelled-waiter").apply { start() }
+            val waiting = checkNotNull(waiter)
+            awaitThreadState(waiting, waiterDone, Thread.State.WAITING)
+
+            release.countDown()
+            val firstError = assertThrows(ExecutionException::class.java) {
+                first.get(3, TimeUnit.SECONDS)
+            }
+            assertTrue(firstError.cause is CancellationException)
+            assertTrue(waiterDone.await(3, TimeUnit.SECONDS))
+            waiting.join(1_000)
+            assertTrue(waiterFailure.get() is CancellationException)
+
+            val retriedAfterCancel = pool.submit(Callable {
+                ledger.executeOnce("sid:1", "cancel-command", "payload") {
+                    """{"ok":true,"attempt":"after-cancel"}"""
+                }
+            }).get(2, TimeUnit.SECONDS)
+            assertFalse(retriedAfterCancel.duplicate)
+            assertEquals("""{"ok":true,"attempt":"after-cancel"}""", retriedAfterCancel.body)
+
+            assertThrows(IllegalStateException::class.java) {
+                ledger.executeOnce("sid:1", "failure-command", "payload") {
+                    throw IllegalStateException("execution failed")
+                }
+            }
+            val retriedAfterFailure = pool.submit(Callable {
+                ledger.executeOnce("sid:1", "failure-command", "payload") {
+                    """{"ok":true,"attempt":"after-failure"}"""
+                }
+            }).get(2, TimeUnit.SECONDS)
+            assertFalse(retriedAfterFailure.duplicate)
+            assertEquals("""{"ok":true,"attempt":"after-failure"}""", retriedAfterFailure.body)
+        } finally {
+            release.countDown()
+            waiter?.interrupt()
+            waiter?.join(1_000)
+            pool.shutdownNow()
+        }
+    }
+
+    @Test
+    fun commandLedgerBoundsCompletedCacheByCapacityAndRetention() {
+        var now = 1_000L
+        val ledger = RemoteCommandLedger(maxEntries = 2, retentionMs = 10 * 60_000L) { now }
+        val executions = AtomicInteger()
+        repeat(3) { index ->
+            val result = ledger.executeOnce("sid:1", "capacity-$index", "payload-$index") {
+                executions.incrementAndGet()
+                "result-$index"
+            }
+            assertFalse(result.duplicate)
+        }
+        val stillCached = ledger.executeOnce("sid:1", "capacity-1", "payload-1") {
+            executions.incrementAndGet()
+            "unexpected"
+        }
+        assertTrue(stillCached.duplicate)
+        assertEquals("result-1", stillCached.body)
+
+        val evictedOldest = ledger.executeOnce("sid:1", "capacity-0", "payload-0") {
+            executions.incrementAndGet()
+            "result-0-again"
+        }
+        assertFalse(evictedOldest.duplicate)
+        assertEquals("result-0-again", evictedOldest.body)
+
+        now += 10 * 60_000L + 1L
+        val expired = ledger.executeOnce("sid:1", "capacity-1", "payload-1") {
+            executions.incrementAndGet()
+            "result-1-again"
+        }
+        assertFalse(expired.duplicate)
+        assertEquals("result-1-again", expired.body)
+        assertEquals(5, executions.get())
+    }
+
+    private fun awaitThreadState(
+        thread: Thread,
+        done: CountDownLatch,
+        expected: Thread.State
+    ) {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
+        while (
+            thread.state != expected &&
+            done.count > 0L &&
+            System.nanoTime() < deadline
+        ) {
+            Thread.sleep(5)
+        }
+        assertEquals(expected, thread.state)
     }
 
     @Test

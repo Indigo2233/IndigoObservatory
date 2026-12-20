@@ -57,6 +57,7 @@ import com.indigo.mobileobservatory.sequence.catalog.SequenceIssue
 import com.indigo.mobileobservatory.ui.components.formatDecimal
 import com.indigo.mobileobservatory.ui.components.ObservatoryActionButton
 import com.indigo.mobileobservatory.ui.components.ObservatorySectionHeader
+import com.indigo.mobileobservatory.ui.model.ObservatoryAutofocusProgressUi
 import com.indigo.mobileobservatory.ui.model.ObservatoryCameraUi
 import com.indigo.mobileobservatory.ui.model.ObservatoryGuideUi
 import com.indigo.mobileobservatory.ui.model.ObservatoryMountUi
@@ -240,6 +241,7 @@ data class SequenceWorkspaceUi(
     val pointingDecDeg: Double? = null,
     val frames: List<SessionFrame> = emptyList(),
     val autofocus: List<AutofocusRun> = emptyList(),
+    val autofocusProgress: ObservatoryAutofocusProgressUi? = null,
     val altitudeCurve: List<Double> = emptyList(),
     val virtualStatus: SequenceVirtualStatusUi? = null,
     val remainingDraft: SimpleSequenceDraft? = null,
@@ -682,10 +684,29 @@ private fun ColumnScope.SequenceWorkspaceContent(
                         }
                     }
                 }
-                if (state.autofocus.isNotEmpty()) {
+                val activeAutofocusProgress = state.autofocusProgress?.takeIf {
+                    !it.phase.equals("IDLE", ignoreCase = true) || it.samples.isNotEmpty()
+                }
+                if (activeAutofocusProgress != null || state.autofocus.isNotEmpty()) {
                     Card(Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(12.dp)) {
+                        Column(
+                            Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
                             Text(stringResource(Res.string.sequence_autofocus_history))
+                            activeAutofocusProgress?.let { progress ->
+                                Text(
+                                    autofocusProgressLine(progress),
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                                if (progress.samples.isNotEmpty()) {
+                                    SequenceMetricChart(
+                                        progress.samples.map { it.hfr },
+                                        chartColor,
+                                        Modifier.fillMaxWidth().height(80.dp)
+                                    )
+                                }
+                            }
                             state.autofocus.forEach { run ->
                                 Text("${run.position}  HFR ${run.hfr}  ${run.filter.orEmpty()}  ${run.temperatureC ?: "-"}")
                                 SequenceMetricChart(
@@ -1232,6 +1253,20 @@ internal fun sessionHfrPoints(frames: List<SessionFrame>): List<Pair<Int, Double
         if (highIndex > lowIndex) add(highIndex to high)
     }
     if (frames.size > 1) frames.last().hfr?.takeIf { it.isFinite() }?.let { add(frames.lastIndex to it) }
+}
+
+private fun autofocusProgressLine(progress: ObservatoryAutofocusProgressUi): String {
+    val parts = mutableListOf(progress.phase)
+    if (progress.plannedPositions > 0) {
+        parts += "${progress.sampledPositions.coerceAtLeast(0)}/${progress.plannedPositions}"
+    } else if (progress.sampledPositions > 0) {
+        parts += progress.sampledPositions.toString()
+    }
+    val hfr = progress.validation?.hfr ?: progress.samples.lastOrNull()?.hfr
+    if (hfr != null && hfr.isFinite()) parts += "HFR ${formatDecimal(hfr, 2)}"
+    progress.issue?.takeIf(String::isNotBlank)?.let { parts += it }
+    progress.detail?.takeIf(String::isNotBlank)?.let { parts += it.take(120) }
+    return parts.joinToString(" · ")
 }
 
 @Composable

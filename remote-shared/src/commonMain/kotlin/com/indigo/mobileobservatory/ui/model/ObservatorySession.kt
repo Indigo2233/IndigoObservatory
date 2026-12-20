@@ -3,6 +3,7 @@ package com.indigo.mobileobservatory.ui.model
 import androidx.compose.ui.graphics.ImageBitmap
 import com.indigo.mobileobservatory.camera.CaptureSelection
 import com.indigo.mobileobservatory.camera.GainCapability
+import com.indigo.mobileobservatory.sequence.AutofocusRun
 import com.indigo.mobileobservatory.ui.components.RecordLimit
 
 enum class ObservatorySessionPhase {
@@ -34,8 +35,11 @@ data class ObservatoryControlUi(
 
 data class ObservatoryCapabilities(
     val camera: Boolean = true,
+    val cameraEnvironment: Boolean = true,
     val mount: Boolean = true,
     val guide: Boolean = true,
+    val guideControl: Boolean = true,
+    val guideSettings: Boolean = true,
     val planTasks: Boolean = true,
     val sequence: Boolean = true,
     val sequenceTargetAdd: Boolean = true,
@@ -45,11 +49,14 @@ data class ObservatoryCapabilities(
     val polarAxis: Boolean = false,
     val polarWorkflow: Boolean = false,
     val solarScan: Boolean = true,
+    val solarRoi: Boolean = true,
+    val virtualObservation: Boolean = true,
     val accessories: Boolean = true,
     val filesRead: Boolean = true,
     val filesWrite: Boolean = true,
     val filesImport: Boolean = true,
     val filesDownload: Boolean = false,
+    val filesTrash: Boolean = true,
     val imageEdit: Boolean = true,
     val postStack: Boolean = true,
     val starMap: Boolean = true,
@@ -84,6 +91,19 @@ data class ObservatoryRecordingUi(
     val durationMs: Long = 0L,
     val bytes: Long = 0L
 )
+
+data class ObservatoryCameraEnvironmentUi(
+    val heaterSupported: Boolean = false,
+    val heaterLevel: Int = 0,
+    val heaterMaxLevel: Int = 0,
+    val fanSupported: Boolean = false,
+    val fanLevel: Int = 0,
+    val fanMaxLevel: Int = 0
+) {
+    val heaterAvailable: Boolean get() = heaterSupported && heaterMaxLevel > 0
+    val fanAvailable: Boolean get() = fanSupported && fanMaxLevel > 0
+    val available: Boolean get() = heaterAvailable || fanAvailable
+}
 
 data class ObservatoryCameraUi(
     val planet: com.indigo.mobileobservatory.planet.PlanetPanelState? = null,
@@ -154,7 +174,8 @@ data class ObservatoryCameraUi(
     val supportedCaptureFormats: List<String> = listOf("FITS", "JPG"),
     val recordFormat: String = "SER",
     val supportedRecordFormats: List<String> = listOf("SER", "PSER", "MP4", "FITS"),
-    val recording: ObservatoryRecordingUi = ObservatoryRecordingUi()
+    val recording: ObservatoryRecordingUi = ObservatoryRecordingUi(),
+    val environment: ObservatoryCameraEnvironmentUi = ObservatoryCameraEnvironmentUi()
 )
 
 data class ObservatoryMountUsbDevice(val deviceId: Int, val label: String)
@@ -313,6 +334,53 @@ data class ObservatoryGuideUi(
     val reverseDec: Boolean = false
 )
 
+data class ObservatoryAutofocusMeasurementUi(
+    val hfr: Double = 0.0,
+    val uncertainty: Double = 0.0,
+    val stars: Int = 0
+)
+
+data class ObservatoryAutofocusSampleUi(
+    val position: Int = 0,
+    val hfr: Double = 0.0,
+    val uncertainty: Double = 0.0,
+    val stars: Int = 0
+)
+
+data class ObservatoryAutofocusFitUi(
+    val center: Double = 0.0,
+    val scale: Double = 0.0,
+    val a: Double = 0.0,
+    val b: Double = 0.0,
+    val c: Double = 0.0
+)
+
+/**
+ * Current Host autofocus progress. This is nullable on the sequence session:
+ * older Hosts and viewer projections omit the field instead of implying a run
+ * or a successful result.
+ */
+data class ObservatoryAutofocusProgressUi(
+    val phase: String,
+    val samples: List<ObservatoryAutofocusSampleUi> = emptyList(),
+    val baseline: ObservatoryAutofocusMeasurementUi? = null,
+    val fit: ObservatoryAutofocusFitUi? = null,
+    val target: Int? = null,
+    val validation: ObservatoryAutofocusMeasurementUi? = null,
+    val sampledPositions: Int = 0,
+    val plannedPositions: Int = 0,
+    val positionRestored: Boolean = false,
+    val issue: String? = null,
+    val detail: String? = null
+) {
+    val running: Boolean
+        get() = phase.uppercase() in setOf("BASELINE", "SWEEP", "VERIFY", "RETURNING", "STOPPING")
+    val complete: Boolean
+        get() = phase.equals("COMPLETE", ignoreCase = true)
+    val failed: Boolean
+        get() = phase.equals("FAILED", ignoreCase = true)
+}
+
 data class ObservatorySequenceUi(
     val treeEditor: Boolean = false,
     val runNodeId: String? = null,
@@ -346,7 +414,10 @@ data class ObservatorySequenceUi(
     val setTemplates: List<String> = emptyList(),
     val savedTargets: List<String> = emptyList(),
     val draft: com.indigo.mobileobservatory.sequence.SimpleSequenceDraft? = null,
-    val applying: Boolean = false
+    val applying: Boolean = false,
+    val autofocus: List<AutofocusRun> = emptyList(),
+    val autofocusProgress: ObservatoryAutofocusProgressUi? = null,
+    val altitudeCurve: List<Double> = emptyList()
 ) {
     val running: Boolean get() = phase.equals("running", ignoreCase = true)
     val paused: Boolean get() = phase.equals("paused", ignoreCase = true) || phase == "pausing"
@@ -653,6 +724,30 @@ data class ObservatoryTargetSelectionUi(
     val message: String? = null
 )
 
+/**
+ * Single session guard for sequence target addition and advanced sequence edits.
+ * UI visibility and action handlers must use this predicate so a direct action
+ * cannot outlive the page's control, runtime, interruption or mode gate.
+ */
+internal fun sequenceAllowsEditing(
+    canControl: Boolean,
+    sequenceCapability: Boolean,
+    revision: Int?,
+    active: Boolean,
+    locked: Boolean,
+    applying: Boolean,
+    requiresSkip: Boolean,
+    phase: String,
+    mode: String,
+    requiredMode: String? = null
+): Boolean {
+    if (!canControl || !sequenceCapability || revision == null || active || locked ||
+        applying || requiresSkip || phase.equals("interrupted", ignoreCase = true)
+    ) return false
+    if (requiredMode != null) return mode.equals(requiredMode, ignoreCase = true)
+    return mode.equals("simple", ignoreCase = true) || mode.equals("advanced", ignoreCase = true)
+}
+
 data class ObservatorySessionUi(
     val phase: ObservatorySessionPhase = ObservatorySessionPhase.DISCONNECTED,
     val message: String? = null,
@@ -688,6 +783,36 @@ data class ObservatorySessionUi(
         get() = phase == ObservatorySessionPhase.CONNECTED && (role == ObservatoryRole.HOST || (role == ObservatoryRole.CONTROL && control.isController))
     val canReadRestricted: Boolean
         get() = role == ObservatoryRole.HOST || canControl
+    val canAddTargetToSequence: Boolean
+        get() = sequenceAllowsEditing(
+            canControl = canControl,
+            sequenceCapability = capabilities.sequence,
+            revision = sequence.revision,
+            active = sequence.active,
+            locked = sequence.locked,
+            applying = sequence.applying,
+            requiresSkip = sequence.requiresSkip,
+            phase = sequence.phase,
+            mode = sequence.mode
+        )
+
+    /**
+     * Response gate for advanced sequence commands. The Compose snapshot may
+     * still carry the applying bit of the command that produced the response.
+     */
+    val canAcceptAdvancedSequenceResponse: Boolean
+        get() = sequence.treeEditor && sequenceAllowsEditing(
+            canControl = canControl,
+            sequenceCapability = capabilities.sequence,
+            revision = sequence.revision,
+            active = sequence.active,
+            locked = sequence.locked,
+            applying = false,
+            requiresSkip = sequence.requiresSkip,
+            phase = sequence.phase,
+            mode = sequence.mode,
+            requiredMode = "advanced"
+        )
 
     val controlSummary: String
         get() = when {

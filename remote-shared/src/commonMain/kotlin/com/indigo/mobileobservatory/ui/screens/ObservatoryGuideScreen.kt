@@ -23,6 +23,8 @@ fun ObservatoryGuideScreen(
     val previewBitmap = preview()
     val currentVisuals = visuals()
     val canControl = state.canControl && state.capabilities.guide
+    val canGuideControl = canControl && state.capabilities.guideControl
+    val canCameraSettings = canControl && state.capabilities.guideSettings
     val guideDevice = state.equipment.devices.firstOrNull { it.key == "guide_camera" }
     GuidePage(
         state = GuideWorkspaceUi(
@@ -32,9 +34,11 @@ fun ObservatoryGuideScreen(
             guideCameraName = guideDevice?.detail,
             allowDirectGuideConnect = false,
             canControl = canControl,
+            canGuideControl = canGuideControl,
+            canCameraSettings = canCameraSettings,
             readOnlyReason = state.control.reason?.takeIf(String::isNotBlank),
             preview = previewBitmap,
-            visuals = if (canControl) currentVisuals else null,
+            visuals = if (canGuideControl) currentVisuals else null,
             sessionKey = state.mount.sessionId?.toString() ?: state.baseUrl,
             controlEpoch = state.mount.controlEpoch
         ),

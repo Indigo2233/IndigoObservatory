@@ -35,12 +35,80 @@ import com.indigo.mobileobservatory.ui.model.ObservatoryMountUi
 import com.indigo.mobileobservatory.ui.model.ObservatoryNavigationActions
 import com.indigo.mobileobservatory.ui.model.ObservatoryTaskActions
 import com.indigo.mobileobservatory.ui.model.ObservatoryTargetUi
+import com.indigo.mobileobservatory.ui.model.sequenceAllowsEditing
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 fun remoteObservatoryActions(
     controller: RemoteWorkspaceController,
     navigation: ObservatoryNavigationActions
 ): ObservatoryActions {
+    fun sequenceBusyBlocks(
+        state: RemoteUiState,
+        allowReadOnlyBusy: Boolean
+    ): Boolean {
+        val busy = state.busyCommand ?: return false
+        if (!busy.startsWith("sequence.")) return false
+        if (!allowReadOnlyBusy) return true
+        // A template load can also apply a template, so it stays a blocking write.
+        return busy != "sequence.altitude.get" &&
+            busy != "sequence.document.get" &&
+            busy != "sequence.pointing.get"
+    }
+
+    fun sequenceGuardAllows(
+        state: RemoteUiState,
+        requiredMode: String? = null,
+        allowReadOnlyBusy: Boolean = false
+    ): Boolean {
+        val snapshot = state.snapshot ?: return false
+        val sequence = snapshot.sequence
+        return sequenceAllowsEditing(
+            canControl = state.canControl && snapshot.control.isController,
+            sequenceCapability = snapshot.supports("sequence.simple"),
+            revision = sequence.revision,
+            active = sequence.active,
+            locked = sequence.locked,
+            applying = sequenceBusyBlocks(state, allowReadOnlyBusy),
+            requiresSkip = sequence.requiresSkip,
+            phase = sequence.phase,
+            mode = sequence.mode,
+            requiredMode = requiredMode
+        )
+    }
+
+    fun guardSequenceAction(
+        state: RemoteUiState,
+        requiredMode: String? = null,
+        joining: Boolean = false,
+        revision: Int? = null,
+        allowReadOnlyBusy: Boolean = false
+    ): Boolean {
+        val snapshot = state.snapshot ?: return false
+        if (!state.canControl || !snapshot.control.isController) return false
+        if (sequenceGuardAllows(state, requiredMode, allowReadOnlyBusy) &&
+            (revision == null || snapshot.sequence.revision == revision)
+        ) return true
+        val sequence = snapshot.sequence
+        val message = when {
+            !snapshot.supports("sequence.simple") ->
+                if (joining) "当前主机不支持加入序列" else "当前主机不支持序列操作"
+            sequence.revision == null -> "序列尚未就绪，请稍后重试"
+            sequence.requiresSkip ->
+                if (joining) "序列需要跳过失败项，暂不能加入" else "序列需要跳过失败项，暂不能编辑"
+            sequence.phase.equals("interrupted", ignoreCase = true) -> "序列已中断，请先处理"
+            sequence.active || sequence.locked -> "序列运行或锁定中，暂不能操作"
+            sequenceBusyBlocks(state, allowReadOnlyBusy) -> "序列正在更新，请稍后重试"
+            requiredMode != null && !sequence.mode.equals(requiredMode, ignoreCase = true) ->
+                if (joining) "当前序列模式不支持加入目标" else "当前序列模式不支持此操作"
+            revision != null && sequence.revision != revision -> "序列已变化，请重试"
+            else -> if (joining) "当前序列模式不支持加入目标" else "当前序列模式不支持此操作"
+        }
+        controller.publishFeedback(false, message)
+        return false
+    }
+
     val control = object : ObservatoryControlActions {
         override fun claimControl(takeover: Boolean) = controller.claimControl(takeover)
         override fun releaseControl() = controller.releaseControl()
@@ -179,9 +247,13 @@ fun remoteObservatoryActions(
             return current.canControl && current.snapshot?.control?.isController == true
         }
 
+        private fun hasCapability(name: String): Boolean =
+            controller.state.value.snapshot?.supports(name) == true
+
         override fun solarRoiAvailable(): Boolean? {
             val current = controller.state.value
             val snapshot = current.snapshot ?: return null
+            if (!snapshot.supports("solar.roi")) return false
             return current.canControl &&
                 snapshot.camera.connected &&
                 snapshot.camera.supportsRoi &&
@@ -191,7 +263,9 @@ fun remoteObservatoryActions(
         override fun recommendSolarRoi(onResult: (ObservatorySolarRoiUi?, String?) -> Unit) {
             val current = controller.state.value
             val snapshot = current.snapshot
-            if (!canControlNow() || snapshot == null || solarRoiAvailable() != true) {
+            if (!canControlNow() || snapshot == null || !snapshot.supports("solar.roi") ||
+                solarRoiAvailable() != true
+            ) {
                 onResult(null, "当前无法读取谱线")
                 return
             }
@@ -212,6 +286,7 @@ fun remoteObservatoryActions(
         override fun virtualObservation(): ObservatoryVirtualObservationUi? {
             val current = controller.state.value
             val snapshot = current.snapshot ?: return null
+            if (!snapshot.supports("camera.virtualObservation")) return null
             val host = snapshot.host
             val busy = current.busyCommand == "camera.virtualObservation.start" ||
                 current.busyCommand == "camera.virtualObservation.stop" ||
@@ -232,39 +307,47 @@ fun remoteObservatoryActions(
         }
 
         override fun startVirtualObservation() {
-            if (!canControlNow()) return
-            val current = controller.state.value
-            if (current.busyCommand?.startsWith("camera.virtualObservation") == true) return
+            if (!canControlNow() || !hasCapability("camera.virtualObservation")) return
+            val virtual = virtualObservation() ?: return
+            if (virtual.active || virtual.busy) return
             controller.sendCommand(RemoteCommands.startVirtualObservation())
         }
 
         override fun stopVirtualObservation() {
-            if (!canControlNow()) return
+            if (!canControlNow() || !hasCapability("camera.virtualObservation")) return
+            val virtual = virtualObservation() ?: return
+            if (!virtual.active || virtual.busy) return
             controller.sendCommand(RemoteCommands.stopVirtualObservation())
         }
 
+        private fun activeVirtualObservation(): ObservatoryVirtualObservationUi? {
+            if (!canControlNow() || !hasCapability("camera.virtualObservation")) return null
+            val virtual = virtualObservation() ?: return null
+            return virtual.takeIf { it.active && !it.busy }
+        }
+
         override fun setVirtualPoleError(eastDeg: Double, upDeg: Double) {
-            if (!canControlNow() || virtualObservation()?.active != true) return
+            if (activeVirtualObservation() == null) return
             controller.sendCommand(RemoteCommands.setVirtualPoleError(eastDeg, upDeg))
         }
 
         override fun adjustVirtualPole(eastDeg: Double, upDeg: Double) {
-            if (!canControlNow() || virtualObservation()?.active != true) return
+            if (activeVirtualObservation() == null) return
             controller.sendCommand(RemoteCommands.adjustVirtualPole(eastDeg, upDeg))
         }
 
         override fun setVirtualStarsVisible(visible: Boolean) {
-            if (!canControlNow() || virtualObservation()?.active != true) return
+            if (activeVirtualObservation() == null) return
             controller.sendCommand(RemoteCommands.setVirtualStarsVisible(visible))
         }
 
         override fun queueVirtualFailedSolve() {
-            if (!canControlNow() || virtualObservation()?.active != true) return
+            if (activeVirtualObservation() == null) return
             controller.sendCommand(RemoteCommands.queueVirtualFailedSolve())
         }
 
         override fun setVirtualDecBacklash(milliseconds: Int) {
-            if (!canControlNow() || virtualObservation()?.active != true) return
+            if (activeVirtualObservation() == null) return
             controller.sendCommand(RemoteCommands.setVirtualDecBacklash(milliseconds.coerceIn(0, 10_000)))
         }
     }
@@ -422,101 +505,113 @@ fun remoteObservatoryActions(
         ): SensorAngleComputation? = controller.computeSensorAngle(request)
     }
     val guide = object : ObservatoryGuideActions {
+        private fun canGuideControl(): Boolean {
+            val current = controller.state.value
+            return current.canControl && current.snapshot?.supports("guide.control") == true
+        }
+
+        private fun canGuideSettings(): Boolean {
+            val current = controller.state.value
+            return current.canControl && current.snapshot?.supports("guide.cameraSettings") == true
+        }
+
+        private fun guideAvailable(): Boolean = canGuideControl() || canGuideSettings()
+
         override fun setNativeReadoutMode(id: String) {
-            controller.sendCommand(RemoteCommands.setGuideNativeReadoutMode(id))
+            if (canGuideSettings()) controller.sendCommand(RemoteCommands.setGuideNativeReadoutMode(id))
         }
         override fun setGuideRateSidereal(value: Float) {
-            controller.sendCommand(RemoteCommands.setGuideRateSidereal(value))
+            if (canGuideSettings()) controller.sendCommand(RemoteCommands.setGuideRateSidereal(value))
         }
         override fun setBacklashEnabled(enabled: Boolean) {
-            controller.sendCommand(RemoteCommands.setGuideBacklash(enabled))
+            if (canGuideSettings()) controller.sendCommand(RemoteCommands.setGuideBacklash(enabled))
         }
         override fun setFocalLength(value: Float) {
-            controller.sendCommand(RemoteCommands.setGuideFocalLength(value))
+            if (canGuideSettings()) controller.sendCommand(RemoteCommands.setGuideFocalLength(value))
         }
         override fun setFilterParameters(dec: Boolean, parameters: com.indigo.mobileobservatory.guide.GuideFilterParameters) {
-            controller.sendCommand(RemoteCommands.setGuideFilter(dec, parameters))
+            if (canGuideSettings()) controller.sendCommand(RemoteCommands.setGuideFilter(dec, parameters))
         }
         override fun connectGuideCamera(serialNumber: String) {
-            controller.sendCommand(RemoteCommands.connectGuideCamera(serialNumber))
+            if (guideAvailable()) controller.sendCommand(RemoteCommands.connectGuideCamera(serialNumber))
         }
         override fun disconnectGuideCamera() {
-            controller.sendCommand(RemoteCommands.guideCameraDisconnect())
+            if (guideAvailable()) controller.sendCommand(RemoteCommands.guideCameraDisconnect())
         }
         override fun scanGuideCamera() {
-            controller.sendCommand(RemoteCommands.guideCameraScan())
+            if (guideAvailable()) controller.sendCommand(RemoteCommands.guideCameraScan())
         }
         override fun setExposureRunning(enabled: Boolean) {
-            controller.sendCommand(RemoteCommands.setGuideExposureRunning(enabled))
+            if (canGuideControl()) controller.sendCommand(RemoteCommands.setGuideExposureRunning(enabled))
         }
         override fun startGuiding() {
-            controller.sendCommand(RemoteCommands.startGuiding())
+            if (canGuideControl()) controller.sendCommand(RemoteCommands.startGuiding())
         }
         override fun stopGuiding() {
-            controller.sendCommand(RemoteCommands.setGuideRunning(false))
+            if (canGuideControl()) controller.sendCommand(RemoteCommands.setGuideRunning(false))
         }
         override fun startCalibration() {
-            controller.sendCommand(RemoteCommands.startGuideCalibration())
+            if (canGuideControl()) controller.sendCommand(RemoteCommands.startGuideCalibration())
         }
         override fun clearHistory() {
-            controller.sendCommand(RemoteCommands.clearGuideHistory())
+            if (canGuideControl()) controller.sendCommand(RemoteCommands.clearGuideHistory())
         }
         override fun clearCalibration() {
-            controller.sendCommand(RemoteCommands.clearGuideCalibration())
+            if (canGuideSettings()) controller.sendCommand(RemoteCommands.clearGuideCalibration())
         }
         override fun autoSelectStar() {
-            controller.sendCommand(RemoteCommands.autoSelectGuideStar())
+            if (canGuideControl()) controller.sendCommand(RemoteCommands.autoSelectGuideStar())
         }
         override fun selectStar(x: Double, y: Double) {
-            controller.sendCommand(RemoteCommands.selectGuideStar(x, y))
+            if (canGuideControl()) controller.sendCommand(RemoteCommands.selectGuideStar(x, y))
         }
         override fun setExposure(us: Float) {
-            controller.sendCommand(RemoteCommands.setGuideExposure(us.toDouble()))
+            if (canGuideSettings()) controller.sendCommand(RemoteCommands.setGuideExposure(us.toDouble()))
         }
         override fun setGain(value: Float) {
-            controller.sendCommand(RemoteCommands.setGuideGain(value.toDouble()))
+            if (canGuideSettings()) controller.sendCommand(RemoteCommands.setGuideGain(value.toDouble()))
         }
         override fun setPixelFormat(format: String) {
-            controller.sendCommand(RemoteCommands.setGuidePixelFormat(format))
+            if (canGuideSettings()) controller.sendCommand(RemoteCommands.setGuidePixelFormat(format))
         }
         override fun setReadoutMode(mode: String) {
-            controller.sendCommand(RemoteCommands.setGuideReadoutMode(mode))
+            if (canGuideSettings()) controller.sendCommand(RemoteCommands.setGuideReadoutMode(mode))
         }
         override fun setMultiStar(enabled: Boolean) {
-            controller.sendCommand(RemoteCommands.setGuideMultiStar(enabled))
+            if (canGuideSettings()) controller.sendCommand(RemoteCommands.setGuideMultiStar(enabled))
         }
         override fun setCalibrationSteps(value: Int) {
-            controller.sendCommand(RemoteCommands.setGuideCalibrationSteps(value))
+            if (canGuideSettings()) controller.sendCommand(RemoteCommands.setGuideCalibrationSteps(value))
         }
         override fun setCalibrationDistance(value: Double) {
-            controller.sendCommand(RemoteCommands.setGuideCalibrationDistance(value))
+            if (canGuideSettings()) controller.sendCommand(RemoteCommands.setGuideCalibrationDistance(value))
         }
         override fun setCalibrationPulseMs(value: Int) {
-            controller.sendCommand(RemoteCommands.setGuideCalibrationPulseMs(value))
+            if (canGuideSettings()) controller.sendCommand(RemoteCommands.setGuideCalibrationPulseMs(value))
         }
         override fun setAlgorithm(algorithm: String) {
-            controller.sendCommand(RemoteCommands.setGuideAlgorithm(algorithm))
+            if (canGuideSettings()) controller.sendCommand(RemoteCommands.setGuideAlgorithm(algorithm))
         }
         override fun setDecAlgorithm(algorithm: String) {
-            controller.sendCommand(RemoteCommands.setGuideDecAlgorithm(algorithm))
+            if (canGuideSettings()) controller.sendCommand(RemoteCommands.setGuideDecAlgorithm(algorithm))
         }
         override fun setRaAggressiveness(value: Double) {
-            controller.sendCommand(RemoteCommands.setGuideRaAggressiveness(value))
+            if (canGuideSettings()) controller.sendCommand(RemoteCommands.setGuideRaAggressiveness(value))
         }
         override fun setDecAggressiveness(value: Double) {
-            controller.sendCommand(RemoteCommands.setGuideDecAggressiveness(value))
+            if (canGuideSettings()) controller.sendCommand(RemoteCommands.setGuideDecAggressiveness(value))
         }
         override fun setMinMovePx(value: Double) {
-            controller.sendCommand(RemoteCommands.setGuideMinMovePx(value))
+            if (canGuideSettings()) controller.sendCommand(RemoteCommands.setGuideMinMovePx(value))
         }
         override fun setDecMinMovePx(value: Double) {
-            controller.sendCommand(RemoteCommands.setGuideDecMinMovePx(value))
+            if (canGuideSettings()) controller.sendCommand(RemoteCommands.setGuideDecMinMovePx(value))
         }
         override fun setReverseRa(enabled: Boolean) {
-            controller.sendCommand(RemoteCommands.setGuideReverseRa(enabled))
+            if (canGuideSettings()) controller.sendCommand(RemoteCommands.setGuideReverseRa(enabled))
         }
         override fun setReverseDec(enabled: Boolean) {
-            controller.sendCommand(RemoteCommands.setGuideReverseDec(enabled))
+            if (canGuideSettings()) controller.sendCommand(RemoteCommands.setGuideReverseDec(enabled))
         }
     }
     val tasks = object : ObservatoryTaskActions {
@@ -539,10 +634,30 @@ fun remoteObservatoryActions(
             controller.sendCommand(RemoteCommands.skipSequenceToEnd())
         }
         override fun configureSequence(draft: com.indigo.mobileobservatory.sequence.SimpleSequenceDraft, expectedRevision: Int?) {
+            val current = controller.state.value
+            if (!guardSequenceAction(current, requiredMode = "simple", revision = expectedRevision)) return
             controller.sendCommand(encodeSimpleDraft(draft, expectedRevision))
         }
         override fun readSequencePointing(onRead: (Double, Double) -> Unit) {
+            val current = controller.state.value
+            val revision = current.snapshot?.sequence?.revision
+            if (!guardSequenceAction(
+                    current,
+                    requiredMode = "advanced",
+                    allowReadOnlyBusy = true
+                )
+            ) return
             controller.sendForResult(RemoteCommands.readSequencePointing()) { result ->
+                val live = controller.state.value
+                if (!guardSequenceAction(
+                        live,
+                        requiredMode = "advanced",
+                        revision = revision,
+                        allowReadOnlyBusy = true
+                    )
+                ) {
+                    return@sendForResult
+                }
                 val ra = result?.dbl("raHours") ?: return@sendForResult
                 val dec = result.dbl("decDegrees") ?: return@sendForResult
                 if (ra in 0.0..24.0 && dec in -90.0..90.0) onRead(ra, dec)
@@ -550,32 +665,93 @@ fun remoteObservatoryActions(
         }
         override fun readSequenceAltitude(raHours: Double, decDegrees: Double, onRead: (List<Double>) -> Unit) {
             controller.sendForResult(RemoteCommands.readSequenceAltitude(raHours, decDegrees)) { result ->
-                result?.arr("altitude")?.mapNotNull { it.toString().toDoubleOrNull()?.takeIf(Double::isFinite) }
-                    ?.let(onRead)
+                onRead(parseAltitudeCurve(result?.arr("altitude")))
             }
         }
         override fun readSequenceDocument(revision: Int, onRead: (String) -> Unit) {
+            val current = controller.state.value
+            if (!guardSequenceAction(
+                    current,
+                    requiredMode = "advanced",
+                    revision = revision,
+                    allowReadOnlyBusy = true
+                )
+            ) return
             controller.sendForResult(RemoteCommands.readSequenceDocument(revision)) { result ->
+                val live = controller.state.value
+                if (!guardSequenceAction(
+                        live,
+                        requiredMode = "advanced",
+                        revision = revision,
+                        allowReadOnlyBusy = true
+                    )
+                ) return@sendForResult
                 if (result?.integer("revision") == revision) result.str("json")?.let(onRead)
             }
         }
         override fun setSequenceMode(mode: String, revision: Int) {
-            controller.sendCommand(RemoteCommands.setSequenceMode(mode, revision))
+            val current = controller.state.value
+            if (!guardSequenceAction(current, revision = revision)) return
+            val normalized = mode.lowercase()
+            val snapshot = current.snapshot ?: return
+            if (normalized !in setOf("simple", "advanced", "import")) {
+                controller.publishFeedback(false, "当前序列模式不支持此操作")
+                return
+            }
+            if (normalized != "simple" && !snapshot.sequence.treeEditor) {
+                controller.publishFeedback(false, "当前主机不支持高级序列")
+                return
+            }
+            controller.sendCommand(RemoteCommands.setSequenceMode(normalized, revision))
         }
         override fun writeSequenceDocument(json: String, revision: Int, onSaved: (Int) -> Unit) {
+            val current = controller.state.value
+            if (!guardSequenceAction(current, requiredMode = "advanced", revision = revision)) return
             controller.sendForResult(RemoteCommands.writeSequenceDocument(json, revision)) {
+                val live = controller.state.value
+                if (!guardSequenceAction(live, requiredMode = "advanced")) return@sendForResult
                 it?.integer("revision")?.let(onSaved)
             }
         }
         override fun saveSequenceTemplate(kind: String, name: String, json: String, revision: Int, onSaved: (Int) -> Unit) {
+            val current = controller.state.value
+            if (!guardSequenceAction(current, requiredMode = "advanced", revision = revision)) return
             controller.sendForResult(RemoteCommands.saveSequenceTemplate(kind, name, json, revision)) {
+                val live = controller.state.value
+                if (!guardSequenceAction(live, requiredMode = "advanced")) return@sendForResult
                 it?.integer("revision")?.let(onSaved)
             }
         }
         override fun readSequenceSnippet(kind: String, name: String, onRead: (String) -> Unit) {
-            controller.sendForResult(RemoteCommands.loadSequenceTemplate(kind, name)) { it?.str("json")?.let(onRead) }
+            val current = controller.state.value
+            val revision = current.snapshot?.sequence?.revision
+            if (!guardSequenceAction(
+                    current,
+                    requiredMode = "advanced",
+                    allowReadOnlyBusy = true
+                )
+            ) return
+            controller.sendForResult(RemoteCommands.loadSequenceTemplate(kind, name)) {
+                val live = controller.state.value
+                if (!guardSequenceAction(
+                        live,
+                        requiredMode = "advanced",
+                        revision = revision,
+                        allowReadOnlyBusy = true
+                    )
+                ) {
+                    return@sendForResult
+                }
+                it?.str("json")?.let(onRead)
+            }
         }
         override fun loadSequenceTemplate(kind: String, name: String, applyRevision: Int?) {
+            if (applyRevision == null) {
+                controller.sendCommand(RemoteCommands.loadSequenceTemplate(kind, name))
+                return
+            }
+            val current = controller.state.value
+            if (!guardSequenceAction(current, revision = applyRevision)) return
             controller.sendCommand(RemoteCommands.loadSequenceTemplate(kind, name, applyRevision))
         }
         override fun openSequenceEditor() = navigation.openSequence()
@@ -756,20 +932,45 @@ fun remoteObservatoryActions(
         }
         override fun addToSequence(target: ObservatoryTargetUi) {
             val current = controller.state.value
-            val snapshot = current.snapshot ?: return
-            if (!current.canControl || !snapshot.control.isController) return
-            val sequence = snapshot.sequence
+            if (!guardSequenceAction(current, joining = true)) return
+            val sequence = current.snapshot?.sequence ?: return
             val revision = sequence.revision ?: return
-            if (sequence.active || sequence.locked) return
             when (sequence.mode.lowercase()) {
                 "advanced" -> controller.sendForResult(RemoteCommands.readSequenceDocument(revision)) { result ->
-                    val json = result?.str("json") ?: return@sendForResult
                     val live = controller.state.value
-                    if (!live.canControl || live.snapshot?.control?.isController != true) return@sendForResult
-                    val updated = addTargetToAdvancedSequence(json, target) ?: return@sendForResult
+                    val stillAllowed = guardSequenceAction(
+                        state = live,
+                        requiredMode = "advanced",
+                        joining = true,
+                        revision = revision,
+                        allowReadOnlyBusy = true
+                    )
+                    if (!stillAllowed) return@sendForResult
+                    if (result == null) return@sendForResult
+                    val json = result.str("json")
+                    val updated = json?.let { addTargetToAdvancedSequence(it, target) }
+                    if (updated == null) {
+                        controller.publishFeedback(false, "无法把目标加入当前序列")
+                        return@sendForResult
+                    }
+                    val stillCurrent = guardSequenceAction(
+                        state = controller.state.value,
+                        requiredMode = "advanced",
+                        joining = true,
+                        revision = revision
+                    )
+                    if (!stillCurrent) return@sendForResult
                     controller.sendForResult(RemoteCommands.writeSequenceDocument(updated, revision)) {}
                 }
-                "simple" -> sequenceAddTargetCommand(sequence, target, revision)?.let { controller.sendCommand(it) }
+                "simple" -> {
+                    val command = sequenceAddTargetCommand(sequence, target, revision)
+                    if (command == null) {
+                        controller.publishFeedback(false, "目标无法加入当前序列")
+                    } else {
+                        controller.sendCommand(command)
+                    }
+                }
+                else -> controller.publishFeedback(false, "当前序列模式不支持加入目标")
             }
         }
     }
@@ -904,14 +1105,50 @@ fun remoteObservatoryActions(
         override fun setPowerDewPower(index: Int, value: Int) {
             controller.sendCommand(RemoteCommands.setPowerBoxDewPower(index, value))
         }
+        private fun environmentSnapshot(): RemoteCameraEnvironmentInfo? {
+            val current = controller.state.value
+            val snapshot = current.snapshot ?: return null
+            if (!current.canControl || !snapshot.supports("camera.environment")) return null
+            return snapshot.accessories.environment
+        }
+        private fun sendEnvironmentLevel(type: String, level: Int) {
+            if (controller.state.value.busyCommand == type) return
+            controller.sendCommand(cameraEnvironmentLevelCommand(type, level))
+        }
+        override fun setHeaterLevel(level: Int) {
+            val environment = environmentSnapshot() ?: return
+            if (!environment.heaterAvailable) return
+            sendEnvironmentLevel(
+                "camera.environment.heater.set",
+                level.coerceIn(0, environment.heaterMaxLevel.coerceAtMost(10_000))
+            )
+        }
+        override fun setFanLevel(level: Int) {
+            val environment = environmentSnapshot() ?: return
+            if (!environment.fanAvailable) return
+            sendEnvironmentLevel(
+                "camera.environment.fan.set",
+                level.coerceIn(0, environment.fanMaxLevel.coerceAtMost(10_000))
+            )
+        }
     }
     val media = object : ObservatoryMediaActions {
+        private fun trashAvailable(): Boolean {
+            val current = controller.state.value
+            val snapshot = current.snapshot ?: return false
+            return current.canControl &&
+                snapshot.supports("files.browse") &&
+                snapshot.supports("files.trash")
+        }
+
         override fun importMedia() = controller.importMedia()
         override fun cancelImport() = controller.cancelMediaImport()
         override fun load(category: ObservatoryMediaCategory, query: String) {
+            if (category == ObservatoryMediaCategory.TRASH && !trashAvailable()) return
             controller.loadFiles(remoteScope(category), query)
         }
         override fun selectCategory(category: ObservatoryMediaCategory) {
+            if (category == ObservatoryMediaCategory.TRASH && !trashAvailable()) return
             controller.loadFiles(remoteScope(category), "")
         }
         override fun refresh() {
@@ -919,6 +1156,7 @@ fun remoteObservatoryActions(
             controller.loadFiles(files.scope.ifBlank { "all" }, files.query)
         }
         override fun refreshTrash() {
+            if (!trashAvailable()) return
             controller.loadFiles("trash", "")
         }
         override fun openItem(item: ObservatoryMediaItem) {
@@ -934,12 +1172,15 @@ fun remoteObservatoryActions(
             controller.findEntry(item.id)?.let { controller.renameFile(it, stem) }
         }
         override fun moveToTrash(item: ObservatoryMediaItem) {
+            if (!trashAvailable()) return
             controller.findEntry(item.id)?.let(controller::deleteFile)
         }
         override fun restoreFromTrash(item: ObservatoryMediaItem) {
+            if (!trashAvailable()) return
             controller.findEntry(item.id)?.let(controller::restoreTrashFile)
         }
         override fun deleteFromTrash(item: ObservatoryMediaItem) {
+            if (!trashAvailable()) return
             controller.findEntry(item.id)?.let(controller::deleteTrashFile)
         }
         override fun download(item: ObservatoryMediaItem) {
@@ -984,6 +1225,11 @@ private fun RemoteWorkspaceController.findEntry(id: String): RemoteFileEntry? =
 
 private const val SEQUENCE_TARGET_TITLE_MAX = 80
 
+private fun cameraEnvironmentLevelCommand(type: String, level: Int): JsonObject = buildJsonObject {
+    put("type", type)
+    put("level", level)
+}
+
 private fun ObservatoryTargetUi.validSequenceTargetName(): String? {
     if (raHours !in 0.0..24.0 || decDegrees !in -90.0..90.0) return null
     return name.trim().takeIf { it.isNotEmpty() && it.length <= SEQUENCE_TARGET_TITLE_MAX }
@@ -998,7 +1244,19 @@ internal fun sequenceAddTargetCommand(
     target: ObservatoryTargetUi,
     revision: Int
 ): JsonObject? {
-    if (sequence.active || sequence.locked || !sequence.mode.equals("simple", ignoreCase = true)) return null
+    val allowed = sequence.revision == revision && sequenceAllowsEditing(
+        canControl = true,
+        sequenceCapability = true,
+        revision = sequence.revision,
+        active = sequence.active,
+        locked = sequence.locked,
+        applying = false,
+        requiresSkip = sequence.requiresSkip,
+        phase = sequence.phase,
+        mode = sequence.mode,
+        requiredMode = "simple"
+    )
+    if (!allowed) return null
     val title = target.validSequenceTargetName() ?: return null
     val draft = sequence.draft ?: return null
     return encodeSimpleDraft(

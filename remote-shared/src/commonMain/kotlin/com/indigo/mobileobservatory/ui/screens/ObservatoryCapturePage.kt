@@ -472,6 +472,11 @@ fun ObservatoryCapturePage(
     val mountPadVisible = padAvailable && showMountPad
     val virtualInMenu = virtualOverlay != null && state.canControl && focusEnabled &&
         mountPadVisible && connected
+    val virtualStartAvailable = canStartVirtualObservation(
+        capability = state.capabilities.virtualObservation,
+        canControl = state.canControl,
+        virtual = virtualObservation
+    )
     val virtualExpansion = remember(virtualOverlay?.active, virtualInMenu, connected) {
         mutableStateOf(false)
     }
@@ -991,6 +996,9 @@ fun ObservatoryCapturePage(
                                 actions = actions.capture
                             )
                         }) else null,
+                        onStartVirtualObservation = if (virtualStartAvailable) {
+                            ({ actions.capture.startVirtualObservation() })
+                        } else null,
                         availability = availability
                     )
                 }

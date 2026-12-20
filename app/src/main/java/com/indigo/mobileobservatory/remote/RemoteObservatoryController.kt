@@ -9,6 +9,7 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import com.indigo.mobileobservatory.accessories.power.DewHeaterMode
 import com.indigo.mobileobservatory.accessories.power.GeminiPowerCapabilities
 import com.indigo.mobileobservatory.accessories.power.GeminiPowerTelemetry
@@ -103,6 +104,7 @@ class RemoteObservatoryController internal constructor(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val _state = MutableStateFlow(RemoteObservatoryState())
     val state: StateFlow<RemoteObservatoryState> = _state.asStateFlow()
+    val liveBroadcast: RemoteLiveBroadcast = RemoteLiveBroadcast()
 
     private val fileRepository by lazy {
         RemoteFileRepository(viewModel.getCapturesDir(), viewModel.getRecordingsDir()) {
@@ -122,9 +124,11 @@ class RemoteObservatoryController internal constructor(
     private val guideProfileCache = GuideProfileCache()
     private val stackRoi = RemoteStackRoi()
     private val guideSequence = AtomicLong()
-    private val latestMain = AtomicReference<Bitmap?>()
-    private val latestStack = AtomicReference<Bitmap?>()
-    private val latestGuide = AtomicReference<Bitmap?>()
+    private val latestMain = RemoteLatestFrameSlot<LatestRemoteFrame>()
+    private val latestStack = RemoteLatestFrameSlot<LatestRemoteFrame>()
+    private val latestGuide = RemoteLatestFrameSlot<LatestRemoteFrame>()
+    private val frameDemand = RemoteFrameDemandTracker(clock = SystemClock::elapsedRealtime)
+    private val frameEncodeGate = RemoteFrameEncodeGate(clock = SystemClock::elapsedRealtime)
 
     @Volatile private var clients = 0
     @Volatile private var power = RemotePowerSnapshot()
@@ -207,6 +211,7 @@ class RemoteObservatoryController internal constructor(
     }
 
     fun stop() {
+        liveBroadcast.stop()
         if (_state.value.phase in setOf(RemoteHostPhase.STOPPED, RemoteHostPhase.STOPPING)) return
         _state.update { it.copy(phase = RemoteHostPhase.STOPPING, message = null) }
         runCatching { RemoteObservatoryService.stop(context) }
@@ -255,6 +260,7 @@ class RemoteObservatoryController internal constructor(
     }
 
     internal fun onServiceStopRequested() {
+        liveBroadcast.stop()
         polarSolveJob?.cancel()
         releaseMountLease()
         releaseSolarManualLease()
@@ -286,6 +292,14 @@ class RemoteObservatoryController internal constructor(
         hotspotReservation = null
         credentials = null
         clients = 0
+        frameDemand.clear()
+        frameEncodeGate.clear()
+        latestMain.clear()
+        latestStack.clear()
+        latestGuide.clear()
+        liveBroadcast.setOnDemandChanged(null)
+        liveBroadcast.stop()
+        liveBroadcast.attachPort(null)
         RemoteObservatoryRegistry.detach(this)
         _state.value = startupFailure?.let { RemoteObservatoryState(phase = RemoteHostPhase.ERROR, message = it) }
             ?: RemoteObservatoryState()
@@ -301,21 +315,17 @@ class RemoteObservatoryController internal constructor(
                 externalPower = snapshot.externalPower,
                 batteryOptimized = snapshot.batteryOptimized,
                 thermalStatus = snapshot.thermalStatus,
-                imageFps = imageFps(snapshot.thermalStatus)
+                imageFps = imageFps(snapshot.thermalStatus),
+                backgroundRestricted = snapshot.backgroundRestricted,
+                storageLow = snapshot.storageLow
             )
         }
     }
 
     override fun clientsChanged(clients: Int) {
-        val previous = this.clients
         this.clients = clients
         _state.update { it.copy(clientCount = clients) }
         updatePreviewRenderRate()
-        if (previous == 0 && clients > 0) {
-            latestMain.get()?.let { encodeLatest("main", it) }
-            latestStack.get()?.let { encodeLatest("stack", it) }
-            latestGuide.get()?.let { encodeLatest("guide", it) }
-        }
     }
 
     fun setLocalUiVisible(visible: Boolean) {
@@ -329,6 +339,20 @@ class RemoteObservatoryController internal constructor(
         "stack" -> stackFrame.get()
         "guide" -> guideFrame.get()
         else -> null
+    }
+
+    override fun frameRequested(kind: String) {
+        if (!RemoteFrameEncodingPolicy.isFrameKind(kind)) return
+        val activated = frameDemand.record(kind)
+        updatePreviewRenderRate()
+        if (activated) {
+            val latest = when (kind) {
+                "main" -> latestMain.get()
+                "stack" -> latestStack.get()
+                else -> latestGuide.get()
+            }
+            latest?.let { encodeLatest(kind, it) }
+        }
     }
 
     override fun execute(context: RemoteRequestContext, command: RemoteCommandEnvelope): String {
@@ -945,12 +969,7 @@ class RemoteObservatoryController internal constructor(
             .put("hasResult", viewModel.stacking.hasResult(com.indigo.mobileobservatory.stacking.StackMode.LIVE))
             .put("reason", stack.reason)
 
-        val powerObject = JSONObject()
-            .put("batteryPercent", power.batteryPercent ?: JSONObject.NULL)
-            .put("externalPower", power.externalPower)
-            .put("batteryOptimized", power.batteryOptimized)
-            .put("thermalStatus", power.thermalStatus)
-            .put("imageFps", imageFps(power.thermalStatus))
+        val powerObject = remotePowerSnapshotJson(power)
 
         val frames = JSONObject()
             .put("main", mainFrame.get()?.sequence ?: 0L)
@@ -2059,14 +2078,8 @@ class RemoteObservatoryController internal constructor(
                 val entry = fileRepository.findTrash(command.fileId) ?: error("trash file not found")
                 val recordings = viewModel.getRecordingsDir()
                 val captures = viewModel.getCapturesDir()
-                val fallback = when (entry.kind.uppercase()) {
-                    "SER", "PSER", "MP4" -> recordings?.resolve(entry.kind.uppercase())
-                    "FIT", "FITS" -> {
-                        val root = if (entry.name.startsWith("stack-", ignoreCase = true)) captures else recordings
-                        root?.resolve("FITS")
-                    }
-                    else -> captures?.resolve("JPG")
-                } ?: error("storage unavailable")
+                val fallback = remoteTrashRestoreFallback(entry, recordings, captures)
+                    ?: error("storage unavailable")
                 val restored = withContext(Dispatchers.IO) {
                     MediaTrash.restore(entry.file, fallback, listOfNotNull(recordings, captures))
                 }
@@ -2741,6 +2754,13 @@ class RemoteObservatoryController internal constructor(
                 polarSamples.release(epoch)
             }
         }
+        liveBroadcast.setOnDemandChanged { active ->
+            updatePreviewRenderRate()
+            if (active) {
+                latestMain.get()?.let { encodeLatest("main", it) }
+                latestStack.get()?.let { encodeLatest("stack", it) }
+            }
+        }
         val tokens = checkNotNull(credentials)
         var lastFailure: Throwable? = null
         for (port in PORT_START..PORT_END) {
@@ -2750,11 +2770,14 @@ class RemoteObservatoryController internal constructor(
                 host = this,
                 pageHtml = legacyPage,
                 controlAuthority = controlAuthority,
-                webAssets = webAssets
+                webAssets = webAssets,
+                liveBroadcast = liveBroadcast,
+                liveStackStats = { liveStackStats() }
             )
             try {
                 candidate.start(5_000, false)
                 server = candidate
+                liveBroadcast.attachPort(candidate.listeningPort)
                 return
             } catch (failure: Throwable) {
                 lastFailure = failure
@@ -2777,7 +2800,10 @@ class RemoteObservatoryController internal constructor(
         networkJob = scope.launch {
             while (isActive) {
                 refreshAddresses()
+                liveBroadcast.pruneExpiredSessions()
+                frameDemand.pruneExpired()
                 server?.activeClientCount()?.let(::clientsChanged)
+                updatePreviewRenderRate()
                 delay(2_000)
             }
         }
@@ -2807,57 +2833,92 @@ class RemoteObservatoryController internal constructor(
         frameJobs += scope.launch(Dispatchers.Default) {
             viewModel.capturePreviewFrame.collect { frame ->
                 if (frame != null) {
-                    latestMain.set(frame.bitmap)
-                    encodeIfVisible("main", frame.bitmap, frame.sequence)
+                    // Assign one monotonic sequence per rendered frame so the
+                    // preview encode and a later Live demand encode share it.
+                    val latest = LatestRemoteFrame(frame.bitmap, mainSequence.incrementAndGet())
+                    latestMain.set(latest)
+                    encodeIfVisible("main", latest.bitmap, latest.sequence)
                 }
             }
         }
         frameJobs += scope.launch(Dispatchers.Default) {
             viewModel.stacking.preview.collect { bitmap ->
-                if (bitmap == null) stackFrame.set(null)
-                else {
-                    latestStack.set(bitmap)
-                    encodeIfVisible("stack", bitmap, stackSequence.incrementAndGet())
+                if (bitmap == null) {
+                    latestStack.clear()
+                    stackFrame.set(null)
+                } else {
+                    val latest = LatestRemoteFrame(bitmap, stackSequence.incrementAndGet())
+                    latestStack.set(latest)
+                    encodeIfVisible("stack", latest.bitmap, latest.sequence)
                 }
             }
         }
         frameJobs += scope.launch(Dispatchers.Default) {
             viewModel.guideDisplayFrame.collect { frame ->
                 if (frame != null) {
-                    latestGuide.set(frame.bitmap)
-                    encodeIfVisible("guide", frame.bitmap, frame.sequence)
+                    val latest = LatestRemoteFrame(frame.bitmap, guideSequence.incrementAndGet())
+                    latestGuide.set(latest)
+                    encodeIfVisible("guide", latest.bitmap, latest.sequence)
                 }
             }
         }
     }
 
     private fun encodeIfVisible(kind: String, bitmap: Bitmap, sequence: Long) {
-        if (clients <= 0) return
-        val previous = frame(kind)
+        val plan = frameEncodingPlan(kind)
+        if (!frameEncodeGate.tryStart(kind, plan)) return
         val now = System.currentTimeMillis()
-        val interval = (1_000.0 / imageFps(power.thermalStatus)).toLong().coerceAtLeast(200L)
-        if (previous != null && now - previous.capturedAtMs < interval) return
-        runCatching { RemoteJpegEncoder.encode(bitmap) }
-            .onSuccess { bytes ->
-                if (bytes.isNotEmpty()) frameSlot(kind).set(EncodedRemoteFrame(sequence, now, bytes))
-            }
-    }
-
-    private fun encodeLatest(kind: String, bitmap: Bitmap) {
-        scope.launch(Dispatchers.Default) {
+        try {
             runCatching { RemoteJpegEncoder.encode(bitmap) }
                 .onSuccess { bytes ->
                     if (bytes.isNotEmpty()) {
-                        val sequence = when (kind) {
-                            "main" -> mainSequence.incrementAndGet()
-                            "stack" -> stackSequence.incrementAndGet()
-                            else -> guideSequence.incrementAndGet()
-                        }
-                        frameSlot(kind).set(EncodedRemoteFrame(sequence, System.currentTimeMillis(), bytes))
+                        publishRemoteFrameIfNewer(frameSlot(kind), sequence, now, bytes)
                     }
                 }
+        } finally {
+            frameEncodeGate.finish(kind)
         }
     }
+
+    private fun encodeLatest(kind: String, latest: LatestRemoteFrame) {
+        val slot = latestSlot(kind)
+        val snapshot = slot.snapshot() ?: return
+        if (snapshot.value !== latest) return
+        scope.launch(Dispatchers.Default) {
+            if (!slot.isCurrent(snapshot)) return@launch
+            val plan = frameEncodingPlan(kind)
+            if (!frameEncodeGate.tryStart(kind, plan)) return@launch
+            val now = System.currentTimeMillis()
+            try {
+                runCatching { RemoteJpegEncoder.encode(latest.bitmap) }
+                    .onSuccess { bytes ->
+                        publishEncodedFrameIfLatest(
+                            slot,
+                            snapshot,
+                            frameSlot(kind),
+                            latest.sequence,
+                            now,
+                            bytes
+                        )
+                    }
+            } finally {
+                frameEncodeGate.finish(kind)
+            }
+        }
+    }
+
+    private fun latestSlot(kind: String): RemoteLatestFrameSlot<LatestRemoteFrame> = when (kind) {
+        "main" -> latestMain
+        "stack" -> latestStack
+        else -> latestGuide
+    }
+
+    private fun frameEncodingPlan(kind: String): RemoteFrameEncodingPlan =
+        RemoteFrameEncodingPolicy.plan(
+            thermalStatus = power.thermalStatus,
+            previewDemand = frameDemand.isActive(kind),
+            liveDemand = liveBroadcast.needsFrameEncoding(kind)
+        )
 
     private fun frameSlot(kind: String): AtomicReference<EncodedRemoteFrame?> = when (kind) {
         "main" -> mainFrame
@@ -2932,21 +2993,26 @@ class RemoteObservatoryController internal constructor(
         scope.cancel()
     }
 
-    private fun imageFps(thermalStatus: Int): Double = when {
-        thermalStatus >= 5 -> 0.2
-        thermalStatus >= 4 -> 0.4
-        thermalStatus >= 3 -> 1.0
-        else -> 2.0
+    private fun imageFps(thermalStatus: Int): Double =
+        RemoteFrameEncodingPolicy.previewFps(thermalStatus)
+
+    private fun liveStackStats(): RemoteLiveStackStats {
+        val stack = viewModel.stacking.live.state.value
+        val count = stack.accepted.coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+        val seconds = stack.exposureSeconds
+        return RemoteLiveStackStats(
+            stackCount = count,
+            totalExposureSeconds = if (seconds.isFinite() && seconds >= 0.0) seconds else 0.0
+        )
     }
 
     private fun updatePreviewRenderRate() {
         if (_state.value.phase != RemoteHostPhase.RUNNING) return
-        val fps = when {
-            localUiVisible -> 30
-            clients > 0 && power.thermalStatus < 3 -> 3
-            clients > 0 -> 2
-            else -> 1
-        }
+        val fps = RemoteFrameEncodingPolicy.previewRenderFps(
+            localUiVisible = localUiVisible,
+            previewDemand = frameDemand.hasAnyActive(),
+            thermalStatus = power.thermalStatus
+        )
         viewModel.setRemotePreviewFps(fps)
     }
 
@@ -3292,6 +3358,11 @@ class RemoteObservatoryController internal constructor(
 
     private fun encodeUrl(value: String): String =
         java.net.URLEncoder.encode(value, Charsets.UTF_8.name())
+
+    private data class LatestRemoteFrame(
+        val bitmap: Bitmap,
+        val sequence: Long
+    )
 
     private data class SolarManualLease(
         val owner: String,

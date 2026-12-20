@@ -14,6 +14,12 @@ from mock_host import MockRemoteHost, validate_production_dist
 from test_mount_manual_move import LABELS_CLAIM, LABELS_RELEASE, wait_until, _assert_no_browser_errors
 
 
+READ_ONLY_COMMANDS = frozenset({
+    "sequence.document.get",
+    "sequence.altitude.get",
+})
+
+
 def run(dist, artifacts, chrome, sequence_only, safety):
     validate_production_dist(dist)
     artifacts.mkdir(parents=True, exist_ok=True)
@@ -32,6 +38,21 @@ def run(dist, artifacts, chrome, sequence_only, safety):
 
         def commands():
             return host.state.snapshot_commands(since_seq=0)
+
+        def altitude_queries():
+            return [
+                item for item in commands()
+                if item.command_type == "sequence.altitude.get"
+            ]
+
+        def audited_commands():
+            # Only the explicit read-only whitelist may run before Save. Every
+            # other command stays in the audit stream and must match the exact
+            # write sequences below.
+            return [
+                item for item in commands()
+                if item.command_type not in READ_ONLY_COMMANDS
+            ]
 
         try:
             page.navigate(host.control_url, wait_load_s=30)
@@ -57,11 +78,15 @@ def run(dist, artifacts, chrome, sequence_only, safety):
                 find(*LABELS_RELEASE)
             find("保存序列", "Save sequence", scroll=True)
             page.screenshot(artifacts / "sequence-edited.png")
-            assert not commands(), "editing must not send any command before Save"
+            wait_until(altitude_queries, timeout=4, description="shared sequence altitude query")
+            assert not audited_commands(), (
+                "editing must not send any command outside the read-only whitelist before Save: "
+                f"{[item.command_type for item in commands()]}"
+            )
             tap("保存序列", "Save sequence", scroll=True)
-            wait_until(commands, timeout=4, description="sequence.configure")
-            assert [cmd.command_type for cmd in commands()] == ["sequence.configure"], commands()
-            cmd = commands()[0]
+            wait_until(audited_commands, timeout=4, description="sequence.configure")
+            assert [cmd.command_type for cmd in audited_commands()] == ["sequence.configure"], commands()
+            cmd = audited_commands()[0]
             assert cmd.ok and cmd.payload["fullDraft"] is True
             draft = cmd.payload
             if safety:
@@ -87,7 +112,9 @@ def run(dist, artifacts, chrome, sequence_only, safety):
                 reload_button = ("放弃当前修改并载入主机版本", "Discard local edits and reload")
                 find(*reload_button)
                 page.screenshot(artifacts / "sequence-conflict.png")
-                assert len(commands()) == 1, "Host edits must not trigger a stale save"
+                assert [item.command_type for item in audited_commands()] == ["sequence.configure"], (
+                    "Host edits must not trigger a stale save", commands()
+                )
                 tap(*reload_button)
                 find("M31")
                 with host.state.lock:
@@ -102,7 +129,9 @@ def run(dist, artifacts, chrome, sequence_only, safety):
                 find("现在启动这份计划？", "Start this plan now?")
                 page.screenshot(artifacts / "sequence-review.png")
                 tap("取消", "Cancel")
-                assert len(commands()) == 1, "cancel must not start the reviewed plan"
+                assert [item.command_type for item in audited_commands()] == ["sequence.configure"], (
+                    "cancel must not start the reviewed plan", commands()
+                )
                 _assert_no_browser_errors(page, "sequence safety")
                 print("[PASS] Reconnect retains edits, stale plan blocked, reviewed advanced plan cancelled")
                 # Start stack verification in a fresh page to avoid a stale modal accessibility subtree.
@@ -131,14 +160,16 @@ def run(dist, artifacts, chrome, sequence_only, safety):
             find("重置并切换", "Reset and switch")
             page.screenshot(artifacts / "stack-confirm.png")
             tap("取消", "Cancel")
-            assert len(commands()) == 1, "cancel must not change the stack"
+            assert [item.command_type for item in audited_commands()] == ["sequence.configure"], (
+                "cancel must not change the stack", commands()
+            )
             # Compose may retain the modal accessibility subtree until the next gesture.
             # Reuse the tab centre measured before opening the first confirmation.
             page.click(planetary.x, planetary.y)
             time.sleep(0.4)
             tap("重置并切换", "Reset and switch")
-            wait_until(lambda: len(commands()) == 2, timeout=4, description="stack.target.set")
-            change = commands()[-1]
+            wait_until(lambda: len(audited_commands()) == 2, timeout=4, description="stack.target.set")
+            change = audited_commands()[-1]
             assert change.ok and change.command_type == "stack.target.set"
             assert change.payload["target"] == "PLANETARY" and change.payload["resetConfirmed"] is True
             assert host.state.stack_state["phase"] == "empty"
@@ -148,9 +179,9 @@ def run(dist, artifacts, chrome, sequence_only, safety):
             # A stale result would require a second destructive confirmation. A genuinely
             # empty stack instead lets the browser switch back with resetConfirmed=false.
             page.click(deep_sky.x, deep_sky.y)
-            wait_until(lambda: len(commands()) >= 3, timeout=4, description="switch from empty stack")
-            change_back = commands()[-1]
-            assert len(commands()) == 3 and change_back.command_type == "stack.target.set"
+            wait_until(lambda: len(audited_commands()) >= 3, timeout=4, description="switch from empty stack")
+            change_back = audited_commands()[-1]
+            assert len(audited_commands()) == 3 and change_back.command_type == "stack.target.set"
             assert change_back.payload["target"] == "DEEP_SKY" and change_back.payload["resetConfirmed"] is False
             page.scroll(640, 450, 400)
             time.sleep(0.5)

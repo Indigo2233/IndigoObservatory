@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="camera_environment_title">Camera environment</string>
+    <string name="camera_environment_hint">Changes apply immediately.</string>
+    <string name="camera_environment_heater">Anti-dew heater</string>
+    <string name="camera_environment_fan">Fan speed</string>
+</resources>

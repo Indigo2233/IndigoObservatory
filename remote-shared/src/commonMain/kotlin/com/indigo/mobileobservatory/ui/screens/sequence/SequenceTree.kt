@@ -351,7 +351,7 @@ private fun TargetBlock(target: NinaNode, depth: Int, actions: SequenceTreeActio
                     if (read != null && samples.isEmpty()) {
                         TextButton(
                             onClick = { read(ra, dec) { samples = it } },
-                            enabled = ra in 0.0..24.0 && dec in -90.0..90.0
+                            enabled = actions.enabled && ra in 0.0..24.0 && dec in -90.0..90.0
                         ) { Text(stringResource(Res.string.sequence_tree_altitude)) }
                     }
                     val curve = if (read != null) samples else actions.altitudeCurve(ra, dec)

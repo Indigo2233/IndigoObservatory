@@ -1,6 +1,7 @@
 package com.indigo.mobileobservatory.remote.shared
 
 import androidx.compose.ui.graphics.ImageBitmap
+import com.indigo.mobileobservatory.sequence.AutofocusRun
 
 enum class RemoteConnectionPhase {
     STOPPED,
@@ -45,7 +46,9 @@ data class RemotePowerInfo(
     val externalPower: Boolean = false,
     val batteryOptimized: Boolean = false,
     val thermalStatus: Int = 0,
-    val imageFps: Double = 0.0
+    val imageFps: Double = 0.0,
+    val backgroundRestricted: Boolean? = null,
+    val storageLow: Boolean? = null
 )
 
 data class RemoteRoiInfo(
@@ -259,7 +262,9 @@ data class RemoteSequenceInfo(
     val templates: List<String> = emptyList(),
     val setTemplates: List<String> = emptyList(),
     val savedTargets: List<String> = emptyList(),
-    val draft: com.indigo.mobileobservatory.sequence.SimpleSequenceDraft? = null
+    val draft: com.indigo.mobileobservatory.sequence.SimpleSequenceDraft? = null,
+    val autofocus: List<AutofocusRun> = emptyList(),
+    val altitudeCurve: List<Double> = emptyList()
 ) {
     val running: Boolean get() = phase.equals("running", ignoreCase = true)
     val paused: Boolean get() = phase.equals("paused", ignoreCase = true) || phase == "pausing"
@@ -268,6 +273,57 @@ data class RemoteSequenceInfo(
     val progressText: String
         get() = plannedFrames?.let { "$framesDone / $it" } ?: framesDone.toString()
 }
+
+data class RemoteAutofocusMeasurementInfo(
+    val hfr: Double = 0.0,
+    val uncertainty: Double = 0.0,
+    val stars: Int = 0
+)
+
+data class RemoteAutofocusSampleInfo(
+    val position: Int = 0,
+    val hfr: Double = 0.0,
+    val uncertainty: Double = 0.0,
+    val stars: Int = 0
+)
+
+data class RemoteAutofocusFitInfo(
+    val center: Double = 0.0,
+    val scale: Double = 0.0,
+    val a: Double = 0.0,
+    val b: Double = 0.0,
+    val c: Double = 0.0
+)
+
+/**
+ * Host-side standalone autofocus progress snapshot. A missing Host field is
+ * represented by null at [RemoteSnapshot.autofocus], never by a synthesized
+ * IDLE or COMPLETE result.
+ */
+data class RemoteAutofocusInfo(
+    val phase: String,
+    val samples: List<RemoteAutofocusSampleInfo> = emptyList(),
+    val baseline: RemoteAutofocusMeasurementInfo? = null,
+    val fit: RemoteAutofocusFitInfo? = null,
+    val target: Int? = null,
+    val validation: RemoteAutofocusMeasurementInfo? = null,
+    val sampledPositions: Int = 0,
+    val plannedPositions: Int = 0,
+    val positionRestored: Boolean = false,
+    val issue: String? = null,
+    val detail: String? = null
+) {
+    val running: Boolean
+        get() = phase.uppercase() in RUNNING_REMOTE_AUTOFOCUS_PHASES
+    val complete: Boolean
+        get() = phase.equals("COMPLETE", ignoreCase = true)
+    val failed: Boolean
+        get() = phase.equals("FAILED", ignoreCase = true)
+}
+
+private val RUNNING_REMOTE_AUTOFOCUS_PHASES = setOf(
+    "BASELINE", "SWEEP", "VERIFY", "RETURNING", "STOPPING"
+)
 
 data class RemoteStackInfo(
     val workbench: com.indigo.mobileobservatory.stacking.LiveStackWorkbench? = null,
@@ -470,11 +526,25 @@ data class RemotePowerBoxInfo(
     val dewHeaters: List<RemoteDewHeaterInfo> = emptyList()
 )
 
+data class RemoteCameraEnvironmentInfo(
+    val heaterSupported: Boolean = false,
+    val heaterLevel: Int = 0,
+    val heaterMaxLevel: Int = 0,
+    val fanSupported: Boolean = false,
+    val fanLevel: Int = 0,
+    val fanMaxLevel: Int = 0
+) {
+    val heaterAvailable: Boolean get() = heaterSupported && heaterMaxLevel > 0
+    val fanAvailable: Boolean get() = fanSupported && fanMaxLevel > 0
+    val available: Boolean get() = heaterAvailable || fanAvailable
+}
+
 data class RemoteAccessoriesInfo(
     val filterWheel: RemoteFilterWheelInfo = RemoteFilterWheelInfo(),
     val cover: RemoteCoverInfo = RemoteCoverInfo(),
     val rotator: RemoteRotatorInfo = RemoteRotatorInfo(),
-    val powerBox: RemotePowerBoxInfo = RemotePowerBoxInfo()
+    val powerBox: RemotePowerBoxInfo = RemotePowerBoxInfo(),
+    val environment: RemoteCameraEnvironmentInfo = RemoteCameraEnvironmentInfo()
 )
 
 data class RemoteSnapshot(
@@ -497,6 +567,7 @@ data class RemoteSnapshot(
     val stack: RemoteStackInfo = RemoteStackInfo(),
     val capture: RemoteCaptureInfo = RemoteCaptureInfo(),
     val recording: RemoteRecordingInfo = RemoteRecordingInfo(),
+    val autofocus: RemoteAutofocusInfo? = null,
     val frames: RemoteFramesInfo = RemoteFramesInfo(),
     val solveCapture: RemoteSolveCaptureInfo = RemoteSolveCaptureInfo(),
     val polarSolve: RemotePolarSolveInfo = RemotePolarSolveInfo(),

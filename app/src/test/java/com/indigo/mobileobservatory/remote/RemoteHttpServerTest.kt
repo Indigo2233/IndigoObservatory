@@ -8,12 +8,18 @@ import java.net.HttpURLConnection
 import java.net.Socket
 import java.net.URI
 import java.nio.file.Files
+import java.util.concurrent.Callable
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -1413,6 +1419,843 @@ class RemoteHttpServerTest {
         }
     }
 
+    @Test
+    fun liveBroadcastUsesDedicatedCookieAndWhitelistedPublicProjection() {
+        val jpegMain = byteArrayOf(0xff.toByte(), 0xd8.toByte(), 0xff.toByte(), 0x11, 0xff.toByte(), 0xd9.toByte())
+        val jpegStack = byteArrayOf(0xff.toByte(), 0xd8.toByte(), 0xff.toByte(), 0x22, 0xff.toByte(), 0xd9.toByte())
+        var mainFrame: EncodedRemoteFrame? = EncodedRemoteFrame(12, 1_700_000_000_000L, jpegMain)
+        var stackFrame: EncodedRemoteFrame? = EncodedRemoteFrame(4, 1_700_000_000_100L, jpegStack)
+        val host = object : RemoteHostPort {
+            override fun statusJson(context: RemoteRequestContext, clients: Int): String =
+                throw AssertionError("Live routes must not read private host state")
+
+            override fun frame(kind: String): EncodedRemoteFrame? = when (kind) {
+                "main" -> mainFrame
+                "stack" -> stackFrame
+                else -> null
+            }
+
+            override fun execute(context: RemoteRequestContext, command: RemoteCommandEnvelope): String =
+                RemoteCommandCodec.failure("unused")
+
+            override fun clientsChanged(clients: Int) = Unit
+        }
+        var now = 1_790_000_000_000L
+        var codeCounter = 0
+        var sessionCounter = 0
+        var statsCalls = 0
+        val live = RemoteLiveBroadcast(
+            clock = { now },
+            watchCodeFactory = { "watch-code-${++codeCounter}" },
+            sessionIdFactory = { "live-session-${++sessionCounter}" }
+        )
+        val assets = RemoteWebAssetStore { path ->
+            if (path == "index.html") {
+                RemoteWebAsset(
+                    "<!doctype html><title>shared-live-index</title>".toByteArray(),
+                    "text/html; charset=utf-8",
+                    "no-cache"
+                )
+            } else {
+                null
+            }
+        }
+        val server = RemoteHttpServer(
+            port = 0,
+            credentials = RemoteCredentials("control-token", "view-token"),
+            host = host,
+            pageHtml = "<html>legacy</html>",
+            webAssets = assets,
+            liveBroadcast = live,
+            liveStackStats = {
+                statsCalls += 1
+                RemoteLiveStackStats(stackCount = 12, totalExposureSeconds = 360.0)
+            }
+        )
+        server.start(1_000, true)
+        live.attachPort(server.listeningPort)
+        try {
+            val base = "http://127.0.0.1:${server.listeningPort}"
+            val index = request("$base/live")
+            assertEquals(200, index.first)
+            assertTrue(index.second.body.contains("shared-live-index"))
+            assertNull(index.second["Set-Cookie"])
+
+            val beforeStart = request("$base/live?code=watch-code-0", followRedirects = false)
+            assertEquals(401, beforeStart.first)
+            assertNull(beforeStart.second["Set-Cookie"])
+            assertFalse(beforeStart.second.body.contains("watch-code-0"))
+
+            val closedState = request("$base/api/v1/live/state")
+            assertEquals(401, closedState.first)
+            assertEquals("LIVE_REVOKED", JSONObject(closedState.second.body).getString("code"))
+
+            val config = RemoteLiveBroadcastConfig(
+                sourceMode = RemoteLiveSourceMode.COMPARE,
+                title = "M42 猎户座大星云",
+                objectType = "发射星云",
+                distance = "约 1,350 光年",
+                description = "plain text only",
+                showViewerCount = true,
+                showStackStats = true,
+                allowSavePreview = true
+            )
+            assertTrue(live.start(config))
+            assertEquals("watch-code-1", live.watchCode)
+            assertEquals(server.listeningPort, live.port)
+
+            val open = request("$base/live?code=watch-code-1", followRedirects = false)
+            assertEquals(303, open.first)
+            assertEquals("/live", open.second["Location"]?.singleOrNull())
+            val setCookie = open.second["Set-Cookie"]?.singleOrNull()
+            assertEquals(
+                "indigo_live=live-session-1; Path=/; HttpOnly; SameSite=Strict",
+                setCookie
+            )
+            assertEquals("no-store", open.second["Cache-Control"]?.singleOrNull())
+            assertFalse(open.second.body.contains("watch-code-1"))
+            val liveCookie = checkNotNull(setCookie).substringBefore(';')
+
+            val state = request("$base/api/v1/live/state", cookie = liveCookie)
+            assertEquals(200, state.first)
+            assertFalse(state.second.body.contains("watch-code-1"))
+            assertFalse(state.second.body.contains("live-session-1"))
+            assertFalse(state.second.body.contains("SECRET"))
+            val stateJson = JSONObject(state.second.body)
+            assertEquals(
+                setOf(
+                    "ok",
+                    "serverTimeMs",
+                    "broadcast",
+                    "showViewerCount",
+                    "showStackStats",
+                    "allowSavePreview",
+                    "viewerCount",
+                    "stackCount",
+                    "totalExposureSeconds"
+                ),
+                jsonKeys(stateJson)
+            )
+            assertEquals(now, stateJson.getLong("serverTimeMs"))
+            val broadcast = stateJson.getJSONObject("broadcast")
+            assertEquals(
+                setOf(
+                    "generation",
+                    "status",
+                    "defaultSource",
+                    "publicSources",
+                    "title",
+                    "objectType",
+                    "distance",
+                    "description",
+                    "frames"
+                ),
+                jsonKeys(broadcast)
+            )
+            assertEquals(1L, broadcast.getLong("generation"))
+            assertEquals("LIVE", broadcast.getString("status"))
+            assertEquals("main", broadcast.getString("defaultSource"))
+            assertEquals(
+                listOf("main", "stack"),
+                broadcast.getJSONArray("publicSources").let { values ->
+                    (0 until values.length()).map(values::getString)
+                }
+            )
+            assertEquals("M42 猎户座大星云", broadcast.getString("title"))
+            assertEquals("发射星云", broadcast.getString("objectType"))
+            assertEquals("约 1,350 光年", broadcast.getString("distance"))
+            assertEquals("plain text only", broadcast.getString("description"))
+            val frames = broadcast.getJSONObject("frames")
+            assertEquals(setOf("main", "stack"), jsonKeys(frames))
+            assertEquals(12L, frames.getJSONObject("main").getLong("frameSeq"))
+            assertEquals(1_700_000_000_000L, frames.getJSONObject("main").getLong("capturedAtMs"))
+            assertEquals(4L, frames.getJSONObject("stack").getLong("frameSeq"))
+            assertEquals(1_700_000_000_100L, frames.getJSONObject("stack").getLong("capturedAtMs"))
+            assertTrue(stateJson.getBoolean("showViewerCount"))
+            assertTrue(stateJson.getBoolean("showStackStats"))
+            assertTrue(stateJson.getBoolean("allowSavePreview"))
+            assertEquals(1, stateJson.getInt("viewerCount"))
+            assertEquals(12, stateJson.getInt("stackCount"))
+            assertEquals(360.0, stateJson.getDouble("totalExposureSeconds"), 0.0)
+            assertEquals(1, statsCalls)
+
+            val main = request("$base/api/v1/live/frame.jpg?source=main", cookie = liveCookie)
+            assertEquals(200, main.first)
+            assertEquals("image/jpeg", main.second["Content-Type"]?.singleOrNull())
+            assertEquals(jpegMain.toList(), main.second.bytes.toList())
+            assertEquals("\"12\"", main.second["ETag"]?.singleOrNull())
+            assertEquals("no-store", main.second["Cache-Control"]?.singleOrNull())
+            assertEquals("1", main.second["X-Indigo-Live-Generation"]?.singleOrNull())
+            val stack = request("$base/api/v1/live/frame.jpg?source=stack", cookie = liveCookie)
+            assertEquals(200, stack.first)
+            assertEquals(jpegStack.toList(), stack.second.bytes.toList())
+            assertEquals("\"4\"", stack.second["ETag"]?.singleOrNull())
+            assertEquals(
+                jpegMain.toList(),
+                request("$base/api/v1/live/frame.jpg?source=main", cookie = liveCookie).second.bytes.toList()
+            )
+
+            mainFrame = null
+            val notReady = request("$base/api/v1/live/frame.jpg?source=main", cookie = liveCookie)
+            assertEquals(204, notReady.first)
+            assertTrue(notReady.second.bytes.isEmpty())
+            mainFrame = EncodedRemoteFrame(12, 1_700_000_000_000L, jpegMain)
+
+            live.updateConfig(config.copy(
+                sourceMode = RemoteLiveSourceMode.MAIN,
+                showViewerCount = false,
+                showStackStats = false,
+                allowSavePreview = false
+            ))
+            val mainOnlyJson = JSONObject(request("$base/api/v1/live/state", cookie = liveCookie).second.body)
+            assertFalse(mainOnlyJson.has("viewerCount"))
+            assertFalse(mainOnlyJson.has("stackCount"))
+            assertFalse(mainOnlyJson.has("totalExposureSeconds"))
+            assertFalse(mainOnlyJson.getBoolean("showViewerCount"))
+            assertFalse(mainOnlyJson.getBoolean("showStackStats"))
+            assertFalse(mainOnlyJson.getBoolean("allowSavePreview"))
+            assertEquals("main", mainOnlyJson.getJSONObject("broadcast").getString("defaultSource"))
+            assertEquals(
+                listOf("main"),
+                mainOnlyJson.getJSONObject("broadcast").getJSONArray("publicSources").let { values ->
+                    (0 until values.length()).map(values::getString)
+                }
+            )
+            val mainOnlyFrames = mainOnlyJson.getJSONObject("broadcast").getJSONObject("frames")
+            assertEquals(setOf("main"), jsonKeys(mainOnlyFrames))
+            assertFalse(mainOnlyFrames.has("stack"))
+            assertEquals(403, request("$base/api/v1/live/frame.jpg?source=stack", cookie = liveCookie).first)
+            assertEquals(200, request("$base/api/v1/live/frame.jpg?source=main", cookie = liveCookie).first)
+
+            live.updateConfig(config.copy(sourceMode = RemoteLiveSourceMode.STACK))
+            val stackOnlyJson = JSONObject(request("$base/api/v1/live/state", cookie = liveCookie).second.body)
+            assertEquals("stack", stackOnlyJson.getJSONObject("broadcast").getString("defaultSource"))
+            val stackOnlyFrames = stackOnlyJson.getJSONObject("broadcast").getJSONObject("frames")
+            assertEquals(setOf("stack"), jsonKeys(stackOnlyFrames))
+            assertFalse(stackOnlyFrames.has("main"))
+            assertEquals(403, request("$base/api/v1/live/frame.jpg?source=main", cookie = liveCookie).first)
+            assertEquals(200, request("$base/api/v1/live/frame.jpg?source=stack", cookie = liveCookie).first)
+
+            live.updateConfig(config)
+            val malformedSources = listOf(
+                "/api/v1/live/frame.jpg",
+                "/api/v1/live/frame.jpg?source=",
+                "/api/v1/live/frame.jpg?source=main&source=stack",
+                "/api/v1/live/frame.jpg?source=guide"
+            )
+            for (path in malformedSources) {
+                val malformed = request("$base$path", cookie = liveCookie)
+                assertEquals("$path must return 400", 400, malformed.first)
+                assertEquals("LIVE_INVALID_SOURCE", JSONObject(malformed.second.body).getString("code"))
+            }
+
+            assertTrue(live.pause())
+            val pausedState = JSONObject(request("$base/api/v1/live/state", cookie = liveCookie).second.body)
+            assertEquals("PAUSED", pausedState.getJSONObject("broadcast").getString("status"))
+            assertEquals(1, pausedState.getInt("viewerCount"))
+            val pausedFrame = request("$base/api/v1/live/frame.jpg?source=main", cookie = liveCookie)
+            assertEquals(409, pausedFrame.first)
+            assertEquals("application/json; charset=utf-8", pausedFrame.second["Content-Type"]?.singleOrNull())
+            assertEquals("LIVE_PAUSED", JSONObject(pausedFrame.second.body).getString("code"))
+            assertTrue(live.resume())
+            assertEquals(200, request("$base/api/v1/live/frame.jpg?source=main", cookie = liveCookie).first)
+
+            val newCode = live.rotateWatchCode()
+            assertEquals("watch-code-2", newCode)
+            assertEquals(2L, live.state.value.generation)
+            val rotatedState = request("$base/api/v1/live/state", cookie = liveCookie)
+            assertEquals(401, rotatedState.first)
+            assertEquals("LIVE_REVOKED", JSONObject(rotatedState.second.body).getString("code"))
+            assertEquals(401, request("$base/api/v1/live/frame.jpg?source=main", cookie = liveCookie).first)
+            val oldCode = request("$base/live?code=watch-code-1", followRedirects = false)
+            assertEquals(401, oldCode.first)
+            assertNull(oldCode.second["Set-Cookie"])
+            assertFalse(oldCode.second.body.contains("watch-code-1"))
+            val reopened = request("$base/live?code=watch-code-2", followRedirects = false)
+            assertEquals(303, reopened.first)
+            val newCookieHeader = reopened.second["Set-Cookie"]?.singleOrNull()
+            assertEquals(
+                "indigo_live=live-session-2; Path=/; HttpOnly; SameSite=Strict",
+                newCookieHeader
+            )
+            val newCookie = checkNotNull(newCookieHeader).substringBefore(';')
+            val rotatedOk = request("$base/api/v1/live/state", cookie = newCookie)
+            assertEquals(200, rotatedOk.first)
+            assertEquals(2L, JSONObject(rotatedOk.second.body).getJSONObject("broadcast").getLong("generation"))
+            val rotatedFrame = request("$base/api/v1/live/frame.jpg?source=main", cookie = newCookie)
+            assertEquals(200, rotatedFrame.first)
+            assertEquals("2", rotatedFrame.second["X-Indigo-Live-Generation"]?.singleOrNull())
+
+            val remoteSession = request("$base/session?token=view-token", followRedirects = false)
+            assertTrue(remoteSession.first in 300..399)
+            val remoteCookie = checkNotNull(remoteSession.second["Set-Cookie"]?.singleOrNull()).substringBefore(';')
+            assertEquals(200, request("$base/api/v1/frame/main.jpg", cookie = remoteCookie).first)
+
+            assertTrue(live.stop())
+            assertNull(live.watchCode)
+            assertEquals(401, request("$base/api/v1/live/state", cookie = newCookie).first)
+            assertEquals(401, request("$base/api/v1/live/frame.jpg?source=main", cookie = newCookie).first)
+            assertEquals(200, request("$base/api/v1/frame/main.jpg", cookie = remoteCookie).first)
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test
+    fun liveCookieCannotAuthenticateExistingRemoteApis() {
+        val host = object : RemoteHostPort {
+            override fun statusJson(context: RemoteRequestContext, clients: Int): String =
+                throw AssertionError("Live cookie must not reach the private host port")
+
+            override fun frame(kind: String): EncodedRemoteFrame? =
+                EncodedRemoteFrame(1, 1_000, byteArrayOf(0xff.toByte(), 0xd8.toByte(), 0xff.toByte(), 0xd9.toByte()))
+
+            override fun execute(context: RemoteRequestContext, command: RemoteCommandEnvelope): String =
+                throw AssertionError("Live cookie must not execute commands")
+
+            override fun clientsChanged(clients: Int) = Unit
+        }
+        val live = RemoteLiveBroadcast(
+            clock = { 1_000L },
+            watchCodeFactory = { "watch-code-1" },
+            sessionIdFactory = { "live-session-1" }
+        )
+        val server = RemoteHttpServer(
+            port = 0,
+            credentials = RemoteCredentials("control-token", "view-token"),
+            host = host,
+            pageHtml = "<html>legacy</html>",
+            liveBroadcast = live
+        )
+        server.start(1_000, true)
+        try {
+            val base = "http://127.0.0.1:${server.listeningPort}"
+            live.start(RemoteLiveBroadcastConfig())
+            val open = request("$base/live?code=watch-code-1", followRedirects = false)
+            assertEquals(303, open.first)
+            val liveCookie = checkNotNull(open.second["Set-Cookie"]?.singleOrNull()).substringBefore(';')
+            assertEquals(200, request("$base/api/v1/live/state", cookie = liveCookie).first)
+
+            data class ApiCall(
+                val method: String,
+                val path: String,
+                val body: String? = null,
+                val contentType: String = "application/json"
+            )
+            val forbidden = listOf(
+                ApiCall("GET", "/api/v1/state"),
+                ApiCall("POST", "/api/v1/control", """{"action":"claim"}"""),
+                ApiCall(
+                    "POST",
+                    "/api/v1/command",
+                    """{"commandId":"cmd-12345678","type":"capture.snapshot"}"""
+                ),
+                ApiCall("POST", "/api/v1/star-map/fov", "{}"),
+                ApiCall("GET", "/api/v1/frame/main.jpg"),
+                ApiCall("GET", "/api/v1/frame/stack.jpg"),
+                ApiCall("GET", "/api/v1/frame/guide.jpg"),
+                ApiCall("GET", "/api/v1/focus/preview?sequence=1&target=STAR&x=0&y=0&w=1&h=1"),
+                ApiCall("GET", "/api/v1/files"),
+                ApiCall("GET", "/api/v1/files/f-000000000000000000000000/preview?frame=0"),
+                ApiCall("POST", "/api/v1/files/f-000000000000000000000000/ticket", "{}"),
+                ApiCall("GET", "/api/v1/files/f-000000000000000000000000"),
+                ApiCall("POST", "/api/v1/files/import?name=test.jpg", "x", "application/octet-stream")
+            )
+            for (call in forbidden) {
+                val response = request(
+                    "$base${call.path}",
+                    method = call.method,
+                    cookie = liveCookie,
+                    body = call.body,
+                    contentType = call.contentType
+                )
+                assertEquals("${call.method} ${call.path} must reject indigo_live", 401, response.first)
+            }
+
+            val remoteSession = request("$base/session?token=view-token", followRedirects = false)
+            assertTrue(remoteSession.first in 300..399)
+            val remoteCookie = checkNotNull(remoteSession.second["Set-Cookie"]?.singleOrNull()).substringBefore(';')
+            assertEquals(401, request("$base/api/v1/live/state", cookie = remoteCookie).first)
+            assertEquals(401, request("$base/api/v1/live/frame.jpg?source=main", cookie = remoteCookie).first)
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test
+    fun liveBroadcastCapsSessionsAtTwentyAndReleasesExpiredCookies() {
+        val host = object : RemoteHostPort {
+            override fun statusJson(context: RemoteRequestContext, clients: Int): String = "{}"
+            override fun frame(kind: String): EncodedRemoteFrame? = null
+            override fun execute(context: RemoteRequestContext, command: RemoteCommandEnvelope): String =
+                RemoteCommandCodec.failure("unused")
+            override fun clientsChanged(clients: Int) = Unit
+        }
+        var now = 1_000L
+        var sessionCounter = 0
+        val live = RemoteLiveBroadcast(
+            clock = { now },
+            watchCodeFactory = { "watch-code-1" },
+            sessionIdFactory = { "live-session-${++sessionCounter}" }
+        )
+        val server = RemoteHttpServer(
+            port = 0,
+            credentials = RemoteCredentials("control-token", "view-token"),
+            host = host,
+            pageHtml = "<html>legacy</html>",
+            liveBroadcast = live
+        )
+        server.start(1_000, true)
+        try {
+            val base = "http://127.0.0.1:${server.listeningPort}"
+            live.start(RemoteLiveBroadcastConfig(
+                sourceMode = RemoteLiveSourceMode.COMPARE,
+                showViewerCount = true
+            ))
+            val cookies = mutableListOf<String>()
+            repeat(20) {
+                val opened = request("$base/live?code=watch-code-1", followRedirects = false)
+                assertEquals(303, opened.first)
+                val header = checkNotNull(opened.second["Set-Cookie"]?.singleOrNull())
+                cookies += header.substringBefore(';')
+            }
+            val overLimit = request("$base/live?code=watch-code-1", followRedirects = false)
+            assertEquals(503, overLimit.first)
+            assertNull(overLimit.second["Set-Cookie"])
+            assertEquals(20, live.state.value.viewerCount)
+
+            val reused = request(
+                "$base/live?code=watch-code-1",
+                cookie = cookies.last(),
+                followRedirects = false
+            )
+            assertEquals(303, reused.first)
+            assertEquals(
+                cookies.last(),
+                checkNotNull(reused.second["Set-Cookie"]?.singleOrNull()).substringBefore(';')
+            )
+            assertEquals(20, live.state.value.viewerCount)
+
+            now += REMOTE_LIVE_VIEWER_TIMEOUT_MS - 1L
+            assertEquals(503, request("$base/live?code=watch-code-1", followRedirects = false).first)
+            now += 1L
+            val afterExpiry = request("$base/live?code=watch-code-1", followRedirects = false)
+            assertEquals(303, afterExpiry.first)
+            assertEquals(
+                "indigo_live=live-session-21; Path=/; HttpOnly; SameSite=Strict",
+                afterExpiry.second["Set-Cookie"]?.singleOrNull()
+            )
+            assertEquals(1, live.state.value.viewerCount)
+            val resumedOld = request("$base/api/v1/live/state", cookie = cookies.first())
+            assertEquals(200, resumedOld.first)
+            assertEquals(
+                2,
+                JSONObject(resumedOld.second.body).getInt("viewerCount")
+            )
+            assertEquals(
+                "LIVE",
+                JSONObject(resumedOld.second.body)
+                    .getJSONObject("broadcast")
+                    .getString("status")
+            )
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test
+    fun dormantLiveSessionResumesAfterHiddenWindowAndIsRevokedByRotateAndStop() {
+        val host = object : RemoteHostPort {
+            override fun statusJson(context: RemoteRequestContext, clients: Int): String = "{}"
+            override fun frame(kind: String): EncodedRemoteFrame? = null
+            override fun execute(context: RemoteRequestContext, command: RemoteCommandEnvelope): String =
+                RemoteCommandCodec.failure("unused")
+            override fun clientsChanged(clients: Int) = Unit
+        }
+        var now = 1_000L
+        var codeCounter = 0
+        var sessionCounter = 0
+        val live = RemoteLiveBroadcast(
+            clock = { now },
+            watchCodeFactory = { "watch-code-${++codeCounter}" },
+            sessionIdFactory = { "live-session-${++sessionCounter}" }
+        )
+        val server = RemoteHttpServer(
+            port = 0,
+            credentials = RemoteCredentials("control-token", "view-token"),
+            host = host,
+            pageHtml = "<html>legacy</html>",
+            liveBroadcast = live
+        )
+        server.start(1_000, true)
+        try {
+            val base = "http://127.0.0.1:${server.listeningPort}"
+            assertTrue(live.start(RemoteLiveBroadcastConfig(
+                sourceMode = RemoteLiveSourceMode.COMPARE,
+                showViewerCount = true,
+                showStackStats = true
+            )))
+            fun open(code: String): String {
+                val opened = request("$base/live?code=$code", followRedirects = false)
+                assertEquals(303, opened.first)
+                return checkNotNull(opened.second["Set-Cookie"]?.singleOrNull()).substringBefore(';')
+            }
+            fun state(cookie: String): Pair<Int, JSONObject?> {
+                val result = request("$base/api/v1/live/state", cookie = cookie)
+                val json = if (result.first == 200) JSONObject(result.second.body) else null
+                return result.first to json
+            }
+
+            val hiddenCookie = open("watch-code-1")
+            val initial = state(hiddenCookie)
+            assertEquals(200, initial.first)
+            assertEquals(1, initial.second?.getInt("viewerCount"))
+
+            // A hidden page becomes inactive after 15s and does not count as a viewer.
+            now += REMOTE_LIVE_VIEWER_TIMEOUT_MS + 1_000L
+            live.pruneExpiredSessions()
+            assertEquals(0, live.state.value.viewerCount)
+            assertEquals(RemoteLiveBroadcastStatus.LIVE, live.state.value.status)
+            assertEquals(1L, live.state.value.generation)
+
+            val secondCookie = open("watch-code-1")
+            val secondState = state(secondCookie)
+            assertEquals(200, secondState.first)
+            assertEquals(1, secondState.second?.getInt("viewerCount"))
+            assertEquals(RemoteLiveBroadcastStatus.LIVE, live.state.value.status)
+
+            // Same-generation dormant Cookie can resume within the controlled retention window.
+            val resumed = state(hiddenCookie)
+            assertEquals(200, resumed.first)
+            assertEquals(1L, resumed.second?.getJSONObject("broadcast")?.getLong("generation"))
+            assertEquals("LIVE", resumed.second?.getJSONObject("broadcast")?.getString("status"))
+            assertEquals(2, resumed.second?.getInt("viewerCount"))
+            assertEquals(2, live.state.value.viewerCount)
+
+            // Put both viewers dormant again, then rotate: retained dormant records must be cleared.
+            now += REMOTE_LIVE_VIEWER_TIMEOUT_MS + 1_000L
+            live.pruneExpiredSessions()
+            assertEquals(0, live.state.value.viewerCount)
+            assertEquals("watch-code-2", live.rotateWatchCode())
+            assertEquals(2L, live.state.value.generation)
+            assertEquals(401, state(hiddenCookie).first)
+            assertEquals(401, state(secondCookie).first)
+
+            val thirdCookie = open("watch-code-2")
+            assertEquals(200, state(thirdCookie).first)
+            now += REMOTE_LIVE_VIEWER_TIMEOUT_MS + 1_000L
+            live.pruneExpiredSessions()
+            assertEquals(0, live.state.value.viewerCount)
+            assertTrue(live.stop())
+            assertEquals(401, state(thirdCookie).first)
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test
+    fun liveFrameRevalidatesSessionBefore204AfterStopRotateOrPause() {
+        var raceAction: String? = null
+        var codeCounter = 0
+        var sessionCounter = 0
+        val live = RemoteLiveBroadcast(
+            clock = { 1_000L },
+            watchCodeFactory = { "watch-${++codeCounter}" },
+            sessionIdFactory = { "live-session-${++sessionCounter}" }
+        )
+        val host = object : RemoteHostPort {
+            override fun statusJson(context: RemoteRequestContext, clients: Int): String = "{}"
+
+            override fun frame(kind: String): EncodedRemoteFrame? {
+                when (raceAction) {
+                    "pause" -> live.pause()
+                    "stop" -> live.stop()
+                    "rotate" -> live.rotateWatchCode()
+                }
+                return null
+            }
+
+            override fun execute(context: RemoteRequestContext, command: RemoteCommandEnvelope): String =
+                RemoteCommandCodec.failure("unused")
+
+            override fun clientsChanged(clients: Int) = Unit
+        }
+        val server = RemoteHttpServer(
+            port = 0,
+            credentials = RemoteCredentials("control-token", "view-token"),
+            host = host,
+            pageHtml = "<html>legacy</html>",
+            liveBroadcast = live
+        )
+        server.start(1_000, true)
+        try {
+            val base = "http://127.0.0.1:${server.listeningPort}"
+            live.start(RemoteLiveBroadcastConfig(sourceMode = RemoteLiveSourceMode.COMPARE))
+
+            fun openLive(code: String): String {
+                val opened = request("$base/live?code=$code", followRedirects = false)
+                assertEquals(303, opened.first)
+                return checkNotNull(opened.second["Set-Cookie"]?.singleOrNull()).substringBefore(';')
+            }
+
+            val firstCookie = openLive("watch-1")
+            raceAction = "pause"
+            val paused = request("$base/api/v1/live/frame.jpg?source=main", cookie = firstCookie)
+            assertEquals(409, paused.first)
+            assertEquals("LIVE_PAUSED", JSONObject(paused.second.body).getString("code"))
+
+            live.resume()
+            raceAction = "stop"
+            val stopped = request("$base/api/v1/live/frame.jpg?source=main", cookie = firstCookie)
+            assertEquals(401, stopped.first)
+            assertEquals("LIVE_REVOKED", JSONObject(stopped.second.body).getString("code"))
+
+            live.start(RemoteLiveBroadcastConfig(sourceMode = RemoteLiveSourceMode.COMPARE))
+            assertEquals("watch-2", live.watchCode)
+            val secondCookie = openLive("watch-2")
+            raceAction = "rotate"
+            val rotated = request("$base/api/v1/live/frame.jpg?source=main", cookie = secondCookie)
+            assertEquals(401, rotated.first)
+            assertEquals("LIVE_REVOKED", JSONObject(rotated.second.body).getString("code"))
+
+            raceAction = null
+            assertEquals(401, request("$base/api/v1/live/frame.jpg?source=main", cookie = secondCookie).first)
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test
+    fun frameRequestsRecordChannelDemandWhileStatePollingAndLiveStateDoNot() {
+        val cached = EncodedRemoteFrame(
+            42L,
+            1_700_000_000_000L,
+            byteArrayOf(0xff.toByte(), 0xd8.toByte(), 0x6a, 0xd9.toByte())
+        )
+        val requested = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val frameCalls = java.util.concurrent.atomic.AtomicInteger()
+        val host = object : RemoteHostPort {
+            override fun statusJson(context: RemoteRequestContext, clients: Int): String = "{}"
+
+            override fun frame(kind: String): EncodedRemoteFrame? {
+                frameCalls.incrementAndGet()
+                return if (kind == "main" || kind == "stack" || kind == "guide") cached else null
+            }
+
+            override fun frameRequested(kind: String) {
+                requested += kind
+            }
+
+            override fun execute(context: RemoteRequestContext, command: RemoteCommandEnvelope): String =
+                RemoteCommandCodec.failure("unused")
+
+            override fun clientsChanged(clients: Int) = Unit
+        }
+        val live = RemoteLiveBroadcast(
+            clock = { 1_700_000_000_000L },
+            watchCodeFactory = { "watch-code-1" },
+            sessionIdFactory = { "live-session-1" }
+        )
+        val server = RemoteHttpServer(
+            port = 0,
+            credentials = RemoteCredentials("control-token", "view-token"),
+            host = host,
+            pageHtml = "<html>legacy</html>",
+            liveBroadcast = live
+        )
+        server.start(3_000, true)
+        try {
+            val base = "http://127.0.0.1:${server.listeningPort}"
+            fun openSession(token: String): String =
+                checkNotNull(request("$base/session?token=$token", followRedirects = false)
+                    .second["Set-Cookie"]?.singleOrNull()).substringBefore(';')
+
+            val firstView = openSession("view-token")
+            val secondView = openSession("view-token")
+            val control = openSession("control-token")
+
+            // State polling uses the session but never creates image demand.
+            assertEquals(200, request("$base/api/v1/state", cookie = firstView).first)
+            assertTrue(requested.isEmpty())
+
+            val firstMain = request("$base/api/v1/frame/main.jpg", cookie = firstView)
+            val secondMain = request("$base/api/v1/frame/main.jpg", cookie = secondView)
+            assertEquals(200, firstMain.first)
+            assertEquals(200, secondMain.first)
+            assertTrue(firstMain.second.bytes.contentEquals(cached.jpeg))
+            assertTrue(secondMain.second.bytes.contentEquals(cached.jpeg))
+            assertEquals("\"42\"", firstMain.second["ETag"]?.singleOrNull())
+            assertEquals("\"42\"", secondMain.second["ETag"]?.singleOrNull())
+            assertEquals(listOf("main", "main"), requested.toList())
+
+            assertEquals(403, request("$base/api/v1/frame/guide.jpg", cookie = firstView).first)
+            assertEquals(listOf("main", "main"), requested.toList())
+            val credential = claimCredential(base, control, "frame-demand")
+            val guide = request(
+                "$base/api/v1/frame/guide.jpg",
+                cookie = control,
+                headers = mapOf("X-Indigo-Control" to credential)
+            )
+            assertEquals(200, guide.first)
+            assertTrue(guide.second.bytes.contentEquals(cached.jpeg))
+            assertEquals(listOf("main", "main", "guide"), requested.toList())
+
+            assertTrue(live.start(RemoteLiveBroadcastConfig(sourceMode = RemoteLiveSourceMode.COMPARE)))
+            val opened = request("$base/live?code=watch-code-1", followRedirects = false)
+            assertEquals(303, opened.first)
+            val liveCookie = checkNotNull(opened.second["Set-Cookie"]?.singleOrNull()).substringBefore(';')
+            val beforeLive = requested.toList()
+            val liveState = request("$base/api/v1/live/state", cookie = liveCookie)
+            assertEquals(200, liveState.first)
+            assertEquals(beforeLive, requested.toList())
+            val liveMain = request("$base/api/v1/live/frame.jpg?source=main", cookie = liveCookie)
+            assertEquals(200, liveMain.first)
+            assertTrue(liveMain.second.bytes.contentEquals(cached.jpeg))
+            assertEquals(beforeLive, requested.toList())
+            assertTrue(frameCalls.get() >= 6)
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test
+    fun concurrentCommandsDoNotBlockOtherIdsAndReplayOneHostExecution() {
+        val blockedCalls = AtomicInteger()
+        val otherCalls = AtomicInteger()
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val host = object : RemoteHostPort {
+            override fun statusJson(context: RemoteRequestContext, clients: Int): String = "{}"
+
+            override fun frame(kind: String): EncodedRemoteFrame? = null
+
+            override fun execute(
+                context: RemoteRequestContext,
+                command: RemoteCommandEnvelope
+            ): String = when (command.commandId) {
+                "blocked-command-0001" -> {
+                    val invocation = blockedCalls.incrementAndGet()
+                    entered.countDown()
+                    check(release.await(5, TimeUnit.SECONDS))
+                    RemoteCommandCodec.accepted("first-result-$invocation", command.commandId)
+                }
+                "blocked-command-0002" -> {
+                    val invocation = otherCalls.incrementAndGet()
+                    RemoteCommandCodec.accepted("other-result-$invocation", command.commandId)
+                }
+                else -> throw AssertionError("unexpected command ${command.commandId}")
+            }
+
+            override fun clientsChanged(clients: Int) = Unit
+        }
+        val server = RemoteHttpServer(
+            port = 0,
+            credentials = RemoteCredentials("control-token", "view-token"),
+            host = host,
+            pageHtml = "<html>legacy</html>"
+        )
+        val pool = Executors.newFixedThreadPool(3)
+        server.start(1_000, true)
+        try {
+            val base = "http://127.0.0.1:${server.listeningPort}"
+            val session = request("$base/session?token=control-token", followRedirects = false)
+            assertEquals(301, session.first)
+            val cookie = checkNotNull(session.second["Set-Cookie"]?.singleOrNull()).substringBefore(';')
+            val credential = claimCredential(base, cookie, "command-concurrency")
+            val headers = mapOf("X-Indigo-Control" to credential)
+            val bodyA = """{"commandId":"blocked-command-0001","type":"capture.snapshot"}"""
+            val bodyB = """{"commandId":"blocked-command-0002","type":"mount.stop"}"""
+
+            val firstFuture = pool.submit(Callable {
+                request(
+                    "$base/api/v1/command",
+                    method = "POST",
+                    cookie = cookie,
+                    body = bodyA,
+                    headers = headers
+                )
+            })
+            assertTrue("command A did not reach the host", entered.await(3, TimeUnit.SECONDS))
+
+            val otherFuture = pool.submit(Callable {
+                request(
+                    "$base/api/v1/command",
+                    method = "POST",
+                    cookie = cookie,
+                    body = bodyB,
+                    headers = headers
+                )
+            })
+            val other = otherFuture.get(3, TimeUnit.SECONDS)
+            assertEquals(200, other.first)
+            assertEquals("false", other.second["X-Indigo-Command-Replayed"]?.singleOrNull())
+            assertEquals(
+                "other-result-1",
+                JSONObject(other.second.body).getString("message")
+            )
+            assertEquals(1, otherCalls.get())
+            assertFalse("command A must remain blocked while B completes", firstFuture.isDone)
+
+            val mismatch = request(
+                "$base/api/v1/command",
+                method = "POST",
+                cookie = cookie,
+                body = """{"commandId":"blocked-command-0001","type":"mount.stop"}""",
+                headers = headers
+            )
+            assertEquals(409, mismatch.first)
+            assertEquals(
+                "commandId was already used for a different request",
+                JSONObject(mismatch.second.body).getString("message")
+            )
+            assertEquals(1, blockedCalls.get())
+
+            val duplicateFuture = pool.submit(Callable {
+                request(
+                    "$base/api/v1/command",
+                    method = "POST",
+                    cookie = cookie,
+                    body = bodyA,
+                    headers = headers
+                )
+            })
+            Thread.sleep(250)
+            assertFalse("same-id duplicate must wait for the in-flight command", duplicateFuture.isDone)
+
+            release.countDown()
+            val first = firstFuture.get(3, TimeUnit.SECONDS)
+            val duplicate = duplicateFuture.get(3, TimeUnit.SECONDS)
+            assertEquals(200, first.first)
+            assertEquals(200, duplicate.first)
+            assertEquals("false", first.second["X-Indigo-Command-Replayed"]?.singleOrNull())
+            assertEquals("true", duplicate.second["X-Indigo-Command-Replayed"]?.singleOrNull())
+            assertEquals(
+                "first-result-1",
+                JSONObject(first.second.body).getString("message")
+            )
+            assertEquals(first.second.body, duplicate.second.body)
+            assertEquals(1, blockedCalls.get())
+
+            val replay = request(
+                "$base/api/v1/command",
+                method = "POST",
+                cookie = cookie,
+                body = bodyA,
+                headers = headers
+            )
+            assertEquals(200, replay.first)
+            assertEquals("true", replay.second["X-Indigo-Command-Replayed"]?.singleOrNull())
+            assertEquals(first.second.body, replay.second.body)
+            assertEquals(1, blockedCalls.get())
+            assertEquals(1, otherCalls.get())
+        } finally {
+            release.countDown()
+            pool.shutdownNow()
+            pool.awaitTermination(3, TimeUnit.SECONDS)
+            server.stop()
+        }
+    }
+
     private fun claimCredential(base: String, cookie: String, instance: String): String {
         val claim = controlRequest("$base/api/v1/control", cookie, instance, "claim")
         assertEquals(200, claim.first)
@@ -1420,6 +2263,9 @@ class RemoteHttpServerTest {
         assertTrue(json.getBoolean("ok"))
         return json.getString("credential")
     }
+
+    private fun jsonKeys(value: JSONObject): Set<String> =
+        value.keys().asSequence().toSet()
 
     private fun controlRequest(
         url: String,
@@ -1467,13 +2313,15 @@ class RemoteHttpServerTest {
             ?.use { it.readBytes() }
             ?: byteArrayOf()
         connection.disconnect()
-        return code to ResponseData(responseHeaders, bytes.toString(Charsets.UTF_8))
+        return code to ResponseData(responseHeaders, bytes)
     }
 
     private data class ResponseData(
         val headers: Map<String, List<String>>,
-        val body: String
+        val bytes: ByteArray
     ) {
+        val body: String get() = bytes.toString(Charsets.UTF_8)
+
         operator fun get(name: String): List<String>? =
             headers.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value
     }

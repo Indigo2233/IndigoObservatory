@@ -1,11 +1,52 @@
 package com.indigo.mobileobservatory.remote.shared
 
 import com.indigo.mobileobservatory.remote.shared.resources.*
+import io.ktor.http.encodeURLParameter
 import kotlinx.serialization.json.jsonObject
 import org.jetbrains.compose.resources.getString
 
-// Android's native player already owns its document picker and content URI grants.
-// Only the browser needs a picker in the shared workspace.
+internal const val REMOTE_MEDIA_UPLOAD_LIMIT_BYTES: Long = 8L * 1024L * 1024L * 1024L
+
+private const val REMOTE_MEDIA_UPLOAD_MAX_NAME_CHARS = 255
+private const val REMOTE_MEDIA_UPLOAD_MAX_MIME_CHARS = 128
+private val REMOTE_MEDIA_UPLOAD_ILLEGAL_NAME_CHARS = setOf('/', '\\', ':', '*', '?', '"', '<', '>', '|')
+
+/** Keeps a safe single path component and valid extension within the Host name limit. */
+internal fun sanitizeRemoteUploadName(raw: String?): String {
+    val leaf = raw.orEmpty().substringAfterLast('/').substringAfterLast('\\')
+    val cleaned = buildString(leaf.length) {
+        for (ch in leaf) {
+            if (ch == '\u0000' || ch.code < 0x20 || ch.code in 0x7f..0x9f ||
+                ch in REMOTE_MEDIA_UPLOAD_ILLEGAL_NAME_CHARS
+            ) append('_')
+            else append(ch)
+        }
+    }.trim().trim('.', ' ')
+    if (cleaned.isBlank()) return "upload.bin"
+    if (cleaned.length <= REMOTE_MEDIA_UPLOAD_MAX_NAME_CHARS) return cleaned
+    val dot = cleaned.lastIndexOf('.')
+    val extension = if (dot > 0 && cleaned.length - dot <= 17) cleaned.substring(dot) else ""
+    val maxBase = REMOTE_MEDIA_UPLOAD_MAX_NAME_CHARS - extension.length
+    val base = cleaned.substring(0, if (dot > 0) dot else cleaned.length)
+        .trimEnd('.', ' ')
+        .take(maxBase)
+        .ifBlank { "upload" }
+    return (base + extension).take(REMOTE_MEDIA_UPLOAD_MAX_NAME_CHARS)
+}
+
+internal fun remoteMediaUploadQuery(name: String, mime: String?): String {
+    val safeName = sanitizeRemoteUploadName(name)
+    val safeMime = mime?.trim()?.lowercase()
+        ?.takeIf { value ->
+            value.length in 1..REMOTE_MEDIA_UPLOAD_MAX_MIME_CHARS &&
+                value.all { it.isLetterOrDigit() || it in "/+-._" }
+        }
+    return buildString {
+        append("name=").append(safeName.encodeURLParameter())
+        if (safeMime != null) append("&mime=").append(safeMime.encodeURLParameter())
+    }
+}
+
 internal expect val remoteMediaPicker: RemoteMediaPicker?
 
 internal fun interface RemoteMediaPicker {
