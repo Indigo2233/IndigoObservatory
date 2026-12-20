@@ -371,6 +371,19 @@ mod tests {
     }
 
     #[test]
+    fn canonical_sixteen_bit_samples_are_little_endian() {
+        let source = [0x12_u8, 0x34, 0xab, 0xcd];
+        let mut destination = [0_u8; 4];
+        normalize_into(
+            &source,
+            &mut destination,
+            spec(2, 2, 2, 16, 16, 1, false, false, false),
+        )
+        .expect("normalize");
+        assert_eq!(destination, [0x34, 0x12, 0xcd, 0xab]);
+    }
+
+    #[test]
     fn in_place_mono_compaction_is_forward_safe() {
         let mut buffer: Vec<u8> = [0_u16, 1 << 8, 255 << 8]
             .into_iter()
