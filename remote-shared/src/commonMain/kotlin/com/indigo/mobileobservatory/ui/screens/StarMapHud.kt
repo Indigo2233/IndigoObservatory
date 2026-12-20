@@ -80,6 +80,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -811,6 +813,9 @@ fun StarMapMountDirectionButton(
     onMoveStart: (MountDirection) -> Unit,
     onMoveStop: (MountDirection) -> Unit
 ) {
+    val start by rememberUpdatedState(onMoveStart)
+    val stop by rememberUpdatedState(onMoveStop)
+    val focused = LocalWindowInfo.current.isWindowFocused
     Surface(
         shape = MaterialTheme.shapes.medium,
         color = if (enabled) {
@@ -823,18 +828,12 @@ fun StarMapMountDirectionButton(
         modifier = Modifier
             .size(48.dp)
             .semantics { this.contentDescription = contentDescription; if (!enabled) disabled() }
-            .pointerInput(enabled, direction) {
-                detectTapGestures(
-                    onPress = {
-                        if (!enabled) return@detectTapGestures
-                        onMoveStart(direction)
-                        try {
-                            tryAwaitRelease()
-                        } finally {
-                            onMoveStop(direction)
-                        }
-                    }
-                )
+            .pointerInput(enabled, direction, focused) {
+                if (enabled && focused) awaitMountPresses {
+                    val release = stop
+                    start(direction)
+                    return@awaitMountPresses { release(direction) }
+                }
             }
     ) {
         Box(

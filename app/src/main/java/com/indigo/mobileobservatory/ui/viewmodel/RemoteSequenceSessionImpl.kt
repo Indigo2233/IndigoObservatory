@@ -1,44 +1,103 @@
 package com.indigo.mobileobservatory.ui.viewmodel
 
 import com.indigo.mobileobservatory.remote.RemoteClientController
+import com.indigo.mobileobservatory.remote.RemoteClientState
 import com.indigo.mobileobservatory.remote.RemoteCommand
 import com.indigo.mobileobservatory.remote.RemoteSequenceRowSpec
 import com.indigo.mobileobservatory.remote.RemoteSequenceTargetSpec
 import com.indigo.mobileobservatory.sequence.SequenceEditorMode
+import com.indigo.mobileobservatory.sequence.SequencePhase
 import com.indigo.mobileobservatory.sequence.SequenceRemoteSession
 import com.indigo.mobileobservatory.sequence.SequenceRunState
+import com.indigo.mobileobservatory.sequence.SequenceRuntime
 import com.indigo.mobileobservatory.sequence.SequenceTemplateCatalog
 import com.indigo.mobileobservatory.sequence.SequenceTemplateKind
 import com.indigo.mobileobservatory.sequence.SimpleSequenceDraft
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import org.json.JSONObject
+
+internal interface RemoteSequenceTransport {
+    val state: StateFlow<RemoteClientState>
+    suspend fun executeJsonAndWait(command: RemoteCommand): JSONObject
+    fun submit(command: RemoteCommand)
+}
 
 /**
  * Adapts the native sequence editor to the Host-owned sequence. The Client
  * draft stays editable; Start uploads the draft (simple rows or an advanced
- * NINA document) and asks the Host to start its own native sequence engine.
+ * NINA document) using the revision of the synced snapshot so concurrent Host
+ * edits are never silently overwritten.
  */
 internal class RemoteSequenceSessionImpl(
-    private val client: RemoteClientController,
+    private val transport: RemoteSequenceTransport,
     private val scope: CoroutineScope
 ) : SequenceRemoteSession {
-    override val state: StateFlow<SequenceRunState> = client.state
+    constructor(client: RemoteClientController, scope: CoroutineScope) : this(
+        transport = object : RemoteSequenceTransport {
+            override val state: StateFlow<RemoteClientState> = client.state
+            override suspend fun executeJsonAndWait(command: RemoteCommand): JSONObject =
+                client.executeJsonAndWait(command)
+            override fun submit(command: RemoteCommand) {
+                client.submit(command)
+            }
+        },
+        scope = scope
+    )
+
+    @Volatile
+    private var syncedSnapshotRevision: Int? = null
+
+    internal fun snapshotRevision(): Int? = syncedSnapshotRevision
+
+    /**
+     * Hydrate the legacy Android editor from the Host snapshot once per control
+     * session and pin its revision. Subsequent telemetry polls must not advance
+     * expectedRevision underneath an unrefreshed local draft.
+     */
+    internal fun syncSnapshotIfNeeded(runtime: SequenceRuntime, remote: RemoteClientState) {
+        if (!remote.isRemoteActive) {
+            syncedSnapshotRevision = null
+            return
+        }
+        val revision = remote.sequence.revision
+        if (revision == null) {
+            syncedSnapshotRevision = null
+            return
+        }
+        if (syncedSnapshotRevision != null) return
+        val remotePhase = remoteSequenceRunState(remote).phase
+        val remoteRunning = remotePhase == SequencePhase.Running || remotePhase == SequencePhase.Paused
+        if (runtime.running() || remoteRunning || runtime.locked.value) return
+        if (remote.sequence.mode.equals("advanced", ignoreCase = true)) {
+            // Legacy Android mirror only hydrates simple drafts; do not overwrite
+            // an Advanced Host plan or synthesize a Simple snapshot revision.
+            return
+        }
+        if (remote.sequence.rows.isNotEmpty() || remote.sequence.title != null) {
+            runtime.setMode(SequenceEditorMode.Simple)
+            runtime.updateDraft(remoteSimpleSequenceDraft(remote))
+            syncedSnapshotRevision = revision
+        }
+    }
+    override val state: StateFlow<SequenceRunState> = transport.state
         .map { remoteSequenceRunState(it) }
-        .stateIn(scope, SharingStarted.Eagerly, remoteSequenceRunState(client.state.value))
+        .stateIn(scope, SharingStarted.Eagerly, remoteSequenceRunState(transport.state.value))
 
-    override val plannedFrames: StateFlow<Int?> = client.state
+    override val plannedFrames: StateFlow<Int?> = transport.state
         .map { it.sequence.plannedFrames }
-        .stateIn(scope, SharingStarted.Eagerly, client.state.value.sequence.plannedFrames)
+        .stateIn(scope, SharingStarted.Eagerly, transport.state.value.sequence.plannedFrames)
 
-    override val requiresSkip: StateFlow<Boolean> = client.state
+    override val requiresSkip: StateFlow<Boolean> = transport.state
         .map { it.sequence.requiresSkip }
-        .stateIn(scope, SharingStarted.Eagerly, client.state.value.sequence.requiresSkip)
+        .stateIn(scope, SharingStarted.Eagerly, transport.state.value.sequence.requiresSkip)
 
-    override val templateCatalog: StateFlow<SequenceTemplateCatalog> = client.state
+    override val templateCatalog: StateFlow<SequenceTemplateCatalog> = transport.state
         .map {
             SequenceTemplateCatalog(
                 templates = it.sequence.templates,
@@ -50,9 +109,9 @@ internal class RemoteSequenceSessionImpl(
             scope,
             SharingStarted.Eagerly,
             SequenceTemplateCatalog(
-                templates = client.state.value.sequence.templates,
-                setTemplates = client.state.value.sequence.setTemplates,
-                savedTargets = client.state.value.sequence.savedTargets
+                templates = transport.state.value.sequence.templates,
+                setTemplates = transport.state.value.sequence.setTemplates,
+                savedTargets = transport.state.value.sequence.savedTargets
             )
         )
 
@@ -62,44 +121,60 @@ internal class RemoteSequenceSessionImpl(
         documentJson: String?,
         confirmRestart: Boolean
     ) {
-        if (mode == SequenceEditorMode.Advanced && documentJson != null) {
-            client.submit(RemoteCommand.SetSequenceDocument(documentJson)) { result ->
-                if (result.isSuccess) {
-                    client.submit(RemoteCommand.StartSequence(confirmRestart))
+        scope.launch {
+            try {
+                var revision = syncedSnapshotRevision
+                if (mode == SequenceEditorMode.Advanced && documentJson != null) {
+                    val applied = transport.executeJsonAndWait(
+                        RemoteCommand.SetSequenceDocument(documentJson, expectedRevision = revision)
+                    )
+                    revision = applied.optJSONObject("result")?.optInt("revision")?.takeIf { it > 0 } ?: revision
+                    syncedSnapshotRevision = revision
+                } else {
+                    val applied = transport.executeJsonAndWait(
+                        remoteSequenceConfigureCommand(draft, expectedRevision = revision)
+                    )
+                    revision = applied.optJSONObject("result")?.optInt("revision")?.takeIf { it > 0 } ?: revision
+                    syncedSnapshotRevision = revision
                 }
-            }
-            return
-        }
-        val command = remoteSequenceConfigureCommand(draft)
-        client.submit(command) { result ->
-            if (result.isSuccess) {
-                client.submit(RemoteCommand.StartSequence(confirmRestart))
+                transport.executeJsonAndWait(RemoteCommand.StartSequence(confirmRestart, expectedRevision = revision))
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Throwable) {
+                // executeJsonAndWait already publishes command feedback on failure.
             }
         }
     }
 
     override fun pause() {
-        client.submit(RemoteCommand.PauseSequence)
+        transport.submit(RemoteCommand.PauseSequence)
     }
 
     override fun resume() {
-        client.submit(RemoteCommand.ResumeSequence)
+        transport.submit(RemoteCommand.ResumeSequence)
     }
 
     override fun stop() {
-        client.submit(RemoteCommand.StopSequence)
+        transport.submit(RemoteCommand.StopSequence)
     }
 
     override fun skip() {
-        client.submit(RemoteCommand.SkipSequence)
+        transport.submit(RemoteCommand.SkipSequence)
     }
 
     override fun skipToEnd() {
-        client.submit(RemoteCommand.SkipSequenceToEnd)
+        transport.submit(RemoteCommand.SkipSequenceToEnd)
     }
 
     override fun saveTemplate(kind: SequenceTemplateKind, name: String, json: String) {
-        client.submit(RemoteCommand.SaveSequenceTemplate(kind.wireName, name, json))
+        transport.submit(
+            RemoteCommand.SaveSequenceTemplate(
+                kind.wireName,
+                name,
+                json,
+                expectedRevision = syncedSnapshotRevision
+            )
+        )
     }
 
     override fun loadTemplate(
@@ -109,7 +184,7 @@ internal class RemoteSequenceSessionImpl(
     ) {
         scope.launch {
             val result = runCatching {
-                val response = client.executeJsonAndWait(
+                val response = transport.executeJsonAndWait(
                     RemoteCommand.LoadSequenceTemplate(kind.wireName, name)
                 )
                 val json = response.optJSONObject("result")?.optString("json").orEmpty()
@@ -122,7 +197,10 @@ internal class RemoteSequenceSessionImpl(
 }
 
 /** Upload the complete native simple-sequence draft so Host execution matches the Client editor. */
-internal fun remoteSequenceConfigureCommand(draft: SimpleSequenceDraft): RemoteCommand.ConfigureSequence {
+internal fun remoteSequenceConfigureCommand(
+    draft: SimpleSequenceDraft,
+    expectedRevision: Int? = null
+): RemoteCommand.ConfigureSequence {
     val first = draft.rows.firstOrNull()
     val rows = draft.rows.map {
         RemoteSequenceRowSpec(
@@ -194,6 +272,7 @@ internal fun remoteSequenceConfigureCommand(draft: SimpleSequenceDraft): RemoteC
                 mosaicCenterDecDeg = target.mosaicCenterDecDeg
             )
         },
-        fullDraft = true
+        fullDraft = true,
+        expectedRevision = expectedRevision
     )
 }

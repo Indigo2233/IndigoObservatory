@@ -1,5 +1,6 @@
 package com.indigo.mobileobservatory.remote
 
+import com.indigo.mobileobservatory.solar.json
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
@@ -34,7 +35,6 @@ import com.indigo.mobileobservatory.mount.MountTrackingRate
 import com.indigo.mobileobservatory.mount.SolarSweepControl
 import com.indigo.mobileobservatory.mount.SolarSweepRate
 import com.indigo.mobileobservatory.polar.RemotePolarSolveRequest
-import com.indigo.mobileobservatory.solar.SolarOutputProduct
 import com.indigo.mobileobservatory.solar.SOLAR_REPEAT_SWEEP_COUNTS
 import com.indigo.mobileobservatory.solar.SolarReconstructionSettingsCodec
 import com.indigo.mobileobservatory.solar.SolarSlitMode
@@ -46,6 +46,11 @@ import com.indigo.mobileobservatory.media.MediaTrash
 import com.indigo.mobileobservatory.recording.MediaCategory
 import com.indigo.mobileobservatory.recording.MediaLibrary
 import com.indigo.mobileobservatory.sequence.SequenceEditorMode
+import com.indigo.mobileobservatory.sequence.toJson
+import com.indigo.mobileobservatory.sequence.targetAltitudeCurve
+import com.indigo.mobileobservatory.sequence.tonightWindow
+import com.indigo.mobileobservatory.astro.EquatorialCoordinates
+import com.indigo.mobileobservatory.astro.EquatorialEpoch
 import com.indigo.mobileobservatory.sequence.SequenceFeature
 import com.indigo.mobileobservatory.sequence.SequenceTemplateKind
 import com.indigo.mobileobservatory.sequence.SimpleExposureRow
@@ -71,6 +76,7 @@ import java.time.Instant
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -112,6 +118,9 @@ class RemoteObservatoryController internal constructor(
     private val guideFrame = AtomicReference<EncodedRemoteFrame?>()
     private val mainSequence = AtomicLong()
     private val stackSequence = AtomicLong()
+    private val guideHistoryCache = GuideHistoryCache()
+    private val guideProfileCache = GuideProfileCache()
+    private val stackRoi = RemoteStackRoi()
     private val guideSequence = AtomicLong()
     private val latestMain = AtomicReference<Bitmap?>()
     private val latestStack = AtomicReference<Bitmap?>()
@@ -126,10 +135,14 @@ class RemoteObservatoryController internal constructor(
     private var hotspotReservation: WifiManager.LocalOnlyHotspotReservation? = null
     private var networkJob: Job? = null
     private val frameJobs = mutableListOf<Job>()
-    private var mountLease: MountLease? = null
-    private var mountLeaseJob: Job? = null
+    private val mountLease = RemoteManualLease(scope, android.os.SystemClock::elapsedRealtime) {
+        viewModel.releaseRemoteMountManualMove(it)
+    }
     private var solarManualLease: SolarManualLease? = null
-    private var solarManualLeaseJob: Job? = null
+    private val solarWatchdog = RemoteManualLease(scope, android.os.SystemClock::elapsedRealtime) {
+        solarManualLease = null
+        viewModel.releaseSolarManualMove(it)
+    }
     private data class SolveCaptureState(
         val sequence: Long = 0L,
         val status: String = "IDLE",
@@ -140,6 +153,9 @@ class RemoteObservatoryController internal constructor(
     @Volatile private var solveCapture = SolveCaptureState()
     private var solveCaptureJob: Job? = null
     private data class PolarSolveState(
+        val axis: JSONObject? = null,
+        val point: Int = 0,
+        val workflow: Boolean = false,
         val sequence: Long = 0L,
         val status: String = "IDLE",
         val message: String? = null,
@@ -152,10 +168,13 @@ class RemoteObservatoryController internal constructor(
         val imageHeight: Int = 0,
         val wcsHeader: Map<String, String> = emptyMap()
     )
+    private val polarSamples = RemotePolarSamples()
     private val polarSolveSequence = AtomicLong()
     @Volatile private var polarSolve = PolarSolveState()
     private var polarSolveJob: Job? = null
+    private var polarOwner: Long? = null
     private data class PlateSolveState(
+        val framing: JSONObject? = null,
         val sequence: Long = 0L,
         val status: String = "IDLE",
         val message: String? = null,
@@ -201,6 +220,17 @@ class RemoteObservatoryController internal constructor(
     internal suspend fun onServiceStarted(useHotspot: Boolean) {
         if (_state.value.phase == RemoteHostPhase.RUNNING) return
         try {
+            if (SequenceFeature.ENABLED) {
+                try {
+                    withContext(Dispatchers.Main.immediate) {
+                        viewModel.sequenceRuntime.restoreInterruptedSession()
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Throwable) {
+                    // Keep hosting available; mutating sequence commands fail closed if a manifest is corrupt.
+                }
+            }
             credentials = generateCredentials()
             startServer()
             startNetworkMonitor()
@@ -225,6 +255,7 @@ class RemoteObservatoryController internal constructor(
     }
 
     internal fun onServiceStopRequested() {
+        polarSolveJob?.cancel()
         releaseMountLease()
         releaseSolarManualLease()
         _state.update { it.copy(phase = RemoteHostPhase.STOPPING) }
@@ -239,6 +270,7 @@ class RemoteObservatoryController internal constructor(
         polarSolveJob?.cancel()
         polarSolveJob = null
         polarSolve = PolarSolveState()
+        polarSamples.clear()
         plateSolveJob?.cancel()
         plateSolveJob = null
         plateSolve = PlateSolveState()
@@ -310,7 +342,7 @@ class RemoteObservatoryController internal constructor(
             val result = runBlocking {
                 withContext(Dispatchers.Main.immediate) {
                     check(context.checkControl()) { "control authority changed" }
-                    executeOnMain(command.command)
+                    executeOnMain(command.command, context)
                 }
             }
             RemoteCommandCodec.accepted("command accepted", command.commandId, result)
@@ -318,6 +350,8 @@ class RemoteObservatoryController internal constructor(
             RemoteCommandCodec.failure(failure.message ?: "command failed")
         }
     }
+
+    private val sequenceRevision = RemoteSequenceRevision()
 
     override fun statusJson(context: RemoteRequestContext, clients: Int): String {
         val role = context.role
@@ -343,6 +377,14 @@ class RemoteObservatoryController internal constructor(
             .put("offsetLabel", viewModel.offsetLabel.value)
             .put("offsetStep", viewModel.offsetStep.value.toDouble())
             .put("binning", viewModel.binning.value)
+            .put("bayer", (viewModel.liveStackPixelFormat.value ?: viewModel.pixelFormat.value).isBayer)
+            .put("binningUsesHardware", viewModel.binningUsesHardware.value)
+            .put("binningUsesSdk", viewModel.binningUsesSdk.value)
+            .put("binningUsesSoftware", viewModel.binningUsesSoftware.value)
+            .put("roiApplying", viewModel.roiApplying.value)
+            .put("gainBusy", viewModel.gainWriteInProgress.value)
+            .put("detectedBitDepth", viewModel.detectedBitDepth.value)
+            .put("longExposureProgress", viewModel.longExposureProgress.value)
             .put("pixelFormat", viewModel.pixelFormat.value.name)
             .put("supportedPixelFormats", JSONArray(viewModel.supportedPixelFormats.value.map(PixelFormat::name)))
             .put("readoutMode", viewModel.readoutMode.value.name)
@@ -421,6 +463,10 @@ class RemoteObservatoryController internal constructor(
                 .put("step", gain.step.toDouble())
                 .put("defaultValue", gain.defaultValue.toDouble())
                 .put("allowedValues", JSONArray(gain.allowedValues.map { it.toDouble() }))
+                .put("presets", JSONArray(gain.presets.map { preset ->
+                    JSONObject().put("label", preset.label).put("value", preset.value.toDouble())
+                }))
+                .put("helper", gain.helperKind.name)
                 .put("decimalPlaces", gain.decimalPlaces)
                 .put("continuous", gain.continuous)
                 .put("writable", gain.writable))
@@ -431,11 +477,15 @@ class RemoteObservatoryController internal constructor(
         }
         cameraObject.put("defaults", viewModel.cameraDefaults()?.let(::cameraDefaultsJson) ?: JSONObject.NULL)
 
+        val mountMotion = viewModel.mountMotionState.value
         val mountObject = JSONObject()
             .put("state", mountLabel(mount))
-            .put("motion", viewModel.mountMotionState.value.type.name.lowercase())
-            .put("motionLabel", viewModel.mountMotionState.value.label)
-            .put("manualDirection", viewModel.mountMotionState.value.manualDirection?.name ?: JSONObject.NULL)
+            .put("motion", mountMotion.type.name.lowercase())
+            .put("motionLabel", mountMotion.label)
+            .put("manualDirection", mountMotion.manualDirection?.name ?: JSONObject.NULL)
+            .put("showsGlobalStop", mountMotion.showsGlobalStop)
+            .put("connectionMessage", (mount as? MountConnectionState.Error)?.message ?: viewModel.mountConnectionMessage.value)
+            .put("moveStatus", viewModel.mountMoveStatus.value)
             .put("focusPosition", viewModel.eafPosition.value)
             .put("focusMoving", viewModel.eafMoving.value)
             .put("trackingEnabled", viewModel.mountTrackingEnabled.value ?: JSONObject.NULL)
@@ -525,19 +575,39 @@ class RemoteObservatoryController internal constructor(
         focuserObject.put("defaults", focuserDefaultsJson(viewModel.focuserDefaults()))
 
         val guideHistory = JSONArray()
-        viewModel.guideHistory.value.takeLast(240).forEach { point ->
+        val guidePoints = viewModel.guideHistory.value
+        guidePoints.takeLast(240).forEach { point ->
             guideHistory.put(JSONArray()
                 .put(point.timestampMs)
                 .put(point.raErrorPx.toDouble())
-                .put(point.decErrorPx.toDouble()))
+                .put(point.decErrorPx.toDouble())
+                .put(point.raPulseMs)
+                .put(point.decPulseMs)
+                .put(point.raCorrectionPx.toDouble())
+                .put(point.decCorrectionPx.toDouble()))
         }
+        // The preview JPEG may be downscaled. Selection always uses acquisition pixels.
+        val guideDisplay = viewModel.guideDisplayFrame.value
         val guideObject = JSONObject()
+            .apply {
+                if (role == RemoteSessionRole.CONTROL && context.control.isController) {
+                    addGuideOptics(viewModel)
+                    put("rmsByWindow", guideHistoryCache.rms(guidePoints))
+                    put("profile", guideProfileCache.encode(guideDisplay?.profile))
+                    put("measuredStar", guideDisplay?.primary?.let(::guideStarJson))
+                }
+            }
+            .put("frameWidth", guideDisplay?.width ?: 0)
+            .put("frameHeight", guideDisplay?.height ?: 0)
             .put("connected", viewModel.guideConnectionState.value is ConnectionState.Connected)
             .put("running", viewModel.guideRunning.value)
             .put("calibrating", viewModel.guideCalibrating.value)
             .put("locked", viewModel.guideLocked())
             .put("exposing", viewModel.guideExposing.value)
             .put("exposureRequested", viewModel.guideExposureRequested.value)
+            .put("autoStarting", viewModel.guideAutoStarting.value)
+            .put("gainBusy", viewModel.guideGainWriteInProgress.value)
+            .put("selectedReference", viewModel.guideReferenceStar.value != null)
             .put("status", viewModel.guideStatus.value)
             .put("exposureUs", viewModel.guideExposureUs.value.toDouble())
             .put("gain", viewModel.guideGain.value.toDouble())
@@ -732,6 +802,10 @@ class RemoteObservatoryController internal constructor(
 
         val planetUi = viewModel.planetTracking.ui.value
         val planetDiagnostics = planetUi.diagnostics
+        val planetOutput = if (planetUi.width > 0 && planetUi.height > 0)
+            com.indigo.mobileobservatory.planet.PlanetFraming.size(
+                planetUi.width, planetUi.height, planetUi.fraction, planetUi.outputBin
+            ) else null
         val planetTracking = JSONObject()
             .put("mode", planetUi.mode.name)
             .put("fraction", planetUi.fraction)
@@ -765,16 +839,30 @@ class RemoteObservatoryController internal constructor(
                 .put("afterPx", planetDiagnostics.afterPx ?: JSONObject.NULL))
             .put("detectionIntervalMs", planetUi.detectionIntervalMs)
             .put("outputBin", planetUi.outputBin)
+            .put("outputWidth", (planetOutput?.width ?: 0) / planetUi.outputBin)
+            .put("outputHeight", (planetOutput?.height ?: 0) / planetUi.outputBin)
             .put("hasFreshMountTarget", planetUi.hasFreshMountTarget)
             .put("mountAvailable", viewModel.planetTracking.mountAvailable)
 
+        val sequenceMode = sequence.mode.value
+        val review = if (context.role == RemoteSessionRole.CONTROL && context.control.isController) {
+            sequenceRevision.current(draft, sequenceMode, sequence.generation.value, sequence.document.value)
+        } else null
         val firstRow = draft.rows.firstOrNull()
         val sequenceObject = JSONObject()
             .put("phase", sequenceState.phase.name.lowercase())
             .put("message", sequenceState.message ?: JSONObject.NULL)
             .put("framesDone", sequenceState.framesDone)
             .put("plannedFrames", sequence.plannedFrameCount() ?: JSONObject.NULL)
-            .put("mode", sequence.mode.value.name.lowercase())
+            .put("mode", sequenceMode.name.lowercase())
+            .putOpt("revision", review?.revision)
+            .putOpt("treeEditor", review?.let { true })
+            .putOpt("runNodeId", review?.let { sequenceState.currentNodeId })
+            .putOpt("nodeStatus", review?.let { JSONObject(sequenceState.nodeStatus) })
+            .putOpt("planTitle", review?.title)
+            .putOpt("overviewZh", review?.zh)
+            .putOpt("overviewEn", review?.en)
+            .putOpt("overviewComplete", review?.complete)
             .put("locked", sequence.locked.value)
             .put("requiresSkip", sequence.control.requiresSkip)
             .put("title", draft.title)
@@ -836,6 +924,11 @@ class RemoteObservatoryController internal constructor(
             .put("savedTargets", JSONArray(sequence.savedTargetNames()))
 
         val stackObject = JSONObject()
+            .apply {
+                if (role == RemoteSessionRole.CONTROL && context.control.isController) {
+                    put("workbench", liveStackWorkbenchJson(viewModel, stack, stackRoi))
+                }
+            }
             .put("phase", stack.phase.name.lowercase())
             .put("target", viewModel.stacking.liveTarget.value.name)
             .put("received", stack.received)
@@ -847,6 +940,9 @@ class RemoteObservatoryController internal constructor(
             .put("rmsPixels", stack.rmsPixels)
             .put("rotationDegrees", stack.rotationDegrees)
             .put("processingMs", stack.processingMs)
+            .put("generation", stack.generation)
+            .put("targetLocked", viewModel.stacking.calibration.state.value.busy || viewModel.stacking.task.value.busy)
+            .put("hasResult", viewModel.stacking.hasResult(com.indigo.mobileobservatory.stacking.StackMode.LIVE))
             .put("reason", stack.reason)
 
         val powerObject = JSONObject()
@@ -863,6 +959,25 @@ class RemoteObservatoryController internal constructor(
             .put("preferred", if (stack.accepted > 0 && stack.phase in setOf(
                     LiveStackPhase.RUNNING, LiveStackPhase.PAUSING, LiveStackPhase.PAUSED
                 )) "stack" else "main")
+
+        // Reuse the host's existing preview histogram and cooler samples, never recompute from a JPEG.
+        if (camera is ConnectionState.Connected && context.control.isController && context.role == RemoteSessionRole.CONTROL) {
+            if (context.cameraPanel == "image" || context.cameraPanel == "both") {
+                viewModel.histogram.value?.let { histogram ->
+                    frames.put("histogram", JSONObject()
+                        .put("bins", JSONArray(histogram.bins))
+                        .put("maxCount", histogram.maxCount)
+                        .put("blackPoint", histogram.blackPoint)
+                        .put("whitePoint", histogram.whitePoint))
+                }
+            }
+            if (context.cameraPanel == "device" || context.cameraPanel == "both") {
+                frames.put("coolingHistory", JSONArray(viewModel.tempHistory.value.takeLast(120).map { point ->
+                    JSONObject().put("ts", point.timestampMs)
+                        .put("sensor", point.sensorTenths).put("power", point.powerPct.toDouble())
+                }))
+            }
+        }
 
         val protocol = JSONObject()
             .put("version", REMOTE_PROTOCOL_VERSION)
@@ -1002,7 +1117,8 @@ class RemoteObservatoryController internal constructor(
                         name,
                         mime,
                         length,
-                        input
+                        input,
+                        context.checkControl
                     )
                 }
             }
@@ -1024,6 +1140,9 @@ class RemoteObservatoryController internal constructor(
                 )
             },
             onFailure = { failure ->
+                if (!context.checkControl()) {
+                    return@fold RemoteImportResult(409, RemoteCommandCodec.failure("control authority changed"))
+                }
                 val reason = (failure as? ExternalMediaImportException)?.reason
                     ?: ExternalMediaImportError.COPY_FAILED
                 val status = when (reason) {
@@ -1044,18 +1163,32 @@ class RemoteObservatoryController internal constructor(
         )
     }
 
-    private suspend fun executeOnMain(command: RemoteCommand): JSONObject? {
+    private suspend fun executeOnMain(command: RemoteCommand, request: RemoteRequestContext): JSONObject? {
         var result: JSONObject? = null
         require(_state.value.phase == RemoteHostPhase.RUNNING) { "remote host is not running" }
         val sequenceCommand = command is RemoteCommand.ConfigureSequence ||
             command is RemoteCommand.StartSequence ||
+            command == RemoteCommand.ReadSequencePointing ||
+            command is RemoteCommand.ReadSequenceAltitude ||
+            command is RemoteCommand.ReadSequenceDocument ||
+            command is RemoteCommand.SetSequenceMode ||
             command is RemoteCommand.SetSequenceDocument ||
             command is RemoteCommand.SaveSequenceTemplate ||
             command is RemoteCommand.LoadSequenceTemplate ||
             command == RemoteCommand.PauseSequence ||
             command == RemoteCommand.ResumeSequence ||
-            command == RemoteCommand.StopSequence
+            command == RemoteCommand.StopSequence ||
+            command == RemoteCommand.SkipSequence ||
+            command == RemoteCommand.SkipSequenceToEnd
         require(SequenceFeature.ENABLED || !sequenceCommand) { "sequence feature is disabled" }
+        if (sequenceCommand) {
+            validateRemoteSequenceRuntimeCommand(
+                command = command,
+                runtime = viewModel.sequenceRuntime,
+                revisions = sequenceRevision,
+                autofocusBusy = viewModel.sequenceStartBlockedByAutofocus()
+            )
+        }
         when (command) {
             is RemoteCommand.SetExposure -> {
                 requireCamera()
@@ -1167,6 +1300,7 @@ class RemoteObservatoryController internal constructor(
                 viewModel.gotoMountTarget(command.name, command.raHours, command.decDegrees, command.frame)
             }
             RemoteCommand.StopMount -> {
+                if (polarSolve.workflow) polarSolveJob?.cancel()
                 releaseMountLease()
                 releaseSolarManualLease()
                 viewModel.stopMountMotion()
@@ -1214,24 +1348,80 @@ class RemoteObservatoryController internal constructor(
             is RemoteCommand.SetMountRate -> viewModel.setMountSlewRate(command.rate)
             is RemoteCommand.SetMountTrackingRate -> viewModel.setMountTrackingRate(command.rate)
             is RemoteCommand.StartManualMove -> startMountLease(
-                command.ownerToken, command.direction, command.durationMs
+                command.ownerToken, command.direction, command.durationMs, request
             )
-            is RemoteCommand.RenewManualMove -> renewMountLease(command.ownerToken, command.durationMs)
-            is RemoteCommand.StopManualMove -> stopMountLease(command.ownerToken)
-            is RemoteCommand.ConfigureSequence -> configureSequence(command)
+            is RemoteCommand.RenewManualMove -> mountLease.renew(
+                command.ownerToken, request.control.epoch, command.durationMs.toLong()
+            )
+            is RemoteCommand.StopManualMove -> mountLease.stop(command.ownerToken, request.control.epoch)
+            is RemoteCommand.ConfigureSequence -> {
+                configureSequence(command)
+                result = JSONObject().put("revision", sequenceRevision.current(viewModel.sequenceRuntime).revision)
+            }
             is RemoteCommand.StartSequence -> viewModel.sequenceRuntime.start(
                 settings = viewModel.sequenceSettings.value,
                 confirmRestart = command.confirmRestart
             )
-            is RemoteCommand.SetSequenceDocument -> setSequenceDocument(command)
-            is RemoteCommand.SaveSequenceTemplate -> saveSequenceTemplate(command)
+            RemoteCommand.ReadSequencePointing -> {
+                require(viewModel.mountConnectionState.value == MountConnectionState.Connected)
+                val mount = requireNotNull(viewModel.mountCoordinates.value)
+                val j2000 = EquatorialEpoch.jnowToJ2000(EquatorialCoordinates(mount.raHours * 15.0, mount.decDeg))
+                check(request.checkControl()) { "control authority changed" }
+                result = JSONObject().put("raHours", (j2000.raDeg / 15.0).mod(24.0)).put("decDegrees", j2000.decDeg)
+            }
+            is RemoteCommand.ReadSequenceAltitude -> {
+                val site = requireNotNull(viewModel.mountSite.value)
+                val curve = withContext(Dispatchers.Default) {
+                    val window = tonightWindow(Instant.now(), site.latitudeDeg, site.longitudeDeg)
+                    targetAltitudeCurve(command.raHours, command.decDegrees, site.latitudeDeg, site.longitudeDeg,
+                        window.first, window.second).map { it.altitudeDeg }
+                }
+                check(request.checkControl()) { "control authority changed" }
+                result = JSONObject().put("altitude", JSONArray(curve))
+            }
+            is RemoteCommand.ReadSequenceDocument -> {
+                // Never include the full document in poll responses or a viewer snapshot.
+                val runtime = viewModel.sequenceRuntime
+                require(sequenceRevision.current(runtime).revision == command.expectedRevision) { "sequence_changed" }
+                require(runtime.mode.value == SequenceEditorMode.Advanced) { "not an advanced sequence" }
+                val json = checkNotNull(runtime.document.value).toJson(0)
+                require(json.length <= 400_000) { "sequence_too_large" }
+                check(request.checkControl()) { "control authority changed" }
+                result = JSONObject().put("json", json).put("revision", command.expectedRevision)
+            }
+            is RemoteCommand.SetSequenceMode -> {
+                val runtime = viewModel.sequenceRuntime
+                check(request.checkControl()) { "control authority changed" }
+                when (command.mode) {
+                    "simple" -> runtime.setMode(SequenceEditorMode.Simple)
+                    "advanced" -> runtime.setMode(SequenceEditorMode.Advanced)
+                    "import" -> runtime.importSimpleDraft()
+                    else -> error("unknown sequence mode")
+                }
+                result = JSONObject().put("revision", sequenceRevision.current(runtime).revision)
+            }
+            is RemoteCommand.SetSequenceDocument -> {
+                check(request.checkControl()) { "control authority changed" }
+                setSequenceDocument(command)
+                result = JSONObject().put("revision", sequenceRevision.current(viewModel.sequenceRuntime).revision)
+            }
+            is RemoteCommand.SaveSequenceTemplate -> {
+                check(request.checkControl()) { "control authority changed" }
+                saveSequenceTemplate(command)
+                result = JSONObject().put("revision", sequenceRevision.current(viewModel.sequenceRuntime).revision)
+            }
             is RemoteCommand.LoadSequenceTemplate -> {
                 val kind = SequenceTemplateKind.fromWire(command.kind)
                     ?: error("unsupported sequence template kind")
-                result = JSONObject().put(
-                    "json",
-                    viewModel.sequenceRuntime.readTemplateLibraryEntry(kind, command.name)
-                )
+                val runtime = viewModel.sequenceRuntime
+                val json = runtime.readTemplateLibraryEntry(kind, command.name)
+                if (command.applyRevision == null) {
+                    result = JSONObject().put("json", json)
+                } else {
+                    require(kind == SequenceTemplateKind.SEQUENCE) { "not a complete sequence" }
+                    check(request.checkControl()) { "control authority changed" }
+                    runtime.importUnsavedDocument(json)
+                }
             }
             RemoteCommand.PauseSequence -> viewModel.sequenceRuntime.pause()
             RemoteCommand.ResumeSequence -> viewModel.sequenceRuntime.resume()
@@ -1240,9 +1430,12 @@ class RemoteObservatoryController internal constructor(
             RemoteCommand.SkipSequenceToEnd -> viewModel.sequenceRuntime.skipToEndLocal()
             RemoteCommand.StartLiveStack -> {
                 requireCamera()
+                check(!viewModel.stacking.calibration.state.value.busy) { "calibration_busy" }
+                viewModel.liveStackStartIssue()?.let { error(it) }
                 viewModel.startLiveStack()
             }
             RemoteCommand.PauseLiveStack -> viewModel.stacking.live.pause("remote_pause")
+            is RemoteCommand.EditLiveStack -> result = applyLiveStackEdit(viewModel, fileRepository, command.edit, request, stackRoi)
             is RemoteCommand.SetLiveStackTarget -> {
                 val target = StackTarget.entries.firstOrNull { it.name == command.target }
                     ?: error("unsupported stack target")
@@ -1266,6 +1459,7 @@ class RemoteObservatoryController internal constructor(
                 requireGuide()
                 viewModel.startGuideCalibration()
             }
+            RemoteCommand.ClearGuideHistory -> viewModel.clearGuideHistory()
             RemoteCommand.ClearGuideCalibration -> viewModel.clearGuideCalibration()
             RemoteCommand.AutoSelectGuideStar -> {
                 requireGuide()
@@ -1551,9 +1745,9 @@ class RemoteObservatoryController internal constructor(
             is RemoteCommand.SolarHoldManualMove -> {
                 val direction = MountDirection.entries.firstOrNull { it.name == command.direction }
                     ?: error("unsupported solar move direction")
-                startSolarManualHold(command.token, direction, command.manual)
+                startSolarManualHold(command.token, direction, command.manual, request)
             }
-            is RemoteCommand.SolarReleaseManualMove -> releaseSolarManualLease(command.token)
+            is RemoteCommand.SolarReleaseManualMove -> solarWatchdog.stop(command.token, request.control.epoch)
             RemoteCommand.SolarStartManualRecording -> {
                 val solar = viewModel.solarScanViewModel
                 requireCamera()
@@ -1606,6 +1800,25 @@ class RemoteObservatoryController internal constructor(
                 solar.startReciprocating(viewModel, command.count, command.deleteSerAfterReconstruction)
                 check(solar.state.value.hardwareActive) { "solar reciprocating scan did not start" }
             }
+            is RemoteCommand.SolarHistory -> {
+                val solar = viewModel.solarScanViewModel
+                val state = solar.state.value
+                if (command.operation == "LIST" || command.operation == "DETAIL") {
+                    result = withContext(Dispatchers.IO) {
+                        remoteSolarHistory(state, command.ids, fileRepository)
+                    }
+                    check(request.checkControl()) { "control authority changed" }
+                } else {
+                    requireSolarIdle(solar)
+                    require(!state.historyUpdating) { "solar history is busy" }
+                    val action = com.indigo.mobileobservatory.solar.SolarHistoryAction.valueOf(command.operation)
+                    val available = if (command.operation == "TRASH") state.runs else state.trashedRuns
+                    require(command.ids.isNotEmpty() && available.map { it.id }.containsAll(command.ids)) {
+                        "solar history selection changed"
+                    }
+                    solar.updateHistory(command.ids, action) { fileRepository.invalidate() }
+                }
+            }
             is RemoteCommand.SolarReconstruct -> startSolarReconstruction(command)
             RemoteCommand.SolarCancel -> {
                 releaseSolarManualLease()
@@ -1630,6 +1843,10 @@ class RemoteObservatoryController internal constructor(
                 val mode = com.indigo.mobileobservatory.mount.MountAccessMode.entries
                     .firstOrNull { it.name == command.mode }
                     ?: error("unsupported mount access mode")
+                if (mode == com.indigo.mobileobservatory.mount.MountAccessMode.READ_ONLY) {
+                    releaseMountLease()
+                    releaseSolarManualLease()
+                }
                 viewModel.setMountAccessMode(mode)
             }
             is RemoteCommand.SetSynScanHost -> viewModel.setSynScanHost(command.host)
@@ -1735,9 +1952,22 @@ class RemoteObservatoryController internal constructor(
                 solveCaptureJob = job
                 result = JSONObject().put("sequence", sequence)
             }
+            is RemoteCommand.CancelPolar -> {
+                require(polarOwner == request.control.epoch && polarSolve.sequence == command.sequence.toLong()) {
+                    "Polar task changed"
+                }
+                polarSolveJob?.cancel()
+            }
+            is RemoteCommand.PolarWorkflow -> {
+                result = startPolarWorkflow(command, request)
+            }
+            is RemoteCommand.CalculatePolarAxis -> {
+                require(polarSolveJob?.isCompleted != false) { "Polar measurement in progress" }
+                result = polarSamples.calculate(request.control.epoch, command)
+            }
             is RemoteCommand.CapturePolarSolve -> {
                 requireCamera()
-                result = startPolarCaptureSolve(command)
+                result = startPolarCaptureSolve(command, request)
             }
             is RemoteCommand.PlateSolveHostFile -> {
                 result = startHostFilePlateSolve(command)
@@ -1964,7 +2194,7 @@ class RemoteObservatoryController internal constructor(
     private fun configureSequence(command: RemoteCommand.ConfigureSequence) {
         val runtime = viewModel.sequenceRuntime
         require(!runtime.running() && !runtime.locked.value) { "sequence is running or locked" }
-        runtime.setMode(SequenceEditorMode.Simple)
+        require(runtime.mode.value == SequenceEditorMode.Simple) { "not a simple sequence" }
         val draft = runtime.draft.value
         val rows: List<SimpleExposureRow> = if (command.rows.isNotEmpty()) {
             command.rows.map { row ->
@@ -2074,7 +2304,11 @@ class RemoteObservatoryController internal constructor(
                 ?: error("solar flat SER not found")
             entry.file
         }
+        require(flatFile == null || source.file.canonicalFile != flatFile.canonicalFile) {
+            "solar source and flat must be different"
+        }
         val settings = SolarReconstructionSettingsCodec.decode(JSONObject(command.settingsJson))
+        require(settings.hasRequiredDispersion) { "solar Doppler dispersion is required" }
         require(settings.flat.physicalSourcePath == null) {
             "physical flat must be supplied as a Host file id"
         }
@@ -2092,7 +2326,70 @@ class RemoteObservatoryController internal constructor(
         check(started) { "solar reconstruction could not start" }
     }
 
-    private fun startPolarCaptureSolve(command: RemoteCommand.CapturePolarSolve): JSONObject {
+    private fun startPolarWorkflow(command: RemoteCommand.PolarWorkflow, request: RemoteRequestContext): JSONObject {
+        require(polarSolveJob?.isCompleted != false) { "Polar measurement in progress" }
+        val epoch = request.control.epoch
+        val stopSignal = viewModel.mountStopSignal.value
+        val measurement = command.measure
+        val camera = requireNotNull(viewModel.cameraManager.activeCamera)
+        val generation = viewModel.polarMountGeneration
+        fun guard() {
+            check(request.checkControl() && stopSignal == viewModel.mountStopSignal.value) { "Polar task stopped" }
+            requireCamera()
+            check(camera === viewModel.cameraManager.activeCamera && generation == viewModel.polarMountGeneration) {
+                "Polar equipment changed"
+            }
+            viewModel.requirePolarWorkflowAvailable(motorized = measurement != null)
+            require(!viewModel.sequenceRuntime.running()) { "Sequence running" }
+        }
+        guard()
+        val previous = if (measurement == null) polarSamples.resume(epoch, command.reference) else null
+        val id = polarSolveSequence.incrementAndGet()
+        polarOwner = epoch
+        polarSolve = PolarSolveState(sequence = id, workflow = true, status = "CAPTURING", axis = previous?.reading())
+        polarSolveJob = scope.launch {
+            try {
+                polarSamples.runWorkflow(epoch, id, command, ::guard, move = { settings ->
+                    viewModel.movePolarRaBy(settings.distanceDeg, settings.east, settings.rateDegPerSec)
+                }, capture = { index ->
+                    polarSolve = polarSolve.copy(status = "CAPTURING", point = index + 1)
+                    val frame = viewModel.captureAndSolvePolarSample(RemotePolarSolveRequest(
+                        command.exposureUs, command.focalLengthMm.toDouble(), command.pixelSizeUm.toDouble(),
+                        30.0, blindFallback = true, useMountHint = true
+                    ))
+                    try {
+                        guard()
+                        val solved = frame.result
+                        check(solved.success) { solved.message }
+                        val point = com.indigo.mobileobservatory.polar.PolarSolvePoint(
+                            requireNotNull(solved.raDeg), requireNotNull(solved.decDeg),
+                            java.time.Instant.ofEpochMilli(frame.capturedAtUtcMs)
+                        )
+                        polarSolve = polarSolve.copy(result = solved, capturedAtUtcMs = frame.capturedAtUtcMs,
+                            imageWidth = frame.imageWidth, imageHeight = frame.imageHeight)
+                        point
+                    } finally {
+                        frame.previewFile?.delete()
+                    }
+                }, publish = { phase, result ->
+                    polarSolve = polarSolve.copy(status = phase, axis = result?.reading())
+                })
+                if (polarSolve.status != "ALIGNED") polarSolve = polarSolve.copy(status = "READY")
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                if (polarSolve.sequence == id) polarSolve = polarSolve.copy(status = "CANCELLED")
+                throw cancelled
+            } catch (failure: Exception) {
+                if (polarSolve.sequence == id) polarSolve = polarSolve.copy(status = "FAILED", message = failure.message)
+            }
+        }
+        return JSONObject().put("sequence", id)
+    }
+
+    private fun startPolarCaptureSolve(
+        command: RemoteCommand.CapturePolarSolve, request: RemoteRequestContext
+    ): JSONObject {
+        require(!polarSolve.workflow || polarSolveJob?.isCompleted != false) { "Polar measurement in progress" }
+        polarOwner = request.control.epoch
         val previous = polarSolveJob
         previous?.cancel()
         val sequence = polarSolveSequence.incrementAndGet()
@@ -2129,6 +2426,9 @@ class RemoteObservatoryController internal constructor(
                         }
                 }
                 val solved = outcome.result
+                if (solved.success && request.checkControl()) {
+                    polarSamples.record(request.control.epoch, sequence, solved.raDeg, solved.decDeg, outcome.capturedAtUtcMs)
+                }
                 polarSolve = PolarSolveState(
                     sequence = sequence,
                     status = if (solved.success) "READY" else "FAILED",
@@ -2263,6 +2563,7 @@ class RemoteObservatoryController internal constructor(
             message = solved.message.takeIf { !solved.success },
             result = solved,
             hints = outcome.hints,
+            framing = outcome.solvedFramingJson(),
             wcsHeader = solved.imageWcs?.header.orEmpty()
         )
     }
@@ -2317,54 +2618,36 @@ class RemoteObservatoryController internal constructor(
         else -> null
     }
 
-    private suspend fun startMountLease(owner: String, direction: MountDirection, durationMs: Int) {
-        require(viewModel.mountConnectionState.value == MountConnectionState.Connected) {
-            "mount is not connected"
-        }
-        val existing = mountLease
-        require(existing == null || existing.owner == owner) { "another remote controller owns mount motion" }
+    private suspend fun startMountLease(
+        owner: String,
+        direction: MountDirection,
+        durationMs: Int,
+        request: RemoteRequestContext
+    ) {
         if (solarManualLease != null) {
             releaseSolarManualLease()
             withTimeoutOrNull(600L) {
                 while (viewModel.mountMotionState.value.isActive) delay(20L)
             }
         }
-        viewModel.startRemoteMountManualMove(direction, owner)
-        extendMountLease(owner, direction, durationMs)
-    }
-
-    private fun renewMountLease(owner: String, durationMs: Int) {
-        val lease = mountLease
-        require(lease != null && lease.owner == owner) { "mount lease is not active" }
-        extendMountLease(owner, lease.direction, durationMs)
-    }
-
-    private fun extendMountLease(owner: String, direction: MountDirection, durationMs: Int) {
-        mountLeaseJob?.cancel()
-        val expiresAt = System.currentTimeMillis() + durationMs
-        mountLease = MountLease(owner, direction, expiresAt)
-        mountLeaseJob = scope.launch {
-            delay(durationMs.toLong() + 100L)
-            if (mountLease?.expiresAtMs == expiresAt) stopMountLease(owner)
+        check(request.checkControl()) { "control authority changed" }
+        require(viewModel.mountConnectionState.value == MountConnectionState.Connected) {
+            "mount is not connected"
+        }
+        require(viewModel.mountAccessMode.value == com.indigo.mobileobservatory.mount.MountAccessMode.READ_WRITE &&
+            viewModel.mountPointingCapabilities.value?.manualMove == true
+        ) { "manual mount movement is unavailable" }
+        require(!viewModel.mountBusy.value && !viewModel.mountMotionState.value.isActive) { "mount is moving" }
+        mountLease.start(owner, request.control.epoch, durationMs.toLong()) {
+            viewModel.startRemoteMountManualMove(direction, owner)
+            val motion = viewModel.mountMotionState.value
+            require(motion.type == MountMotionType.MANUAL && motion.ownerToken == owner) {
+                "mount manual move did not start"
+            }
         }
     }
 
-    private fun stopMountLease(owner: String? = null) {
-        val lease = mountLease
-        if (lease == null || (owner != null && lease.owner != owner)) return
-        mountLeaseJob?.cancel()
-        mountLeaseJob = null
-        mountLease = null
-        viewModel.releaseRemoteMountManualMove(lease.owner)
-    }
-
-    private fun releaseMountLease() {
-        val lease = mountLease ?: return
-        mountLeaseJob?.cancel()
-        mountLeaseJob = null
-        mountLease = null
-        viewModel.releaseRemoteMountManualMove(lease.owner)
-    }
+    private fun releaseMountLease() = mountLease.stop()
 
     private fun requireSolarCameraAndMount() {
         requireCamera()
@@ -2386,7 +2669,7 @@ class RemoteObservatoryController internal constructor(
 
     private fun requireSolarIdle(solar: SolarScanViewModel) {
         val state = solar.state.value
-        require(!state.busy && !state.hardwareActive && !state.manualTrialPreparing) {
+        require(!state.busy && !state.hardwareActive && !state.manualTrialPreparing && !state.historyUpdating) {
             "solar scan is busy"
         }
     }
@@ -2398,17 +2681,19 @@ class RemoteObservatoryController internal constructor(
         }
     }
 
-    private suspend fun startSolarManualHold(owner: String, direction: MountDirection, manual: Boolean) {
+    private suspend fun startSolarManualHold(
+        owner: String, direction: MountDirection, manual: Boolean, request: RemoteRequestContext
+    ) {
         val solar = viewModel.solarScanViewModel
         val existing = solarManualLease
         val motion = viewModel.mountMotionState.value
         if (existing != null && existing.owner == owner && existing.direction == direction &&
             existing.manual == manual && motion.type == MountMotionType.MANUAL && motion.ownerToken == owner
         ) {
-            extendSolarManualLease(existing)
+            solarWatchdog.renew(owner, request.control.epoch, SOLAR_MANUAL_LEASE_MS)
             return
         }
-        val hadPreviousMotion = existing != null || mountLease != null ||
+        val hadPreviousMotion = existing != null || mountLease.active ||
             (motion.isActive && motion.ownerToken != null)
         releaseSolarManualLease()
         releaseMountLease()
@@ -2417,6 +2702,7 @@ class RemoteObservatoryController internal constructor(
                 while (viewModel.mountMotionState.value.isActive) delay(20L)
             }
         }
+        check(request.checkControl()) { "control authority changed" }
         requireSolarMountReady()
         val state = solar.state.value
         val allowed = if (manual) state.manualTrialPreparing || state.manualTrialRecording
@@ -2430,52 +2716,29 @@ class RemoteObservatoryController internal constructor(
         require(!viewModel.mountBusy.value && !viewModel.mountMotionState.value.isActive) {
             "mount is moving"
         }
-        solar.holdTrialMove(viewModel, direction, owner, manual)
-        val started = viewModel.mountMotionState.value
-        require(started.type == MountMotionType.MANUAL && started.ownerToken == owner) {
-            "solar manual move did not start"
-        }
-        val expiresAt = System.currentTimeMillis() + SOLAR_MANUAL_LEASE_MS
-        solarManualLease = SolarManualLease(owner, direction, manual, expiresAt)
-        solarManualLeaseJob?.cancel()
-        solarManualLeaseJob = scope.launch {
-            delay(SOLAR_MANUAL_LEASE_MS + 100L)
-            if (solarManualLease?.owner == owner && solarManualLease?.expiresAtMs == expiresAt) {
-                releaseSolarManualLease()
+        solarWatchdog.start(owner, request.control.epoch, SOLAR_MANUAL_LEASE_MS) {
+            solar.holdTrialMove(viewModel, direction, owner, manual)
+            val started = viewModel.mountMotionState.value
+            require(started.type == MountMotionType.MANUAL && started.ownerToken == owner) {
+                "solar manual move did not start"
             }
+            solarManualLease = SolarManualLease(owner, direction, manual)
         }
     }
 
-    private fun extendSolarManualLease(lease: SolarManualLease) {
-        val expiresAt = System.currentTimeMillis() + SOLAR_MANUAL_LEASE_MS
-        solarManualLease = lease.copy(expiresAtMs = expiresAt)
-        solarManualLeaseJob?.cancel()
-        solarManualLeaseJob = scope.launch {
-            delay(SOLAR_MANUAL_LEASE_MS + 100L)
-            if (solarManualLease?.owner == lease.owner && solarManualLease?.expiresAtMs == expiresAt) {
-                releaseSolarManualLease()
-            }
-        }
-    }
-
-    private fun releaseSolarManualLease(owner: String? = null) {
-        val lease = solarManualLease ?: return
-        if (owner != null && lease.owner != owner) return
-        solarManualLeaseJob?.cancel()
-        solarManualLeaseJob = null
-        solarManualLease = null
-        runCatching { viewModel.releaseSolarManualMove(lease.owner) }
-    }
+    private fun releaseSolarManualLease() = solarWatchdog.stop()
 
     private fun startServer() {
         val legacyPage = runCatching {
             context.assets.open("remote/index.html").bufferedReader().use { it.readText() }
         }.getOrElse { "<!doctype html><meta charset=utf-8><title>Indigo Observatory</title>" }
         val webAssets = AndroidRemoteWebAssetStore(context).takeIf { it.hasIndex() }
-        controlAuthority.onLeaseLost = { _, _ ->
+        controlAuthority.onLeaseLost = { _, epoch ->
             scope.launch {
-                releaseMountLease()
-                releaseSolarManualLease()
+                mountLease.stop(epoch = epoch)
+                solarWatchdog.stop(epoch = epoch)
+                if (polarOwner == epoch) polarSolveJob?.cancel()
+                polarSamples.release(epoch)
             }
         }
         val tokens = checkNotNull(credentials)
@@ -2880,21 +3143,7 @@ class RemoteObservatoryController internal constructor(
         val lastReconstruction = state.lastReconstruction
         val reconstructionFiles = JSONArray()
         lastReconstruction?.legs?.forEach { leg ->
-            val summary = leg.reconstruction ?: return@forEach
-            for (product in SolarOutputProduct.entries) {
-                val path = summary.pathFor(product) ?: continue
-                val entry = fileRepository.findByFile(File(path), "captures")
-                    ?: fileRepository.findByFile(File(path), "recordings")
-                    ?: continue
-                reconstructionFiles.put(JSONObject()
-                    .put("fileId", entry.id)
-                    .put("name", entry.name)
-                    .put("product", product.name)
-                    .put("scope", entry.scope)
-                    .put("kind", entry.kind)
-                    .put("size", entry.size)
-                    .put("modifiedMs", entry.modifiedMs))
-            }
+            appendSolarProducts(reconstructionFiles, leg, fileRepository)
         }
         val lastReconstructionObject = lastReconstruction?.let { record ->
             JSONObject()
@@ -2943,6 +3192,9 @@ class RemoteObservatoryController internal constructor(
             .put("weakFrames", trials.sumOf { it.coverage.weakFrames })
             .put("hasRequiredDispersion", state.reconstructionSettings.hasRequiredDispersion)
             .put("hasRuns", state.runs.isNotEmpty())
+            .put("historyRevision", state.historyRevision)
+            .put("historyUpdating", state.historyUpdating)
+            .put("historyMessage", state.historyMessage ?: JSONObject.NULL)
             .put("lastReconstruction", lastReconstructionObject)
     }
 
@@ -2971,6 +3223,9 @@ class RemoteObservatoryController internal constructor(
             .put("rmsResidualDeg", solved?.rmsResidualDeg ?: JSONObject.NULL)
             .put("confidence", solved?.confidence ?: JSONObject.NULL)
             .put("log", solved?.log.orEmpty().take(64_000))
+            .put("axis", snapshot.axis ?: JSONObject.NULL)
+            .put("point", snapshot.point)
+            .put("workflow", snapshot.workflow)
             .put("capturedAtUtcMs", snapshot.capturedAtUtcMs ?: JSONObject.NULL)
             .put("imageWidth", snapshot.imageWidth)
             .put("imageHeight", snapshot.imageHeight)
@@ -3001,6 +3256,7 @@ class RemoteObservatoryController internal constructor(
             .put("instrumentName", hints?.instrumentName ?: JSONObject.NULL)
             .put("exposureStartedAt", hints?.exposureStartedAt?.toString() ?: JSONObject.NULL)
         return JSONObject()
+            .put("framing", snapshot.framing ?: JSONObject.NULL)
             .put("sequence", snapshot.sequence)
             .put("status", snapshot.status)
             .put("message", snapshot.message ?: JSONObject.NULL)
@@ -3037,17 +3293,10 @@ class RemoteObservatoryController internal constructor(
     private fun encodeUrl(value: String): String =
         java.net.URLEncoder.encode(value, Charsets.UTF_8.name())
 
-    private data class MountLease(
-        val owner: String,
-        val direction: MountDirection,
-        val expiresAtMs: Long
-    )
-
     private data class SolarManualLease(
         val owner: String,
         val direction: MountDirection,
-        val manual: Boolean,
-        val expiresAtMs: Long
+        val manual: Boolean
     )
 
     private companion object {

@@ -142,12 +142,20 @@ class RemoteClientController(
                 while (isActive) {
                     try {
                         val snapshot = opened.poll()
+                        if (!isActive || session !== opened) return@launch
+                        if (!snapshot.isController || snapshot.controlEpoch != _state.value.controlEpoch) {
+                            cancelManualLease(notifyHost = false)
+                            cancelSolarManualLease()
+                        }
                         _state.value = snapshot.toClientState(opened.hostAddress)
                         retryDelayMs = 500L
                         schedulePreviewRefresh(opened, snapshot.frames)
                         withTimeoutOrNull(STATE_POLL_INTERVAL_MS) { refreshSignal.receive() }
                     } catch (failure: RemoteClientHttpException) {
                         if (failure.requiresNewSession) throw failure
+                        if (!isActive || session !== opened) return@launch
+                        stopMountManualMove()
+                        stopSolarManualMove()
                         _state.value = _state.value.copy(
                             phase = RemoteClientPhase.RECONNECTING,
                             message = failure.message ?: "Host 暂时不可达，正在重连…"
@@ -156,6 +164,9 @@ class RemoteClientController(
                         retryDelayMs = min(retryDelayMs * 2L, MAX_RETRY_DELAY_MS)
                     } catch (failure: Throwable) {
                         if (failure is CancellationException) throw failure
+                        if (!isActive || session !== opened) return@launch
+                        stopMountManualMove()
+                        stopSolarManualMove()
                         _state.value = _state.value.copy(
                             phase = RemoteClientPhase.RECONNECTING,
                             message = failure.message?.takeIf(String::isNotBlank)
@@ -306,23 +317,27 @@ class RemoteClientController(
      */
     fun startMountManualMove(direction: MountDirection, durationMs: Int = MANUAL_LEASE_MS) {
         val current = session ?: return
-        if (!_state.value.isRemoteActive) return
-        if (_state.value.role != RemoteSessionRole.CONTROL) {
+        val status = _state.value
+        if (status.phase != RemoteClientPhase.CONNECTED) return
+        if (status.role != RemoteSessionRole.CONTROL || !status.isController) {
             publishCommandFailure(
                 RemoteCommand.StartManualMove("", direction, durationMs),
-                IllegalStateException("当前为只读会话，请扫描 Host 控制二维码")
+                IllegalStateException("当前没有控制权")
             )
             return
         }
         stopSolarManualMove()
+        stopMountManualMove()
         val token = "android-${UUID.randomUUID()}"
         synchronized(manualLock) {
             manualRenewJob?.cancel()
             manualOwnerToken = token
             manualRenewJob = scope.launch {
+                if (!isActive || session !== current || _state.value.controlEpoch != status.controlEpoch) return@launch
                 val started = runCatching {
                     executeOn(current, RemoteCommand.StartManualMove(token, direction, durationMs), publishFeedback = false)
                 }
+                if (!isActive || session !== current) return@launch
                 if (started.isFailure) {
                     synchronized(manualLock) {
                         if (manualOwnerToken == token) manualOwnerToken = null
@@ -333,6 +348,9 @@ class RemoteClientController(
                 while (isActive && synchronized(manualLock) { manualOwnerToken == token }) {
                     delay(MANUAL_RENEW_INTERVAL_MS)
                     if (!isActive || synchronized(manualLock) { manualOwnerToken != token }) break
+                    if (session !== current || _state.value.controlEpoch != status.controlEpoch ||
+                        !_state.value.isController || _state.value.phase != RemoteClientPhase.CONNECTED
+                    ) break
                     val renewed = runCatching {
                         executeOn(current, RemoteCommand.RenewManualMove(token, durationMs), publishFeedback = false)
                     }
@@ -366,11 +384,12 @@ class RemoteClientController(
      */
     fun startSolarManualMove(direction: MountDirection, manual: Boolean) {
         val current = session ?: return
-        if (!_state.value.isRemoteActive) return
-        if (_state.value.role != RemoteSessionRole.CONTROL) {
+        val status = _state.value
+        if (status.phase != RemoteClientPhase.CONNECTED) return
+        if (status.role != RemoteSessionRole.CONTROL || !status.isController) {
             publishCommandFailure(
                 RemoteCommand.SolarHoldManualMove(direction.name, "", manual),
-                IllegalStateException("当前为只读会话，请扫描 Host 控制二维码")
+                IllegalStateException("当前没有控制权")
             )
             return
         }
@@ -387,6 +406,7 @@ class RemoteClientController(
                         executeOn(current, RemoteCommand.SolarReleaseManualMove(previous), publishFeedback = false)
                     }
                 }
+                if (!isActive || session !== current || _state.value.controlEpoch != status.controlEpoch) return@launch
                 val started = runCatching {
                     executeOn(
                         current,
@@ -394,6 +414,7 @@ class RemoteClientController(
                         publishFeedback = false
                     )
                 }
+                if (!isActive || session !== current) return@launch
                 if (started.isFailure) {
                     synchronized(solarManualLock) {
                         if (solarManualOwnerToken == token) {
@@ -410,6 +431,9 @@ class RemoteClientController(
                 while (isActive && synchronized(solarManualLock) { solarManualOwnerToken == token }) {
                     delay(MANUAL_RENEW_INTERVAL_MS)
                     if (!isActive || synchronized(solarManualLock) { solarManualOwnerToken != token }) break
+                    if (session !== current || _state.value.controlEpoch != status.controlEpoch ||
+                        !_state.value.isController || _state.value.phase != RemoteClientPhase.CONNECTED
+                    ) break
                     val renewed = runCatching {
                         executeOn(
                             current,
@@ -1479,6 +1503,10 @@ class RemoteClientController(
         is RemoteCommand.StopManualMove -> "mount.manual.stop"
         is RemoteCommand.ConfigureSequence -> "sequence.configure"
         is RemoteCommand.StartSequence -> "sequence.start"
+        RemoteCommand.ReadSequencePointing -> "sequence.pointing.get"
+        is RemoteCommand.ReadSequenceAltitude -> "sequence.altitude.get"
+        is RemoteCommand.ReadSequenceDocument -> "sequence.document.get"
+        is RemoteCommand.SetSequenceMode -> "sequence.mode.set"
         is RemoteCommand.SetSequenceDocument -> "sequence.document.set"
         is RemoteCommand.SaveSequenceTemplate -> "sequence.template.save"
         is RemoteCommand.LoadSequenceTemplate -> "sequence.template.load"
@@ -1489,11 +1517,13 @@ class RemoteClientController(
         RemoteCommand.SkipSequenceToEnd -> "sequence.skipToEnd"
         RemoteCommand.StartLiveStack -> "stack.start"
         RemoteCommand.PauseLiveStack -> "stack.pause"
+        is RemoteCommand.EditLiveStack -> "stack.edit"
         is RemoteCommand.SetLiveStackTarget -> "stack.target.set"
         is RemoteCommand.SetGuideExposureRunning -> "guide.exposure.setRunning"
         RemoteCommand.StartGuiding -> "guide.start"
         is RemoteCommand.SetGuideRunning -> "guide.running.set"
         RemoteCommand.StartGuideCalibration -> "guide.calibration.start"
+        RemoteCommand.ClearGuideHistory -> "guide.history.clear"
         RemoteCommand.ClearGuideCalibration -> "guide.calibration.clear"
         RemoteCommand.AutoSelectGuideStar -> "guide.star.autoSelect"
         is RemoteCommand.SelectGuideStar -> "guide.star.select"
@@ -1570,6 +1600,7 @@ class RemoteClientController(
         RemoteCommand.SolarFinishManualTrial -> "solar.manual.finish"
         is RemoteCommand.SolarStartReciprocating -> "solar.reciprocating.start"
         is RemoteCommand.SolarReconstruct -> "solar.reconstruct"
+        is RemoteCommand.SolarHistory -> "solar.history"
         RemoteCommand.SolarCancel -> "solar.cancel"
         RemoteCommand.SolarCancelHardware -> "solar.cancelHardware"
         RemoteCommand.ScanGuideCameras -> "guide.camera.scan"
@@ -1602,6 +1633,8 @@ class RemoteClientController(
         RemoteCommand.EnsureMountTracking -> "mount.tracking.ensure"
         is RemoteCommand.StartPrecisionGoto -> "mount.precisionGoto.start"
         is RemoteCommand.CaptureTempFitsForPlateSolve -> "camera.solveFits.capture"
+        is RemoteCommand.CancelPolar, is RemoteCommand.PolarWorkflow -> "polar.workflow"
+        is RemoteCommand.CalculatePolarAxis -> "polar.axis"
         is RemoteCommand.CapturePolarSolve -> "polar.captureSolve"
         is RemoteCommand.PlateSolveHostFile -> "plateSolve.file"
         is RemoteCommand.CaptureAndSolveCurrentFrame -> "camera.solveCurrent"
@@ -1653,6 +1686,7 @@ internal data class RemoteClientSnapshot(
     val minimumClientVersion: Int,
     val role: RemoteSessionRole,
     val controlHeld: Boolean,
+    val controlEpoch: Long,
     val isController: Boolean,
     val controlExpiresAt: String?,
     val capabilities: Set<String>,
@@ -1681,6 +1715,7 @@ internal data class RemoteClientSnapshot(
         minimumClientVersion = minimumClientVersion,
         role = role,
         controlHeld = controlHeld,
+        controlEpoch = controlEpoch,
         isController = isController,
         controlExpiresAt = controlExpiresAt,
         capabilities = capabilities,
@@ -2318,6 +2353,7 @@ internal class RemoteClientHttpSession private constructor(
                 minimumClientVersion = protocol?.optInt("minimumClientVersion", 1) ?: 1,
                 role = role,
                 controlHeld = control?.optBoolean("held", false) ?: false,
+                controlEpoch = control?.optLong("epoch", 0L) ?: 0L,
                 isController = control?.optBoolean("isController", false) ?: false,
                 controlExpiresAt = control?.optString("expiresAt")?.takeIf(String::isNotBlank),
                 capabilities = capabilities,
@@ -2417,8 +2453,11 @@ internal class RemoteClientHttpSession private constructor(
                 mount = RemoteMountTelemetry(
                     state = mount?.optString("state")?.takeIf(String::isNotBlank),
                     motion = mount?.optString("motion")?.uppercase()?.takeIf(String::isNotBlank) ?: "IDLE",
-                    motionLabel = mount?.optString("motionLabel").orEmpty(),
-                    manualDirection = mount?.optString("manualDirection")?.takeIf(String::isNotBlank),
+                    motionLabel = mount?.optStringOrNull("motionLabel").orEmpty(),
+                    showsGlobalStop = mount?.optBooleanOrNull("showsGlobalStop"),
+                    connectionMessage = mount?.optStringOrNull("connectionMessage").orEmpty(),
+                    moveStatus = mount?.optStringOrNull("moveStatus").orEmpty(),
+                    manualDirection = mount?.optStringOrNull("manualDirection")?.takeIf(String::isNotBlank),
                     focusPosition = mount?.optIntOrNull("focusPosition"),
                     trackingEnabled = mount?.optBooleanOrNull("trackingEnabled"),
                     trackingRate = mount?.optString("trackingRate")?.takeIf(String::isNotBlank),
@@ -2527,6 +2566,7 @@ internal class RemoteClientHttpSession private constructor(
                     framesDone = sequence?.optInt("framesDone", 0) ?: 0,
                     plannedFrames = sequence?.optIntOrNull("plannedFrames"),
                     mode = sequence?.optString("mode")?.takeIf(String::isNotBlank),
+                    revision = sequence?.optIntOrNull("revision")?.takeIf { it > 0 },
                     locked = sequence?.optBoolean("locked", false) ?: false,
                     requiresSkip = sequence?.optBoolean("requiresSkip", false) ?: false,
                     title = sequence?.optString("title")?.takeIf(String::isNotBlank),

@@ -1,21 +1,135 @@
 # 验证顺序与退出条件
 
-[研究索引](README.md) · 以下第一阶段记录已有实现验证，其余项为后续验收边界。
+[研究索引](README.md) · 新旧版本分开记录。模拟 Host、模拟器与连接器材的真机是三种不同的验收环境。
 
-## 2026-12-20 远程交互修复待验证项
+## 2026-12-20 Web 远控 P1 复验
 
-本轮已提交远程交互修复，验证未完成。以下状态以提交时工作区为准。
+本轮从 `fa6643fb` 继续，Android 版本号仍为 80。下方的首轮记录和 12 月 19 日发布记录均为历史数据。
 
-- [x] 主代码与 Android 仪器测试源码编译通过：`remote-shared:compileDebugKotlinAndroid`、`remote-shared:compileKotlinWasmJs`、`app:compileDebugKotlin`、`app:compileDebugAndroidTestKotlin`。随后调整的单元测试断言尚未完成整套编译与运行。
-- [~] 已提交的修复：下载票据接口消费请求体，修复打开 Host 图片的 HTTP 400；取消命令成功提示并把错误提示移到顶部覆盖层；点击顶部赤道仪入口改为进入器材页；预览位图从业务状态拆分；`CameraPreviewTools` 与 `Lp750Credit` 迁入共享层；修复部分大字体标签与读数截断，Compose BOM 升至 2025.11.00。
-- [ ] 赤道仪详情页尚未按 Android 原生 `MountControlScreen` 完整迁移到共享层，当前仍为 `ObservatoryMountStatusCard`，控件与页面结构尚未与 App 对齐。
-- [ ] 网页操作不跟手尚未完成根因修复。`RemoteWorkspaceContent` 仍整体收集 `RemoteUiState` 并在状态变化时重建 `ObservatorySessionUi`，`runConnection` 每 500 ms 仍更新 `lastUpdatedAtMs` 并触发状态发射。
-- [ ] 长按点动只能移动一小段的行为尚未在 S22 浏览器复测；移除成功提示条与内联反馈条是否彻底解决按钮位移仍待确认。
-- [ ] HTTP 400 修复尚未在 S22 新包上复验图片预览与下载，也缺少 `RemoteHttpServerTest` 回归用例。
-- [ ] 本轮未重新构建 APK，未覆盖安装 S22，未重跑 `remote-shared:testDebugUnitTest`、全量 `app:testDebugUnitTest`、API 34 仪器测试与 Wasm 生产分发，未运行 `codexreview-loop`。
-- [ ] 上一轮遗留的 `CapturePortraitInstrumentedTest` 双倍字体用例与行星跟踪用例失败尚未定位，Compose BOM 升级后的仪器测试结果未验证。
+### 新增路径和检查方法
 
-## 2026-12-19 已执行验证
+- 高级序列检查实际跨区拖放、撤销与重做、插入片段后父子关系和扩展字段、并发修改冲突与重新载入。应用计划和启动设备分别计数，取消启动不能发出运行命令。
+- 导星与叠加检查点星、旋转、剖面、轴参数、校准库、背景和保护区域。太阳线扫检查试扫与演示、重建设置、历史和结果下载。模拟文件用于核对界面与传输，不评估真实标定或重建质量。
+- 文件板解用实际 Stellarium 离线资源，读取截图对应的曝光框四角并核对是否在视口内。单看 JS 调用成功，会漏掉台址更新与居中顺序造成的偏移。返回后再解同一文件，查看星图不能发送设备命令。
+- 极轴先测手动三点和控制权换代，确认未发运动指令。再测确认前不移动、自动三点、连续复测沿用基准、启动响应没有编号时按当前任务停止。Host 复核授权代次、任务编号、相机和架台状态。实际赤经轴转角和停机距离留给现场验证。
+
+### 本轮结果
+
+| 环境 | 结果 | 覆盖范围 |
+| --- | --- | --- |
+| 编译和 JVM | App 2,123 项、共享 48 项，失败和跳过均为 0 | Android、AndroidTest、Wasm Kotlin 与生产分发编译通过。包括同一 TCP 连接上的 HTTP 票据、提前拒绝和后续请求、观看投影、租约和工作流。 |
+| Android 14 / API 34 x86_64 | 分组复测 132 项通过，按用例去重 | 14 项拍摄竖屏、12 项共享与导入、47 项导星和观测页面、3 项相机占用、33 项工作区与序列、9 项拍摄和架台、14 项裁剪和校准。模拟设备覆盖自动转轴、取消和下一任务接管。 |
+| Chromium 与生产 Wasm | 运行器自检 2/2，常规和竖屏各 9/9 | 包含长按、反馈、失焦、越界、后台、断网、撤权和接管。两种布局普通长按均记录 1 次 start、3 次 renew、1 次 stop，反馈刷新场景各续租 4 次。 |
+| 业务交互 | 下方 9 个 Python 脚本全部通过 | 拍摄面板、导星与叠加详情 5 组、高级序列 4 组、太阳重建与历史 4 组、极轴、曝光框、媒体和撤权。导入使用合成数据，下载实际核对字节。 |
+| 绘制对照 | 各采样 6 秒 | 赤道仪页和拍摄页各有 12 次状态轮询、12 次 JPEG 请求。WebGL 绘制调用分别为 0 和 2,016。调用次数不能换算成帧率，也不能说明整机功耗。 |
+
+三项仪器测试初跑失败。旧断言依赖英语标题和字体中缺失的装饰符号，另一个用例未展开原有的「质量与丢帧详情」。更新定位和操作步骤后分别复跑了所在分组，保留节点数量、深层滚动和相机实际回读检查。`SequencePortraitUsabilityTest` 默认缺少桌面序列参数时会跳过导入导出。用仓库里的 `nina-retained-nodes.json` 补跑全部 8 项通过，另核对导出文件的兼容标记和顶层节点类型。模拟器安装最终分发后复跑了 `AndroidSharedRemoteInstrumentedTest`。本地已有的 `GuideWorkbenchInstrumentedTest` 触摸操作改动参与了测试，未随本次变更提交。
+
+本地运行 `.\Build.ps1 -NonCommercial` 成功。ARM64 Debug 包 `bin/Installer/IndigoObservatory_android.apk` 为 1.2.0 build 80，最低 API 26，大小 72,495,019 字节，APK v2 签名校验通过。含离线 Stellarium。`assets/remote/compiled/` 下 39 个文件与生产分发逐字节相同，按构建规则排除 `indigo-remote.js.map`。应用 Wasm 为 `9b0fc39915d3b777c8a0.wasm`。本地 APK 在提交前构建，SHA-256 为 `44245b1c23da811e86712a5d53384b2b9abe2ef8cdf262abb1e16e64d471c597`。
+
+现场验收仍包括 S22、Safari、真实相机与赤道仪、USB Hub、断网后物理停机、弱网大文件和 6 至 8 小时息屏。客户端离线修图是独立选项，本次未实现。
+
+## 2026-12-20 首轮验证记录（P1 补齐前）
+
+基于 `fa6643fb`，保留版本号 80，未发布。测试所用模拟器为 Android 14 / API 34 x86_64。浏览器使用真实 Chromium、生产 Compose Wasm、同源 CSP 与回环模拟 Host，不发命令到实物。
+
+### 已实现和测试关注点
+
+- **重组。** 每 500 ms 继续轮询，业务映射前过滤时钟、心跳、帧和短时提示。单测 `RemoteWorkspaceProjectionTest` 比较 121 次原始状态与 1 次业务映射，并逐次验证设备、授权代次、断线和撤权。仪器测试 `RemoteRecompositionInstrumentedTest` 用 24 次真实位图刷新检查同一个生产订阅函数，确认无额外工作区重组。该计数不代表浏览器整机帧率。
+- **手动运动。** 从顶部进赤道仪详情，按住不动记录一次 start、多次同一 owner 的 renew 和一次 stop。状态刷新、错误反馈及 STOP 出现不能挪走按键。另测指针移出、取消、失焦、切换标签、撤权、第二标签接管、断网和重连不复动。Host 的独立定时器与方向键是两层测试，不能以页面消失代替停机证据。
+- **HTTP 与文件。** `RemoteHttpServerTest` 在同一 TCP 连接申请票据、下载、再次申请、无控制头下载和读取 JPEG；分别在命令、控制及导入被拒绝后继续 GET。早退残留请求体曾使下一请求返回 400。现在只消费有界余量，过大或不完整时关闭连接。浏览器实测另检原图字节、上传取消、重试与失去控制权。
+- **任务。** 采集、导星、序列、叠加和太阳试验用命令记录核对动作。计算极轴误差时只提交观测地点和三次采样编号。Host 以保存的解算坐标及拍摄时间计算，拒绝过期授权和乱序采样。浏览器用模拟解算结果验证交互，JVM 测试对照 Host 实际解算路径。
+
+### 首轮回归发现
+
+- 双倍字号下，拍摄右栏的文字布局可能返回无限制宽度。用实际行宽、行末字符、可见边界及省略状态判断标签是否显示完整，保留横竖屏下预览尺寸和操作区检查。
+- 行星跟踪的录制尺寸先有空格差异。统一摘要后复测，应用 480 × 480 取景区域仍会停止跟踪。模拟相机不输出科学帧，改参数时旧回调失效却没有重新采集。现按模拟相机和科学采集相机各自的采集流程重新绑定回调。API 34 已复测这两项历史失败。
+- 另测到相机曝光写回当前值会让后续预览丢失，修复前新增用例等待 8 秒仍收不到三帧。相同曝光现在保留现有预览。单反实时取景和自动曝光需要保留回调的场合，单独清除科学帧上下文。每次自动调节前重新检查采集和导星占用。
+- 首轮 App JVM 2,108 项中 1 项将载荷中的 42 当作授权代次，已改为断言实际签发值并拒绝伪造值。
+
+### 编译和 JVM
+
+- 通过共享 Wasm、共享 Android、App Debug 和 AndroidTest Kotlin 编译。App JVM 2,110 项与共享 JVM 30 项均为零失败、零错误、零跳过。记录见 `build/remote-work/compile9.log` 及各模块 `build/test-results/testDebugUnitTest`。
+- 其中 `RemoteHttpServerTest` 7 项、`RemoteManualLeaseTest` 3 项、`RemotePolarSamplesTest` 2 项、`RemoteSharedWorkspaceClientTest` 3 项通过。重连用例仍等待真实的 `lastUpdatedAtMs` 更新。共享默认语言与中文资源各 1,172 个名称，集合相同且无重复。
+
+### API 34 模拟器复测
+
+按用例去重后共 117 项，分批运行。只统计本轮代码，复测不重复累计。
+
+| 分组 | 用例数 | 实测范围 |
+| --- | --- | --- |
+| 拍摄竖屏 | 14 | 双倍字号、横竖切换、行星 ROI 和录制、写回相同曝光后的预览 |
+| 共享界面及 Host | 12 | 含长按 7 项、位图订阅、内嵌资源和 HTTP 会话、拍摄面板、文件导入 |
+| 导星、极轴、太阳、参数回读 | 47 | 导星工作台、极轴任务停止和恢复、太阳手动试验与狭缝反馈 |
+| 采集占用 | 3 | 共用相机、独立导星相机、自动曝光和 Live View 回调生命周期 |
+| 扩展回归 | 33 | 只读架台、连接取消、导星设置、方向盘、CFA、简单和高级序列、叠加 |
+| 拍摄与赤道仪 | 8 | 虚拟架台修正、STOP 后继续录制、方向盘占位和离页停止、目标共享 |
+
+记录见 `build/remote-work/qa9.log`、`qa-extra.log`、`qa10.log`。扩展回归首轮中两项过早读取异步镜像，已改成限时等待具体状态。另有一项仍按旧文本搜索只读方向键，现校验包含禁用提示的完整无障碍文本和禁用状态。重建测试包后，这两个测试组复测 3/3 和 4/4 通过。随后整组重跑采集占用 3/3 和扩展回归 33/33，见 `build/remote-work/qa-extended-final.log`。虚拟架台和相机只用于检查交互、状态和命令，无法验证真实电机或反光镜。
+
+### 本地安装包
+
+`Build.ps1 -NonCommercial` 已产出 `bin/Installer/IndigoObservatory_android.apk`，与同目录下 `IndigoObservatory_android_v1.2.0-build80.apk` 一致。ARM64 Debug 包包含星图资源并启用序列，大小 71,703,752 字节。经 `aapt` 读取，最低 API 26，目标 API 34，版本号 80。`apksigner verify` 通过。27 个内嵌 Web 文件与生产分发内容一致，应用 Wasm 为 `6dfaf687a0a4653ab17d.wasm`。此包只用于本地测试，未验证覆盖正式版。
+
+SHA-256 为 `457ef741e91ef1b8a10b0b90aa13212657b4e297897e4741c84110409d4b5187`。
+
+### 空闲绘制对照
+
+`test_idle_redraw.py` 只在测试标签中统计连接到页面的 WebGL 画布绘制调用。每屏等 1.8 秒后观察 6 秒。两次采样都保留服务器时间、心跳、递增的帧号和实际 JPEG 请求。
+
+| 页面 | 状态轮询 | JPEG 请求 | WebGL 绘制调用 |
+| --- | --- | --- | --- |
+| 停在赤道仪详情，无新器材读数 | 12 | 12 | 0 |
+| 切到拍摄，显示主预览 | 12 | 11 | 1848 |
+
+绘制调用按底层函数累计，一帧可以包含多次调用。拍摄页是正对照，用来排除没有启用 WebGL 计数的情况。Android Host 的 `mount.timeEpochMillis` 是上次成功读取或同步的值，空闲测试按同样方式保留该值。另一次将模拟架台改成每轮都报告新读数，赤道仪页确实发生了重绘。这个测试只证明没有新业务读数时的行为。
+
+### 生产 Web 分发实测
+
+- `wasmJsBrowserDistribution` 构建成功。Chromium 自检 2/2，常规与窄屏的赤道仪回归各 9/9。报告在 `build/remote-web-report/final/report.json` 和 `portrait/report.json`。
+- 两种视口长按均得到 1 次开始、3 次续租、1 次停止。松手到模拟 Host 收到停止分别为 54 和 53 毫秒。连续 5 次刷新并显示 STOP 时均为 1 次开始、4 次续租、1 次停止。模拟断网后租约分别在 1.22 和 1.13 秒结束，重连无复动。上述时间只描述这两次本机试验。
+- 观看端长按发出 0 条运动命令，直接提交命令得到 403。Host 的 `RemoteManualLeaseTest` 另测独立超时、过期续租和旧操作归属。真实 TCP 测试覆盖了 6 条拒绝请求后曾可复现的 400 路径。
+- 拍摄 6 项检查、序列与叠加 3 项检查通过。另通过旋转后导星点选与启停、板解切换当前帧与 FITS 文件、三点极轴采样和撤权重置、太阳试扫与点动、图片预览和下载、媒体上传取消及失败重试。从模拟器 APK 提取的 27 个 Web 资源与本地生产分发逐文件比对一致。用提取文件复跑媒体与观测工具脚本也通过。截图见 `build/remote-web-report/final/observing_tools` 和 `media_upload`。
+- 已知差异为 Chromium 在部分对话框关闭后短暂保留旧的辅助功能标签。本轮用实际点击和截图复核可见内容，未完成读屏器验收。
+
+## 复测入口
+
+Windows 下先加载本机 Android 工具链，确认 JDK、SDK、NDK 和 Rust 版本与工程一致。先完成 Wasm 分发，再打包。避免多个 Gradle 进程同时写 Android 库的 classes.jar。
+
+```powershell
+.\gradlew.bat :remote-shared:compileKotlinWasmJs :remote-shared:compileDebugKotlinAndroid :app:compileDebugKotlin :app:compileDebugAndroidTestKotlin
+.\gradlew.bat :remote-shared:testDebugUnitTest :app:testDebugUnitTest
+.\gradlew.bat :remote-shared:wasmJsBrowserDistribution
+.\scripts\Test-RemoteWebMount.ps1 -SelfTest
+.\scripts\Test-RemoteWebMount.ps1 -ArtifactsDir .\build\remote-web-report
+.\scripts\Test-RemoteWebMount.ps1 -Portrait -ArtifactsDir .\build\remote-web-report\portrait
+python -B scripts/remote_web/test_idle_redraw.py
+python -B scripts/remote_web/test_capture_panel.py
+python -B scripts/remote_web/test_media_upload.py
+python -B scripts/remote_web/test_observing_tools.py
+python -B scripts/remote_web/test_sequence_stack.py --safety
+python -B scripts/remote_web/test_polar_samples.py
+python -B scripts/remote_web/test_guide_stack_details.py
+python -B scripts/remote_web/test_advanced_sequence.py
+python -B scripts/remote_web/test_solar_reconstruction.py
+.\Build.ps1 -NonCommercial
+```
+
+本轮的 Android 编译、JVM 测试和模拟器安装包在同一次 Gradle 调用中使用 `-PemulatorTest=true -PstellariumNonCommercial=true -PsequenceEnabled=true`，并追加 `:app:assembleDebug :app:assembleDebugAndroidTest`。在空闲的测试 AVD 上安装二者，使用 AndroidJUnitRunner 运行以下类。ARM64 本地包和 x86_64 模拟器包不能互相替代。
+
+- `AndroidSharedRemoteInstrumentedTest`、`SharedMountHoldInstrumentedTest`、`RemoteRecompositionInstrumentedTest`、`LibraryImportInstrumentedTest`、`SharedCapturePanelInstrumentedTest`。
+- `CapturePortraitInstrumentedTest`、`CameraParameterReadbackTest`、`GuideWorkbenchInstrumentedTest`、`PolarWorkflowScreenInstrumentedTest`、`SolarManualTrialScreenInstrumentedTest`、`SolarSlitControlsTest`。
+- 扩展回归另跑 `CaptureMountPadInstrumentedTest`、`CaptureMountWorkspaceInstrumentedTest`、`MountAccessUiInstrumentedTest`、`MountConnectionActionButtonTest`、`GuideActionsInstrumentedTest`、`GuideScreenInstrumentedTest`、`GuideSettingsInstrumentedTest`、`CameraCfaPreviewBoundaryInstrumentedTest`、`SequencePortraitUsabilityTest` 和 `StackingUsabilityInstrumentedTest`。
+- `PointingReferencePreflightInstrumentedTest` 选跑 `guideExposureProtectsSharedCaptureSettingsAndPauseButAllowsASecondCamera`、`primarySdkWriteReservesOnlyItsPhysicalCameraUntilRestart` 和 `liveViewAndAutomaticExposureKeepTheCallbackUntilAcquisitionActuallyRestarts`。
+
+对序列导入导出复测时，将 `app/src/test/resources/sequence/nina-retained-nodes.json` 放到模拟器上测试应用的外部文件目录 `nina-roundtrip/`，为 AndroidJUnitRunner 传入 `-e desktopSequence nina-retained-nodes.json`。核实日志没有 `assumption failed`，且目录内生成 `android-export.json`。
+
+### 未验收
+
+- S22、Safari、实体相机/赤道仪/导星与太阳器材、弱网大文件、USB Hub 供电、连续 6 至 8 小时息屏与热稳定性。真实架台测试必须有人值守并能立即停止。单反 Live View 接入滤镜轮后切换滤镜和复位的回调恢复路径尚未验证，需要单独观察是否持续出帧。
+- 共享页面未覆盖的原生能力见 [本轮边界](README.md#当前实现与后续研究项的边界)。未执行发布、真机覆盖或 `codexreview-loop`。
+
+## 2026-12-19 历史验证（不计入本轮）
 
 - [x] `remote-shared:testDebugUnitTest`：Host 状态解析、文件分页、命令响应、命令编码常量与 fixture 等 7 项通过。
 - [x] `app:testDebugUnitTest`：Android 全量单元测试 2099 项通过，0 失败；包含共享客户端 JVM 端到端测试、共享 UI 架构与接线测试、目标库搜索、显式申请/释放/接管、观看端字段裁剪与一次性下载票据测试。
@@ -43,11 +157,11 @@
 | 3 | 确认对极轴的任务边界、解算器和样本生命周期 | 常规路径只需要远程任务及结果。浏览器不依赖临时 FITS、星表和本地求解 |
 | 4 | 审查工具链、非商用资源及离线部署 | 能列出 Android 回归范围、Web 资产清单、安全策略与回退路径 |
 
-本轮研究建议先确认前两项。观看数据默认只给公开画面和精简状态。进一步开放导星图、公开目标或文件，应逐字段说明受众、是否暴露台址和授权变化时的清理行为。
+前两项已有协议和自动化覆盖，真实设备交接仍待验收。观看数据默认只给公开画面和精简状态。进一步开放导星图、公开目标或文件，应逐字段说明受众、是否暴露台址和授权变化时的清理行为。
 
 ## 第二阶段，最小运行验证
 
-未来获准编码后，选择会话状态、受控预览和一个增益输入框。它们同时覆盖资源、手势、平台网络、能力、权限与设备回读。优先使用测试替身，不对真实设备直接发出写入和运动命令。
+以下条目以所有指定环境均通过为完成条件。首条路径覆盖会话状态、受控预览和增益输入框。它们同时覆盖资源、手势、平台网络、能力、权限与设备回读。优先使用测试替身，不对真实设备直接发出写入和运动命令。
 
 - [ ] Android 本机、Android 远程、Safari 远程使用同一参数控件和输入规则。原生本地模式无功能回退。
 - [ ] 无公网、无缓存条件下，从 Host 扫码，完整加载本地脚本、Wasm、离线字体。首屏可读，支持中文与天文单位。
@@ -74,12 +188,12 @@
 | 只读页面直接访问 API、利用旧 ETag 或文件 ID | 公开白名单以外的信息不出现在响应、错误、缓存和日志中 | 检查原始响应体及响应头 |
 | 原片已下载后释放控制再编辑 | 编辑副本可以继续。不能继续读取私有原片或回写 Host | 传输记录、原片校验和编辑成品 |
 
-## 后续迁移批次
+## 后续迁移与现场验收
 
-1. 会话、只读展示、相机参数、预览。解决共享状态、软键盘、画面释放和错误提示。
-2. 设备列表、导星、对焦、序列和叠加。按设备能力完成控制闭环，保留任务互斥与可见的停止入口。
-3. 星图、对极轴、解析、精度 GOTO。验证坐标单位、光学来源、赤道与经纬模式、跟随及安全交接。Host 任务化可独立提前进行。
-4. 作品浏览和下载。单独评估浏览器保存大文件、断点需求与磁盘不足。
+1. 会话、只读展示、相机参数与预览已接入。实测 Safari 触摸、软键盘、失焦恢复、图像回收和错误提示。
+2. 用真实导星相机检查点星、剖面与滤波器回读。对照高级序列树与片段插入后的执行顺序，并用真实校准主帧核对实时叠加、蒙版和导出结果。
+3. 在现场核对板解曝光框、自动极轴转向与连续复测误差、太阳重建产品与历史。实测坐标、光学来源、精度 GOTO、安全交接和运动中断。
+4. 影像浏览、一次性下载和上传已有自动化覆盖。继续测浏览器保存大文件、弱网、断点需求与磁盘不足。
 5. 可选本地修图。先对齐一条 16 位处理链再评估 Rust Wasm。该任务不阻塞前四批。
 
 每批都应由现有 Android 操作和结果作为回归基线。达到功能、权限、安全和离线要求后再切换默认入口。任一批出现旧控制者还能写入、隐私泄露、手动运动不能可靠停止、重复执行或原片损坏时，保留已验证路径并关闭受影响能力。回退版本仍需遵守单控制席位。

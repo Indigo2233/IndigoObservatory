@@ -200,8 +200,10 @@ class RemoteClientProtocolTest {
 
     @Test
     fun fullHostStateHydratesCameraGuideAccessoriesAndCapabilities() = runBlocking {
+        val issuedEpoch = java.util.concurrent.atomic.AtomicLong(-1)
         val host = object : RemoteHostPort {
             override fun statusJson(context: RemoteRequestContext, clients: Int): String = JSONObject()
+                .also { if (context.control.isController) issuedEpoch.set(context.control.epoch) }
                 .put("ok", true)
                 .put("role", "control")
                 .put("protocol", JSONObject()
@@ -211,7 +213,7 @@ class RemoteClientProtocolTest {
                         .put("camera.pixelFormat")
                         .put("guide.control")
                         .put("files.browse")))
-                .put("control", JSONObject().put("held", true).put("isController", true))
+                .put("control", JSONObject().put("held", true).put("isController", true).put("epoch", 42L))
                 .put("camera", JSONObject()
                     .put("state", "connected")
                     .put("name", "Uranus-C PRO")
@@ -307,6 +309,11 @@ class RemoteClientProtocolTest {
                         .put("x", 100.5).put("y", 200.5).put("snr", 30.0)))
                 .put("mount", JSONObject()
                     .put("state", "connected")
+                    .put("motion", "goto")
+                    .put("manualDirection", JSONObject.NULL)
+                    .put("showsGlobalStop", false)
+                    .put("connectionMessage", "SynScan ready")
+                    .put("moveStatus", "Target centered")
                     .put("host", "192.168.1.50")
                     .put("port", "4030")
                     .put("transport", "SYNSCAN_WIFI")
@@ -669,6 +676,15 @@ class RemoteClientProtocolTest {
                 assertTrue(state.guide.reverseDec)
                 assertEquals("guide-device", state.guide.geometry?.deviceId)
                 assertEquals(1920, state.guide.geometry?.widthPx)
+                // The HTTP projection replaces untrusted payload control data with the actual grant.
+                assertTrue(issuedEpoch.get() > 0)
+                assertEquals(issuedEpoch.get(), state.controlEpoch)
+                assertTrue(state.controlEpoch != 42L)
+                assertEquals("GOTO", state.mount.motion)
+                assertEquals(null, state.mount.manualDirection)
+                assertEquals(false, state.mount.showsGlobalStop)
+                assertEquals("SynScan ready", state.mount.connectionMessage)
+                assertEquals("Target centered", state.mount.moveStatus)
                 assertEquals("192.168.1.50", state.mount.host)
                 assertEquals("4030", state.mount.port)
                 assertEquals("SYNSCAN_WIFI", state.mount.transport)

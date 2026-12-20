@@ -51,9 +51,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.indigo.mobileobservatory.astro.OpticsTrainId
-import com.indigo.mobileobservatory.mount.MountDirection
-import com.indigo.mobileobservatory.mount.MountMotionState
-import com.indigo.mobileobservatory.mount.MountMotionType
+import com.indigo.mobileobservatory.ui.model.toMountMotionState
 import com.indigo.mobileobservatory.mount.MountSlewRate
 import com.indigo.mobileobservatory.remote.shared.resources.*
 import com.indigo.mobileobservatory.ui.components.StarMapGotoConfirmation
@@ -69,7 +67,8 @@ import org.jetbrains.compose.resources.stringResource
 fun ObservatoryStarMapScreen(
     state: ObservatorySessionUi,
     actions: ObservatoryActions,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    exposure: com.indigo.mobileobservatory.ui.model.ObservatoryExposureFrame? = null
 ) {
     val mount = state.mount
     val catalog = state.targets.catalog
@@ -77,7 +76,7 @@ fun ObservatoryStarMapScreen(
     val mountSourceCaption = mount.motionLabel.ifBlank { stringResource(Res.string.observatory_mount) }
     var selectedTarget by remember { mutableStateOf(state.targets.selected) }
     var interaction by remember {
-        mutableStateOf(StarMapInteractionState(targetCardVisible = state.targets.selected != null))
+        mutableStateOf(StarMapInteractionState(targetCardVisible = exposure == null && state.targets.selected != null))
     }
     var showPicker by remember { mutableStateOf(false) }
     var focusRequest by remember { mutableIntStateOf(0) }
@@ -111,36 +110,13 @@ fun ObservatoryStarMapScreen(
     val selectedHasPosition = selectedTarget?.hasPosition == true
     val canGotoSelected = canGoto && selectedHasPosition
     val canSyncSelected = canSync && selectedHasPosition
-    val canManualMove = state.canControl && mount.connected && mount.canManualMove && !mount.busy
+    val canManualMove = state.canControl && mount.canHoldManualMove &&
+        (!mount.busy || mount.manualMotion || mount.manualDirection != null)
     val canHome = state.canControl && mount.connected && mount.canHome && !mount.busy
     val followAvailable = mountConnectedWithPosition(mount)
     val tolerance = precisionTolerance.toDoubleOrNull()?.takeIf { it in 0.5..60.0 }
     val slewRate = remember(mount.slewRate) { MountSlewRate.fromStoredName(mount.slewRate) }
-    val manualDirection = remember(mount.manualDirection) {
-        runCatching { MountDirection.valueOf(mount.manualDirection.orEmpty().uppercase()) }.getOrNull()
-    }
-    val motionType = remember(
-        mount.precisionGotoActive,
-        mount.motion,
-        mount.moving
-    ) {
-        when {
-            mount.precisionGotoActive -> MountMotionType.GOTO
-            mount.motion.contains("home", ignoreCase = true) -> MountMotionType.HOME
-            mount.motion.contains("manual", ignoreCase = true) -> MountMotionType.MANUAL
-            mount.motion.contains("solar", ignoreCase = true) -> MountMotionType.SOLAR_SWEEP
-            mount.motion.contains("planet", ignoreCase = true) -> MountMotionType.PLANET_TRACKING
-            mount.moving || mount.motion.contains("goto", ignoreCase = true) -> MountMotionType.GOTO
-            else -> MountMotionType.IDLE
-        }
-    }
-    val motionState = MountMotionState(
-        type = motionType,
-        label = mount.motionLabel,
-        slewing = mount.moving && motionType == MountMotionType.GOTO,
-        holdStop = mount.precisionGotoActive,
-        manualDirection = manualDirection
-    )
+    val motionState = mount.toMountMotionState()
     val showGlobalStop = motionState.showsGlobalStop
     val targetCardVisible = selectedTarget != null && interaction.targetCardVisible &&
         interaction.panel == StarMapCornerPanel.NONE && !showGlobalStop
@@ -277,6 +253,7 @@ fun ObservatoryStarMapScreen(
                     cutouts = mapCutouts,
                     visible = !dialogsVisible,
                     focusRequest = focusRequest,
+                    exposure = exposure,
                     onSelection = { selection ->
                         val target = ObservatoryTargetUi(
                             id = "sky:${selection.name}",

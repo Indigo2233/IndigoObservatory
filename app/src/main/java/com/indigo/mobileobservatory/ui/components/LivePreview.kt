@@ -41,15 +41,6 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 
-internal object PreviewCenterMarker {
-    /** Medium circle, sized in image pixels so it tracks the frame when zooming. */
-    fun radiusPx(imageWidth: Float, imageHeight: Float): Float =
-        min(imageWidth, imageHeight) * 0.18f
-
-    fun strokePx(displayScale: Float): Float =
-        2f / max(displayScale, 0.25f)
-}
-
 @Composable
 fun LivePreview(
     bitmap: Bitmap?,
@@ -266,40 +257,7 @@ fun LivePreview(
                         }
                     }
                 }
-                val roiRect = proposedRoi?.let { proposed ->
-                    sourceRoi?.let { source ->
-                        RoiEditing.previewRect(proposed, source, imgW, imgH)
-                    }
-                }
-                if (roiRect != null) {
-                    val strokeWidth = (roiStrokeWidthPx / displayScale).coerceAtLeast(0.25f)
-                    val outline = RoiEditing.insetStrokeRect(roiRect, strokeWidth)
-                    val shade = Color(0x28000000)
-                    clipRect(0f, 0f, imgW, imgH) {
-                        drawRect(shade, Offset.Zero, androidx.compose.ui.geometry.Size(imgW, roiRect.top))
-                        drawRect(
-                            shade,
-                            Offset(0f, roiRect.bottom),
-                            androidx.compose.ui.geometry.Size(imgW, imgH - roiRect.bottom)
-                        )
-                        drawRect(
-                            shade,
-                            Offset(0f, roiRect.top),
-                            androidx.compose.ui.geometry.Size(roiRect.left, roiRect.height)
-                        )
-                        drawRect(
-                            shade,
-                            Offset(roiRect.right, roiRect.top),
-                            androidx.compose.ui.geometry.Size(imgW - roiRect.right, roiRect.height)
-                        )
-                        drawRect(
-                            color = Color(0x996AD8FF),
-                            topLeft = outline.topLeft,
-                            size = outline.size,
-                            style = Stroke(width = strokeWidth)
-                        )
-                    }
-                }
+                drawCaptureRoi(proposedRoi, sourceRoi, imgW, imgH, roiStrokeWidthPx, displayScale)
                 if (trackingWindow != null && sourceSize.width > 0 && sourceSize.height > 0) {
                     val sx = imgW / sourceSize.width
                     val sy = imgH / sourceSize.height
@@ -319,18 +277,7 @@ fun LivePreview(
                     drawRect(trackingColor, topLeft, boxSize, style = Stroke(stroke))
                 }
                 if (showCenterMarker) {
-                    val cx = imgW / 2f
-                    val cy = imgH / 2f
-                    val stroke = Stroke(width = PreviewCenterMarker.strokePx(displayScale))
-                    val color = Color(0xE600E5FF)
-                    drawLine(color, Offset(0f, cy), Offset(imgW, cy), stroke.width)
-                    drawLine(color, Offset(cx, 0f), Offset(cx, imgH), stroke.width)
-                    drawCircle(
-                        color = color,
-                        radius = PreviewCenterMarker.radiusPx(imgW, imgH),
-                        center = Offset(cx, cy),
-                        style = stroke
-                    )
+                    drawCaptureMarker(imgW, imgH, displayScale)
                 }
             }
         }

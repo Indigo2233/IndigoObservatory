@@ -10,7 +10,7 @@ data class AppBinPlan(
 }
 
 object AppBinning {
-    val OPTIONS: List<Int> = listOf(1, 2, 3, 4)
+    val OPTIONS: List<Int> = CameraBinningOptions
 
     fun hardwareCandidates(requested: Int, supportedHardware: List<Int>): List<Int> {
         val app = requested.coerceAtLeast(1)

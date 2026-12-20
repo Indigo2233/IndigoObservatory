@@ -16,6 +16,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -200,7 +201,9 @@ class SequencePortraitUsabilityTest {
             val deepest = checkNotNull(findSequenceNode(checkNotNull(runtime.document.value), deepestId))
             assertEquals(listOf("Annotation", "MessageBox"), deepest.childItems().map { it.className })
         }
-        compose.onNodeWithText("End").performScrollTo().assertIsDisplayed()
+        // Shared Compose resources follow the platform language, which may
+        // differ from the LocalConfiguration used to exercise portrait sizes.
+        compose.onNode(hasText("End") or hasText("结束")).performScrollTo().assertIsDisplayed()
     }
 
     @Test
@@ -242,8 +245,8 @@ class SequencePortraitUsabilityTest {
             }
         }
 
-        compose.onAllNodesWithText("⚡ Triggers").assertCountEquals(1)
-        compose.onAllNodesWithText("☰ Conditions").assertCountEquals(1)
+        compose.onAllNodes(hasText("◆ Triggers") or hasText("◆ 触发器")).assertCountEquals(1)
+        compose.onAllNodes(hasText("≡ Conditions") or hasText("≡ 条件")).assertCountEquals(1)
     }
 
     @Test

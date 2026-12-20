@@ -70,7 +70,11 @@ class MountAccessUiInstrumentedTest {
 
     @Test fun readonlyDisablesMotionAndWritesButKeepsReadsAndStop() {
         compose.onNodeWithTag("mount-read-only").performScrollTo().performClick()
-        compose.onNodeWithContentDescription(text(R.string.move_north)).performScrollTo().assertIsNotEnabled()
+        // Shared controls announce the direction and its disabled state together on both platforms.
+        val unavailable = text(R.string.move_north) +
+            if (compose.activity.resources.configuration.locales[0].language == "zh") "，暂不可用" else ", unavailable"
+        compose.onNodeWithTag("mount-move-NORTH").performScrollTo()
+            .assertContentDescriptionEquals(unavailable).assertIsNotEnabled()
         compose.onNodeWithText(text(R.string.tracking_sidereal)).assertIsNotEnabled()
         compose.onNodeWithText(text(R.string.home)).performScrollTo().assertIsNotEnabled()
         compose.onNodeWithText(text(R.string.set_home)).assertIsNotEnabled()

@@ -10,8 +10,6 @@ data class CoolingInfo(
     val tecVoltageMaxTenths: Int = 0
 )
 
-data class TempHistoryPoint(val timestampMs: Long, val sensorTenths: Int, val powerPct: Float)
-
 /**
  * Optional cooling and temperature telemetry capability consumed by the camera UI.
  */

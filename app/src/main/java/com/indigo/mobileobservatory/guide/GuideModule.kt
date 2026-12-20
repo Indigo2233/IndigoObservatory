@@ -5,17 +5,6 @@ import com.indigo.mobileobservatory.camera.PixelFormat
 import com.indigo.mobileobservatory.mount.MountDirection
 import kotlin.math.hypot
 
-data class GuideStar(
-    val x: Float,
-    val y: Float,
-    val snr: Float,
-    val flux: Float = snr,
-    val radiusPx: Float = Float.NaN,
-    val saturated: Boolean = false,
-    val hfdPx: Float = Float.NaN,
-    val peakFraction: Float = Float.NaN
-)
-
 data class GuideCorrection(
     val dxPx: Float,
     val dyPx: Float,
@@ -23,16 +12,6 @@ data class GuideCorrection(
     val decPulseMs: Int,
     val raDirection: MountDirection?,
     val decDirection: MountDirection?
-)
-
-data class GuideHistoryPoint(
-    val timestampMs: Long,
-    val raErrorPx: Float,
-    val decErrorPx: Float,
-    val raPulseMs: Int = 0,
-    val decPulseMs: Int = 0,
-    val raCorrectionPx: Float = 0f,
-    val decCorrectionPx: Float = 0f
 )
 
 internal fun ditherHasSettled(history: List<GuideHistoryPoint>, startedMs: Long, raMinMovePx: Float, decMinMovePx: Float): Boolean {
@@ -47,16 +26,6 @@ internal fun ditherHasSettled(history: List<GuideHistoryPoint>, startedMs: Long,
         raMinMovePx,
         decMinMovePx
     )
-}
-
-enum class GuideAlgorithm {
-    IDENTITY,
-    HYSTERESIS,
-    LOW_PASS,
-    LOW_PASS_2,
-    Z_FILTER,
-    RESIST_SWITCH,
-    PREDICTIVE_RA
 }
 
 enum class GuideCalibrationState {
@@ -87,11 +56,6 @@ data class GuideCalibration(
     val northRatePxPerSec: Float get() = hypot(northXPerMs, northYPerMs) * 1000f
 }
 
-data class GuideVector(val x: Float, val y: Float) {
-    val length: Float get() = hypot(x, y)
-}
-
-data class GuideRms(val raPx: Float, val decPx: Float, val totalPx: Float)
 data class GuideSolution(val raErrorPx: Float, val decErrorPx: Float, val correction: GuideCorrection)
 
 enum class GuideFrameIssue { PRIMARY_LOST, MASS_CHANGE, MATCH_LOST }

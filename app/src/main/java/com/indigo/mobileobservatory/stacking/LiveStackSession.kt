@@ -47,7 +47,6 @@ data class StackSessionKey(
         else copy(demosaicAlgorithm = DemosaicAlgorithm.BILINEAR, target = StackTarget.DEEP_SKY, softwareBin = 1)
 }
 
-enum class LiveStackPhase { EMPTY, RUNNING, PAUSING, PAUSED, RESET_REQUIRED, FAILED, CLOSED }
 
 data class LiveStackState(
     val phase: LiveStackPhase = LiveStackPhase.EMPTY,

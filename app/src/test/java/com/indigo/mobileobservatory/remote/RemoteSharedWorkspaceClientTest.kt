@@ -141,7 +141,7 @@ class RemoteSharedWorkspaceClientTest {
 
             // Reconnecting while the session is alive must keep the active
             // credential instead of starting a conflicting new claim.
-            val updatedBefore = activeFirst.lastUpdatedAtMs ?: 0L
+            val updatedBefore = first.state.value.lastUpdatedAtMs ?: 0L
             first.reconnect()
             val afterReconnect = withTimeout(5_000) {
                 first.state.first {

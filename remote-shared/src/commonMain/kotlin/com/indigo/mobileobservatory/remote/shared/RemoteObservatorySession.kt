@@ -2,6 +2,8 @@ package com.indigo.mobileobservatory.remote.shared
 
 import com.indigo.mobileobservatory.camera.CaptureSelection
 import com.indigo.mobileobservatory.camera.GainCapability
+import com.indigo.mobileobservatory.camera.GainControlKind
+import com.indigo.mobileobservatory.camera.GainHelperKind
 import com.indigo.mobileobservatory.camera.GainValueNormalizer
 import com.indigo.mobileobservatory.stacking.CalibrationType
 import com.indigo.mobileobservatory.ui.components.RecordLimit
@@ -23,6 +25,10 @@ import com.indigo.mobileobservatory.ui.model.ObservatoryMediaCategory
 import com.indigo.mobileobservatory.ui.model.ObservatoryMediaItem
 import com.indigo.mobileobservatory.ui.model.ObservatoryMediaPreviewUi
 import com.indigo.mobileobservatory.ui.model.ObservatoryMediaUi
+import com.indigo.mobileobservatory.ui.model.MountControlRestriction
+import com.indigo.mobileobservatory.ui.model.ObservatoryMountBluetoothDevice
+import com.indigo.mobileobservatory.ui.model.ObservatoryMountSetupUi
+import com.indigo.mobileobservatory.ui.model.ObservatoryMountUsbDevice
 import com.indigo.mobileobservatory.ui.model.ObservatoryMountUi
 import com.indigo.mobileobservatory.ui.model.ObservatoryPlateSolveUi
 import com.indigo.mobileobservatory.ui.model.ObservatoryPolarSolveUi
@@ -41,6 +47,10 @@ import com.indigo.mobileobservatory.ui.model.ObservatoryTargetSelectionUi
 import com.indigo.mobileobservatory.ui.model.ObservatoryTargetUi
 import com.indigo.mobileobservatory.ui.model.defaultObservatoryTargets
 
+internal fun RemoteMediaPreview.toMediaPreviewUi() = ObservatoryMediaPreviewUi(
+    itemId = itemId, name = name, kind = kind, bitmap = bitmap, loading = loading, error = error
+)
+
 fun RemoteUiState.toObservatorySessionUi(includePreviews: Boolean = true): ObservatorySessionUi {
     val snap = snapshot
     val phase = when (phase) {
@@ -55,7 +65,7 @@ fun RemoteUiState.toObservatorySessionUi(includePreviews: Boolean = true): Obser
         snap.role == RemoteWorkspaceRole.CONTROL -> ObservatoryRole.CONTROL
         else -> ObservatoryRole.VIEW
     }
-    val connected = phase == ObservatorySessionPhase.CONNECTED || phase == ObservatorySessionPhase.RECONNECTING
+    val connected = phase == ObservatorySessionPhase.CONNECTED
     val heldByOther = snap?.control?.held == true && !isController
     val control = ObservatoryControlUi(
         role = role,
@@ -74,6 +84,7 @@ fun RemoteUiState.toObservatorySessionUi(includePreviews: Boolean = true): Obser
             else -> null
         }
     )
+    val privateAccess = canControl && snap?.role == RemoteWorkspaceRole.CONTROL && snap.control.isController
     val capabilities = if (snap == null) ObservatoryCapabilities() else ObservatoryCapabilities(
         camera = snap.supports("camera.exposure") || snap.supports("camera.gain"),
         mount = snap.supports("mount.goto") || snap.supports("mount.connect"),
@@ -84,16 +95,17 @@ fun RemoteUiState.toObservatorySessionUi(includePreviews: Boolean = true): Obser
         liveStack = snap.supports("stack.control"),
         plateSolve = snap.supports("plate.solve"),
         polarSolve = snap.supports("polar.solve"),
+        polarAxis = snap.supports("polar.axis"),
+        polarWorkflow = snap.supports("polar.workflow"),
         solarScan = snap.supports("solar.scan"),
         accessories = snap.supports("filterWheel.control") ||
             snap.supports("cover.control") ||
             snap.supports("rotator.control") ||
             snap.supports("powerBox.control"),
-        filesRead = snap.supports("files.browse") && canControl,
-        filesWrite = canControl && snap.supports("files.browse") &&
-            (snap.supports("files.trash") || snap.supports("files.browse")),
-        filesImport = canControl && snap.supports("files.import"),
-        filesDownload = canControl && snap.supports("files.browse"),
+        filesRead = privateAccess && snap.supports("files.browse"),
+        filesWrite = privateAccess && snap.supports("files.browse"),
+        filesImport = privateAccess && snap.supports("files.import"),
+        filesDownload = privateAccess && snap.supports("files.browse"),
         imageEdit = false,
         postStack = false,
         starMap = snap.supports("mount.goto") || snap.supports("mount.manualLease"),
@@ -108,9 +120,17 @@ fun RemoteUiState.toObservatorySessionUi(includePreviews: Boolean = true): Obser
     }
     val camera = snap?.let { mapCamera(it, this) } ?: ObservatoryCameraUi()
     val mount = snap?.let { mapMount(it, this) } ?: ObservatoryMountUi()
-    val guide = snap?.let { mapGuide(it) } ?: ObservatoryGuideUi()
+    val guide = snap?.let { mapGuide(it, privateAccess) } ?: ObservatoryGuideUi()
     val sequence = snap?.sequence?.let {
         ObservatorySequenceUi(
+            treeEditor = it.treeEditor,
+            runNodeId = it.runNodeId,
+            nodeStatus = it.nodeStatus,
+            revision = it.revision,
+            planTitle = it.planTitle,
+            overviewZh = it.overviewZh,
+            overviewEn = it.overviewEn,
+            overviewComplete = it.overviewComplete,
             phase = it.phase,
             message = it.message,
             framesDone = it.framesDone,
@@ -133,11 +153,14 @@ fun RemoteUiState.toObservatorySessionUi(includePreviews: Boolean = true): Obser
             autofocusBefore = it.autofocusBefore,
             templates = it.templates,
             setTemplates = it.setTemplates,
-            savedTargets = it.savedTargets
+            savedTargets = it.savedTargets,
+            draft = it.draft,
+            applying = busyCommand?.startsWith("sequence.") == true
         )
     } ?: ObservatorySequenceUi()
     val stack = snap?.stack?.let {
         ObservatoryStackUi(
+            workbench = it.workbench.takeIf { privateAccess },
             phase = it.phase,
             target = it.target,
             received = it.received,
@@ -148,11 +171,15 @@ fun RemoteUiState.toObservatorySessionUi(includePreviews: Boolean = true): Obser
             stars = it.stars,
             rmsPixels = it.rmsPixels,
             rotationDegrees = it.rotationDegrees,
+            generation = it.generation,
+            targetLocked = it.targetLocked,
+            hasResult = it.hasResult,
             reason = it.reason
         )
     } ?: ObservatoryStackUi()
     val plateSolve = snap?.plateSolve?.let {
         ObservatoryPlateSolveUi(
+            framing = it.framing.takeIf { privateAccess },
             status = it.status,
             message = it.message,
             raDeg = it.raDeg,
@@ -186,6 +213,9 @@ fun RemoteUiState.toObservatorySessionUi(includePreviews: Boolean = true): Obser
     } ?: ObservatoryPlateSolveUi()
     val polarSolve = snap?.polarSolve?.let {
         ObservatoryPolarSolveUi(
+            workflow = privateAccess && it.workflow,
+            point = if (privateAccess) it.point else 0,
+            axis = it.axis.takeIf { privateAccess },
             sequence = it.sequence,
             status = it.status,
             message = it.message,
@@ -204,7 +234,7 @@ fun RemoteUiState.toObservatorySessionUi(includePreviews: Boolean = true): Obser
             imageHeight = it.imageHeight
         )
     } ?: ObservatoryPolarSolveUi()
-    val solar = snap?.solarScan?.let {
+    val solar = snap?.solarScan?.takeIf { privateAccess }?.let {
         ObservatorySolarScanUi(
             hardwareActive = it.hardwareActive,
             manualTrialPreparing = it.manualTrialPreparing,
@@ -222,12 +252,21 @@ fun RemoteUiState.toObservatorySessionUi(includePreviews: Boolean = true): Obser
             message = it.message,
             weakFrames = it.weakFrames,
             hasRuns = it.hasRuns,
-            manualDirection = solarManualDirection
+            manualDirection = solarManualDirection,
+            supportsReconstruct = snap.supports("solar.reconstruct"),
+            supportsHistory = snap.supports("solar.history"),
+            lastManualTrialFileId = it.lastManualTrialFileId,
+            lastManualTrialName = it.lastManualTrialName,
+            lastProducts = it.lastProducts,
+            historyUpdating = it.historyUpdating,
+            historyRevision = it.historyRevision,
+            historyMessage = it.historyMessage,
+            details = it.details
         )
     } ?: ObservatorySolarScanUi()
 
     val equipment = snap?.let { mapEquipment(it, this) } ?: ObservatoryEquipmentUi()
-    val media = mapMedia(snap, this)
+    val media = if (privateAccess) mapMedia(snap, this) else ObservatoryMediaUi()
     val defaultTargets = defaultObservatoryTargets()
     val savedName = snap?.capture?.targetName
     val selectedTarget = savedName?.takeIf(String::isNotBlank)?.let { name ->
@@ -256,16 +295,7 @@ fun RemoteUiState.toObservatorySessionUi(includePreviews: Boolean = true): Obser
         solarScan = solar,
         equipment = equipment,
         media = media,
-        mediaPreview = mediaPreview?.let {
-            ObservatoryMediaPreviewUi(
-                itemId = it.itemId,
-                name = it.name,
-                kind = it.kind,
-                bitmap = it.bitmap,
-                loading = it.loading,
-                error = it.error
-            )
-        },
+        mediaPreview = mediaPreview?.takeIf { privateAccess }?.toMediaPreviewUi(),
         targets = targets,
         preview = if (includePreviews) preview?.bitmap else null,
         guidePreview = if (includePreviews) guidePreview?.bitmap else null,
@@ -289,7 +319,12 @@ private fun mapCamera(snapshot: RemoteSnapshot, state: RemoteUiState): Observato
             max = info.max.toFloat(),
             step = step,
             defaultValue = info.defaultValue.toFloat(),
-            decimalPlaces = GainValueNormalizer.decimalPlacesForStep(step),
+            decimalPlaces = info.decimalPlaces ?: GainValueNormalizer.decimalPlacesForStep(step),
+            kind = GainControlKind.entries.firstOrNull { it.name == info.kind } ?: GainControlKind.NATIVE_GAIN,
+            helperKind = GainHelperKind.entries.firstOrNull { it.name == info.helper } ?: GainHelperKind.NONE,
+            allowedValues = info.allowedValues,
+            presets = info.presets,
+            continuous = info.continuous,
             writable = info.writable
         )
     }
@@ -302,6 +337,7 @@ private fun mapCamera(snapshot: RemoteSnapshot, state: RemoteUiState): Observato
     }
     return ObservatoryCameraUi(
         connected = camera.connected,
+        planet = snapshot.planet.takeIf { state.canControl && snapshot.control.isController },
         connecting = !camera.connected &&
             camera.state.contains("connect", ignoreCase = true) &&
             !camera.state.contains("disconnect", ignoreCase = true),
@@ -315,12 +351,24 @@ private fun mapCamera(snapshot: RemoteSnapshot, state: RemoteUiState): Observato
         exposureMaxUs = (camera.exposureUiMaxUs ?: camera.exposureMaxUs ?: 1_000_000.0).toFloat(),
         gain = camera.gain.toFloat(),
         gainCapability = gain,
-        gainBusy = false,
+        gainBusy = camera.gainBusy,
+        offsetStep = camera.offsetStep,
         offset = camera.offset?.toFloat(),
         offsetLabel = camera.offsetLabel.ifBlank { "Offset" },
         offsetMin = camera.offsetMin?.toFloat(),
         offsetMax = camera.offsetMax?.toFloat(),
         binning = camera.binning,
+        supportsBinning = snapshot.supports("camera.binning"),
+        sensorWidth = camera.sensorWidth,
+        sensorHeight = camera.sensorHeight,
+        detectedBitDepth = camera.detectedBitDepth,
+        bayer = camera.bayer,
+        canSetTarget = camera.canSetTarget,
+        binningUsesHardware = camera.binningUsesHardware,
+        binningUsesSdk = camera.binningUsesSdk,
+        binningUsesSoftware = camera.binningUsesSoftware,
+        roiApplying = camera.roiApplying,
+        longExposureProgress = camera.longExposureProgress,
         pixelFormat = camera.pixelFormat,
         supportedPixelFormats = camera.supportedPixelFormats,
         readoutMode = camera.readoutMode,
@@ -383,12 +431,62 @@ private fun cameraSelectionCalibration(value: String?): CalibrationType? =
         CalibrationType.entries.firstOrNull { it.name.equals(code, ignoreCase = true) }
     }
 
-private fun mapMount(snapshot: RemoteSnapshot, state: RemoteUiState): ObservatoryMountUi {
+internal fun mapMount(snapshot: RemoteSnapshot, state: RemoteUiState): ObservatoryMountUi {
     val mount = snapshot.mount
+    val authorized = state.phase == RemoteConnectionPhase.CONNECTED && state.canControl &&
+        snapshot.role == RemoteWorkspaceRole.CONTROL && snapshot.control.isController
+    val details = if (authorized) mount.details else RemoteMountDetails()
+    val canConfigure = authorized && snapshot.supports("mount.connect")
+    val connecting = mount.state.equals("connecting", ignoreCase = true)
+    val readOnly = when (details.accessMode) {
+        "READ_ONLY" -> true
+        "READ_WRITE" -> false
+        else -> null
+    }
+    val writable = authorized && readOnly == false
+    val setup = if (canConfigure && mount.transport != null && mount.protocol != null) {
+        ObservatoryMountSetupUi(
+            transport = mount.transport,
+            protocol = mount.protocol,
+            host = mount.host,
+            port = mount.port,
+            synScanHost = details.synScanHost,
+            synScanPort = details.synScanPort,
+            skyWatcherMode = details.skyWatcherMode,
+            usbDeviceId = details.usbDeviceId,
+            usbDevices = details.usbDevices.map { ObservatoryMountUsbDevice(it.deviceId, it.label) },
+            baudRate = details.baudRate,
+            bluetoothAddress = details.bluetoothAddress,
+            bluetoothDevices = details.bluetoothDevices.map { ObservatoryMountBluetoothDevice(it.address, it.label) },
+            showSetupPanel = !mount.connected,
+            canScan = true,
+            stageEndpointEdits = true
+        )
+    } else null
     return ObservatoryMountUi(
         connected = mount.connected,
+        connecting = connecting,
+        error = if (mount.state.equals("error", ignoreCase = true)) {
+            if (authorized) details.connectionMessage else ""
+        } else null,
+        authorized = authorized,
+        controlRestriction = when {
+            state.phase == RemoteConnectionPhase.RECONNECTING -> MountControlRestriction.RECONNECTING
+            state.role != RemoteWorkspaceRole.CONTROL || snapshot.role != RemoteWorkspaceRole.CONTROL -> MountControlRestriction.VIEW
+            snapshot.control.held && !snapshot.control.isController -> MountControlRestriction.OCCUPIED
+            else -> MountControlRestriction.WAITING
+        },
+        sessionId = state.connectedAtMs,
+        controlEpoch = snapshot.control.epoch,
+        setup = setup,
+        readOnly = readOnly,
+        canConnect = canConfigure,
+        connectionMessage = if (authorized) details.connectionMessage else "",
+        detectedInfo = if (authorized) details.detectedInfo else "",
+        moveStatus = if (authorized) details.moveStatus.ifBlank { mount.motionLabel } else "",
+        showMotionStop = details.showMotionStop,
         state = mount.state,
-        moving = mount.moving,
+        moving = mount.motion.isNotBlank() && !mount.motion.equals("idle", ignoreCase = true),
         motion = mount.motion,
         motionLabel = mount.motionLabel,
         trackingEnabled = mount.trackingEnabled,
@@ -397,40 +495,45 @@ private fun mapMount(snapshot: RemoteSnapshot, state: RemoteUiState): Observator
         busy = mount.busy || state.busyCommand?.startsWith("mount.") == true,
         raHours = mount.raHours,
         decDegrees = mount.decDegrees,
-        siteLatitudeDeg = mount.siteLatitudeDeg,
-        siteLongitudeDeg = mount.siteLongitudeDeg,
-        timeEpochMillis = mount.timeEpochMillis,
-        canGoto = mount.canGoto,
-        canSync = mount.canSync,
-        canManualMove = mount.canManualMove,
-        canHome = mount.canHome,
-        canStop = mount.canStop,
-        manualDirection = state.manualDirection,
-        precisionGotoPhase = mount.precisionGotoPhase,
-        precisionGotoMessage = mount.precisionGotoMessage,
-        precisionGotoActive = mount.precisionGotoPhase != null &&
-            !mount.precisionGotoPhase.equals("IDLE", ignoreCase = true) &&
-            !mount.precisionGotoPhase.equals("COMPLETED", ignoreCase = true) &&
-            !mount.precisionGotoPhase.equals("FAILED", ignoreCase = true)
+        siteLatitudeDeg = mount.siteLatitudeDeg.takeIf { authorized },
+        siteLongitudeDeg = mount.siteLongitudeDeg.takeIf { authorized },
+        timeEpochMillis = mount.timeEpochMillis.takeIf { authorized },
+        canGoto = writable && details.goto && snapshot.supports("mount.goto"),
+        canSync = writable && details.sync,
+        canManualMove = writable && details.manualMove && snapshot.supports("mount.manualLease"),
+        canSetSlewRate = writable && details.manualMove && snapshot.supports("mount.rate"),
+        canTrack = writable && details.tracking && snapshot.supports("mount.tracking"),
+        canHome = writable && details.home && snapshot.supports("mount.home"),
+        canSetHome = writable && details.setHome && snapshot.supports("mount.home"),
+        canStop = authorized && mount.canStop && snapshot.supports("mount.stop"),
+        manualDirection = (state.manualDirection ?: details.manualDirection).takeIf { authorized },
+        canReadCoordinates = details.readCoordinates,
+        canReadSite = details.readSite,
+        canWriteSite = writable && details.writeSite,
+        siteUsesLocalConfiguration = details.siteUsesLocalConfiguration,
+        canReadTime = details.readTime,
+        canWriteTime = writable && details.writeTime,
+        precisionGotoPhase = mount.precisionGotoPhase.takeIf { authorized },
+        precisionGotoMessage = mount.precisionGotoMessage.takeIf { authorized },
+        precisionGotoActive = authorized && when (mount.precisionGotoPhase?.uppercase()) {
+            null, "", "IDLE", "SUCCEEDED", "COMPLETED", "FAILED", "CANCELLED" -> false
+            else -> true
+        }
     )
 }
 
-private fun mapGuide(snapshot: RemoteSnapshot): ObservatoryGuideUi {
+private fun mapGuide(snapshot: RemoteSnapshot, privateAccess: Boolean): ObservatoryGuideUi {
     val guide = snapshot.guide
-    val gain = GainCapability(
-        min = 0f,
-        max = 100f,
-        step = 1f,
-        defaultValue = guide.gain.toFloat(),
-        decimalPlaces = 2,
-        writable = true
-    )
     return ObservatoryGuideUi(
+        details = if (privateAccess) guide.details else com.indigo.mobileobservatory.guide.GuideDetails(),
         connected = guide.connected,
         running = guide.running,
         calibrating = guide.calibrating,
         locked = guide.locked,
         exposing = guide.exposing,
+        exposureRequested = guide.exposureRequested,
+        autoStarting = guide.autoStarting,
+        gainBusy = guide.gainBusy,
         status = guide.status,
         exposureUs = guide.exposureUs.toFloat(),
         gain = guide.gain.toFloat(),
@@ -676,7 +779,9 @@ private fun mapMedia(snapshot: RemoteSnapshot?, state: RemoteUiState): Observato
         items = if (category == ObservatoryMediaCategory.TRASH) emptyList() else items,
         trashItems = if (category == ObservatoryMediaCategory.TRASH) items else emptyList(),
         error = files.error,
-        canImport = false,
+        canImport = canControl && remoteMediaPicker != null && snapshot?.supports("files.import") == true,
+        importBusy = files.importBusy,
+        importError = files.importError,
         canShare = false,
         canEdit = false,
         canPostStack = false,
@@ -709,4 +814,3 @@ private fun resolveObservatoryTarget(
         hasPosition = false
     )
 }
-

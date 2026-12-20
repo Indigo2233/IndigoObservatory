@@ -1,0 +1,22 @@
+<resources>
+    <string name="polar_refresh_auto">自动刷新</string>
+    <string name="polar_refresh_manual">手动刷新</string>
+    <string name="polar_start_auto">开始三点校准</string>
+    <string name="polar_workflow_stop">停止校准</string>
+    <string name="polar_moves_east">向东转动</string>
+    <string name="polar_auto_move">自动转动赤经轴</string>
+    <string name="polar_move_distance">角度 (°)</string>
+    <string name="polar_move_rate">转速 (°/秒)</string>
+    <string name="polar_adjust_tolerance">容差（角分，0 不自动停止）</string>
+    <string name="polar_refresh_once">刷新一次</string>
+    <string name="polar_refresh_start">开始刷新</string>
+    <string name="polar_confirm_motion">请确认镜筒和线缆有足够空间。赤经轴将转动两次，每次 %1$s°。</string>
+    <string name="polar_not_now">取消</string>
+    <string name="polar_workflow_moving">正在转动赤经轴</string>
+    <string name="polar_workflow_unstable">测量不稳定，正在重试…</string>
+    <string name="polar_workflow_aligned">连续两次达到容差</string>
+    <string name="polar_workflow_adjust">只调节高度和方位螺栓，保持赤经和赤纬轴不动。</string>
+    <string name="polar_workflow_camera">正在拍摄并解析</string>
+    <string name="polar_workflow_mount">请连接可控制的赤道仪并读取坐标。</string>
+    <string name="solved_framing_view">在星图中查看</string>
+</resources>

@@ -1,5 +1,9 @@
 package com.indigo.mobileobservatory.remote.shared
 
+import com.indigo.mobileobservatory.ui.model.ObservatoryMediaCategory
+import com.indigo.mobileobservatory.ui.model.ObservatoryMediaItem
+import com.indigo.mobileobservatory.ui.model.ObservatoryMediaUi
+
 import io.ktor.client.HttpClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -33,6 +37,19 @@ class RemoteWorkspaceController(
     val state: StateFlow<RemoteUiState> = _state.asStateFlow()
 
     private val refreshSignal = Channel<Unit>(Channel.CONFLATED)
+    // Off-screen charts cost no bandwidth. Clear them immediately, including during a pending poll.
+    @Volatile private var cameraPanel: RemoteCameraPanel? = null
+
+    internal fun requestCameraPanel(panel: RemoteCameraPanel?) {
+        if (cameraPanel == panel) return
+        cameraPanel = panel
+        _state.update { previous ->
+            val snapshot = previous.snapshot ?: return@update previous
+            previous.copy(snapshot = snapshot.copy(frames = snapshot.frames.forPanel(null)))
+        }
+        if (panel != null) refreshSignal.trySend(Unit)
+    }
+
     private var connectionJob: Job? = null
     private var previewJob: Job? = null
     private var guidePreviewJob: Job? = null
@@ -43,10 +60,10 @@ class RemoteWorkspaceController(
     private var pendingControlRelease: Job? = null
     private var filesRequestGeneration: Long = 0L
     private val filesRequestLock = Mutex()
-    private var api: RemoteApi? = null
+    @Volatile private var api: RemoteApi? = null
     private val controlInstanceId: String =
         generateRemoteInstanceId(if (remotePlatformName() == "android") "android" else "web")
-    private var controlCredential: String? = null
+    @Volatile private var controlCredential: String? = null
     private var manualOwnerToken: String? = null
     private var solarManualOwnerToken: String? = null
     private var lastPreviewKey: String? = null
@@ -155,13 +172,19 @@ class RemoteWorkspaceController(
             publishFeedback(false, "当前为观看端，不能申请控制权")
             return
         }
-        if (current.controlBusy) return
+        if (current.controlBusy || current.phase != RemoteConnectionPhase.CONNECTED) return
         if (!takeover && current.isController && controlCredential != null) return
         _state.update { it.copy(controlBusy = true) }
         val action = if (takeover) "takeover" else "claim"
         scope.launch {
             try {
                 val result = currentApi.requestControl(action, controlCredential)
+                if (api !== currentApi || closed) {
+                    if (result.ok && result.credential != null) {
+                        currentApi.requestControl("release", result.credential)
+                    }
+                    return@launch
+                }
                 if (result.ok && result.credential != null) {
                     controlCredential = result.credential
                     val grantedControl = result.control.copy(
@@ -264,7 +287,10 @@ class RemoteWorkspaceController(
         }
     }
 
-    fun sendCommand(command: JsonObject, onSuccess: (() -> Unit)? = null) {
+    fun sendCommand(command: JsonObject, onSuccess: (() -> Unit)? = null) =
+        sendForResult(command) { onSuccess?.invoke() }
+
+    internal fun sendForResult(command: JsonObject, onSuccess: (JsonObject?) -> Unit) {
         val currentApi = api
         if (currentApi == null) {
             publishFeedback(false, "未连接主机")
@@ -281,23 +307,28 @@ class RemoteWorkspaceController(
             return
         }
         val type = command.str("type") ?: "command"
+        if (!current.canControl && type != RemoteCommands.mountStop().str("type")) return
         scope.launch {
+            if (api !== currentApi || credential != controlCredential) return@launch
             _state.update { it.copy(busyCommand = type) }
             try {
                 val result = currentApi.submitCommand(command, credential)
+                if (api !== currentApi || credential != controlCredential) return@launch
                 _state.update {
                     it.copy(
                         busyCommand = null,
                         feedback = if (result.ok) null else RemoteFeedback(false, result.message, remoteEpochMillis())
                     )
                 }
-                if (result.ok) onSuccess?.invoke()
+                if (result.ok) onSuccess(result.result)
                 refreshSignal.trySend(Unit)
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: RemoteApiException) {
+                if (api !== currentApi || credential != controlCredential) return@launch
                 handleCommandFailure(failure)
             } catch (failure: Throwable) {
+                if (api !== currentApi || credential != controlCredential) return@launch
                 _state.update {
                     it.copy(
                         busyCommand = null,
@@ -312,6 +343,42 @@ class RemoteWorkspaceController(
         }
     }
 
+    // A late reply can arrive after the user closed the page. Cancel only that job,
+    // never the newer observation now running on the same Host.
+    private var polarAttempt = 0L
+    private var ownedPolar: Long? = null
+
+    internal fun startPolarWorkflow(command: JsonObject) {
+        val attempt = ++polarAttempt
+        sendForResult(command) { result ->
+            val sequence = result?.long("sequence") ?: return@sendForResult
+            if (attempt != polarAttempt) sendCommand(RemoteCommands.cancelPolar(sequence))
+            else ownedPolar = sequence
+        }
+    }
+
+    internal fun stopPolarWorkflow(displayedSequence: Long? = null) {
+        // A lost POST response can leave us without the ID. An explicit stop may
+        // name the observed job. Host also checks the seat epoch and current ID.
+        if (displayedSequence != null && ownedPolar != null && ownedPolar != displayedSequence) {
+            sendCommand(RemoteCommands.cancelPolar(displayedSequence))
+            return
+        }
+        polarAttempt++
+        val owned = displayedSequence ?: ownedPolar ?: return
+        ownedPolar = null
+        val latest = _state.value.snapshot?.polarSolve
+        if (latest != null && (latest.sequence > owned || latest.sequence == owned &&
+                latest.status in setOf("READY", "FAILED", "CANCELLED", "ALIGNED"))) return
+        sendCommand(RemoteCommands.cancelPolar(owned))
+    }
+
+    internal fun releaseHeldMotion() {
+        stopPolarWorkflow()
+        stopManualMove()
+        stopSolarManualMove()
+    }
+
     fun startManualMove(direction: String) {
         val normalized = direction.uppercase()
         val currentApi = api ?: run {
@@ -320,7 +387,7 @@ class RemoteWorkspaceController(
         }
         val current = _state.value
         val credential = controlCredential
-        if (current.role != RemoteWorkspaceRole.CONTROL || !current.isController || credential == null) {
+        if (!foreground || !current.canControl || credential == null) {
             publishFeedback(false, "当前没有控制权")
             return
         }
@@ -334,17 +401,16 @@ class RemoteWorkspaceController(
             try {
                 var first = true
                 while (isActive && manualOwnerToken == token) {
-                    val activeCredential = controlCredential
-                    if (activeCredential == null) {
-                        _state.update { it.copy(manualDirection = null) }
-                        break
-                    }
+                    if (!foreground || !_state.value.canControl || controlCredential !== credential ||
+                        _state.value.snapshot?.control?.epoch != current.snapshot?.control?.epoch
+                    ) break
                     val command = if (first) {
                         RemoteCommands.startManualMove(token, normalized, MANUAL_LEASE_MS)
                     } else {
                         RemoteCommands.renewManualMove(token, MANUAL_LEASE_MS)
                     }
-                    val result = currentApi.submitCommand(command, activeCredential)
+                    val result = currentApi.submitCommand(command, credential)
+                    if (manualOwnerToken != token || controlCredential !== credential) return@launch
                     if (!result.ok) {
                         _state.update {
                             it.copy(
@@ -360,6 +426,7 @@ class RemoteWorkspaceController(
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Throwable) {
+                if (manualOwnerToken != token || controlCredential !== credential) return@launch
                 _state.update {
                     it.copy(
                         feedback = RemoteFeedback(
@@ -371,10 +438,8 @@ class RemoteWorkspaceController(
                     )
                 }
             } finally {
-                if (manualOwnerToken == token) {
-                    manualOwnerToken = null
-                    _state.update { it.copy(manualDirection = null) }
-                }
+                // A lost response does not prove the motor failed to start. Try an explicit release.
+                if (manualOwnerToken == token) stopManualMove()
             }
         }
     }
@@ -403,7 +468,7 @@ class RemoteWorkspaceController(
         }
         val current = _state.value
         val credential = controlCredential
-        if (!current.canControl || credential == null) {
+        if (!foreground || !current.canControl || credential == null) {
             publishFeedback(false, "当前没有控制权")
             return
         }
@@ -417,13 +482,12 @@ class RemoteWorkspaceController(
         solarManualMoveJob = scope.launch {
             try {
                 while (isActive && solarManualOwnerToken == token) {
-                    val activeCredential = controlCredential
-                    if (activeCredential == null) {
-                        _state.update { it.copy(solarManualDirection = null) }
-                        break
-                    }
+                    if (!foreground || !_state.value.canControl || controlCredential !== credential ||
+                        _state.value.snapshot?.control?.epoch != current.snapshot?.control?.epoch
+                    ) break
                     val command = RemoteCommands.solarHoldManualMove(normalized, token, manualMode)
-                    val result = currentApi.submitCommand(command, activeCredential)
+                    val result = currentApi.submitCommand(command, credential)
+                    if (solarManualOwnerToken != token || controlCredential !== credential) return@launch
                     if (!result.ok) {
                         _state.update {
                             it.copy(
@@ -438,6 +502,7 @@ class RemoteWorkspaceController(
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Throwable) {
+                if (solarManualOwnerToken != token || controlCredential !== credential) return@launch
                 _state.update {
                     it.copy(
                         feedback = RemoteFeedback(
@@ -449,10 +514,7 @@ class RemoteWorkspaceController(
                     )
                 }
             } finally {
-                if (solarManualOwnerToken == token) {
-                    solarManualOwnerToken = null
-                    _state.update { it.copy(solarManualDirection = null) }
-                }
+                if (solarManualOwnerToken == token) stopSolarManualMove()
             }
         }
     }
@@ -502,9 +564,108 @@ class RemoteWorkspaceController(
         }
     }
 
+    private var mediaImportJob: Job? = null
+
+    fun importMedia() {
+        val picker = remoteMediaPicker ?: return
+        val credential = controlCredential ?: return
+        val current = _state.value
+        if (closed || !current.canControl || current.files.importBusy ||
+            current.snapshot?.supports("files.import") != true) return
+        _state.update { it.copy(files = it.files.copy(importBusy = true, importError = null)) }
+        // Safari needs the file chooser opened synchronously within the tap.
+        mediaImportJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                val response = picker.pickAndUpload(controlInstanceId, credential) ?: return@launch
+                response.requireAccepted()
+                if (isActive && controlCredential == credential && _state.value.canControl) {
+                    refreshFilesAfterMutation()
+                }
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: RemoteApiException) {
+                if (controlCredential != credential) return@launch
+                if (failure.requiresNewSession) handleSessionInvalid(failure.message.orEmpty())
+                else {
+                    _state.update { it.copy(files = it.files.copy(importError = failure.message)) }
+                    if (failure.statusCode == 403 || failure.statusCode == 409) refreshNow()
+                }
+            } finally {
+                if (isActive && controlCredential == credential) {
+                    _state.update { it.copy(files = it.files.copy(importBusy = false)) }
+                }
+            }
+        }
+    }
+
+    fun cancelMediaImport() {
+        mediaImportJob?.cancel()
+        mediaImportJob = null
+        _state.update { it.copy(files = it.files.copy(importBusy = false, importError = null)) }
+    }
+
     private fun refreshFilesAfterMutation() {
         val files = _state.value.files
         loadFiles(files.scope, files.query)
+    }
+
+    /** A range preview never updates the global busy state. Invalidated seats discard late responses. */
+    internal suspend fun requestStackRoi(
+        edit: com.indigo.mobileobservatory.stacking.LiveStackEdit
+    ): JsonObject? {
+        val preview = edit.operation == com.indigo.mobileobservatory.stacking.StackOperation.ROI_PLAN
+        require(preview || edit.operation == com.indigo.mobileobservatory.stacking.StackOperation.ROI_APPLY ||
+            edit.operation == com.indigo.mobileobservatory.stacking.StackOperation.ROI_BIN)
+        val currentApi = api ?: return null
+        val credential = controlCredential ?: return null
+        fun authorized() = api === currentApi && controlCredential == credential && _state.value.canControl
+        if (!authorized()) return null
+        return try {
+            val reply = currentApi.submitCommand(edit.toCommandJson(), credential)
+            if (!authorized() || !reply.ok) return null
+            if (preview) reply.result else {
+                refreshSignal.trySend(Unit)
+                JsonObject(emptyMap())
+            }
+        } catch (failure: CancellationException) {
+            throw failure
+        } catch (failure: RemoteApiException) {
+            if (authorized()) handleCommandFailure(failure)
+            null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    // Solar reconstruction and live calibration use a local SER picker without changing the Media query.
+    internal suspend fun serRecordings(includePser: Boolean = false): ObservatoryMediaUi {
+        val currentApi = api
+        val credential = controlCredential
+        fun authorized() = currentApi === api && credential == controlCredential && _state.value.canControl
+        val denied = ObservatoryMediaUi(error = "当前无法读取录像")
+        if (currentApi == null || credential == null || !authorized()) return denied
+        return try {
+            val items = mutableListOf<ObservatoryMediaItem>()
+            var offset = 0
+            while (true) {
+                val page = currentApi.listFiles("recordings", offset, 200, if (includePser) "ser" else ".ser", credential)
+                if (!authorized()) return denied
+                for (file in page.files) {
+                    if (file.isSerRecording(includePser)) {
+                        items += ObservatoryMediaItem(file.id, file.name, file.kind, file.size,
+                            file.modifiedMs, scope = file.scope)
+                    }
+                }
+                offset += page.files.size
+                if (page.files.isEmpty() || offset >= page.total || page.offset + page.files.size != offset) break
+            }
+            ObservatoryMediaUi(loaded = true, category = ObservatoryMediaCategory.VIDEOS,
+                items = items.distinctBy { it.id })
+        } catch (failure: CancellationException) {
+            throw failure
+        } catch (failure: Exception) {
+            if (authorized()) ObservatoryMediaUi(error = failure.message ?: denied.error) else denied
+        }
     }
 
     fun loadFiles(scopeName: String = "all", query: String = "") {
@@ -597,16 +758,21 @@ class RemoteWorkspaceController(
             return
         }
         scope.launch {
-            val message = runCatching {
+            fun stillAuthorized() = api === currentApi && controlCredential == credential && _state.value.canControl
+            val message = try {
                 val ticketUrl = currentApi.requestDownloadTicket(entry.id, credential)
+                if (!stillAuthorized()) return@launch
                 saveRemoteFileToDevice(
                     url = ticketUrl,
                     fileName = entry.name,
                     cookieHeader = currentApi.cookieHeader
                 )
-            }.getOrElse { failure ->
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: Throwable) {
                 "下载失败：${failure.message ?: "无法连接主机"}"
             }
+            if (!stillAuthorized()) return@launch
             val ok = message.startsWith("已")
             _state.update {
                 it.copy(
@@ -643,7 +809,8 @@ class RemoteWorkspaceController(
                 val bytes = currentApi.fetchFileBytes(entry.id, credential)
                 val bitmap = decodeRemoteImage(bytes)
                 _state.update { state ->
-                    if (state.mediaPreview?.itemId != entry.id) state
+                    if (api !== currentApi || credential != controlCredential ||
+                        !state.isController || state.mediaPreview?.itemId != entry.id) state
                     else state.copy(
                         mediaPreview = state.mediaPreview.copy(
                             bitmap = bitmap,
@@ -656,7 +823,8 @@ class RemoteWorkspaceController(
                 throw failure
             } catch (failure: Throwable) {
                 _state.update { state ->
-                    if (state.mediaPreview?.itemId != entry.id) state
+                    if (api !== currentApi || credential != controlCredential ||
+                        !state.isController || state.mediaPreview?.itemId != entry.id) state
                     else state.copy(
                         mediaPreview = state.mediaPreview.copy(
                             loading = false,
@@ -700,24 +868,18 @@ class RemoteWorkspaceController(
         while (currentCoroutineContext().isActive) {
             try {
                 val credentialAtRequest = controlCredential
-                val snapshot = currentApi.fetchState(credentialAtRequest)
+                val requestedPanel = cameraPanel.takeIf { foreground && credentialAtRequest != null }
+                val snapshot = currentApi.fetchState(credentialAtRequest, requestedPanel)
+                // Never attach an in-flight private response to a released or replaced seat.
+                if (api !== currentApi || credentialAtRequest != controlCredential) continue
                 ensureProtocolCompatible(snapshot)
-                if (
-                    credentialAtRequest != null &&
-                    controlCredential == credentialAtRequest &&
-                    !snapshot.control.isController
-                ) {
-                    clearControlCredential()
-                }
-                val credentialUnchanged = controlCredential == credentialAtRequest
-                val effectiveController = if (credentialUnchanged) {
-                    snapshot.control.isController && controlCredential != null
-                } else {
-                    _state.value.isController
-                }
+                val effectiveController = snapshot.control.isController && credentialAtRequest != null
+                if (!effectiveController && credentialAtRequest != null) clearControlCredential()
+                val expectedCredential = if (effectiveController) credentialAtRequest else null
                 if (!effectiveController) cancelFileRequests()
                 val now = remoteEpochMillis()
                 _state.update { previous ->
+                    if (api !== currentApi || expectedCredential != controlCredential) return@update previous
                     previous.copy(
                         phase = RemoteConnectionPhase.CONNECTED,
                         message = null,
@@ -726,21 +888,23 @@ class RemoteWorkspaceController(
                         isController = effectiveController,
                         controlHeld = snapshot.control.held,
                         snapshot = snapshot.copy(
-                            control = snapshot.control.copy(isController = effectiveController)
+                            control = snapshot.control.copy(isController = effectiveController),
+                            frames = snapshot.frames.forPanel(requestedPanel?.takeIf {
+                                effectiveController && snapshot.role == RemoteWorkspaceRole.CONTROL &&
+                                    snapshot.camera.connected && foreground && it == cameraPanel
+                            })
                         ),
                         lastUpdatedAtMs = now,
                         connectedAtMs = previous.connectedAtMs ?: now,
                         files = if (
                             snapshot.role == RemoteWorkspaceRole.CONTROL &&
                             effectiveController
-                        ) previous.files else previous.files.copy(
-                            loading = false,
-                            loaded = false,
-                            files = emptyList(),
-                            error = null
-                        )
+                        ) previous.files else RemoteFilesState(),
+                        guidePreview = previous.guidePreview.takeIf { effectiveController },
+                        mediaPreview = previous.mediaPreview.takeIf { effectiveController }
                     )
                 }
+                if (api !== currentApi || expectedCredential != controlCredential) continue
                 if (foreground && effectiveController && controlHeartbeatJob?.isActive != true) {
                     startControlHeartbeat(currentApi)
                 }
@@ -755,6 +919,7 @@ class RemoteWorkspaceController(
                     break
                 }
                 if (failure.statusCode in 400..499) {
+                    releaseHeldMotion()
                     _state.update {
                         it.copy(
                             phase = RemoteConnectionPhase.ERROR,
@@ -767,6 +932,7 @@ class RemoteWorkspaceController(
                 awaitRetry(retryDelayMs)
                 retryDelayMs = (retryDelayMs * 2L).coerceAtMost(statePollRetryMaxMs)
             } catch (failure: RemoteProtocolException) {
+                releaseHeldMotion()
                 _state.update {
                     it.copy(
                         phase = RemoteConnectionPhase.ERROR,
@@ -797,6 +963,24 @@ class RemoteWorkspaceController(
         }
     }
 
+    private var stackPreviewOverride: Boolean? = null
+
+    /** A local monitor choice. Never switch the Host display or alter its recording mode. */
+    fun selectStackPreview(accumulated: Boolean?) {
+        if (stackPreviewOverride == accumulated) return
+        stackPreviewOverride = accumulated
+        previewJob?.cancel()
+        lastPreviewKey = null
+        _state.update { it.copy(preview = null) }
+        refreshSignal.trySend(Unit)
+    }
+
+    private fun RemoteFramesInfo.currentKind(): String = when (stackPreviewOverride) {
+        true -> "stack"
+        false -> "main"
+        null -> preferredKind
+    }
+
     private fun updatePreviews(
         currentApi: RemoteApi,
         snapshot: RemoteSnapshot,
@@ -804,8 +988,8 @@ class RemoteWorkspaceController(
     ) {
         if (!foreground) return
         val frames = snapshot.frames
-        val kind = frames.preferredKind
-        val sequence = frames.preferredSequence
+        val kind = frames.currentKind()
+        val sequence = if (kind == "stack") frames.stack else frames.main
         if (sequence <= 0L) {
             lastPreviewKey = null
             if (_state.value.preview != null) {
@@ -821,7 +1005,8 @@ class RemoteWorkspaceController(
                         val bytes = currentApi.fetchFrame(kind, controlCredential) ?: return@launch
                         val bitmap = decodeRemoteImage(bytes) ?: return@launch
                         _state.update { state ->
-                            if (state.snapshot?.frames?.preferredKind == kind) {
+                            if (api === currentApi && lastPreviewKey == key &&
+                                state.snapshot?.frames?.currentKind() == kind) {
                                 state.copy(
                                     preview = RemotePreviewImage(
                                         kind = kind,
@@ -844,7 +1029,8 @@ class RemoteWorkspaceController(
         }
 
         val guideSequence = frames.guide
-        if (guideSequence <= 0L) {
+        if (guideSequence <= 0L || controlCredential == null) {
+            guidePreviewJob?.cancel()
             lastGuideSequence = 0L
             if (_state.value.guidePreview != null) {
                 _state.update { it.copy(guidePreview = null) }
@@ -857,6 +1043,8 @@ class RemoteWorkspaceController(
                     val bytes = currentApi.fetchFrame("guide", controlCredential) ?: return@launch
                     val bitmap = decodeRemoteImage(bytes) ?: return@launch
                     _state.update {
+                        if (api !== currentApi || controlCredential != this@RemoteWorkspaceController.controlCredential ||
+                            !it.isController || lastGuideSequence != guideSequence) return@update it
                         it.copy(
                             guidePreview = RemotePreviewImage(
                                 kind = "guide",
@@ -877,6 +1065,7 @@ class RemoteWorkspaceController(
     }
 
     private fun markReconnecting(message: String, retryDelayMs: Long) {
+        releaseHeldMotion()
         _state.update {
             if (it.phase == RemoteConnectionPhase.STOPPED || it.phase == RemoteConnectionPhase.ERROR) it
             else it.copy(
@@ -1045,7 +1234,27 @@ class RemoteWorkspaceController(
 
     private fun clearControlCredential() {
         controlCredential = null
+        cancelMediaImport()
+        clearManualLease(notifyHost = false)
+        clearSolarManualLease(notifyHost = false)
         cancelControlHeartbeat()
+        guidePreviewJob?.cancel()
+        lastGuideSequence = 0L
+        cancelFileRequests()
+        _state.update { previous ->
+            if (!previous.isController) previous else previous.copy(
+                isController = false,
+                busyCommand = null,
+                files = RemoteFilesState(),
+                mediaPreview = null,
+                guidePreview = null,
+                feedback = null,
+                // Only the Host can project a public snapshot. Keep no private fields while waiting.
+                snapshot = previous.snapshot?.let {
+                    RemoteSnapshot(role = it.role, control = it.control.copy(isController = false))
+                }
+            )
+        }
     }
 
     private fun releaseControlLease(notifyHost: Boolean) {
@@ -1136,3 +1345,13 @@ class RemoteWorkspaceController(
         const val CONTROL_RELEASE_TIMEOUT_MS = 1_500L
     }
 }
+
+internal fun RemoteFramesInfo.forPanel(panel: RemoteCameraPanel?): RemoteFramesInfo =
+    if (histogram == null && coolingHistory.isEmpty()) this else copy(
+        histogram = histogram.takeIf { panel == RemoteCameraPanel.IMAGE || panel == RemoteCameraPanel.BOTH },
+        coolingHistory = if (panel == RemoteCameraPanel.DEVICE || panel == RemoteCameraPanel.BOTH) coolingHistory else emptyList()
+    )
+
+internal fun RemoteFileEntry.isSerRecording(includePser: Boolean): Boolean =
+    scope == "recordings" && !id.startsWith("t-") &&
+        (kind.equals("SER", true) || includePser && kind.equals("PSER", true))

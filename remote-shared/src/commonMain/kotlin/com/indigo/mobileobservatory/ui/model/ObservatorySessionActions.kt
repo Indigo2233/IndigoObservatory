@@ -4,6 +4,10 @@ import com.indigo.mobileobservatory.mount.MountDirection
 import com.indigo.mobileobservatory.mount.MountMotionState
 import com.indigo.mobileobservatory.mount.MountMotionType
 import com.indigo.mobileobservatory.stacking.CalibrationType
+import com.indigo.mobileobservatory.solar.SolarHistoryAction
+import com.indigo.mobileobservatory.solar.SolarProductFileUi
+import com.indigo.mobileobservatory.solar.SolarReconstructionSettings
+import com.indigo.mobileobservatory.solar.SolarRunUi
 import com.indigo.mobileobservatory.ui.components.RecordLimit
 
 interface ObservatoryControlActions {
@@ -16,6 +20,8 @@ interface ObservatoryControlActions {
 }
 
 interface ObservatoryCaptureActions {
+    fun configurePlanetTracking(mode: String, fraction: Double, intervalMs: Int) {}
+    fun armPlanetTracking() {}
     fun setExposure(us: Float) {}
     fun setGain(value: Float) {}
     fun setOffset(value: Float) {}
@@ -57,6 +63,17 @@ interface ObservatoryCaptureActions {
 
 interface ObservatoryMountActions {
     fun connectMount() {}
+    fun cancelMountConnection() {}
+    fun setMountReadOnly(readOnly: Boolean) {}
+    fun setMountTransport(transport: String) {}
+    fun setMountProtocol(protocol: String) {}
+    fun editMountEndpoint(edit: MountEndpointEdit) {}
+    fun setSkyWatcherMode(mode: String) {}
+    fun setMountUsbDevice(deviceId: Int) {}
+    fun setMountBluetoothDevice(address: String) {}
+    fun scanMountBluetooth() {}
+    fun openMountPermissionSettings() {}
+    fun leaveMountSetup() {}
     fun disconnectMount() {}
     fun scanMount() {}
     fun goto(name: String, raHours: Double, decDegrees: Double, frame: String) {}
@@ -72,11 +89,15 @@ interface ObservatoryMountActions {
     fun setTrackingRate(rate: String) {}
     fun setSlewRate(rate: String) {}
     fun goHome() {}
+    fun setHomeHere() {}
     fun stopMountMotion() {}
     fun startManualMove(direction: String) {}
     fun stopManualMove() {}
+    fun stopManualMove(direction: String) = stopManualMove()
     fun readMountCoordinates() {}
     fun readMountSite() {}
+    suspend fun syncPhoneSite() {}
+    fun setMountSite(latitudeDeg: Double, longitudeDeg: Double) {}
     fun readMountTime() {}
     fun syncMountTime() {}
     fun selectTarget(target: ObservatoryTargetUi) {}
@@ -85,12 +106,19 @@ interface ObservatoryMountActions {
 }
 
 interface ObservatoryGuideActions {
+    fun setNativeReadoutMode(id: String) {}
+    fun setGuideRateSidereal(value: Float) {}
+    fun setBacklashEnabled(enabled: Boolean) {}
+    fun setFocalLength(value: Float) {}
+    fun setFilterParameters(dec: Boolean, parameters: com.indigo.mobileobservatory.guide.GuideFilterParameters) {}
+    fun setExposureRunning(enabled: Boolean) {}
     fun connectGuideCamera(serialNumber: String) {}
     fun disconnectGuideCamera() {}
     fun scanGuideCamera() {}
     fun startGuiding() {}
     fun stopGuiding() {}
     fun startCalibration() {}
+    fun clearHistory() {}
     fun clearCalibration() {}
     fun autoSelectStar() {}
     fun selectStar(x: Double, y: Double) {}
@@ -113,30 +141,31 @@ interface ObservatoryGuideActions {
 }
 
 interface ObservatoryTaskActions {
-    fun startSequence() {}
+    fun startSequence(expectedRevision: Int? = null) {}
     fun pauseSequence() {}
     fun resumeSequence() {}
     fun stopSequence() {}
     fun skipSequence() {}
     fun skipSequenceToEnd() {}
-    fun configureSequence(
-        title: String,
-        raHours: Double,
-        decDegrees: Double,
-        exposureSeconds: Double,
-        gain: Int,
-        count: Int,
-        slewBefore: Boolean,
-        centerBefore: Boolean,
-        guideBefore: Boolean,
-        autofocusBefore: Boolean
-    ) {}
-    fun loadSequenceTemplate(kind: String, name: String) {}
+    fun configureSequence(draft: com.indigo.mobileobservatory.sequence.SimpleSequenceDraft, expectedRevision: Int? = null) {}
+    fun readSequencePointing(onRead: (Double, Double) -> Unit) {}
+    fun readSequenceAltitude(raHours: Double, decDegrees: Double, onRead: (List<Double>) -> Unit) {}
+    fun readSequenceDocument(revision: Int, onRead: (String) -> Unit) {}
+    fun setSequenceMode(mode: String, revision: Int) {}
+    fun writeSequenceDocument(json: String, revision: Int, onSaved: (Int) -> Unit) {}
+    fun saveSequenceTemplate(kind: String, name: String, json: String, revision: Int, onSaved: (Int) -> Unit) {}
+    fun readSequenceSnippet(kind: String, name: String, onRead: (String) -> Unit) {}
+    fun loadSequenceTemplate(kind: String, name: String, applyRevision: Int? = null) {}
     fun openSequenceEditor() {}
     fun startLiveStack() {}
     fun pauseLiveStack() {}
     fun resetLiveStack() {}
-    fun setLiveStackTarget(target: String) {}
+    suspend fun stackRecordings(): ObservatoryMediaUi = ObservatoryMediaUi()
+    fun editLiveStack(edit: com.indigo.mobileobservatory.stacking.LiveStackEdit) {}
+    suspend fun changeStackRoi(edit: com.indigo.mobileobservatory.stacking.LiveStackEdit): Boolean = false
+    suspend fun planStackRoi(edit: com.indigo.mobileobservatory.stacking.LiveStackEdit):
+        com.indigo.mobileobservatory.stacking.StackRoiPlan? = null
+    fun setLiveStackTarget(target: String, resetConfirmed: Boolean = false) {}
     fun openLiveStack() {}
     fun openPostStack() {}
     fun captureAndSolveCurrentFrame(
@@ -145,7 +174,8 @@ interface ObservatoryTaskActions {
         fovHeightDeg: Double? = null,
         fovWidthDeg: Double? = null,
         blindFallback: Boolean = false,
-        searchRadiusDeg: Double? = null
+        searchRadiusDeg: Double? = null,
+        useMountHint: Boolean = true
     ) {}
     fun solveHostFile(
         fileId: String,
@@ -154,9 +184,18 @@ interface ObservatoryTaskActions {
         fovHeightDeg: Double? = null,
         fovWidthDeg: Double? = null,
         blindFallback: Boolean = false,
-        searchRadiusDeg: Double? = null
+        searchRadiusDeg: Double? = null,
+        useMountHint: Boolean = true
     ) {}
-    fun capturePolarSolve(focalLengthMm: Double, pixelSizeUm: Double) {}
+    fun startPolarWorkflow(request: PolarWorkflowRequest) {}
+    fun stopPolarWorkflow(displayedSequence: Long? = null) {}
+    fun capturePolarSolve(
+        focalLengthMm: Double, pixelSizeUm: Double,
+        exposureUs: Double? = null, onAccepted: (Long) -> Unit = {}
+    ) {}
+    fun calculatePolarAxis(
+        samples: List<Long>, latitude: Double, longitude: Double, onResult: (PolarAxisReading) -> Unit
+    ) {}
     fun openPolarSolve() {}
     fun openPlateSolve() {}
     fun openGuide() {}
@@ -165,13 +204,20 @@ interface ObservatoryTaskActions {
     fun solarSetSlitMode(mode: String) {}
     fun solarStartTrial(direction: String) {}
     fun solarCenter() {}
+    fun solarReconstruct(sourceId: String, settings: SolarReconstructionSettings, flatId: String?) {}
+    suspend fun solarRecordings(): ObservatoryMediaUi = ObservatoryMediaUi()
+    fun solarDownload(file: SolarProductFileUi) {}
+    fun solarHistory(ids: List<String>, onLoaded: (List<SolarRunUi>, List<SolarRunUi>) -> Unit) {}
+    fun solarUpdateHistory(ids: List<String>, action: SolarHistoryAction) {}
     fun solarCancel() {}
     fun solarCancelHardware() {}
     fun solarPrepareManualTrial() {}
     fun solarLeaveManualPreparation() {}
     fun solarStartManualRecording() {}
     fun solarFinishManualTrial() {}
-    fun solarStartReciprocating(count: Int) {}
+    fun solarFinishTrial() {}
+    fun solarTestMountMotion(direction: String) {}
+    fun solarStartReciprocating(count: Int, deleteSerAfterReconstruction: Boolean = false) {}
     fun solarStartManualMove(direction: String) {}
     fun solarStopManualMove() {}
     fun addToSequence(target: ObservatoryTargetUi) {}
@@ -283,6 +329,7 @@ fun ObservatoryMountUi.toMountMotionState(): MountMotionState {
         precisionGotoActive -> MountMotionType.GOTO
         motion.contains("home", ignoreCase = true) -> MountMotionType.HOME
         motion.contains("manual", ignoreCase = true) -> MountMotionType.MANUAL
+        motion.equals("ra_move", ignoreCase = true) -> MountMotionType.RA_MOVE
         motion.contains("solar", ignoreCase = true) -> MountMotionType.SOLAR_SWEEP
         motion.contains("planet", ignoreCase = true) -> MountMotionType.PLANET_TRACKING
         moving || motion.contains("goto", ignoreCase = true) -> MountMotionType.GOTO
@@ -293,9 +340,8 @@ fun ObservatoryMountUi.toMountMotionState(): MountMotionState {
         type = type,
         label = motionLabel,
         isStopping = state.contains("stop", ignoreCase = true),
-        slewing = moving && type == MountMotionType.GOTO,
+        slewing = (showMotionStop ?: moving) && type == MountMotionType.GOTO,
         holdStop = precisionGotoActive,
         manualDirection = direction
     )
 }
-

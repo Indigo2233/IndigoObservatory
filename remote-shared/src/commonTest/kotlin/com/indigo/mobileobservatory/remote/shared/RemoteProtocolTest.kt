@@ -11,6 +11,21 @@ import kotlin.test.assertTrue
 
 class RemoteProtocolTest {
     @Test
+    fun downloadTicketBindsToPairedOriginAndSelectedFile() {
+        val base = "http://indigo.local"
+        val path = "/api/v1/files/f-123?ticket=ABC_123-abc"
+        assertEquals(base + path, validateDownloadTicketUrl(base, "f-123", path))
+        assertEquals(base + path, validateDownloadTicketUrl(base, "f-123", base + path))
+        listOf(
+            "http://other.local$path", "$base.example.com$path", "//$path", "javascript:void(0)",
+            path.replace("f-123", "f-456"), "$path&another=value", "$path#fragment",
+            "/api/v1/files/f-123?ticket="
+        ).forEach { url ->
+            assertFailsWith<RemoteProtocolException> { validateDownloadTicketUrl(base, "f-123", url) }
+        }
+    }
+
+    @Test
     fun parsesHostStateSnapshotFields() {
         val snapshot = parseStateResponse(SAMPLE_STATE)
         assertEquals(RemoteWorkspaceRole.CONTROL, snapshot.role)
@@ -217,6 +232,7 @@ class RemoteProtocolTest {
             role = RemoteWorkspaceRole.CONTROL,
             isController = true,
             snapshot = snapshot,
+            mediaPreview = RemoteMediaPreview("f-1", "M42.jpg", "JPG"),
             files = RemoteFilesState(
                 loaded = true,
                 scope = "captures",
@@ -285,6 +301,33 @@ class RemoteProtocolTest {
         assertFalse(viewer.control.canClaim)
         assertFalse(viewer.capabilities.filesRead)
         assertFalse(viewer.capabilities.filesDownload)
+        assertEquals("M42.jpg", ui.mediaPreview?.name)
+        assertTrue(viewer.media.items.isEmpty())
+        assertEquals(null, viewer.mediaPreview)
+        val revoked = state.copy(snapshot = snapshot.copy(
+            control = snapshot.control.copy(isController = false)
+        )).toObservatorySessionUi()
+        assertFalse(revoked.capabilities.filesDownload)
+        assertTrue(revoked.media.items.isEmpty())
+        assertEquals(null, revoked.mediaPreview)
+    }
+
+    @Test
+    fun guideCanvasUsesSensorPixelsAndPrivateTelemetry() {
+        val wire = SAMPLE_STATE.replace("\"stars\": [{", """
+            "frameWidth":1920, "frameHeight":1080, "primaryStar":{"x":384,"y":270},
+            "referenceStars":[{"x":384,"y":270},{"x":-1,"y":2}],
+            "history":[[1,0.5,-1],[2,0.4,-0.9,100,20,0.1,-0.2],["bad"]],
+            "stars":[{""")
+        val data = requireNotNull(parseStateResponse(wire).guide.visuals)
+        assertEquals(1920, data.width)
+        assertEquals(1080, data.height)
+        assertEquals(data.primary, data.references.single())
+        assertEquals(2, data.history.size)
+        assertEquals(0, data.history.first().raPulseMs)
+        assertEquals(-0.2f, data.history.last().decCorrectionPx)
+        assertEquals(null, parseStateResponse(wire.replace("\"isController\": true", "\"isController\": false")).guide.visuals)
+        assertEquals(null, parseStateResponse(wire.replace("\"role\": \"control\"", "\"role\": \"view\"")).guide.visuals)
     }
 
     private companion object {

@@ -453,16 +453,17 @@ fun PolarAlignmentScreen(
     }
 
     LaunchedEffect(samples) {
-        samples.indexOfFirst { it.phase == PolarSamplePhase.CAPTURING || it.phase == PolarSamplePhase.SOLVING }
-            .takeIf { it >= 0 }?.let { index ->
-                workflowStatus = when {
-                    index == PolarSampleSession.PREVIEW_INDEX -> context.getString(R.string.polar_test_capturing)
-                    index == 3 -> context.getString(if (samples[index].phase == PolarSamplePhase.CAPTURING)
-                        R.string.solve_capturing_task else R.string.solve_solving_task)
-                    samples[index].phase == PolarSamplePhase.CAPTURING -> context.getString(R.string.capturing_point, index + 1)
-                    else -> context.getString(R.string.solving_point, index + 1)
-                }
+        val index: Int = samples.indexOfFirst { it.phase == PolarSamplePhase.CAPTURING || it.phase == PolarSamplePhase.SOLVING }
+        if (index >= 0) {
+            val pointNumber: Int = index + 1
+            workflowStatus = when {
+                index == PolarSampleSession.PREVIEW_INDEX -> context.getString(R.string.polar_test_capturing)
+                index == 3 -> context.getString(if (samples[index].phase == PolarSamplePhase.CAPTURING)
+                    R.string.solve_capturing_task else R.string.solve_solving_task)
+                samples[index].phase == PolarSamplePhase.CAPTURING -> context.getString(R.string.capturing_point, pointNumber)
+                else -> context.getString(R.string.solving_point, pointNumber)
             }
+        }
     }
 
     LaunchedEffect(sensors, selectedSensorId) {
@@ -724,28 +725,23 @@ fun PolarAlignmentScreen(
                                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                     Text(stringResource(R.string.polar_progress, samples.take(3).count { it.phase == PolarSamplePhase.COMPLETE }),
                                         Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                                    LabeledSwitch(stringResource(R.string.solve_monochrome_preview), monochromePreview,
+                                    PolarParameterSwitch(stringResource(R.string.solve_monochrome_preview), monochromePreview,
                                         modifier = Modifier.widthIn(max = 180.dp)) {
                                         monochromePreview = it
                                         prefs.edit().putBoolean("polar_monochrome_preview", it).apply()
                                     }
                                 }
-                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    FilterChip(selected = automaticRefresh, onClick = {
-                                        automaticRefresh = true
-                                        prefs.edit().putBoolean("polar_automatic_refresh", true).apply()
+                                PolarRefreshSelector(automaticRefresh) { auto ->
+                                    automaticRefresh = auto
+                                    prefs.edit().putBoolean("polar_automatic_refresh", auto).apply()
+                                    if (auto) {
                                         if (taskBusy && !adjustmentLoopActive && sampleModel.adjustment != null)
                                             pendingAutomaticRefresh = true
                                         else startAutomaticRefresh()
-                                    }, label = { Text(stringResource(R.string.polar_refresh_auto)) },
-                                        modifier = Modifier.testTag("polar-refresh-auto"))
-                                    FilterChip(selected = !automaticRefresh, onClick = {
-                                        automaticRefresh = false
+                                    } else {
                                         pendingAutomaticRefresh = false
-                                        prefs.edit().putBoolean("polar_automatic_refresh", false).apply()
                                         if (adjustment != null && !taskBusy) workflowStatus = context.getString(R.string.polar_manual_refresh_ready)
-                                    }, label = { Text(stringResource(R.string.polar_refresh_manual)) },
-                                        modifier = Modifier.testTag("polar-refresh-manual"))
+                                    }
                                 }
                                 error?.let { msg ->
                                     if (locationPermissionDeniedForever &&
@@ -982,7 +978,7 @@ fun PolarAlignmentScreen(
                                             prefs.edit().putFloat("polar_pressure_hpa", it.toFloatOrNull() ?: 0f).apply()
                                         }
                                     }, second = { modifier ->
-                                        LabeledSwitch(stringResource(R.string.refraction), refractionAdjustment,
+                                        PolarParameterSwitch(stringResource(R.string.refraction), refractionAdjustment,
                                             modifier, parametersEnabled) {
                                             refractionAdjustment = it
                                             prefs.edit().putBoolean("polar_refraction_adjustment", it).apply()
@@ -1084,12 +1080,12 @@ fun PolarAlignmentScreen(
                                     Divider()
                                     Text(stringResource(R.string.polar_axis_settings), style = MaterialTheme.typography.titleSmall)
                                     SolveParameterPair(first = { modifier ->
-                                        LabeledSwitch(stringResource(R.string.manual), manualMode, modifier, parametersEnabled) {
+                                        PolarParameterSwitch(stringResource(R.string.manual), manualMode, modifier, parametersEnabled) {
                                             manualMode = it
                                             prefs.edit().putBoolean("polar_manual_mode", it).apply()
                                         }
                                     }, second = { modifier ->
-                                        LabeledSwitch(stringResource(R.string.east), eastDirection, modifier, parametersEnabled) {
+                                        PolarParameterSwitch(stringResource(R.string.east), eastDirection, modifier, parametersEnabled) {
                                             eastDirection = it
                                             prefs.edit().putBoolean("polar_east_direction", it).apply()
                                         }
@@ -1137,12 +1133,12 @@ fun PolarAlignmentScreen(
                                         }
                                     })
                                     SolveParameterPair(first = { modifier ->
-                                        LabeledSwitch(stringResource(R.string.polar_blind_retry), blindFallback, modifier, parametersEnabled) {
+                                        PolarParameterSwitch(stringResource(R.string.polar_blind_retry), blindFallback, modifier, parametersEnabled) {
                                             blindFallback = it
                                             prefs.edit().putBoolean("polar_blind_fallback", it).apply()
                                         }
                                     }, second = { modifier ->
-                                        LabeledSwitch(stringResource(R.string.polar_coordinate_hint), useMountHint,
+                                        PolarParameterSwitch(stringResource(R.string.polar_coordinate_hint), useMountHint,
                                             modifier.testTag("polar-mount-hint"), parametersEnabled) {
                                             useMountHint = it
                                             prefs.edit().putBoolean("polar_use_mount_hint", it).apply()
@@ -1310,56 +1306,52 @@ internal fun MeasurementCard(
     val clipboard = LocalClipboardManager.current
     var showLog by rememberSaveable(file?.absolutePath) { mutableStateOf(false) }
     val available = file?.isFile == true
-    Surface(modifier = Modifier.testTag("polar-point-$index"), shape = MaterialTheme.shapes.medium, tonalElevation = 1.dp) {
-        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(if (index == 3) stringResource(R.string.polar_correction_sample) else stringResource(R.string.point_number, index + 1),
-                style = MaterialTheme.typography.titleSmall)
-            if (sample.phase == PolarSamplePhase.CAPTURING || sample.phase == PolarSamplePhase.SOLVING) {
-                LinearProgressIndicator(Modifier.fillMaxWidth())
-                Text(stringResource(if (sample.phase == PolarSamplePhase.CAPTURING) R.string.polar_wait_frame else R.string.solving))
+    PolarMeasurementFrame(index) {
+        if (sample.phase == PolarSamplePhase.CAPTURING || sample.phase == PolarSamplePhase.SOLVING) {
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+            Text(stringResource(if (sample.phase == PolarSamplePhase.CAPTURING) R.string.polar_wait_frame else R.string.solving))
+        }
+        if (available) PolarSampleThumbnail(requireNotNull(file), onViewImage, previewSettings)
+        else if (sample.phase == PolarSamplePhase.FAILED) Text(stringResource(R.string.polar_no_image_captured))
+        solve?.takeIf { it.success }?.let { Text("RA ${it.raHms}  Dec ${it.decDms}", style = MaterialTheme.typography.bodySmall) }
+        if (sample.phase == PolarSamplePhase.CANCELLED) Text(stringResource(R.string.polar_sample_cancelled))
+        if (sample.phase == PolarSamplePhase.FAILED) {
+            Text(sample.failure ?: solve?.message.orEmpty(), color = MaterialTheme.colorScheme.error)
+            val advice = when (sample.advice()) {
+                PolarSampleAdvice.CAPTURE -> R.string.polar_capture_advice
+                PolarSampleAdvice.OPTICS -> R.string.polar_optics_advice
+                PolarSampleAdvice.STARS -> R.string.polar_stars_advice
+                PolarSampleAdvice.DATABASE -> R.string.polar_database_advice
+                PolarSampleAdvice.TIMEOUT -> R.string.polar_timeout_advice
+                PolarSampleAdvice.SOLVE -> R.string.polar_solve_advice
             }
-            if (available) PolarSampleThumbnail(requireNotNull(file), onViewImage, previewSettings)
-            else if (sample.phase == PolarSamplePhase.FAILED) Text(stringResource(R.string.polar_no_image_captured))
-            solve?.takeIf { it.success }?.let { Text("RA ${it.raHms}  Dec ${it.decDms}", style = MaterialTheme.typography.bodySmall) }
-            if (sample.phase == PolarSamplePhase.CANCELLED) Text(stringResource(R.string.polar_sample_cancelled))
-            if (sample.phase == PolarSamplePhase.FAILED) {
-                Text(sample.failure ?: solve?.message.orEmpty(), color = MaterialTheme.colorScheme.error)
-                val advice = when (sample.advice()) {
-                    PolarSampleAdvice.CAPTURE -> R.string.polar_capture_advice
-                    PolarSampleAdvice.OPTICS -> R.string.polar_optics_advice
-                    PolarSampleAdvice.STARS -> R.string.polar_stars_advice
-                    PolarSampleAdvice.DATABASE -> R.string.polar_database_advice
-                    PolarSampleAdvice.TIMEOUT -> R.string.polar_timeout_advice
-                    PolarSampleAdvice.SOLVE -> R.string.polar_solve_advice
-                }
-                Text(stringResource(advice), style = MaterialTheme.typography.bodySmall)
+            Text(stringResource(advice), style = MaterialTheme.typography.bodySmall)
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = onViewImage, modifier = Modifier.testTag("polar-view-$index"), enabled = available) { Text(stringResource(R.string.polar_view_sample)) }
+            Button(onClick = onSolve, modifier = Modifier.testTag("polar-retry-$index"), enabled = available && actionsEnabled && !solving) { Text(stringResource(R.string.solve)) }
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (canRecapture) OutlinedButton(onClick = onRecapture, modifier = Modifier.testTag("polar-recapture-$index"), enabled = actionsEnabled) { Text(stringResource(R.string.polar_recapture_sample)) }
+            TextButton(onClick = onSelect, modifier = Modifier.testTag("polar-select-$index"), enabled = selectEnabled) { Text(stringResource(R.string.select)) }
+        }
+        if (sample.phase == PolarSamplePhase.FAILED && sample.failedPhase == PolarSamplePhase.SOLVING &&
+            sample.advice() !in listOf(PolarSampleAdvice.OPTICS, PolarSampleAdvice.DATABASE)) {
+            TextButton(onClick = onBlindRetry, enabled = available && actionsEnabled) { Text(stringResource(R.string.polar_retry_blind)) }
+        }
+        if (sample.result != null || sample.failure != null) {
+            val diagnostics = buildString {
+                appendLine("point=${index + 1} phase=${sample.phase} failedPhase=${sample.failedPhase}")
+                appendLine("image=${file?.absolutePath} bytes=${file?.length()} capturedAt=${sample.capturedAt}")
+                appendLine("reason=${sample.failure.orEmpty()} elapsedMs=${sample.result?.elapsedMs}")
+                append(sample.result?.log.orEmpty())
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = onViewImage, modifier = Modifier.testTag("polar-view-$index"), enabled = available) { Text(stringResource(R.string.polar_view_sample)) }
-                Button(onClick = onSolve, modifier = Modifier.testTag("polar-retry-$index"), enabled = available && actionsEnabled && !solving) { Text(stringResource(R.string.solve)) }
+                TextButton(onClick = { showLog = !showLog }, modifier = Modifier.testTag("polar-log-$index")) { Text(stringResource(if (showLog) R.string.hide_log else R.string.show_log)) }
+                TextButton(onClick = { clipboard.setText(AnnotatedString(diagnostics)) }) { Text(stringResource(R.string.polar_copy_diagnostics)) }
             }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (canRecapture) OutlinedButton(onClick = onRecapture, modifier = Modifier.testTag("polar-recapture-$index"), enabled = actionsEnabled) { Text(stringResource(R.string.polar_recapture_sample)) }
-                TextButton(onClick = onSelect, modifier = Modifier.testTag("polar-select-$index"), enabled = selectEnabled) { Text(stringResource(R.string.select)) }
-            }
-            if (sample.phase == PolarSamplePhase.FAILED && sample.failedPhase == PolarSamplePhase.SOLVING &&
-                sample.advice() !in listOf(PolarSampleAdvice.OPTICS, PolarSampleAdvice.DATABASE)) {
-                TextButton(onClick = onBlindRetry, enabled = available && actionsEnabled) { Text(stringResource(R.string.polar_retry_blind)) }
-            }
-            if (sample.result != null || sample.failure != null) {
-                val diagnostics = buildString {
-                    appendLine("point=${index + 1} phase=${sample.phase} failedPhase=${sample.failedPhase}")
-                    appendLine("image=${file?.absolutePath} bytes=${file?.length()} capturedAt=${sample.capturedAt}")
-                    appendLine("reason=${sample.failure.orEmpty()} elapsedMs=${sample.result?.elapsedMs}")
-                    append(sample.result?.log.orEmpty())
-                }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(onClick = { showLog = !showLog }, modifier = Modifier.testTag("polar-log-$index")) { Text(stringResource(if (showLog) R.string.hide_log else R.string.show_log)) }
-                    TextButton(onClick = { clipboard.setText(AnnotatedString(diagnostics)) }) { Text(stringResource(R.string.polar_copy_diagnostics)) }
-                }
-                if (showLog) SelectionContainer {
-                    Text(diagnostics.take(64_000), fontSize = 11.sp, fontFamily = FontFamily.Monospace)
-                }
+            if (showLog) SelectionContainer {
+                Text(diagnostics.take(64_000), fontSize = 11.sp, fontFamily = FontFamily.Monospace)
             }
         }
     }
@@ -1385,21 +1377,6 @@ private fun OptionField(
     )
 }
 
-@Composable
-private fun LabeledSwitch(
-    label: String,
-    checked: Boolean,
-    modifier: Modifier = Modifier,
-    enabled: Boolean = true,
-    onCheckedChange: (Boolean) -> Unit
-) {
-    Row(modifier.heightIn(min = 48.dp).toggleable(value = checked, enabled = enabled,
-        role = Role.Switch, onValueChange = onCheckedChange),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-        Switch(checked = checked, onCheckedChange = null, enabled = enabled)
-    }
-}
 
 @Composable
 private fun PolarAlignmentResultCard(
@@ -1416,9 +1393,9 @@ private fun PolarAlignmentResultCard(
             val moveLeft = stringResource(R.string.polar_turn_west)
             val moveRight = stringResource(R.string.polar_turn_east)
 
-            ResultRow(stringResource(R.string.axis_azimuth), formatPolarAngle(current.axisAzimuthDeg))
-            ResultRow(stringResource(R.string.axis_altitude), formatPolarAngle(current.axisAltitudeDeg))
-            ResultRow(
+            PolarResultRow(stringResource(R.string.axis_azimuth), formatPolarAngle(current.axisAzimuthDeg))
+            PolarResultRow(stringResource(R.string.axis_altitude), formatPolarAngle(current.axisAltitudeDeg))
+            PolarResultRow(
                 stringResource(R.string.altitude),
                 stringResource(
                     R.string.polar_error_value,
@@ -1426,7 +1403,7 @@ private fun PolarAlignmentResultCard(
                     altitudeDirection(current.altitudeErrorDeg, latitudeDeg, moveDown, moveUp)
                 )
             )
-            ResultRow(
+            PolarResultRow(
                 stringResource(R.string.azimuth),
                 stringResource(
                     R.string.polar_error_value,
@@ -1434,10 +1411,10 @@ private fun PolarAlignmentResultCard(
                     azimuthDirection(current.azimuthErrorDeg, latitudeDeg, moveLeft, moveRight)
                 )
             )
-            ResultRow(stringResource(R.string.total), stringResource(R.string.polar_total_value, formatPolarAngle(current.totalErrorDeg)))
+            PolarResultRow(stringResource(R.string.total), stringResource(R.string.polar_total_value, formatPolarAngle(current.totalErrorDeg)))
 
             if (current !== determination.initial) {
-                ResultRow(
+                PolarResultRow(
                     stringResource(R.string.polar_initial_error),
                     stringResource(R.string.polar_total_value, formatPolarAngle(determination.initial.totalErrorDeg))
                 )
@@ -1461,14 +1438,6 @@ private fun PolarAlignmentResultCard(
 @Composable
 private fun WarningText(message: String) {
     Text(message, fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
-}
-
-@Composable
-private fun ResultRow(label: String, value: String) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(label, fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.width(80.dp))
-        Text(value, fontSize = 12.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.weight(1f))
-    }
 }
 
 private fun altitudeDirection(errorDeg: Double, latitudeDeg: Double, moveDown: String, moveUp: String): String {

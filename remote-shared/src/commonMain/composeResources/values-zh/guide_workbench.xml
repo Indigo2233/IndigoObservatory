@@ -1,0 +1,17 @@
+<resources>
+    <string name="gw_devices">设备连接</string>
+    <string name="gw_start_exposure">开始曝光</string>
+    <string name="gw_stop_exposure">停止曝光</string>
+    <string name="gw_auto_select">自动选星</string>
+    <string name="gw_start_guiding">开始导星</string>
+    <string name="gw_stop_guiding">停止导星</string>
+    <string name="gw_stop_calibration">停止校准</string>
+    <string name="gw_rotate_preview">顺时针旋转导星预览 90°</string>
+    <string name="gw_corrections">修正脉冲</string>
+    <string name="gw_plot_settings">曲线设置</string>
+    <string name="gw_samples">历史采样点数</string>
+    <string name="gw_plot_range">曲线与散点范围</string>
+    <string name="gw_sample_count">%1$d / %2$d</string>
+    <string name="gw_image">导星灰度图像，可平移缩放与点选星点</string>
+    <string name="clear_graph">清除曲线</string>
+</resources>

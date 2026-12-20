@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="panel_camera_cfa_apply">Apply</string>
+    <string name="panel_camera_cfa_auto">Auto (camera)</string>
+    <string name="panel_camera_cfa_mono">Monochrome</string>
+    <string name="panel_camera_cfa_reset_apply">Reset stack and apply</string>
+    <string name="panel_camera_cfa_reset_stack">Changing CFA needs a fresh live stack. Applying will discard the current stack.</string>
+    <string name="panel_camera_cfa_rgb">RGB frames are already color images. CFA interpretation only applies to raw mono/Bayer output.</string>
+    <string name="panel_camera_cfa_scope">Applies to this camera output: preview, new photos and recordings, and live stacking. The camera samples stay unchanged.</string>
+    <string name="panel_camera_cfa_title">CFA / color interpretation</string>
+</resources>

@@ -32,9 +32,9 @@ import androidx.compose.ui.window.PopupProperties
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.indigo.mobileobservatory.camera.AutoExposureMode
 import com.indigo.mobileobservatory.camera.ConnectionState
-import com.indigo.mobileobservatory.camera.FrameProcessor
+import com.indigo.mobileobservatory.ui.model.ObservatoryCameraUi
+import com.indigo.mobileobservatory.remote.RemoteClientPhase
 import com.indigo.mobileobservatory.camera.FocusTarget
-import com.indigo.mobileobservatory.camera.GainCapability
 import com.indigo.mobileobservatory.camera.Roi
 import com.indigo.mobileobservatory.ui.components.*
 import com.indigo.mobileobservatory.ui.theme.ObservatoryTheme
@@ -66,6 +66,8 @@ internal fun CaptureWorkspaceScreen(
     val connectionState by viewModel.connectionState.collectAsStateWithPageLifecycle()
     val remoteState = viewModel.remoteClient.state.collectAsStateWithPageLifecycle().value
     var portraitDetails by rememberSaveable { mutableStateOf(false) }
+    val canControl = !remoteState.isRemoteActive ||
+        (remoteState.phase == RemoteClientPhase.CONNECTED && remoteState.isController)
     var controlSection by rememberSaveable { mutableStateOf(ControlPanelSection.CAPTURE) }
     var manualRoi by rememberSaveable { mutableStateOf(false) }
     val exposureMin by viewModel.exposureUiMinUs.collectAsStateWithPageLifecycle()
@@ -138,18 +140,9 @@ internal fun CaptureWorkspaceScreen(
     val cfaCalibrationMessage = stringResource(R.string.camera_cfa_busy_calibration)
 
     val mountConnectionState by viewModel.mountConnectionState.collectAsStateWithPageLifecycle()
-    val mountCoordinates by viewModel.mountCoordinates.collectAsStateWithPageLifecycle()
-    val mountHost by viewModel.mountHost.collectAsStateWithPageLifecycle()
-    val mountPort by viewModel.mountPort.collectAsStateWithPageLifecycle()
-    val mountTransport by viewModel.mountTransport.collectAsStateWithPageLifecycle()
-    val mountUsbDevices by viewModel.mountUsbDevices.collectAsStateWithPageLifecycle()
-    val mountUsbDeviceId by viewModel.mountUsbDeviceId.collectAsStateWithPageLifecycle()
-    val mountBaudRate by viewModel.mountBaudRate.collectAsStateWithPageLifecycle()
     val mountBusy by viewModel.mountBusy.collectAsStateWithPageLifecycle()
     val mountMotionState by viewModel.mountMotionState.collectAsStateWithPageLifecycle()
-    val mountMoveStatus by viewModel.mountMoveStatus.collectAsStateWithPageLifecycle()
     val mountSlewRate by viewModel.mountSlewRate.collectAsStateWithPageLifecycle()
-    val mountTrackingEnabled by viewModel.mountTrackingEnabled.collectAsStateWithPageLifecycle()
     val mountCapabilities by viewModel.mountPointingCapabilities.collectAsStateWithPageLifecycle()
     val mountRevision by viewModel.mountModelRevision.collectAsStateWithPageLifecycle()
     val mountConnected = mountConnectionState is MountConnectionState.Connected
@@ -314,7 +307,7 @@ internal fun CaptureWorkspaceScreen(
         val tracking by viewModel.planetTrackingUi.collectAsStateWithPageLifecycle()
         val planetTrackingMountAvailable by viewModel.planetTrackingMountAvailable.collectAsStateWithPageLifecycle()
         PlanetTrackingDialog(
-            ui = tracking,
+            ui = tracking.panelState(planetTrackingMountAvailable),
             recording = isRecording,
             settingsLocked = isRecording || recordingFinalizing,
             mountAvailable = planetTrackingMountAvailable,
@@ -376,6 +369,7 @@ internal fun CaptureWorkspaceScreen(
             recordFormatLabel = recordFormat.name,
             recordLimit = recordLimit,
             selectionEditable = selectionEditable,
+            canControl = canControl,
             onFrameType = viewModel::setCaptureFrameType,
             onChooseTarget = onTargets,
             onStartRecord = { viewModel.startRecording() },
@@ -495,7 +489,7 @@ internal fun CaptureWorkspaceScreen(
                                 VirtualObservationBar(viewModel, captureOverlay = true, expansion = virtualExpansion)
                             }
                             val tracking by viewModel.planetTrackingUi.collectAsStateWithPageLifecycle()
-                            PlanetTrackingBadge(tracking, isRecording) { planetDialog = true }
+                            PlanetTrackingBadge(tracking.panelState(false), isRecording) { planetDialog = true }
                             if (isRecording) {
                                 if (mountPadVisible && ((focusAssistEnabled && previewHeight < 320.dp) || shortMountPreview)) {
                                     Spacer(Modifier.height(48.dp))
@@ -694,19 +688,84 @@ internal fun CaptureWorkspaceScreen(
             PortraitCaptureControls(exposureUs, exposureMin, exposureMax, gain, gainCapability, gainWriteInProgress,
                 autoExposureMode == com.indigo.mobileobservatory.camera.AutoExposureMode.OFF, autoStretch, portraitDetails,
                 viewModel::setExposure, viewModel::setGain, viewModel::setAutoStretch, { portraitDetails = true },
-                isRecording, viewModel::stopRecording,
+                isRecording && canControl, viewModel::stopRecording,
+                canControl = canControl,
                 longExposureEnabled = longExposureEnabled, onToggleLongExposure = viewModel::toggleLongExposure,
                 safetyControls = { MountMotionStopBanner(mountMotionState, viewModel::stopMountMotion) })
         }, fullControls = {
             if (connectionState is ConnectionState.Connected) {
-                CaptureControlPanelHost(portrait, portraitDetails, isRecording, viewModel::stopRecording, { portraitDetails = false },
+                CaptureControlPanelHost(portrait, portraitDetails, isRecording && canControl, viewModel::stopRecording, { portraitDetails = false },
                     safetyControls = { MountMotionStopBanner(mountMotionState, viewModel::stopMountMotion) }) {
                     val camInfo = when (val cs = connectionState) {
                         is ConnectionState.Connected -> cs.info
                         else -> null
                     }
-                    val camName = camInfo?.name ?: "—"
+                    val offset by viewModel.offset.collectAsStateWithPageLifecycle()
+                    val offsetLabel by viewModel.offsetLabel.collectAsStateWithPageLifecycle()
+                    val offsetRange by viewModel.offsetRange.collectAsStateWithPageLifecycle()
+                    val offsetStep by viewModel.offsetStep.collectAsStateWithPageLifecycle()
                     ControlPanel(
+                        camera = ObservatoryCameraUi(
+                            connected = true,
+                            name = camInfo?.name,
+                            serialNumber = camInfo?.serialNumber,
+                            sensorName = camInfo?.sensorName,
+                            sensorWidth = camInfo?.sensorWidth ?: 0,
+                            sensorHeight = camInfo?.sensorHeight ?: 0,
+                            detectedBitDepth = detectedBitDepth,
+                            bayer = (interpretedFrameFormat ?: pixelFormat).isBayer,
+                            canSetTarget = coolingInfo?.canSetTarget == true,
+                            binningUsesHardware = binningUsesHardware,
+                            binningUsesSdk = binningUsesSdk,
+                            binningUsesSoftware = binningUsesSoftware,
+                            exposureUs = exposureUs,
+                            exposureMinUs = exposureMin,
+                            exposureMaxUs = exposureMax,
+                            gain = gain,
+                            gainCapability = gainCapability,
+                            gainBusy = gainWriteInProgress,
+                            offset = offset,
+                            offsetLabel = offsetLabel,
+                            offsetMin = offsetRange?.min,
+                            offsetMax = offsetRange?.max,
+                            offsetStep = offsetStep,
+                            binning = binning,
+                            pixelFormat = pixelFormat.name,
+                            supportedPixelFormats = supportedPixelFormats.map { it.name },
+                            readoutMode = readoutMode.name,
+                            supportedReadoutModes = supportedReadoutModes.map { it.name },
+                            usbBandwidth = usbBandwidth,
+                            usbBandwidthRange = usbBandwidthRange,
+                            imagingWidth = imagingWidth,
+                            imagingHeight = imagingHeight,
+                            supportsRoi = supportsHostRoi,
+                            supportsBinning = supportsHostRoi,
+                            roiApplying = roiApplying || (roiBusy && (hasSolarDraft || viewModel.planetTrackingEnabled)),
+                            previewPaused = previewPaused,
+                            fps = fps,
+                            autoStretch = autoStretch,
+                            flipHorizontal = flipH,
+                            flipVertical = flipV,
+                            rotationDegrees = rotation,
+                            lp750Enabled = lp750Enabled,
+                            longExposureEnabled = longExposureEnabled,
+                            longExposureProgress = longExposureProgress,
+                            exposureCountdown = exposureCountdown,
+                            exposureProgress = exposureProgressFraction,
+                            autoExposureMode = autoExposureMode.name,
+                            awbMode = awbMode.name,
+                            cfa = cameraCfa.name,
+                            coolingSupported = coolingInfo?.hasTec == true,
+                            coolerOn = coolerOn,
+                            targetTempTenths = targetTempTenths,
+                            targetTempMinTenths = coolingInfo?.targetMinTenths,
+                            targetTempMaxTenths = coolingInfo?.targetMaxTenths,
+                            sensorTempC = if (coolingInfo != null || coolerOn) sensorTempTenths / 10.0 else null,
+                            coolingPowerPct = coolingPowerPct.toDouble(),
+                            rampStatus = rampStatus,
+                        ),
+                        actions = rememberAndroidCaptureActions(viewModel),
+                        canControl = canControl,
                         fillWidth = true,
                         captureSettingsOnly = portrait,
                         activeSection = controlSection,
@@ -714,111 +773,22 @@ internal fun CaptureWorkspaceScreen(
                         manualRoi = manualRoi,
                         onToggleManualRoi = { manualRoi = !manualRoi },
                         roiBudgetControls = { StackRoiControls(viewModel) },
-                        exposureUs = exposureUs,
-                        gain = gain,
-                        gainWriteInProgress = gainWriteInProgress,
-                        usbBandwidth = usbBandwidth,
-                        usbBandwidthRange = usbBandwidthRange,
-                        pixelFormat = pixelFormat,
-                        supportedPixelFormats = supportedPixelFormats,
                         roi = draftRoi,
                         appliedRoi = roi,
-                        autoStretch = autoStretch,
-                        autoExposureMode = autoExposureMode,
-                        fps = fps,
-                        histogram = histogram,
-                        sensorWidth = sensorWidth,
-                        sensorHeight = sensorHeight,
-                        flipH = flipH,
-                        flipV = flipV,
-                        rotation = rotation,
-                        longExposureEnabled = longExposureEnabled,
-                        exposureMinFlow = viewModel.exposureUiMinUs,
-                        exposureMaxFlow = viewModel.exposureUiMaxUs,
-                        gainCapability = gainCapability ?: GainCapability(
-                            min = 0f,
-                            max = 0f,
-                            defaultValue = 0f
-                        ),
-                        longExposureProgress = longExposureProgress,
-                        cameraInfo = camInfo,
-                        cameraName = camName,
-                        showMountControls = true,
-                        mountConnectionState = mountConnectionState,
-                        mountCoordinates = mountCoordinates,
-                        mountHost = mountHost,
-                        mountPort = mountPort,
-                        mountTransport = mountTransport,
-                        mountUsbDevices = mountUsbDevices,
-                        mountUsbDeviceId = mountUsbDeviceId,
-                        mountBaudRate = mountBaudRate,
-                        mountBusy = mountBusy,
-                        mountMoveStatus = mountMoveStatus,
-                        mountSlewRate = mountSlewRate,
-                        mountTrackingEnabled = mountTrackingEnabled,
-                        detectedBitDepth = detectedBitDepth,
-                        onExposureChange = { viewModel.setExposure(it) },
-                        onGainChange = { viewModel.setGain(it) },
-                        onUsbBandwidthChange = { viewModel.setUsbBandwidth(it) },
-                        onPixelFormatChange = { viewModel.setPixelFormat(it) },
-                        readoutMode = readoutMode,
-                        supportedReadoutModes = supportedReadoutModes,
-                        onReadoutModeChange = { viewModel.setReadoutMode(it) },
+                        limits = roiLimits,
                         onRoiChange = ::updateDraftRoi,
-                        onResetRoi = { updateDraftRoi(RoiEditing.fullFrame(roiLimits)) },
                         onApplyRoi = ::applyDraftRoi,
-                        roiApplying = roiApplying || (roiBusy && (hasSolarDraft || viewModel.planetTrackingEnabled)),
-                        onAutoStretchToggle = { viewModel.setAutoStretch(it) },
-                        onAutoExposureModeChange = { viewModel.setAutoExposureMode(it) },
-                        awbMode = awbMode.ordinal,
-                        isBayerCamera = (interpretedFrameFormat ?: pixelFormat).isBayer,
-                        onAwbModeChange = { viewModel.setAwbMode(FrameProcessor.AwbMode.entries[it]) },
-                        onFlipH = { viewModel.toggleFlipH() },
-                        onFlipV = { viewModel.toggleFlipV() },
-                        onRotation = { viewModel.setRotation(it) },
-                        onToggleLongExposure = { viewModel.toggleLongExposure() },
-                        roiMinWidth = roiMinW,
-                        roiMinHeight = roiMinH,
-                        roiWidthStep = roiWidthStep,
-                        roiHeightStep = roiHeightStep,
-                        roiOffsetXStep = roiOffsetXStep,
-                        roiOffsetYStep = roiOffsetYStep,
-                        showHostRoi = supportsHostRoi,
-                        binning = binning,
-                        binningUsesHardware = binningUsesHardware,
-                        binningUsesSdk = binningUsesSdk,
-                        binningUsesSoftware = binningUsesSoftware,
-                        onBinningChange = { viewModel.setBinning(it) },
-                        coolingInfo = coolingInfo,
-                        coolerOn = coolerOn,
-                        sensorTempTenths = sensorTempTenths,
-                        targetTempTenths = targetTempTenths,
-                        coolingPowerPct = coolingPowerPct,
-                        tempHistory = tempHistory,
-                        rampStatus = rampStatus,
-                        onCoolerToggle = { viewModel.setCoolerOn(it) },
-                        onTargetTempChange = { viewModel.setTargetTemperature(it) },
-                        onStartCoolDown = { target, dur -> viewModel.startCoolDown(target, dur) },
-                        onStartWarmUp = { dur -> viewModel.startWarmUp(dur) },
-                        onStopRamp = { viewModel.stopRamp() },
+                        onFlipH = viewModel::toggleFlipH,
+                        onFlipV = viewModel::toggleFlipV,
+                        onRotation = viewModel::setRotation,
                         onSwitchCamera = { viewModel.requestConnect() },
                         onScanDevices = { viewModel.requestConnect() },
-                        onMountHostChange = { viewModel.setMountHost(it) },
-                        onMountPortChange = { viewModel.setMountPort(it) },
-                        onMountTransportChange = { viewModel.setMountTransport(it) },
-                        onMountUsbDeviceChange = { viewModel.setMountUsbDevice(it) },
-                        onMountBaudRateChange = { viewModel.setMountBaudRate(it) },
-                        onMountScanUsb = { viewModel.scanMountUsbDevices() },
-                        onMountConnect = { viewModel.connectMount() },
-                        onMountDisconnect = { viewModel.disconnectMount() },
-                        onMountReadCoordinates = { viewModel.readMountCoordinates() },
-                        onMountManualMoveStart = { viewModel.startMountManualMove(it) },
-                        onMountManualMoveStop = { viewModel.stopMountManualMove(it) },
-                        onMountStopAll = { viewModel.stopMountMotion() },
-                        onMountSlewRateChange = { viewModel.setMountSlewRate(it) },
-                        onMountTracking = { viewModel.setMountTracking(it) },
-                        onMountHome = { viewModel.goMountHome() },
-                        onMountSetHome = { viewModel.setMountHomeHere() }
+                        histogram = { HistogramView(histogramData = histogram) },
+                        tempHistory = tempHistory,
+                        mountControls = {
+                            val binding = rememberAndroidMount(viewModel)
+                            MountControlScreen(mount = binding.state, actions = binding.actions)
+                        }
                     )
                 }
             }

@@ -76,6 +76,8 @@ import com.indigo.mobileobservatory.sequence.targetAltitudeCurve
 import com.indigo.mobileobservatory.sequence.toNinaSequence
 import com.indigo.mobileobservatory.sequence.tonightWindow
 import com.indigo.mobileobservatory.ui.viewmodel.CameraViewModel
+import com.indigo.mobileobservatory.astro.EquatorialCoordinates
+import com.indigo.mobileobservatory.astro.EquatorialEpoch
 import java.time.Instant
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -297,9 +299,8 @@ fun SequenceScreen(
                 style = MaterialTheme.typography.labelMedium
             )
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            FilterChip(selected = page == "edit", onClick = { page = "edit" }, label = { Text(stringResource(R.string.sequence_edit)) })
-            FilterChip(selected = page == "status", onClick = { page = "status" }, label = { Text(stringResource(R.string.sequence_status)) })
+        SequencePageTabs(page, stringResource(R.string.sequence_edit), stringResource(R.string.sequence_status)) {
+            page = it
         }
         if (page == "edit") {
             val runningReadonly = running
@@ -370,6 +371,15 @@ fun SequenceScreen(
                         ) { runtime.updateDraft(it) }
                     }
                 } else {
+                    // Sequence targets are J2000. Only live mount readings arrive as JNOW.
+                    val pointing = remember(displayCoordinates, virtualStatus != null) {
+                        displayCoordinates?.let { value ->
+                            if (virtualStatus != null) value else {
+                                val converted = EquatorialEpoch.jnowToJ2000(EquatorialCoordinates(value.raHours * 15.0, value.decDeg))
+                                MountCoordinates((converted.raDeg / 15.0).mod(24.0), converted.decDeg)
+                            }
+                        }
+                    }
                     SequenceAdvancedEditor(
                         runtime = runtime,
                         fileAction = fileAction,
@@ -379,8 +389,8 @@ fun SequenceScreen(
                         longitudeDeg = site?.longitudeDeg,
                         chartColor = chartColor,
                         skyTarget = skyTarget,
-                        pointingRaHours = displayCoordinates?.raHours,
-                        pointingDecDeg = displayCoordinates?.decDeg,
+                        pointingRaHours = pointing?.raHours,
+                        pointingDecDeg = pointing?.decDeg,
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -461,21 +471,19 @@ fun SequenceScreen(
                             }
                         }
                     }
-                    Card(Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(12.dp)) {
-                            Text(stringResource(R.string.sequence_mount_attitude))
-                            Text("RA ${displayCoordinates?.formatRa().orEmpty()}  Dec ${displayCoordinates?.formatDec().orEmpty()}")
-                            Text(if (displayTracking == null) stringResource(R.string.tracking_unknown)
-                                else stringResource(R.string.sequence_tracking, if (displayTracking) 1 else 0))
-                            Text(stringResource(R.string.sequence_camera_temp, displaySensorTemp / 10.0, if (displayCoolerOn) 1 else 0))
-                            Text(stringResource(R.string.sequence_guide_rms, displayGuideRms, if (displayGuideRunning) 1 else 0))
-                            Text(displayFilterNames.joinToString())
-                            Row {
-                                TextButton(onClick = onOpenGuiding) { Text(stringResource(R.string.guiding)) }
-                                TextButton(onClick = onOpenAccessories) { Text(stringResource(R.string.tab_accessories)) }
-                            }
-                        }
-                    }
+                    SequenceDeviceStatusCard(
+                        ra = displayCoordinates?.formatRa().orEmpty(),
+                        dec = displayCoordinates?.formatDec().orEmpty(),
+                        tracking = displayTracking,
+                        sensorTempC = displaySensorTemp / 10.0,
+                        coolerOn = displayCoolerOn,
+                        guideRms = displayGuideRms.toDouble(),
+                        guiding = displayGuideRunning,
+                        filters = displayFilterNames,
+                        onOpenGuiding = onOpenGuiding,
+                        onOpenAccessories = onOpenAccessories,
+                        accessoriesLabel = stringResource(R.string.tab_accessories)
+                    )
                     Card(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(12.dp)) {
                             Text(stringResource(R.string.sequence_target_altitude))
@@ -656,22 +664,6 @@ private fun SequenceFileActions(
     }
 }
 
-@Composable
-private fun SequenceDisclosure(title: String, summary: String = "", content: @Composable () -> Unit) {
-    var expanded by rememberSaveable { mutableStateOf(false) }
-    TextButton(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.weight(1f), horizontalAlignment = Alignment.Start) {
-            Text(title)
-            if (summary.isNotBlank()) {
-                Text(summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-        Icon(if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-            contentDescription = stringResource(if (expanded) R.string.seq_collapse else R.string.seq_expand))
-    }
-    if (expanded) content()
-}
-
 private fun sequenceDisplayName(context: Context, uri: Uri): String? =
     context.contentResolver.query(
         uri,
@@ -686,484 +678,6 @@ private fun sequenceDisplayName(context: Context, uri: Uri): String? =
             null
         }
     }
-
-@Composable
-internal fun SimpleEditor(
-    draft: SimpleSequenceDraft,
-    enabled: Boolean,
-    rotatorConnected: Boolean,
-    skyTarget: com.indigo.mobileobservatory.sequence.SequenceSkyTarget? = null,
-    filterNames: List<String> = emptyList(),
-    onChange: (com.indigo.mobileobservatory.sequence.SimpleSequenceDraft) -> Unit
-) {
-    OutlinedTextField(
-        value = draft.title,
-        onValueChange = { onChange(draft.copy(title = it)) },
-        enabled = enabled,
-        label = { Text(stringResource(R.string.sequence_target_name)) },
-        modifier = Modifier.fillMaxWidth()
-    )
-    skyTarget?.let { sky ->
-        TextButton(onClick = {
-            onChange(draft.copy(title = sky.name, raHours = sky.raHours,
-                decDegrees = sky.decDeg, positionAngleDeg = sky.positionAngleDeg))
-        }, enabled = enabled && draft.targets.isEmpty()) {
-            Text(stringResource(R.string.sequence_from_star_map, sky.name))
-        }
-    }
-    SequenceDisclosure(stringResource(R.string.seq_coordinates),
-        if (draft.slewBefore || draft.centerBefore) stringResource(R.string.sequence_sky_target_summary,
-            draft.raHours, draft.decDegrees, draft.positionAngleDeg) else "") {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            DecimalInputField(
-                value = draft.raHours,
-                onValueChange = { onChange(draft.copy(raHours = it)) },
-                enabled = enabled,
-                label = { Text("RA") },
-                modifier = Modifier.weight(1f)
-            )
-            DecimalInputField(
-                value = draft.decDegrees,
-                onValueChange = { onChange(draft.copy(decDegrees = it)) },
-                enabled = enabled,
-                label = { Text("Dec") },
-                modifier = Modifier.weight(1f)
-            )
-            if (rotatorConnected || draft.rotateBefore) {
-                DecimalInputField(
-                    value = draft.positionAngleDeg,
-                    onValueChange = { onChange(draft.copy(positionAngleDeg = it)) },
-                    enabled = enabled,
-                    label = { Text(stringResource(R.string.sequence_position_angle)) },
-                    modifier = Modifier.weight(1f)
-                )
-            }
-        }
-    }
-    if (draft.targets.isNotEmpty()) {
-        SequenceDisclosure(stringResource(R.string.sequence_mosaic_panel_summary,
-            draft.targets.count { it.enabled }, draft.targets.size)) {
-            draft.targets.forEachIndexed { index, target ->
-                Card(Modifier.fillMaxWidth()) {
-                    Column(
-                        Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            FilterChip(
-                                selected = target.enabled,
-                                onClick = {
-                                    if (enabled) {
-                                        onChange(
-                                            draft.copy(
-                                                targets = draft.targets.mapIndexed { targetIndex, current ->
-                                                    if (targetIndex == index) {
-                                                        current.copy(enabled = !current.enabled)
-                                                    } else {
-                                                        current
-                                                    }
-                                                }
-                                            )
-                                        )
-                                    }
-                                },
-                                enabled = enabled,
-                                label = { Text(target.name) }
-                            )
-                            TextButton(
-                                onClick = {
-                                    onChange(
-                                        draft.copy(
-                                            targets = draft.targets.mapIndexed { targetIndex, current ->
-                                                current.copy(enabled = targetIndex == index)
-                                            }
-                                        )
-                                    )
-                                },
-                                enabled = enabled
-                            ) {
-                                Text(stringResource(R.string.sequence_only_this_panel))
-                            }
-                        }
-                        Text(
-                            stringResource(
-                                R.string.sequence_mosaic_panel_coordinates,
-                                target.panelRow ?: 1,
-                                target.panelColumn ?: 1,
-                                target.raHours,
-                                target.decDegrees
-                            ),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            TextButton(
-                                onClick = {
-                                    if (index > 0) {
-                                        val reordered = draft.targets.toMutableList()
-                                        val item = reordered.removeAt(index)
-                                        reordered.add(index - 1, item)
-                                        onChange(draft.copy(targets = reordered))
-                                    }
-                                },
-                                enabled = enabled && index > 0
-                            ) { Text(stringResource(R.string.sequence_move_up)) }
-                            TextButton(
-                                onClick = {
-                                    if (index < draft.targets.lastIndex) {
-                                        val reordered = draft.targets.toMutableList()
-                                        val item = reordered.removeAt(index)
-                                        reordered.add(index + 1, item)
-                                        onChange(draft.copy(targets = reordered))
-                                    }
-                                },
-                                enabled = enabled && index < draft.targets.lastIndex
-                            ) { Text(stringResource(R.string.sequence_move_down)) }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    draft.rows.forEachIndexed { index, row ->
-        Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    DecimalInputField(
-                        value = row.exposureSeconds,
-                        onValueChange = { updateRow(draft, index, row.copy(exposureSeconds = it), onChange) },
-                        enabled = enabled && row.enabled,
-                        label = { Text(stringResource(R.string.sequence_exposure)) },
-                        modifier = Modifier.weight(1f)
-                    )
-                    IntegerInputField(
-                        value = row.count,
-                        onValueChange = { updateRow(draft, index, row.copy(count = it), onChange) },
-                        enabled = enabled && row.enabled,
-                        label = { Text(stringResource(R.string.sequence_count)) },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                val rowSummary = listOfNotNull(
-                    row.filterName, row.imageType.takeUnless { it == "LIGHT" },
-                    stringResource(R.string.sequence_disabled).takeUnless { row.enabled },
-                    "Bin ${row.binX}×${row.binY}".takeUnless { row.binX == 1 && row.binY == 1 }
-                ).joinToString(" · ")
-                SequenceDisclosure(stringResource(R.string.seq_exposure_options, index + 1), rowSummary) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = row.enabled,
-                            onClick = {
-                                if (enabled) updateRow(draft, index, row.copy(enabled = !row.enabled), onChange)
-                            },
-                            enabled = enabled,
-                            label = {
-                                Text(stringResource(if (row.enabled) R.string.sequence_enabled else R.string.sequence_disabled))
-                            }
-                        )
-                        TextButton(
-                            onClick = {
-                                onChange(draft.copy(rows = draft.rows.filterIndexed { rowIndex, _ -> rowIndex != index }))
-                            },
-                            enabled = enabled
-                        ) { Text(stringResource(R.string.sequence_remove)) }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SimpleChoiceField(
-                            value = row.filterName.orEmpty(),
-                            options = listOf("", row.filterName.orEmpty()) + filterNames,
-                            optionLabel = { it.ifBlank { stringResource(R.string.sequence_camera_default) } },
-                            onSelect = { updateRow(draft, index, row.copy(filterName = it.ifBlank { null }), onChange) },
-                            enabled = enabled && row.enabled,
-                            label = stringResource(R.string.sequence_filter),
-                            modifier = Modifier.weight(1f)
-                        )
-                        SimpleChoiceField(
-                            value = row.imageType,
-                            options = listOf("LIGHT", "FLAT", "DARK", "BIAS", "SNAPSHOT"),
-                            onSelect = { updateRow(draft, index, row.copy(imageType = it), onChange) },
-                            enabled = enabled && row.enabled,
-                            label = stringResource(R.string.sequence_image_type),
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    IntegerInputField(
-                        value = row.binX,
-                        onValueChange = {
-                            val bin = it.coerceAtLeast(1)
-                            updateRow(draft, index, row.copy(binX = bin, binY = bin), onChange)
-                        },
-                        enabled = enabled && row.enabled,
-                        label = { Text(stringResource(R.string.sequence_binning)) },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OptionalIntegerInputField(
-                            value = row.gain.takeIf { it >= 0 },
-                            onValueChange = { updateRow(draft, index, row.copy(gain = it ?: -1), onChange) },
-                            enabled = enabled && row.enabled,
-                            label = { Text(stringResource(R.string.gain)) },
-                            modifier = Modifier.weight(1f)
-                        )
-                        OptionalIntegerInputField(
-                            value = row.offset.takeIf { it >= 0 },
-                            onValueChange = { updateRow(draft, index, row.copy(offset = it ?: -1), onChange) },
-                            enabled = enabled && row.enabled,
-                            label = { Text(stringResource(R.string.sequence_offset)) },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-            }
-        }
-    }
-    TextButton(onClick = {
-        if (enabled) onChange(draft.copy(rows = draft.rows + SimpleExposureRow(null, 30.0, -1, -1, 1)))
-    }, enabled = enabled) { Text(stringResource(R.string.sequence_add_row)) }
-    val context = LocalContext.current
-    val preparation = listOfNotNull(
-        R.string.sequence_cool.takeIf { draft.coolToC != null },
-        R.string.sequence_slew.takeIf { draft.slewBefore },
-        R.string.sequence_center.takeIf { draft.centerBefore },
-        R.string.sequence_rotate_to_angle.takeIf { draft.rotateBefore },
-        R.string.sequence_guide.takeIf { draft.guideBefore },
-        R.string.sequence_autofocus_before.takeIf { draft.autofocusBefore }
-    ).joinToString(" · ") { context.getString(it) }
-    SequenceDisclosure(stringResource(R.string.seq_before), preparation) {
-        ToggleLine(stringResource(R.string.sequence_slew), draft.slewBefore, enabled) { onChange(draft.copy(slewBefore = it)) }
-        ToggleLine(stringResource(R.string.sequence_center), draft.centerBefore, enabled) { onChange(draft.copy(centerBefore = it)) }
-        if (rotatorConnected || draft.rotateBefore) {
-            ToggleLine(stringResource(R.string.sequence_rotate_to_angle), draft.rotateBefore, enabled) {
-                onChange(draft.copy(rotateBefore = it))
-            }
-        }
-        ToggleLine(stringResource(R.string.sequence_guide), draft.guideBefore, enabled) { onChange(draft.copy(guideBefore = it)) }
-        ToggleLine(stringResource(R.string.sequence_autofocus_before), draft.autofocusBefore, enabled) { onChange(draft.copy(autofocusBefore = it)) }
-        OptionalDecimalInputField(
-            value = draft.coolToC,
-            onValueChange = { onChange(draft.copy(coolToC = it)) },
-            enabled = enabled,
-            label = { Text(stringResource(R.string.sequence_cool)) },
-            modifier = Modifier.fillMaxWidth()
-        )
-    }
-    SequenceDisclosure(stringResource(R.string.seq_while), draft.ditherEvery?.let {
-        stringResource(R.string.seq_every_frames, it)
-    }.orEmpty()) {
-        OptionalIntegerInputField(
-            value = draft.ditherEvery,
-            onValueChange = { onChange(draft.copy(ditherEvery = it)) },
-            enabled = enabled,
-            label = { Text(stringResource(R.string.sequence_dither_every)) },
-            modifier = Modifier.fillMaxWidth()
-        )
-        DecimalInputField(
-            value = draft.ditherPixels,
-            onValueChange = { onChange(draft.copy(ditherPixels = it)) },
-            enabled = enabled && draft.ditherEvery != null,
-            label = { Text(stringResource(R.string.sequence_dither_pixels)) },
-            modifier = Modifier.fillMaxWidth()
-        )
-    }
-    val finish = listOfNotNull(
-        R.string.sequence_altitude_end.takeIf { draft.altitudeEndDeg != null },
-        R.string.sequence_end_guide.takeIf { draft.endStopGuide },
-        R.string.sequence_end_warm.takeIf { draft.endWarm },
-        R.string.sequence_end_tracking.takeIf { draft.endStopTracking },
-        R.string.sequence_end_home.takeIf { draft.endGoHome },
-        R.string.sequence_end_cover.takeIf { draft.endCloseCover }
-    ).joinToString(" · ") { context.getString(it) }
-    SequenceDisclosure(stringResource(R.string.seq_finish), finish) {
-        OptionalDecimalInputField(
-            value = draft.altitudeEndDeg,
-            onValueChange = { onChange(draft.copy(altitudeEndDeg = it)) },
-            enabled = enabled,
-            label = { Text(stringResource(R.string.sequence_altitude_end)) },
-            modifier = Modifier.fillMaxWidth()
-        )
-        ToggleLine(stringResource(R.string.sequence_end_guide), draft.endStopGuide, enabled) { onChange(draft.copy(endStopGuide = it)) }
-        ToggleLine(stringResource(R.string.sequence_end_warm), draft.endWarm, enabled) { onChange(draft.copy(endWarm = it)) }
-        ToggleLine(stringResource(R.string.sequence_end_tracking), draft.endStopTracking, enabled) { onChange(draft.copy(endStopTracking = it)) }
-        ToggleLine(stringResource(R.string.sequence_end_home), draft.endGoHome, enabled) { onChange(draft.copy(endGoHome = it)) }
-        ToggleLine(stringResource(R.string.sequence_end_cover), draft.endCloseCover, enabled) { onChange(draft.copy(endCloseCover = it)) }
-    }
-}
-
-@Composable
-private fun DecimalInputField(
-    value: Double,
-    onValueChange: (Double) -> Unit,
-    enabled: Boolean,
-    label: @Composable () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    var text by rememberSaveable { mutableStateOf(simpleNumber(value)) }
-    val parsed = text.toDoubleOrNull()?.takeIf { it.isFinite() }
-    LaunchedEffect(value) {
-        if (text.toDoubleOrNull()?.takeIf { it.isFinite() } != value) text = simpleNumber(value)
-    }
-    OutlinedTextField(
-        value = text,
-        onValueChange = { next ->
-            text = next
-            next.toDoubleOrNull()?.takeIf { it.isFinite() }?.let(onValueChange)
-        },
-        enabled = enabled,
-        label = label,
-        isError = text.isNotBlank() && parsed == null,
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-        singleLine = true,
-        modifier = modifier
-    )
-}
-
-@Composable
-private fun OptionalDecimalInputField(
-    value: Double?,
-    onValueChange: (Double?) -> Unit,
-    enabled: Boolean,
-    label: @Composable () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    var text by rememberSaveable { mutableStateOf(value?.let(::simpleNumber).orEmpty()) }
-    val valid = text.isBlank() || text.toDoubleOrNull()?.isFinite() == true
-    LaunchedEffect(value) {
-        val current = text.toDoubleOrNull()?.takeIf { it.isFinite() }
-        if ((text.isBlank() && value != null) || (text.isNotBlank() && current != value)) {
-            text = value?.let(::simpleNumber).orEmpty()
-        }
-    }
-    OutlinedTextField(
-        value = text,
-        onValueChange = { next ->
-            text = next
-            if (next.isBlank()) onValueChange(null)
-            else next.toDoubleOrNull()?.takeIf { it.isFinite() }?.let(onValueChange)
-        },
-        enabled = enabled,
-        label = label,
-        isError = !valid,
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-        singleLine = true,
-        modifier = modifier
-    )
-}
-
-@Composable
-private fun IntegerInputField(
-    value: Int,
-    onValueChange: (Int) -> Unit,
-    enabled: Boolean,
-    label: @Composable () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    var text by rememberSaveable { mutableStateOf(value.toString()) }
-    LaunchedEffect(value) {
-        if (text.toIntOrNull() != value) text = value.toString()
-    }
-    OutlinedTextField(
-        value = text,
-        onValueChange = { next ->
-            text = next
-            next.toIntOrNull()?.let(onValueChange)
-        },
-        enabled = enabled,
-        label = label,
-        isError = text.isNotBlank() && text.toIntOrNull() == null,
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-        singleLine = true,
-        modifier = modifier
-    )
-}
-
-@Composable
-private fun OptionalIntegerInputField(
-    value: Int?,
-    onValueChange: (Int?) -> Unit,
-    enabled: Boolean,
-    label: @Composable () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    var text by rememberSaveable { mutableStateOf(value?.toString().orEmpty()) }
-    LaunchedEffect(value) {
-        val current = text.toIntOrNull()
-        if ((text.isBlank() && value != null) || (text.isNotBlank() && current != value)) {
-            text = value?.toString().orEmpty()
-        }
-    }
-    OutlinedTextField(
-        value = text,
-        onValueChange = { next ->
-            text = next
-            if (next.isBlank()) onValueChange(null) else next.toIntOrNull()?.let(onValueChange)
-        },
-        enabled = enabled,
-        label = label,
-        isError = text.isNotBlank() && text.toIntOrNull() == null,
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-        singleLine = true,
-        modifier = modifier
-    )
-}
-
-@Composable
-private fun SimpleChoiceField(
-    value: String,
-    options: List<String>,
-    onSelect: (String) -> Unit,
-    enabled: Boolean,
-    label: String,
-    modifier: Modifier = Modifier,
-    optionLabel: @Composable (String) -> String = { it }
-) {
-    var expanded by remember { mutableStateOf(false) }
-    ExposedDropdownMenuBox(
-        expanded = expanded,
-        onExpandedChange = { if (enabled) expanded = !expanded },
-        modifier = modifier
-    ) {
-        OutlinedTextField(
-            value = value,
-            onValueChange = onSelect,
-            enabled = enabled,
-            label = { Text(label) },
-            placeholder = {
-                if (value.isBlank()) Text(optionLabel(value))
-            },
-            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded) },
-            singleLine = true,
-            modifier = Modifier.menuAnchor().fillMaxWidth()
-        )
-        ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            options.distinct().forEach { option ->
-                DropdownMenuItem(
-                    text = { Text(optionLabel(option)) },
-                    onClick = {
-                        expanded = false
-                        onSelect(option)
-                    }
-                )
-            }
-        }
-    }
-}
-
-private fun simpleNumber(value: Double): String =
-    if (value % 1.0 == 0.0) value.toLong().toString() else value.toString()
-
-@Composable
-private fun ToggleLine(label: String, checked: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
-    FilterChip(selected = checked, enabled = enabled, onClick = { onChange(!checked) }, label = { Text(label) })
-}
-
-private fun updateRow(
-    draft: com.indigo.mobileobservatory.sequence.SimpleSequenceDraft,
-    index: Int,
-    row: SimpleExposureRow,
-    onChange: (com.indigo.mobileobservatory.sequence.SimpleSequenceDraft) -> Unit
-) {
-    onChange(draft.copy(rows = draft.rows.mapIndexed { rowIndex, current -> if (rowIndex == index) row else current }))
-}
 
 /** Keep each time bucket's extremes at their actual frame indices, including narrow HFR spikes. */
 internal fun sessionHfrPoints(frames: List<SessionFrame>): List<Pair<Int, Double>> = buildList {
