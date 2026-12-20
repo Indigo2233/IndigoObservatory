@@ -362,7 +362,18 @@ test('phone and optical following are mutually exclusive and stale phone samples
     f.window.MercStarMap.setPhoneFollow(true);
     f.advance(1001);
     assert.equal(f.window.MercStarMap.setPhoneOrientation(0, 0, f.now - 1001), false);
+    assert.equal(
+        f.messages.filter(m => m.method === 'onPhoneFollowChanged' && m.value === 'false').length,
+        2
+    );
+    const looksAfterStalePause = f.looks;
+    f.window.MercStarMap.setPointingCoordinates(7, 40, 'ICRF', f.now, f.now);
+    assert.equal(f.looks, looksAfterStalePause);
     assert.equal(f.window.MercStarMap.setPhoneOrientation(0, 0, f.now), false);
+    assert.equal(
+        f.messages.filter(m => m.method === 'onPhoneFollowChanged' && m.value === 'false').length,
+        2
+    );
 });
 
 test('phone browse respects pinch protection, pan pause and lifecycle shutdown', () => {

@@ -1,6 +1,8 @@
 package com.indigo.mobileobservatory.ui.components
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -34,4 +36,17 @@ fun ObservatoryWorkspaceFrame(
             }
         }
     }
+}
+
+/** Shared scrolling body for business subpages on Android and Web. */
+@Composable
+fun ObservatoryScrollablePage(content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        content = content
+    )
 }

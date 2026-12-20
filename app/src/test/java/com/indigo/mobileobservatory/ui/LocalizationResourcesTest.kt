@@ -60,6 +60,16 @@ class LocalizationResourcesTest {
         assertFalse(chinese.getValue("set_home").contains("原点"))
     }
 
+    @Test
+    fun chineseResourcesUseLocalizedHostAndCopyHeaderInfo() {
+        val chinese = stringsFrom("src/main/res/values-zh-rCN/strings.xml")
+        chinese.forEach { (key, value) ->
+            assertFalse("$key still contains Host: $value", value.contains("Host"))
+        }
+        assertEquals("复制头信息", chinese["fits_header_copy"])
+        assertEquals("主机在线客户端：%1\$d", chinese["remote_client_clients"])
+    }
+
     private fun stringsFrom(path: String): Map<String, String> {
         val file = File(path)
         assertTrue("Missing resource file: ${file.absolutePath}", file.isFile)

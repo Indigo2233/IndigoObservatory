@@ -12,8 +12,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -22,7 +20,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -61,6 +58,9 @@ import com.indigo.mobileobservatory.remote.RemoteClientState
 import com.indigo.mobileobservatory.remote.RemoteHostPhase
 import com.indigo.mobileobservatory.remote.RemoteObservatoryState
 import com.indigo.mobileobservatory.remote.RemoteSessionRole
+import com.indigo.mobileobservatory.remote.shared.RemoteHostSummaryUi
+import com.indigo.mobileobservatory.remote.shared.SharedRemoteHostPowerCard
+import com.indigo.mobileobservatory.remote.shared.SharedRemoteHostStatusCard
 import com.indigo.mobileobservatory.ui.viewmodel.CameraViewModel
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
@@ -72,6 +72,19 @@ internal fun RemoteObservatorySettingsPage(viewModel: CameraViewModel) {
     val powerManager = remember { context.getSystemService(PowerManager::class.java) }
     val state by viewModel.remoteObservatory.state.collectAsStateWithPageLifecycle()
     val clientState by viewModel.remoteClient.state.collectAsStateWithPageLifecycle()
+    val hostSummary = RemoteHostSummaryUi(
+        phaseText = remotePhaseLabel(state),
+        clients = state.clientCount,
+        networkText = if (state.useHotspot) {
+            stringResource(R.string.remote_network_hotspot) + (state.hotspotSsid?.let { " · $it" } ?: "")
+        } else {
+            stringResource(R.string.remote_network_lan)
+        },
+        addresses = state.addresses,
+        batteryPercent = state.batteryPercent,
+        externalPower = state.externalPower,
+        thermalStatus = state.thermalStatus
+    )
     var startHotspotAfterPermission by remember { mutableStateOf(false) }
     var nearbyPermissionDenied by remember { mutableStateOf(false) }
     var controlLink by rememberSaveable { mutableStateOf("") }
@@ -194,19 +207,14 @@ internal fun RemoteObservatorySettingsPage(viewModel: CameraViewModel) {
                 if (clientState.phase == RemoteClientPhase.STOPPED ||
                     clientState.phase == RemoteClientPhase.ERROR
                 ) {
+                    // One client entry opens the shared remote workspace. An existing legacy
+                    // session remains visible below and can be disconnected without being restarted.
                     Button(
                         onClick = { viewModel.openSharedRemote(controlLink) },
                         enabled = controlLink.isNotBlank(),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(stringResource(R.string.remote_open_shared_workspace))
-                    }
-                    OutlinedButton(
-                        onClick = { viewModel.remoteClient.connect(controlLink) },
-                        enabled = controlLink.isNotBlank(),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(stringResource(R.string.remote_legacy_workspace_connect))
                     }
                 } else {
                     OutlinedButton(
@@ -219,24 +227,7 @@ internal fun RemoteObservatorySettingsPage(viewModel: CameraViewModel) {
                 RemoteClientSummary(clientState)
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            AssistChip(
-                onClick = {},
-                label = { Text(remotePhaseLabel(state)) },
-                enabled = false
-            )
-            if (state.phase == RemoteHostPhase.RUNNING) {
-                AssistChip(
-                    onClick = {},
-                    label = {
-                        Text(stringResource(
-                            if (state.useHotspot) R.string.remote_network_hotspot else R.string.remote_network_lan
-                        ))
-                    },
-                    enabled = false
-                )
-            }
-        }
+        SharedRemoteHostStatusCard(hostSummary)
 
         when (state.phase) {
             RemoteHostPhase.STOPPED, RemoteHostPhase.ERROR -> {
@@ -276,7 +267,7 @@ internal fun RemoteObservatorySettingsPage(viewModel: CameraViewModel) {
         }
 
         if (state.phase == RemoteHostPhase.RUNNING) {
-            RemoteRuntimeSummary(state)
+            SharedRemoteHostPowerCard(hostSummary)
             state.hotspotSsid?.let { ssid ->
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
                     Text(
@@ -392,20 +383,6 @@ private fun RemoteClientSummary(state: RemoteClientState) {
                 message,
                 color = MaterialTheme.colorScheme.error
             )
-        }
-    }
-}
-
-@Composable
-private fun RemoteRuntimeSummary(state: RemoteObservatoryState) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(stringResource(R.string.remote_clients, state.clientCount))
-        state.batteryPercent?.let { percent ->
-            Text(stringResource(
-                R.string.remote_battery_status,
-                percent,
-                stringResource(if (state.externalPower) R.string.remote_power_external else R.string.remote_power_battery)
-            ))
         }
     }
 }

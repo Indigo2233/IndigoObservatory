@@ -3,14 +3,11 @@ package com.indigo.mobileobservatory.ui.screens
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.indigo.mobileobservatory.R
@@ -82,16 +79,15 @@ internal fun MainCameraPushToScreen(viewModel: CameraViewModel, target: SkyDirec
     var job by remember { mutableStateOf<Job?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var failureDetail by remember { mutableStateOf<String?>(null) }
-    var settings by rememberSaveable { mutableStateOf(false) }
+    var settingsOpen by remember { mutableStateOf(false) }
     var picking by rememberSaveable { mutableStateOf(false) }
     var siteDialog by rememberSaveable { mutableStateOf(false) }
     var opticsDialog by rememberSaveable { mutableStateOf(false) }
-    var expanded by rememberSaveable { mutableStateOf(false) }
     val site = rememberSavedObserverSite()?.site
     val prefs = rememberGuideDisplayPreferences()
     val snapshot = measured
     val visibility = rememberPushCaptureVisibility { job?.cancel(); measured = null }
-    val covered = settings || picking || siteDialog || opticsDialog
+    val covered = settingsOpen || picking || siteDialog || opticsDialog
     val blocked = blocker != null
     LaunchedEffect(target, solarBody, cameraId, opticsRevision, roi, bin, blocked, covered) {
         job?.cancel()
@@ -102,8 +98,6 @@ internal fun MainCameraPushToScreen(viewModel: CameraViewModel, target: SkyDirec
     fun back() {
         when {
             picking -> picking = false
-            settings -> settings = false
-            expanded -> expanded = false
             else -> { job?.cancel(); onBack() }
         }
     }
@@ -150,7 +144,7 @@ internal fun MainCameraPushToScreen(viewModel: CameraViewModel, target: SkyDirec
             append("; ").append(when {
                 opticsDialog -> "optical train setup"
                 siteDialog -> "observer site"
-                settings -> "push settings"
+                settingsOpen -> "push settings"
                 job != null -> context.getString(R.string.sse_main_solving)
                 blocker != null -> blocker
                 error != null -> context.getString(R.string.sse_main_failed)
@@ -184,66 +178,104 @@ internal fun MainCameraPushToScreen(viewModel: CameraViewModel, target: SkyDirec
             } finally { job = null }
         }
     }
-    val chart: @Composable (Modifier) -> Unit = { bounds ->
+    val sharedChart: @Composable (Modifier, (() -> Unit)?) -> Unit = { bounds, onExpand ->
         if (directions != null && snapshot != null && site != null) {
             val (from, to) = directions
             val command = PushToGuidance.compute(from.altitudeDeg, from.azimuthDeg, to.altitudeDeg, to.azimuthDeg, snapshot.fieldDeg)
             LivePushChart(from, to, site, snapshot.at, snapshot.fieldDeg, command, false, prefs.axes, false, bounds,
-                onExpand = if (expanded) null else ({ expanded = true }))
+                onExpand = onExpand)
         }
     }
-    val actions: @Composable () -> Unit = {
-        if (snapshot != null) {
-            val time = DateFormat.getTimeInstance().format(Date.from(snapshot.at))
-            Text(stringResource(R.string.sse_main_last, time), style = MaterialTheme.typography.labelMedium, color = pushSecondaryText)
-            if (result != null) {
-                Text(stringResource(R.string.sse_main_separation, PushToGuidance.formatDegrees(result.separationDeg)))
-                if (result.inExposure) Text(stringResource(R.string.sse_main_field_hit), color = pushVerifiedText)
-            } else Text(stringResource(R.string.sse_main_position, snapshot.observation.direction.raDeg / 15, snapshot.observation.direction.decDeg))
-        }
-        if (site == null && target != null && snapshot != null) {
-            Text(stringResource(R.string.sse_main_site_needed), color = pushSecondaryText)
-            TextButton(onClick = { siteDialog = true }) { Text(stringResource(R.string.wf_observer_site)) }
-        }
-        if (job != null) {
-            Text(stringResource(R.string.sse_main_solving))
-            TextButton(onClick = { job?.cancel() }) { Text(stringResource(R.string.wfp_cancel)) }
+    val opticsBlocker = stringResource(R.string.sse_main_optics_needed)
+    val databaseBlocker = stringResource(R.string.precision_goto_need_d50)
+    val opticsActionLabel = stringResource(R.string.wfc_main_optics)
+    val plateSolveActionLabel = stringResource(R.string.plate_solve)
+    val siteLabel = stringResource(R.string.wf_observer_site)
+    val siteNeededMessage = stringResource(R.string.sse_main_site_needed)
+    val blockers = if (blocker == null) emptyList() else when (blocker) {
+        opticsBlocker -> listOf(ObservatoryPushToNotice(
+            message = blocker,
+            actionLabel = opticsActionLabel,
+            onAction = { opticsDialog = true }
+        ))
+        databaseBlocker -> if (onPlateSolve != null) {
+            listOf(ObservatoryPushToNotice(
+                message = blocker,
+                actionLabel = plateSolveActionLabel,
+                onAction = onPlateSolve
+            ))
         } else {
-            if (blocker != null) Text(blocker, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            else if (snapshot == null && error == null) Text(stringResource(R.string.sse_main_first))
-            if (blocker == stringResource(R.string.sse_main_optics_needed)) {
-                OutlinedButton(onClick = { opticsDialog = true }) { Text(stringResource(R.string.wfc_main_optics)) }
-            } else if (blocker == stringResource(R.string.precision_goto_need_d50) && onPlateSolve != null) {
-                OutlinedButton(onClick = onPlateSolve) { Text(stringResource(R.string.plate_solve)) }
-            } else Button(enabled = !blocked && cameraId != null && visibility.visible, onClick = ::measure,
-                modifier = Modifier.testTag("main-push-measure")) {
-                Text(stringResource(if (snapshot == null) R.string.sse_main_capture else R.string.sse_main_retake))
-            }
+            listOf(ObservatoryPushToNotice(blocker))
         }
-        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        mountControls(snapshot?.observation?.takeIf { fresh && !blocked && !covered && visibility.visible })
+        else -> listOf(ObservatoryPushToNotice(blocker))
     }
-    PushToTaskScaffold(targetName.ifBlank { stringResource(R.string.sse_find_with_scope) }, ::back,
-        onChooseTarget = if (returnTargetName != null) onBack else ({ picking = true }), onSettings = { settings = !settings },
-        changeTargetLabel = if (returnTargetName != null) R.string.sse_recovery_original
-            else if (target == null) R.string.push_to_pick_target else R.string.push_to_change_target) { padding ->
-        if (expanded && !settings && directions != null) {
-            ExpandedPushGuide(Modifier.padding(padding).fillMaxSize(), chart, actions)
-        } else Column(Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (settings) {
-                settingsContent()
-                GuideDisplayOptions(prefs)
-                TextButton(onClick = { opticsDialog = true }) { Text(stringResource(R.string.wfc_main_optics)) }
-                TextButton(onClick = { siteDialog = true }) { Text(stringResource(R.string.wf_observer_site)) }
-                failureDetail?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-            } else {
-                if (directions != null) {
-                    Text(stringResource(R.string.sse_main_chart_label), style = MaterialTheme.typography.labelLarge)
-                    chart(Modifier.fillMaxWidth().height(220.dp))
-                }
-                actions()
-            }
-        }
+    val notices = if (site == null && target != null && snapshot != null) {
+        listOf(ObservatoryPushToNotice(
+            message = siteNeededMessage,
+            actionLabel = siteLabel,
+            onAction = { siteDialog = true }
+        ))
+    } else emptyList()
+    val solveState = when {
+        job != null -> ObservatoryPushToSolveState.SOLVING
+        error != null -> ObservatoryPushToSolveState.FAILED
+        snapshot != null -> ObservatoryPushToSolveState.READY
+        else -> ObservatoryPushToSolveState.IDLE
     }
+    val sharedResult = ObservatoryPushToResultUi(
+        state = solveState,
+        timeText = snapshot?.let { DateFormat.getTimeInstance().format(Date.from(it.at)) },
+        raDeg = snapshot?.observation?.direction?.raDeg,
+        decDeg = snapshot?.observation?.direction?.decDeg,
+        fieldWidthDeg = snapshot?.fieldDeg,
+        fieldHeightDeg = snapshot?.fieldDeg,
+        separationText = result?.separationDeg?.let { PushToGuidance.formatDegrees(it) },
+        inExposure = result?.inExposure == true,
+        message = error,
+        errorDetail = failureDetail,
+        fresh = fresh
+    )
+    val changeTarget: () -> Unit = if (returnTargetName != null) onBack else ({
+        settingsOpen = false
+        picking = true
+    })
+    val changeTargetLabel = stringResource(
+        if (returnTargetName != null) R.string.sse_recovery_original
+        else if (target == null) R.string.push_to_pick_target
+        else R.string.push_to_change_target
+    )
+    val sharedSettings: @Composable () -> Unit = {
+        settingsContent()
+        GuideDisplayOptions(prefs)
+    }
+    ObservatoryMainCameraPushToScreen(
+        title = targetName.ifBlank { stringResource(R.string.sse_find_with_scope) },
+        result = sharedResult,
+        blockers = blockers,
+        onBack = ::back,
+        onSolve = ::measure,
+        modifier = Modifier.fillMaxSize(),
+        solving = job != null,
+        canSolve = blocker == null && cameraId != null && visibility.visible && !blocked && !covered,
+        onChangeTarget = changeTarget,
+        changeTargetLabel = changeTargetLabel,
+        onCancelSolve = { job?.cancel() },
+        onOpenSite = { siteDialog = true },
+        siteLabel = siteLabel,
+        onOpenOptics = { opticsDialog = true },
+        opticsLabel = opticsActionLabel,
+        solveLabel = stringResource(if (snapshot == null) R.string.sse_main_capture else R.string.sse_main_retake),
+        notices = notices,
+        emptyHint = stringResource(R.string.sse_main_first),
+        chartLabel = stringResource(R.string.sse_main_chart_label),
+        settingsContent = sharedSettings,
+        chart = sharedChart,
+        chartVisible = directions != null,
+        mountControls = {
+            mountControls(snapshot?.observation?.takeIf { fresh && !blocked && !covered && visibility.visible })
+        },
+        notice = { LocalFieldGuideNotice.current() },
+        solveTestTag = "main-push-measure",
+        onSettingsOpenChange = { settingsOpen = it }
+    )
 }

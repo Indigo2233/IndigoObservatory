@@ -69,7 +69,22 @@ def run(dist, artifacts, chrome, *, portrait=False):
                 # The portrait navigation bar is at the edge of the Skiko canvas.
                 page.click(429, 967)
                 tap("序列", "Sequence")
-                tap("开始曝光 12.5", "Take Exposure 12.5")
+                # Compose resources can finish loading after the first frame and
+                # reflow the tree. Wait for the node's label and hit box to settle.
+                node_labels = ("开始曝光 12.5", "Take Exposure 12.5")
+                node = find(*node_labels)
+                stable = 0
+                deadline = time.monotonic() + 5
+                while stable < 5 and time.monotonic() < deadline:
+                    time.sleep(0.2)
+                    current = page.find_target(node_labels, exact=True)
+                    if current is not None and current.label == node.label and abs(current.y - node.y) < 0.5:
+                        stable += 1
+                    else:
+                        node = current or node
+                        stable = 0
+                page.click(node.x, node.y)
+                time.sleep(0.25)
                 find("复制", "Duplicate", "Copy")
                 page.click(59, 885)
                 time.sleep(0.35)
@@ -129,8 +144,9 @@ def run(dist, artifacts, chrome, *, portrait=False):
             page.scroll(150, 250, 950)
             time.sleep(0.5)
             page.screenshot(artifacts / "sequence-tree-apply.png")
-            # Apply sits directly above Discard and Start in this fixed desktop viewport.
-            page.click(page.viewport[0] / 2, page.viewport[1] - 168)
+            # The drag Popup leaves a stale accessibility subtree. Apply now sits
+            # inside the scrollable body above Discard and Start in this viewport.
+            page.click(page.viewport[0] / 2, page.viewport[1] - 144)
             wait_until(lambda: len(commands()) >= 3, timeout=4, description="apply document")
             assert commands()[2].command_type == "sequence.document.set", command_types()
             assert commands()[2].payload["expectedRevision"] == 1
@@ -157,10 +173,12 @@ def run(dist, artifacts, chrome, *, portrait=False):
             tap("全部折叠", "Collapse all")
             page.scroll(150, 250, 950)
             time.sleep(0.4)
-            find("应用到主机", "Apply to host")
-            # The start control occupies the bottom-right corner; a dirty tree
-            # must not open the confirmation or send a command.
-            page.click(page.viewport[0] - 53, page.viewport[1] - 56)
+            find("应用到主机", "Apply to host", scroll=True)
+            # Scroll the page body so the bottom action row is fully exposed.
+            page.scroll(78, 500, 240)
+            time.sleep(0.4)
+            # A dirty tree disables Start and must not open the confirmation or send a command.
+            tap("开始", "Start")
             time.sleep(0.3)
             assert page.find_target(["现在启动这份计划？", "Start this plan now?"], exact=True) is None
             with host.state.lock:
@@ -179,7 +197,9 @@ def run(dist, artifacts, chrome, *, portrait=False):
             find("全部折叠", "Collapse all")
             page.scroll(150, 250, 950)
             time.sleep(0.5)
-            page.click(page.viewport[0] - 53, page.viewport[1] - 56)
+            page.scroll(78, 500, 240)
+            time.sleep(0.4)
+            tap("开始", "Start")
             find("现在启动这份计划？", "Start this plan now?")
             find("测试曝光 12.5 s", "Test exposure 12.5 s")
             page.screenshot(artifacts / "sequence-tree-review.png")

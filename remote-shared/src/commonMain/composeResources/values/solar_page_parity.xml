@@ -1,0 +1,14 @@
+<resources>
+    <string name="solar_reconstruction_options">Output and correction</string>
+    <string name="solar_spectrum_placeholder">Choose a SER recording to preview its spectrum.</string>
+    <string name="solar_spectrum_unavailable">Spectrum unavailable. Select a line manually or retry.</string>
+    <string name="solar_reconstruction_status">Reconstruction status</string>
+    <string name="solar_scan_source_busy">This SER is still being recorded.</string>
+    <string name="solar_reconstruct_pick_line">Tap a dark line in the spectrum to select it. Use the offset to fine-tune.</string>
+    <string name="solar_reconstruct_reset_line">Automatic line</string>
+    <string name="solar_scan_manual_keeps_source">Manual reconstruction keeps its source SER.</string>
+    <string name="solar_scan_confidence">Confidence</string>
+    <string name="solar_scan_line_depth">Line depth</string>
+    <string name="solar_scan_valid_columns">Valid columns</string>
+    <string name="solar_reconstruct_spectrum">Average spectrum</string>
+</resources>

@@ -4,6 +4,7 @@ import com.indigo.mobileobservatory.remote.shared.RemoteCommands
 import com.indigo.mobileobservatory.remote.shared.RemoteConnectionPhase
 import com.indigo.mobileobservatory.remote.shared.RemoteWorkspaceController
 import com.indigo.mobileobservatory.remote.shared.RemoteWorkspaceRole
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.delay
@@ -21,7 +22,9 @@ import org.junit.Test
 class RemoteSharedWorkspaceClientTest {
     @Test
     fun sharedComposeClientClaimsReleasesAndEnforcesOneController() = runBlocking {
-        val commands = mutableListOf<RemoteCommandEnvelope>()
+        // Host commands are appended on HTTP worker threads while the test
+        // polls and snapshots them from the runBlocking thread.
+        val commands = CopyOnWriteArrayList<RemoteCommandEnvelope>()
         val host = object : RemoteHostPort {
             override fun statusJson(context: RemoteRequestContext, clients: Int): String =
                 JSONObject()
@@ -120,14 +123,18 @@ class RemoteSharedWorkspaceClientTest {
             assertFalse(rejectedSecond.isController)
             assertFalse(rejectedSecond.canControl)
             assertTrue(rejectedSecond.snapshot?.control?.held == true)
+            assertTrue(first.state.value.isController)
+            assertTrue(first.state.value.canControl)
 
             first.sendCommand(RemoteCommands.setGain(180.0))
             withTimeout(5_000) {
                 while (commands.isEmpty()) delay(20)
             }
-            assertEquals(1, commands.size)
-            assertEquals(RemoteCommand.SetGain(180.0f), commands.single().command)
-            assertTrue(commands.single().commandId.startsWith("android-"))
+            val firstCommands = commands.toList()
+            assertEquals(1, firstCommands.size)
+            val firstCommand = firstCommands.single()
+            assertEquals(RemoteCommand.SetGain(180.0f), firstCommand.command)
+            assertTrue(firstCommand.commandId.startsWith("android-"))
             val settledState = withTimeout(5_000) {
                 first.state.first { it.busyCommand == null && commands.size == 1 }
             }
@@ -186,6 +193,9 @@ class RemoteSharedWorkspaceClientTest {
 
             // An explicit release frees the seat; the waiting session must claim again.
             first.releaseControl()
+            val releasedFirst = first.state.value
+            assertFalse(releasedFirst.isController)
+            assertFalse(releasedFirst.canControl)
             withTimeout(10_000) {
                 second.state.first { it.snapshot?.control?.held == false }
             }
@@ -198,6 +208,14 @@ class RemoteSharedWorkspaceClientTest {
             withTimeout(5_000) {
                 while (commands.none { it.command == RemoteCommand.SetGain(220.0f) }) delay(20)
             }
+            assertEquals(2, commands.count { it.command is RemoteCommand.SetGain })
+
+            // After revoking its seat, the released client cannot issue commands.
+            first.sendCommand(RemoteCommands.setGain(230.0))
+            delay(150)
+            val revokedFeedback = first.state.value.feedback
+            assertNotNull(revokedFeedback)
+            assertFalse(revokedFeedback?.ok ?: true)
             assertEquals(2, commands.count { it.command is RemoteCommand.SetGain })
         } finally {
             first.close()

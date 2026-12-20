@@ -107,7 +107,8 @@ def run(page, host, report):
     wait_until(lambda: host.state.snapshot_commands()[-1].command_type == "polar.workflow",
                timeout=8, description="start confirmed motion")
     # Chrome may keep the closed dialog's AX tree. Check the rendered page
-    # and use the fixed 1850 x 1610 viewport in that case.
+    # and use the fixed 1850 x 1610 viewport in that case. The fallback
+    # coordinates target the controls in the shared polar workflow panel.
     time.sleep(1.2)
     page.screenshot(report / "alignment-result.png")
     step = host.state.snapshot_commands()[-1].payload
@@ -118,14 +119,14 @@ def run(page, host, report):
         page.click(node.x, node.y) if node else page.click(x, y)
         time.sleep(.55)
 
-    press(("Auto refresh", "自动刷新"), 1090, 675)
-    press(("Start updates", "开始刷新"), 1110, 812)
+    press(("Auto refresh", "自动刷新"), 1093, 648)
+    press(("Start updates", "开始刷新"), 1110, 778)
     wait_until(lambda: len(host.state.snapshot_commands()) == 7,
                timeout=8, description="start continuous measurement")
     time.sleep(.8)
     adjustment = host.state.snapshot_commands()[-1].payload
     assert adjustment["reference"] == 5 and adjustment["continuous"] and "distanceDeg" not in adjustment
-    press(("Stop alignment", "停止校准"), 1110, 181)
+    press(("Stop alignment", "停止校准"), 1100, 202)
     wait_until(lambda: host.state.snapshot_commands()[-1].command_type == "polar.cancel",
                timeout=5, description="stop update loop")
     assert host.state.snapshot_commands()[-1].payload["sequence"] == 6

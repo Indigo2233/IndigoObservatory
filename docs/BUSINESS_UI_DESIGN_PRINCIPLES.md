@@ -1,6 +1,6 @@
 # 业务界面设计原则
 
-> 2026-12-19。适用于 Android 本机、Android 远程客户端和 Web 远程客户端。
+> 2026-12-20。适用于 Android 本机、Android 远程客户端和 Web 远程客户端。
 > 交互与任务归属继续遵循 [全应用交互规范](INTERACTION_GUIDELINES.md) 和
 > [观测流程、导航与校准统一设计](OBSERVING_WORKFLOW_DESIGN.md)。
 
@@ -81,6 +81,10 @@ Host 仍是观测设备、任务和控制权的权威来源。客户端只维护
   和可执行的恢复入口，不只提供一个灰色按钮。
 - 全局 STOP 在所有观测工作区可达。按住移动类控件在松手、取消、切页或失去权限时
   停止，不依赖页面隐藏后的后台回调。
+- 手动方向键不触发全局 STOP 弹窗，状态提示和进度信息不得改变方向键布局或打断
+  当前按压所有权。指令成功不额外弹出成功提示，失败和运行状态沿用现有短提示。
+- 简单序列的新增或编辑草稿保存在当前会话，离线时保留并提示，不隐式上传或覆盖
+  Host；Host 修订或基线草稿变化后旧草稿失效。
 
 Host 必须在服务端执行同样的能力与权限校验。界面隐藏只用于减少干扰，不作为数据
 隔离手段。
@@ -132,6 +136,15 @@ Host 授权预览用于 JPEG、PNG、FITS、SER、PSER 和 MP4 的显示帧，�
 星图 FOV 由 Rust `optics.computeFov` 计算，Android 本机经 JNI，Android 远程与 Web
 经 Host `POST /api/v1/star-map/fov`；Web 不编译 Rust Wasm。Android 本机与远程的
 WebView 星图和 Web 的同源 iframe 星图是独立宿主实现，共用目标、视场与导航状态。
+旋转器的传感器角映射、误差和校准由 Host Rust `optics.computeSensorAngle` 执行：
+Android 本机经 JNI，Android 远程与 Web 经同一 `POST /api/v1/star-map/fov` 的
+`operation:"sensorAngle"`；Web 无本地回退，旧 Host 不支持时控件不可用。
+拍摄页与星图页的速度选择统一按 `canSetSlewRate` 门控；无能力时不显示可选菜单，
+保留当前速度读数、方向点动与松手停止。Host 文件预览帧使用合法帧索引，非法查询由
+Host 返回 400；FITS 序列目录隐藏单文件动作，并保留平台允许的复核帧、叠加与批量操作。
+手机方向传感器只用于浏览跟随，样本过期、拖动或切换跟随模式即暂停；手机姿态不构成
+光路指向，未验证光路不可启用架台跟随。地点与时间面板保持内联，保留读取、应用、取消、
+系统返回、Escape 和全部能力门控，关闭后不丢失主语义 Owner。
 
 ## 7. 迁移规则
 
@@ -158,62 +171,26 @@ WebView 星图和 Web 的同源 iframe 星图是独立宿主实现，共用目�
 - 每迁完一页，在同一批状态与控制用例下验证 Android 本机、Android 远程和 Web 远程。
 - `RemoteWorkspaceApp` 与 Android 远程共用 `RemoteWorkspaceNavigation` 和
   `ObservatoryNavigation` 返回栈。Android 本机与远程复用 `ObservatoryWorkspaceFrame`。
-  以[三端差距表](remote-client/README.md#pr-50-合并后的差距与本轮变化)跟踪进度。
+  以[远程客户端架构与三端差异](remote-client/README.md)跟踪进度。
 
-## 8. 本轮源码状态（2026-12-20，PR #50 基线 `9e0c2cb`）
+## 8. 当前实现范围与平台限制
 
-当前受审代码为 `b56db857be6f5014cb5d893ee9d7ab24ac476f89`（`review3.log` 无新发现）。分项实测与复审记录见
-[验证记录](remote-client/05-validation.md#合并后验收结果)；最终 Web 12/12 组与 S22 最终独立包均通过，本轮受审代码验收完成；Safari 与真实器材长时验收另列。
+共享页面与组件已覆盖主要观测业务，入口按业务统一：
 
-- Android 本机、Android 远程和 Web 远程共用导航模型、状态接口和 `ObservatoryWorkspaceFrame`；Android 本机的
-  `ObservatoryShell`/`CameraScreen` 壳层与未迁移原生页面仍独立维护。页面参数保存来源、
-  太阳标签、媒体选择和后期素材；Tools 后期入口只复用无来源任务，Media 入口绑定具体
-  `ObservatoryMediaItem` 和稳定文件 ID，避免工具与媒体任务互相劫持。
-- 拍摄页接入共享预览工具、对焦辅助、太阳 ROI 推荐和虚拟观测菜单。Host 对焦接口
-  `/api/v1/focus/preview` 在已下发主画面序号和 ROI 上调用 Rust `planetary_stack`，
-  受 `camera.preview.focus` 门控；Android 本机焦点读数同样来自本机 Rust。旧 Host
-  缺少能力时不显示对应操作。
-- 星图页接入共享视场表单、星图时间、叠加层锁定、手机跟随和平台能力服务。FOV 由
-  Rust `observatory_domain` 的 `optics.computeFov` 计算，Android 本机走 JNI，
-  Android 远程与 Web 通过 `POST /api/v1/star-map/fov` 请求 Host；接口只接受活动
-  控制端、同源 JSON 和 8,192 字符以内请求。Android 远程通过平台适配器提供方向传感器
-  和会话相机光学几何；Android 使用 WebView、Web 使用同源 iframe 作为独立星图宿主，
-  Web 不编译 Rust Wasm。按下/松开状态由共享 `StarMapPage` 监听并通过 `onHudPointerStateChange`
-  传给本机与远程星图页，按住期间保持面板，松开重新计时。
-- 设备设置页共用字段与保存流程。Host 负责权限、字段投影和持久化；旋转器分步保存并
-  逐项回读，失败、换机、断开或撤权时显示部分保存和当前读回。系统权限留在 Host。
-- 影像页共享受控预览帧播放，原片下载仍取一次性票据。编辑只允许 JPG/JPEG/PNG/FIT/FITS；
-  Android 经平台槽位下载授权副本后复用原生编辑和 SER/PSER 后期叠加，结果在页内复用
-  `PlayerScreen` 并处理任务缓存生命周期；Web 提供预览、播放、下载和上传，编辑与后期
-  入口显式不可用。
-- **仍独立的业务代码与适配。** 共享层覆盖导航/状态/动作契约、远程页面和部分共享组件；
-  Android 本机仍维护 `ObservatoryShell`/`CameraScreen` 及原生拍摄、星图宿主、序列、叠加、
-  极轴、太阳等页面和旧版远程工作台。Host 的设备驱动、任务编排、HTTP/文件/对焦/FOV 端点
-  和前台服务，Android 的 WebView、`MainActivity` 槽位、任务缓存/文件选择，以及 Web 的
-  iframe、浏览器下载/上传和无 Rust 计算均属独立适配；不能称为全应用只有一份实现。
+- 壳层与导航：`ObservatoryWorkspaceFrame`、`ObservatoryWorkspaceRouting`、`ObservatoryNavigation`、`RemoteWorkspaceNavigation`、`ObservatoryToolsScreen`。Android 本机由 `ObservatoryShell`/`CameraScreen` 提供本机会话和兼容入口，Android 远程与 Web 进入同一 `SharedRemoteWorkspace` 和 `RemoteWorkspaceApp`。
+- 拍摄：`ObservatoryCapturePage`、`ObservatoryCaptureScreen`、`CapturePagePlatform`、`ControlPanel`、`CapturePreviewLayout`、`RecordBar`、`CameraPreviewTools`、`CaptureMountPad` 和虚拟观测菜单。速度选择通过 `canSetSlewRate` 门控；无能力时保留当前速度读数、方向点动和松手停止；指令成功不额外弹提示。
+- 目标库：`ObservatoryTargetLibraryPage` 是共享全屏目标库入口，Android 本机 `TargetLibraryScreen`、Android 远程/Web 工作区和星图内选择复用同一页面；旧 `ObservatoryTargetLibraryDialog` 已移除。
+- 导星：`GuideWorkspace` 提供唯一共享页面，本机 `GuideScreen` 与远程 `ObservatoryGuideScreen` 都调用 `GuidePage`，共用 `GuideWorkbench`、`SharedGuideImage`、`SharedGuidePlots`、`GuideStarPanel`、`GuideStarSummary` 和 `SharedGuideSettingsDialog`。
+- 序列：`SequenceWorkspace` 提供唯一共享页面，本机与远程分别绑定运行树和 Host 修订，共用 `SimpleEditor`、`SharedSequenceAdvancedEditor`、确认、状态、历史和执行入口。确认绑定会话、控制代次、修订、草稿和运行条件，变化后失效并在发送前复核；远程简单草稿的新增或编辑保存在本地，离线时提示保留，不隐式上传。
+- 器材与设置：`ObservatoryEquipmentScreen`、`ObservatoryEquipmentSettingsPage`、`MountControlScreen`、`SharedMountControlScreen`、`MountManualControlCard` 共享；地点与时间使用内联 `MountSiteTimePanel`，保留读取、应用、取消、返回/Escape 与全部能力门控。Host 投影并校验保存字段，Android USB/蓝牙/定位/通知权限留在平台层；旋转器分步保存逐项读回并提示部分结果。赤道仪入口进入器材控制，星图快捷面板由显式操作打开。
+- 影像与 FITS：`ObservatoryMediaScreen`、`ObservatoryMediaDetailScreen`、`ObservatoryMediaDetailModels`、`ObservatoryMediaPlayer`、`MediaParityPolicy` 共享；旧 `MediaFileBrowser` 与 `MediaBatchActions` 已移除。非目录 JPG/JPEG/PNG/FIT/FITS 可编辑，Android 本机 `onLocalEdit` 槽位可打开可编辑 JPG，FTS 仅经 Host 预览；普通文件保留预览、下载、解析和平台编辑入口，Android 本机保留单文件分享。FITS 序列目录以 `scope=fits-sequence` 虚拟条目展示，单文件分享、重命名、编辑、下载和解析隐藏；Android 本机用 `AndroidMediaWorkspace`、`LocalMediaDetailAdapter`、`MediaBatchViewModel` 提供复核帧、FITS 叠加和批量分享/导出/移入回收站。远程使用授权预览帧和一次性票据，远程协议不提供本机批量归档槽位；Web 无编辑/后期叠加槽位。
+- 叠加、解析、极轴与太阳：`SharedStackWorkflowScreen`、`SharedPlateSolvePage`、`SharedPolarWorkflowPage`、`ObservatorySolarScanScreen`/`ObservatorySolarWorkflow` 等共享页面由三端适配器绑定；Host 负责叠加、解析、极轴、太阳重建和文件，浏览器不执行本地 Rust。
+- 星图、推镜与观测地点：`ObservatoryStarMapScreen`、`StarMapPage`、`StarMapHud`、`StarMapFovSheet`、`StarMapPageSensorAngle`、`StarMapPlatform`、`ObservatoryMainCameraPushToScreen`、`ObservatoryUnsupportedPushToScreen`、`ObserverSiteDialog`、`StarMapPlatformSiteStore` 共享交互和表单。Android 远程通过 `ProvideAndroidStarMapPlatform` 与 `StarMapPhoneOrientation` 接入方向传感器；手机姿态只驱动浏览跟随，样本过期、拖动或切换模式即暂停，未验证光路不可启用架台跟随。FOV 由 `optics.computeFov` 计算，Android 本机走 JNI，Android 远程与 Web 走 Host `POST /api/v1/star-map/fov`。主相机远程推镜请求 Host 当前帧解析，辅助推镜明确显示不支持；Android 本机提供手机定位，远程/Web 使用客户端手动观测地点。星图速度选择与拍摄页共用 `canSetSlewRate` 门控。
+- 旋转器角度校准：`SensorAngleRuntime.kt`、`SensorAngleUiHost.kt` 与 `StarMapPageSensorAngle` 共用输入、求值和显示；Android 本机经 JNI 调用 Rust `optics.computeSensorAngle`，Android 远程与 Web 经 Host `POST /api/v1/star-map/fov` 的 `operation:"sensorAngle"` 调用 Host Rust。Web 无本地回退，旧 Host 不支持时控件不可用；远端会话、Host 连接或控制权变化清空旧结果。
 
-### 2026-12-20 分项验收里程碑
+权限与平台边界：Host 独占设备驱动、控制席位、任务调度与恢复、科学计算、授权预览帧、文件存储和精确观测地点管理；观看端只接收公开状态及允许画面，共享页面按 `canControl` 和平台能力隐藏或禁用写入动作，Host 再校验。Android 本机、Android 远程和 Web 的差异限定在会话适配、WebView/iframe 宿主、预览/图表渲染、方向传感器、文件/MediaStore/批量归档、编辑槽位、通知和系统权限。旧版远程工作台与 `ObservatoryShell` 兼容路径保留。
 
-- `planetary_stack` Rust 测试 17/17、`observatory_domain` Rust 测试 42/42 通过，覆盖
-  对焦测量、预览亮度 16 位、星图光学 FOV 与无效几何拒绝。
-- 应用 2175 项、共享 114 项 JVM 测试通过，均为 0 失败、0 错误、0 跳过（`emu6`/XML 核对）。
-- API 34 x86_64 模拟器仪器测试：`instrument3.log` 15 项（星图面板 14 项 + NINA 往返 1 项）
-  与 `instrument4.log` 117 项均 OK、无跳过；NINA 一项重复，去重后 131 项唯一并已确认导出。
-  模拟器 APK 内嵌 Web 资源沿用此前产物，最终浏览器验收见下条。
-- 最终 Web 验收：`webFinal.log` 12/12 组通过，Wasm `7ea8690c9aca84cc90ec.wasm`，Chromium 使用
-  模拟 Host；赤道仪与竖屏点动各 9/9。`final-web-media_frames.log` 覆盖连续前后步进、长按释放
-  停止、滑块定位、播放/暂停/续播、MP4 节拍、FITS 静帧、撤权停止并关闭播放器及返回。
-- S22 最终验收：SM-S9010 独立测试包 `v1.2.0-sequence` build 80，APK SHA-256
-  `5C27734C0EC0CE96552B16F59EE73A3BCBF05CEA75F0FB39A21450BC5C8F5A05`，包内 Wasm 与浏览器
-  验证产物逐字节相同；`liveFinal.log` 可见 Chromium 与 S22 全通过，含两次 JPEG 预览
-  （每次 HTTP 200、8,409 字节）、赤道仪详情、返回、控制释放转只读与星图显式导航。
-- 旧包 S22 独立包 `v1.2.0-sequence` build 80（APK SHA-256 `986546F0A1DE3EA2D3C781E4266892C772D68CC5164A32A085B02EF363FD476E`，
-  浏览器 Wasm `b50308c8275a411da63b.wasm`）经 `live6.log` 验证了两次 JPEG 授权预览（每次 8,409 字节、
-  HTTP 200）与返回、五个工作区、赤道仪详情和控制释放。该旧包早于复审修复，结果保留为历史，不计为最终包。
-- 旧包 `webS22.log` 11/12 组通过，`media_frames` 连续上一帧在帧 98 超时失败；该旧包结果保留为历史。
-  最终 Web 版 `webFinal.log` 已通过 12/12 组。
-- `review2.log` 在 `bffa2ab` 上确认初审六项全部修复；`review3.log` 在 `b56db85` 上无新发现。
-  Safari 和真实器材长时验收另列。
+**平台限制与验证：** Web 客户端不编译 Rust Wasm，没有本地对焦、FOV、旋转器角度、解析、导星、叠加、太阳算法和编辑/后期叠加槽位，也没有 Android 文件选择器、通知、方向传感器和本地缓存；远程辅助相机推镜明确显示不支持。Host 文件预览帧要求合法帧索引，非法查询返回 400；FITS 序列目录不作为单文件处理，远程协议不提供本机批量归档。旧 Host 缺少能力时按能力提示不可用或受限降级。已确认的编译、JVM、生产 Wasm、严格 CSP 13/13 组与 S22 真机可见 Chromium 结果见[验证顺序](remote-client/05-validation.md)；Android 模拟器最终结果待填。
 
 ## 9. 文案与信息密度
 

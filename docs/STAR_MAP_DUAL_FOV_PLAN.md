@@ -1,6 +1,6 @@
 # 星图：主镜 / 导星视场与指向来源
 
-> 2026-10-13，核对基线：`7485d04`。主镜/导星双配置、当前/目标天球投影、传感器位置角和马赛克已有实现。本文替代旧的 M1a/M1b 待选草案；新指向来源接入尚未实现，跟踪 [TODO](../TODO.md) 事项 6c 与 WF-09。
+> 2026-10-13，核对基线：`7485d04`。主镜/导星双配置、当前/目标天球投影、传感器位置角和马赛克已有实现。本文替代旧的 M1a/M1b 待选草案；指向来源与校准实施状态跟踪 [TODO](../TODO.md) 事项 6c 与 WF-06/09，跨端边界见[远程客户端架构](remote-client/README.md)。
 > 功能归属和交互见 [统一设计](OBSERVING_WORKFLOW_DESIGN.md)，手机/辅助光路关系见 [指向方案](PHONE_PLATE_SOLVE_PLAN.md)。
 
 ## 1. 保留已有约定
@@ -17,7 +17,7 @@
 | 板解焦距 | 只有在导星且为相机时明确修改视场焦距，才写 `plate_focal_length_mm`；批量保存偏好不覆盖它 |
 | 行为 | 切显示光路不改变目标、不发 GOTO/SYNC、不自动改变拍摄参数；真实参考源变更要显式选择并验证 |
 
-现有 [StarMapOpticsTrain](../app/src/main/java/com/indigo/mobileobservatory/astro/StarMapOpticsTrain.kt) 表达视场配置，[SensorAngleCalibration](../app/src/main/java/com/indigo/mobileobservatory/astro/SensorAngleCalibration.kt) 表达像面/旋转器角度关系，都不能单独证明两条光路同轴或手机已对准镜筒。
+现有 [StarMapOpticsTrain](../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/astro/StarMapOpticsTrain.kt) 表达视场配置。旋转器角度映射与校准由 Host Rust `optics.computeSensorAngle` 执行，共享请求和界面求值位于 [SensorAngleRuntime.kt](../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/astro/SensorAngleRuntime.kt) 与 [SensorAngleUiHost.kt](../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/SensorAngleUiHost.kt)；Android 本机经 JNI，Android 远程与 Web 经 `POST /api/v1/star-map/fov` 的 `operation:"sensorAngle"`。视场配置与旋转器角度关系都不能单独证明两条光路同轴或手机已对准镜筒。
 
 ## 2. 当前框、目标框与构图预览
 

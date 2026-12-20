@@ -2,7 +2,9 @@ package com.indigo.mobileobservatory.ui
 
 import android.app.Application
 import android.content.res.Configuration
+import android.os.LocaleList
 import android.view.ContextThemeWrapper
+import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Button
@@ -72,18 +74,36 @@ class GuideScreenInstrumentedTest {
     }
 
     @Test fun openingGuidingThroughTheChineseApplicationShell() {
+        val previousLocale = Locale.getDefault()
+        val previousLocales = LocaleList.getDefault()
         val config = Configuration(compose.activity.resources.configuration).apply { setLocale(Locale.SIMPLIFIED_CHINESE) }
         val localized = ContextThemeWrapper(compose.activity, 0).apply { applyOverrideConfiguration(config) }
-        compose.setContent { CompositionLocalProvider(LocalContext provides localized, LocalConfiguration provides config) {
-            MobileObservatoryTheme { CameraScreen(vm) }
-        } }
-        compose.onNodeWithTag("workspace-TOOLS").performClick()
-        repeat(2) {
-            compose.onNodeWithTag("tool-guide").performScrollTo().performClick()
-            compose.onNodeWithTag("guide-image").assertIsDisplayed()
-            compose.onNodeWithTag("guide-graph").assertIsDisplayed()
-            compose.onNodeWithContentDescription(localized.getString(R.string.back)).performClick()
-            compose.onNodeWithTag("workspace-TOOLS").assertIsSelected()
+        Locale.setDefault(Locale.SIMPLIFIED_CHINESE)
+        LocaleList.setDefault(LocaleList.forLanguageTags("zh-CN"))
+        try {
+            compose.setContent {
+                val resultRegistryOwner = checkNotNull(LocalActivityResultRegistryOwner.current) {
+                    "Guide test requires the activity result registry owner"
+                }
+                CompositionLocalProvider(
+                    LocalActivityResultRegistryOwner provides resultRegistryOwner,
+                    LocalContext provides localized,
+                    LocalConfiguration provides config
+                ) {
+                    MobileObservatoryTheme { CameraScreen(vm) }
+                }
+            }
+            compose.onNodeWithTag("workspace-TOOLS").performClick()
+            repeat(2) {
+                compose.onNodeWithTag("tool-guide").performScrollTo().performClick()
+                compose.onNodeWithTag("guide-image").assertIsDisplayed()
+                compose.onNodeWithTag("guide-graph").assertIsDisplayed()
+                compose.onNodeWithContentDescription(localized.getString(R.string.back)).performClick()
+                compose.onNodeWithTag("workspace-TOOLS").assertIsSelected()
+            }
+        } finally {
+            Locale.setDefault(previousLocale)
+            LocaleList.setDefault(previousLocales)
         }
     }
 }

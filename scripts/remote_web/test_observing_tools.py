@@ -135,7 +135,7 @@ def solve(host, page, work, command):
     opts = dict(useMountHint=True, searchRadiusDeg=30, blindFallback=False,
                 focalLengthMm=420, pixelSizeUm=3.76)
     solve_button = command(("Solve", "解析"), "camera.solveCurrent", **opts)
-    click(page, ("Choose Host image", "选择 Host 图像"))
+    click(page, ("Choose Host image", "选择主机图像"))
     page.wait_for_target(("M42.fits",))
     assert page.find_target(("Mars.ser",)) is None
     click(page, ("M42.fits",))
@@ -155,10 +155,11 @@ def solve(host, page, work, command):
     })()""")
     page.scroll(650, 820, 1500)
     time.sleep(.4)
-    # In Chrome the closed picker may still own the AX tree. The result
-    # button is full-width in the fixed 1640 × 1200 landscape viewport.
+    # In Chrome the closed picker may still own the AX tree. The shared
+    # result card's view-framing button is full-width in the fixed
+    # 1640 × 1200 landscape viewport.
     view = page.find_target(("Open in star map", "在星图中查看", "转到星图"))
-    page.click(view.x, view.y) if view else page.click(850, 1080)
+    page.click(view.x, view.y) if view else page.click(850, 1032)
     calls = wait_until(lambda: page.evaluate(
         "window.skyCalls.some(c => c[0] === 'setCurrentRectFovOverlay') && window.skyCalls"),
         timeout=35, description="Stellarium solved frame")

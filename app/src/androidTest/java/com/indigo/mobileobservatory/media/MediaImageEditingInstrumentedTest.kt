@@ -57,8 +57,26 @@ class MediaImageEditingInstrumentedTest {
         val preview = MediaImageEditing.renderPreview(prepared, settings)
         try {
             val x = 7
+            // The bounded FITS preview averages each 2x2 source block before tone processing.
+            val expectedSamples = IntArray(3) { channel ->
+                var sum = 0
+                var count = 0
+                for (sy in 0 until 2) for (sx in 0 until 2) {
+                    sum += original.unsigned(((sy * original.width) + x * 2 + sx) * 3 + channel)
+                    count++
+                }
+                (sum + count / 2) / count
+            }
+            val previewIndex = (0 * prepared.preview.width + x) * prepared.preview.channels
+            for (c in 0..2) {
+                assertEquals(expectedSamples[c], prepared.preview.unsigned(previewIndex + c))
+            }
+            val averaged = MediaImagePixels(
+                1, 1, 3, ShortArray(3) { expectedSamples[it].toShort() }, prepared.preview.range
+            )
+            MediaImageProcessing.apply(averaged, settings, prepared.lpGains, prepared.window)
             val pixel = preview.getPixel(x, 0)
-            for (c in 0..2) assertEquals((expected.unsigned(x * 2 * 3 + c) + 128) / 257,
+            for (c in 0..2) assertEquals((averaged.unsigned(c) + 128) / 257,
                 (pixel ushr (16 - c * 8)) and 255)
         } finally { preview.recycle() }
         assertArrayEquals(hash, digest(source))
@@ -117,8 +135,15 @@ class MediaImageEditingInstrumentedTest {
             PlayerScreen(File(root, "recordings"), captures, initialFile = source, onBack = {})
         } }
         val edit = context.getString(R.string.media_edit_action)
-        compose.waitUntil(15_000) { compose.onAllNodes(hasContentDescription(edit) and isEnabled()).fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithContentDescription(edit).performClick()
+        compose.waitUntil(15_000) {
+            compose.onAllNodes(
+                hasTestTag("media-edit-toggle") and hasContentDescription(edit) and isEnabled()
+            ).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithTag("media-edit-toggle")
+            .assert(hasContentDescription(edit))
+            .assertIsEnabled()
+            .performClick()
         val save = context.getString(R.string.media_edit_export_fit)
         compose.waitUntil(15_000) { compose.onAllNodesWithText(save).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText(save).performScrollTo().assertIsEnabled().performClick()
@@ -127,6 +152,10 @@ class MediaImageEditingInstrumentedTest {
         compose.waitUntil(15_000) { compose.onAllNodesWithText(context.getString(R.string.media_edit_view_saved)).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText(context.getString(R.string.media_edit_view_saved)).performScrollTo().performClick()
         compose.waitUntil(15_000) { compose.onAllNodesWithText(result.name).fetchSemanticsNodes().isNotEmpty() }
+        compose.waitUntil(15_000) {
+            compose.onAllNodes(hasContentDescription(context.getString(R.string.image_desc)))
+                .fetchSemanticsNodes().isNotEmpty()
+        }
         compose.onNodeWithContentDescription(context.getString(R.string.image_desc)).assertIsDisplayed()
         assertEquals(3, MediaImageFitsCodec.read(result).image.channels)
         assertTrue(source.isFile)

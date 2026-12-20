@@ -28,6 +28,7 @@ import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import com.indigo.mobileobservatory.remote.shared.resources.*
 import com.indigo.mobileobservatory.ui.components.DeviceStatusCode
+import com.indigo.mobileobservatory.ui.components.ObservatoryPopupBackHandler
 import com.indigo.mobileobservatory.ui.components.deviceStatusColor
 import com.indigo.mobileobservatory.ui.components.formatDec
 import com.indigo.mobileobservatory.ui.components.formatDecimal
@@ -285,94 +286,114 @@ private fun MountDeviceCard(
         }
     }
     if (showSiteTime && mount.canUseSiteTime) {
-        MountSiteTimeDialog(mount, actions, onDismiss = { showSiteTime = false })
+        MountSiteTimePanel(mount, actions, onDismiss = { showSiteTime = false })
     }
 }
 
+/**
+ * In-composition site/time panel. Compose Web 1.9.3 detaches its accessibility
+ * listener from the main semantics owner when a Dialog layer closes, so the
+ * shared remote flow keeps this panel in the same composition instead.
+ */
 @Composable
-private fun MountSiteTimeDialog(mount: ObservatoryMountUi, actions: ObservatoryMountActions, onDismiss: () -> Unit) {
+private fun MountSiteTimePanel(mount: ObservatoryMountUi, actions: ObservatoryMountActions, onDismiss: () -> Unit) {
     val scope = rememberCoroutineScope()
     var syncing by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val ready = mount.canRead && !syncing
     val local = mount.siteUsesLocalConfiguration
     val failed = stringResource(Res.string.mount_location_failed)
-    AlertDialog(
-        onDismissRequest = { if (!syncing) onDismiss() },
-        title = { Text(stringResource(Res.string.wf_mount_site_time)) },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (mount.canStopMotion) MountMotionStopBanner(mount.toMountMotionState(), actions::stopMountMotion)
-                if (mount.readOnly == true) Text(stringResource(Res.string.wf_mount_read_only_hint),
-                    style = MaterialTheme.typography.bodySmall)
-                Text(stringResource(Res.string.sync_site_hint), style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-                FilledTonalButton(onClick = { actions.readMountSite(); onDismiss() },
-                    enabled = ready && mount.canReadSite, modifier = Modifier.fillMaxWidth()) {
-                    Text(stringResource(if (local) Res.string.wf_mount_read_app_site else Res.string.mount_to_app))
+    Surface(
+        modifier = Modifier.fillMaxWidth().testTag("mount-site-time-panel"),
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        tonalElevation = 2.dp
+    ) {
+        ObservatoryPopupBackHandler(enabled = !syncing, onBack = onDismiss)
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    stringResource(Res.string.wf_mount_site_time),
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(onClick = onDismiss, enabled = !syncing) {
+                    Text(stringResource(Res.string.cancel))
                 }
-                if (mount.canUsePhoneSite) {
-                    FilledTonalButton(
-                        onClick = {
-                            syncing = true
-                            error = null
-                            scope.launch {
-                                try {
-                                    actions.syncPhoneSite()
-                                    onDismiss()
-                                } catch (cancelled: CancellationException) {
-                                    throw cancelled
-                                } catch (failure: Exception) {
-                                    error = failure.message ?: failed
-                                } finally {
-                                    syncing = false
-                                }
-                            }
-                        },
-                        enabled = ready && mount.canSubmitSite,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        if (syncing) {
-                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                            Spacer(Modifier.width(6.dp))
-                        }
-                        Text(stringResource(if (local) Res.string.wf_mount_phone_to_app_site else Res.string.phone_to_mount))
-                    }
-                } else if (mount.canSetSite) {
-                    // No client GPS on the shared remote workspace. Submit explicit coordinates to the connected phone.
-                    var lat by remember { mutableStateOf(mount.siteLatitudeDeg?.toString().orEmpty()) }
-                    var lon by remember { mutableStateOf(mount.siteLongitudeDeg?.toString().orEmpty()) }
-                    val latitude = lat.toDoubleOrNull()?.takeIf { it in -90.0..90.0 }
-                    val longitude = lon.toDoubleOrNull()?.takeIf { it in -180.0..180.0 }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(lat, { lat = it }, label = { Text(stringResource(Res.string.mount_latitude)) },
-                            singleLine = true, modifier = Modifier.weight(1f))
-                        OutlinedTextField(lon, { lon = it }, label = { Text(stringResource(Res.string.mount_longitude)) },
-                            singleLine = true, modifier = Modifier.weight(1f))
-                    }
-                    FilledTonalButton(onClick = {
-                        if (latitude != null && longitude != null) {
-                            actions.setMountSite(latitude, longitude)
-                            onDismiss()
-                        }
-                    }, enabled = ready && latitude != null && longitude != null && mount.canSubmitSite,
-                        modifier = Modifier.fillMaxWidth()) {
-                        Text(stringResource(if (local) Res.string.mount_save_app_site else Res.string.mount_write_site))
-                    }
-                }
-                FilledTonalButton(onClick = { actions.readMountTime(); onDismiss() },
-                    enabled = ready && mount.canReadTime, modifier = Modifier.fillMaxWidth()) {
-                    Text(stringResource(Res.string.mount_time_to_app))
-                }
-                FilledTonalButton(onClick = { actions.syncMountTime(); onDismiss() },
-                    enabled = ready && mount.canChangeMotion && mount.canWriteTime, modifier = Modifier.fillMaxWidth()) {
-                    Text(stringResource(Res.string.phone_time_to_mount))
-                }
-                if (!mount.canReadTime && !mount.canWriteTime) Text(stringResource(Res.string.mount_time_sync_unsupported),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
             }
-        },
-        confirmButton = { TextButton(onClick = onDismiss, enabled = !syncing) { Text(stringResource(Res.string.cancel)) } }
-    )
+            if (mount.canStopMotion) MountMotionStopBanner(mount.toMountMotionState(), actions::stopMountMotion)
+            if (mount.readOnly == true) Text(stringResource(Res.string.wf_mount_read_only_hint),
+                style = MaterialTheme.typography.bodySmall)
+            Text(stringResource(Res.string.sync_site_hint), style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            FilledTonalButton(onClick = { actions.readMountSite(); onDismiss() },
+                enabled = ready && mount.canReadSite, modifier = Modifier.fillMaxWidth()) {
+                Text(stringResource(if (local) Res.string.wf_mount_read_app_site else Res.string.mount_to_app))
+            }
+            if (mount.canUsePhoneSite) {
+                FilledTonalButton(
+                    onClick = {
+                        syncing = true
+                        error = null
+                        scope.launch {
+                            try {
+                                actions.syncPhoneSite()
+                                onDismiss()
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (failure: Exception) {
+                                error = failure.message ?: failed
+                            } finally {
+                                syncing = false
+                            }
+                        }
+                    },
+                    enabled = ready && mount.canSubmitSite,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    if (syncing) {
+                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(6.dp))
+                    }
+                    Text(stringResource(if (local) Res.string.wf_mount_phone_to_app_site else Res.string.phone_to_mount))
+                }
+            } else if (mount.canSetSite) {
+                // No client GPS on the shared remote workspace. Submit explicit coordinates to the connected phone.
+                var lat by remember { mutableStateOf(mount.siteLatitudeDeg?.toString().orEmpty()) }
+                var lon by remember { mutableStateOf(mount.siteLongitudeDeg?.toString().orEmpty()) }
+                val latitude = lat.toDoubleOrNull()?.takeIf { it in -90.0..90.0 }
+                val longitude = lon.toDoubleOrNull()?.takeIf { it in -180.0..180.0 }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(lat, { lat = it }, label = { Text(stringResource(Res.string.mount_latitude)) },
+                        singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(lon, { lon = it }, label = { Text(stringResource(Res.string.mount_longitude)) },
+                        singleLine = true, modifier = Modifier.weight(1f))
+                }
+                FilledTonalButton(onClick = {
+                    if (latitude != null && longitude != null) {
+                        actions.setMountSite(latitude, longitude)
+                        onDismiss()
+                    }
+                }, enabled = ready && latitude != null && longitude != null && mount.canSubmitSite,
+                    modifier = Modifier.fillMaxWidth()) {
+                    Text(stringResource(if (local) Res.string.mount_save_app_site else Res.string.mount_write_site))
+                }
+            }
+            FilledTonalButton(onClick = { actions.readMountTime(); onDismiss() },
+                enabled = ready && mount.canReadTime, modifier = Modifier.fillMaxWidth()) {
+                Text(stringResource(Res.string.mount_time_to_app))
+            }
+            FilledTonalButton(onClick = { actions.syncMountTime(); onDismiss() },
+                enabled = ready && mount.canChangeMotion && mount.canWriteTime, modifier = Modifier.fillMaxWidth()) {
+                Text(stringResource(Res.string.phone_time_to_mount))
+            }
+            if (!mount.canReadTime && !mount.canWriteTime) Text(stringResource(Res.string.mount_time_sync_unsupported),
+                color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+            error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+        }
+    }
 }

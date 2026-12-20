@@ -19,34 +19,13 @@ import android.os.Looper
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.BackHandler
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
-import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -93,8 +72,6 @@ import com.indigo.mobileobservatory.util.FileLogger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -205,7 +182,6 @@ fun PolarAlignmentScreen(
     var refractionAdjustment by rememberSaveable { mutableStateOf(prefs.getBoolean("polar_refraction_adjustment", true)) }
     var blindFallback by rememberSaveable { mutableStateOf(prefs.getBoolean("polar_blind_fallback", true)) }
     var monochromePreview by rememberSaveable { mutableStateOf(prefs.getBoolean("polar_monochrome_preview", true)) }
-    var showSamples by rememberSaveable { mutableStateOf(false) }
     val alignmentPreviewSettings = cameraPreviewSettings.copy(monochrome = monochromePreview)
     var useMountHint by rememberSaveable { mutableStateOf(prefs.getBoolean("polar_use_mount_hint", true)) }
     var selectedSlot by rememberSaveable { mutableIntStateOf(0) }
@@ -615,635 +591,691 @@ fun PolarAlignmentScreen(
         else -> stringResource(R.string.polar_camera_preview)
     }
 
-    Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.fillMaxSize()) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(MaterialTheme.colorScheme.background)
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(onClick = { stopTask(); onBack() }) {
-                    Icon(Icons.Default.ArrowBack, contentDescription = stringResource(R.string.back))
+    fun startWorkflow() {
+        val exposure = requestedExposureUs ?: return
+        val existing = sampleModel.adjustment
+        if (existing != null) {
+            if (automaticRefresh) startAutomaticRefresh() else runSingleSample(3, recapture = true)
+            return
+        }
+        val site = currentSite()
+        if (site == null) {
+            reportFailure(context.getString(R.string.invalid_coordinates), exposeSettings = true)
+            return
+        }
+        if (remoteSolve == null && !solveEngine.ready) {
+            reportFailure(context.getString(R.string.database_required))
+            return
+        }
+        if (!manualMode && mountCoordinates == null) {
+            reportFailure(context.getString(R.string.tppa_requires_mount), exposeSettings = true)
+            return
+        }
+        persistSolveOptics()
+        val configuration = solveConfiguration()
+        val moveEast = eastDirection
+        val distance = targetDistanceText.toDoubleOrNull()?.coerceIn(1.0, 90.0) ?: 10.0
+        val rate = moveRateText.toDoubleOrNull()?.coerceIn(0.1, 20.0) ?: 3.0
+        val refraction = currentRefraction()
+        val useManual = manualMode
+        val useRefractionAdjustment = refractionAdjustment
+        showParameters = false
+        prefs.edit()
+            .putFloat("polar_latitude_deg", site.latitudeDeg.toFloat())
+            .putFloat("polar_longitude_deg", site.longitudeDeg.toFloat())
+            .apply()
+        workflowTask.start {
+            FileLogger.i(
+                "PolarAlign",
+                "Workflow start site=$site optics=$configuration manual=$useManual distanceDeg=$distance rateDegPerSec=$rate east=$moveEast"
+            )
+            runningAuto = true
+            error = null
+            determination = null
+            currentResult = null
+            sampleModel.adjustment = null
+            correctionField = null
+            try {
+                val plan = com.indigo.mobileobservatory.polar.polarResumePlan(
+                    samples, sampleModel.positionedPoint, sampleModel.canResume
+                )
+                val startIndex = plan.startIndex
+                if (plan.reset) {
+                    sampleSession.clear()
+                    sampleModel.positionedPoint = 0
+                    sampleModel.canResume = true
                 }
-                Text(stringResource(R.string.three_point_polar_alignment), style = MaterialTheme.typography.titleMedium)
-            }
-
-            PolarWorkflowLayout(
-                modifier = Modifier.weight(1f),
-                failureVisible = latestSample?.phase == PolarSamplePhase.FAILED || error != null,
-                resultVisible = adjustment != null,
-                settingsVisible = showParameters,
-                preview = { modifier ->
-                    val label = if (previewFile != null && latestSample?.file == null)
-                        stringResource(R.string.polar_previous_image, previewLabel) else previewLabel
-                    PolarWorkflowPreview(file = previewFile, label = label, livePreview = cameraPreviewBitmap,
-                        previewSettings = alignmentPreviewSettings,
-                        sample = latestSample,
-                        status = if (retryIndex != null && !taskBusy) stringResource(R.string.polar_solve_abandoned) else workflowStatus,
-                        error = error, busy = taskBusy || mountBusy, stopLabel = stopLabel,
-                        onStop = {
-                            if (taskBusy) stopTask() else onStopMountRaMove()
-                            workflowStatus = context.getString(R.string.stopped)
-                        }, inspectFile = inspectFile, onInspect = { inspectFile = it }, adjustment = adjustment, modifier = modifier)
-                },
-                controls = { modifier ->
-                    Column(
-                        modifier = modifier.verticalScroll(controlsScroll).padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        if (retryIndex != null && !taskBusy && !mountBusy) {
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.testTag("polar-retry-actions")) {
-                                Button(onClick = { runSingleSample(retryIndex, recapture = false) },
-                                    modifier = Modifier.testTag("polar-retry-current")) {
-                                    Text(stringResource(R.string.polar_retry_solve))
-                                }
-                                if (cameraConnected && (retryIndex == 3 || retryIndex == sampleModel.positionedPoint)) {
-                                    OutlinedButton(onClick = { runSingleSample(retryIndex, recapture = true) },
-                                        modifier = Modifier.testTag("polar-recapture-current")) {
-                                        Text(stringResource(R.string.polar_recapture_sample))
-                                    }
-                                }
-                                TextButton(onClick = { selectedSlot = retryIndex; imagePickerSlot = retryIndex },
-                                    modifier = Modifier.testTag("polar-select-current")) {
-                                    Text(stringResource(R.string.polar_choose_image))
+                val points = samples.take(startIndex).map { sample ->
+                    val result = requireNotNull(sample.result)
+                    PolarSolvePoint(
+                        requireNotNull(result.raDeg),
+                        requireNotNull(result.decDeg),
+                        requireNotNull(sample.capturedAt)
+                    )
+                }.toMutableList()
+                val mountDeclinations = mutableListOf<Double>()
+                var previousMountRaDeg = latestMountCoordinates.value?.raDeg
+                runPolarAlignmentWorkflow(initialPoints = points, moveToPoint = { index ->
+                    if (index > sampleModel.positionedPoint) {
+                        sampleModel.canResume = false
+                        workflowStatus = context.getString(R.string.moving_ra_point, index + 1)
+                        if (useManual) {
+                            awaitingManualAdvance = true
+                            manualAdvanceRequested = false
+                            awaitManualMove(
+                                latestMountCoordinates,
+                                manualAdvanceState,
+                                previousMountRaDeg,
+                                distance
+                            ) { travelled ->
+                                workflowStatus = if (travelled == null) {
+                                    context.getString(R.string.polar_move_axis_blind, distance)
+                                } else {
+                                    context.getString(R.string.polar_move_axis_prompt, travelled, distance)
                                 }
                             }
+                            awaitingManualAdvance = false
+                            manualAdvanceRequested = false
+                        } else {
+                            onMoveMountRaBy(distance, moveEast, rate)
+                            when (com.indigo.mobileobservatory.polar.awaitPolarMove(
+                                { latestMountBusy.value }, distance, rate
+                            )) {
+                                com.indigo.mobileobservatory.polar.PolarMoveOutcome.NOT_STARTED ->
+                                    error(context.getString(R.string.polar_move_not_started))
+                                com.indigo.mobileobservatory.polar.PolarMoveOutcome.TIMED_OUT ->
+                                    error(context.getString(R.string.polar_move_timeout))
+                                else -> Unit
+                            }
+                            val travelled = raSeparationDeg(
+                                previousMountRaDeg,
+                                latestMountCoordinates.value?.raDeg
+                            )
+                            if (travelled != null && travelled - distance < -1.0) {
+                                error(context.getString(R.string.polar_short_move, travelled, distance))
+                            }
                         }
-                        PolarExposureControls(seconds = exposureSeconds, onSecondsChange = {
-                            exposureSeconds = it
-                            prefs.edit().putString("polar_exposure_seconds", it).apply()
-                        }, minimumUs = cameraExposureMinUs, maximumUs = cameraExposureMaxUs,
-                            connected = cameraConnected, busy = taskBusy || mountBusy,
-                            onCapture = {
-                                val exposure = requestedExposureUs
-                                if (exposure != null) {
-                                    showParameters = false
-                                    workflowTask.start(stopMotionOnFinish = false) {
-                                        error = null
-                                        workflowStatus = context.getString(R.string.polar_test_capturing)
-                                        try {
-                                            val hostSolve = remoteSolve
-                                            if (hostSolve != null) {
-                                                val configuration = solveConfiguration(fromCamera = true)
-                                                sampleSession.executeRemote(PolarSampleSession.PREVIEW_INDEX) {
-                                                    val focal = configuration.focalLengthMm
-                                                        ?: error(context.getString(R.string.plate_solve_need_optics))
-                                                    val pixel = configuration.pixelSizeUm
-                                                        ?: error(context.getString(R.string.plate_solve_need_optics))
-                                                    hostSolve(RemotePolarSolveRequest(
-                                                        exposureUs = exposure,
-                                                        focalLengthMm = focal,
-                                                        pixelSizeUm = pixel,
-                                                        searchRadiusDeg = configuration.searchRadiusDeg,
-                                                        blindFallback = configuration.blindFallback,
-                                                        useMountHint = configuration.useMountHint
-                                                    ))
-                                                }
-                                            } else {
-                                                sampleSession.capturePreview(
-                                                    capture = { onCaptureFits(exposure) },
-                                                    exposureTime = ::exposureTimeOf
-                                                )
-                                            }
-                                            workflowStatus = context.getString(R.string.polar_test_complete)
-                                        } catch (cancel: CancellationException) {
-                                            workflowStatus = context.getString(R.string.stopped); throw cancel
-                                        } catch (failure: Exception) {
-                                            error = failure.message ?: noCameraFrame
-                                            workflowStatus = context.getString(R.string.tppa_failed)
-                                        }
-                                    }
-                                }
-                            })
-                            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                    Text(stringResource(R.string.polar_progress, samples.take(3).count { it.phase == PolarSamplePhase.COMPLETE }),
-                                        Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                                    PolarParameterSwitch(stringResource(R.string.solve_monochrome_preview), monochromePreview,
-                                        modifier = Modifier.widthIn(max = 180.dp)) {
-                                        monochromePreview = it
-                                        prefs.edit().putBoolean("polar_monochrome_preview", it).apply()
-                                    }
-                                }
-                                PolarRefreshSelector(automaticRefresh) { auto ->
-                                    automaticRefresh = auto
-                                    prefs.edit().putBoolean("polar_automatic_refresh", auto).apply()
-                                    if (auto) {
-                                        if (taskBusy && !adjustmentLoopActive && sampleModel.adjustment != null)
-                                            pendingAutomaticRefresh = true
-                                        else startAutomaticRefresh()
-                                    } else {
-                                        pendingAutomaticRefresh = false
-                                        if (adjustment != null && !taskBusy) workflowStatus = context.getString(R.string.polar_manual_refresh_ready)
-                                    }
-                                }
-                                error?.let { msg ->
-                                    if (locationPermissionDeniedForever &&
-                                        msg == stringResource(R.string.location_permission_denied_forever)
-                                    ) {
-                                        OutlinedButton(
-                                            onClick = { AppSettingsNavigator.openApplicationDetails(context) }
-                                        ) {
-                                            Text(stringResource(R.string.open_app_settings))
-                                        }
-                                    }
-                                }
-                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Button(
-                                        onClick = {
-                                            val exposure = requestedExposureUs ?: return@Button
-                                            val existing = sampleModel.adjustment
-                                            if (existing != null) {
-                                                if (automaticRefresh) startAutomaticRefresh() else runSingleSample(3, recapture = true)
-                                                return@Button
-                                            }
-                                            val site = currentSite()
-                                            if (site == null) {
-                                                reportFailure(context.getString(R.string.invalid_coordinates), exposeSettings = true)
-                                                return@Button
-                                            }
-                                            if (remoteSolve == null && !solveEngine.ready) {
-                                                reportFailure(context.getString(R.string.database_required))
-                                                return@Button
-                                            }
-                                            if (!manualMode && mountCoordinates == null) {
-                                                reportFailure(context.getString(R.string.tppa_requires_mount), exposeSettings = true)
-                                                return@Button
-                                            }
-                                            persistSolveOptics()
-                                            val configuration = solveConfiguration()
-                                            val moveEast = eastDirection
-                                            val distance = targetDistanceText.toDoubleOrNull()?.coerceIn(1.0, 90.0) ?: 10.0
-                                            val rate = moveRateText.toDoubleOrNull()?.coerceIn(0.1, 20.0) ?: 3.0
-                                            val refraction = currentRefraction()
-                                            val useManual = manualMode
-                                            val useRefractionAdjustment = refractionAdjustment
-                                            showParameters = false
+                        sampleModel.positionedPoint = index
+                        sampleModel.canResume = true
+                    }
+                }, capturePoint = { index ->
+                    previousMountRaDeg = latestMountCoordinates.value?.raDeg
+                    workflowStatus = context.getString(R.string.capturing_point, index + 1)
+                    solvingSlot = index
+                    val solved = captureSample(index, configuration, exposure)
+                    val capturedAt = requireNotNull(sampleSession.samples.value[index].capturedAt)
+                    solvingSlot = null
+                    if (!solved.success) error(solved.message)
+                    val point = PolarSolvePoint(
+                        raDeg = solved.raDeg ?: error(solved.message),
+                        decDeg = solved.decDeg ?: error(solved.message),
+                        solvedAt = capturedAt
+                    )
+                    latestMountCoordinates.value?.let { mountDeclinations += it.decDeg }
+                    point
+                }, determine = { allPoints ->
+                    workflowStatus = context.getString(R.string.polar_calculating)
+                    PolarAlignmentCalculator.determine(
+                        points = allPoints,
+                        site = site,
+                        refraction = refraction,
+                        correctForRefraction = useRefractionAdjustment,
+                        declinationSpreadArcsec =
+                            PolarAlignmentCalculator.declinationSpreadArcsec(mountDeclinations)
+                    )
+                }, onDetermined = { solved ->
+                    publishAdjustment(solved, solved.initial, sampleSession.samples.value[2])
+                    workflowStatus = context.getString(R.string.tppa_complete)
+                }, adjust = { solved ->
+                    correctAlignment(solved, configuration, exposure)
+                })
+            } catch (cancel: CancellationException) {
+                FileLogger.i("PolarAlign", "Workflow cancelled stage=$workflowStatus")
+                workflowStatus = context.getString(R.string.stopped)
+                throw cancel
+            } catch (failure: Exception) {
+                error = context.getString(
+                    R.string.polar_failure_at_stage,
+                    workflowStatus,
+                    failure.message ?: tppaFailed
+                )
+                workflowStatus = tppaFailed
+                FileLogger.e("PolarAlign", error.orEmpty(), failure)
+            } finally {
+                awaitingManualAdvance = false
+                runningAuto = false
+                solvingSlot = null
+            }
+        }
+    }
 
-                                            prefs.edit()
-                                                .putFloat("polar_latitude_deg", site.latitudeDeg.toFloat())
-                                                .putFloat("polar_longitude_deg", site.longitudeDeg.toFloat())
-                                                .apply()
+    fun calculateThreePoints() {
+        val site = currentSite()
+        if (site == null) {
+            error = context.getString(R.string.invalid_coordinates)
+            return
+        }
+        val points = (0..2).mapNotNull { index ->
+            val solve = solves[index]
+            val time = solvedAt[index]
+            val ra = solve?.raDeg
+            val dec = solve?.decDeg
+            if (solve?.success == true && time != null && ra != null && dec != null) {
+                PolarSolvePoint(ra, dec, time)
+            } else null
+        }
+        if (points.size != 3) {
+            error = threeSolvesRequired
+            return
+        }
+        prefs.edit()
+            .putFloat("polar_latitude_deg", site.latitudeDeg.toFloat())
+            .putFloat("polar_longitude_deg", site.longitudeDeg.toFloat())
+            .apply()
+        try {
+            val solved = PolarAlignmentCalculator.determine(
+                points = points,
+                site = site,
+                refraction = currentRefraction(),
+                correctForRefraction = refractionAdjustment
+            )
+            publishAdjustment(solved, solved.initial, sampleSession.samples.value[2])
+            correctionField = null
+            error = null
+        } catch (failure: Exception) {
+            error = failure.message ?: tppaFailed
+            FileLogger.e("PolarAlign", "Three-point geometry failed", failure)
+        }
+    }
 
-                                            workflowTask.start {
-                                                FileLogger.i("PolarAlign", "Workflow start site=$site optics=$configuration manual=$useManual distanceDeg=$distance rateDegPerSec=$rate east=$moveEast")
-                                                runningAuto = true
-                                                error = null
-                                                determination = null
-                                                currentResult = null
-                                                sampleModel.adjustment = null
-                                                correctionField = null
-                                                try {
-                                                    val plan = com.indigo.mobileobservatory.polar.polarResumePlan(samples, sampleModel.positionedPoint, sampleModel.canResume)
-                                                    val startIndex = plan.startIndex
-                                                    if (plan.reset) {
-                                                        sampleSession.clear()
-                                                        sampleModel.positionedPoint = 0
-                                                        sampleModel.canResume = true
-                                                    }
-                                                    val points = samples.take(startIndex).map { sample ->
-                                                        val result = requireNotNull(sample.result)
-                                                        PolarSolvePoint(requireNotNull(result.raDeg), requireNotNull(result.decDeg), requireNotNull(sample.capturedAt))
-                                                    }.toMutableList()
-                                                    val mountDeclinations = mutableListOf<Double>()
-                                                    var previousMountRaDeg = latestMountCoordinates.value?.raDeg
+    val primaryLabel = polarWorkflowActionLabel(
+        taskBusy = taskBusy,
+        hasAdjustment = adjustment != null,
+        automaticRefresh = automaticRefresh,
+        allPointsComplete = samples.take(3).all { it.phase == PolarSamplePhase.COMPLETE },
+        canResume = sampleModel.canResume,
+        hasAnySample = samples.take(3).any { it.phase != PolarSamplePhase.EMPTY }
+    )
+    val retryUi = retryIndex?.takeIf { !taskBusy && !mountBusy }?.let { index ->
+        PolarRetryUi(
+            actionsEnabled = true,
+            showRecapture = cameraConnected &&
+                (index == 3 || index == sampleModel.positionedPoint),
+            canSelect = true,
+            onRetrySolve = { runSingleSample(index, recapture = false) },
+            onRecapture = { runSingleSample(index, recapture = true) },
+            onSelect = {
+                selectedSlot = index
+                imagePickerSlot = index
+            }
+        )
+    }
+    val currentPhoneSite = phoneSite
+    val currentMountSite = mountSite
+    val siteMismatchText = if (currentPhoneSite != null && currentMountSite != null) {
+        val distance = siteDifferenceMeters(currentPhoneSite, currentMountSite)
+        if (distance > 30.0) context.getString(R.string.site_mismatch_meters, distance) else null
+    } else null
+    val stopLabelUi = if (taskBusy && latestSample?.phase == PolarSamplePhase.SOLVING) {
+        PolarStopLabel.ABANDON_SOLVE_RETRY
+    } else PolarStopLabel.STOP
+    val adjustmentResultUi = determination?.let { solved ->
+        val current = currentResult ?: solved.initial
+        val latitudeDeg = solved.site.latitudeDeg
+        val moveDown = context.getString(R.string.polar_turn_down)
+        val moveUp = context.getString(R.string.polar_turn_up)
+        val moveLeft = context.getString(R.string.polar_turn_west)
+        val moveRight = context.getString(R.string.polar_turn_east)
+        val warnings = buildList {
+            if (solved.declinationSpreadLarge) {
+                add(
+                    PolarResultWarningUi(
+                        PolarWarningKind.DECLINATION_SPREAD,
+                        "%.1f".format(Locale.US, solved.declinationSpreadArcsec)
+                    )
+                )
+            }
+            if (solved.initialErrorHuge) {
+                add(PolarResultWarningUi(PolarWarningKind.INITIAL_HUGE))
+            } else if (solved.initialErrorLarge) {
+                add(PolarResultWarningUi(PolarWarningKind.INITIAL_LARGE))
+            }
+            correctionField?.takeIf { it.nearEastWest }?.let {
+                add(
+                    PolarResultWarningUi(
+                        PolarWarningKind.NEAR_EAST_WEST,
+                        "%.1f".format(Locale.US, it.distanceToEastWestDeg)
+                    )
+                )
+            }
+        }
+        PolarErrorResultUi(
+            axisAzimuthText = formatPolarAngle(current.axisAzimuthDeg),
+            axisAltitudeText = formatPolarAngle(current.axisAltitudeDeg),
+            altitudeErrorText = context.getString(
+                R.string.polar_error_value,
+                formatPolarAngle(abs(current.altitudeErrorDeg)),
+                altitudeDirection(current.altitudeErrorDeg, latitudeDeg, moveDown, moveUp)
+            ),
+            azimuthErrorText = context.getString(
+                R.string.polar_error_value,
+                formatPolarAngle(abs(current.azimuthErrorDeg)),
+                azimuthDirection(current.azimuthErrorDeg, latitudeDeg, moveLeft, moveRight)
+            ),
+            totalErrorText = context.getString(
+                R.string.polar_total_value,
+                formatPolarAngle(current.totalErrorDeg)
+            ),
+            initialErrorText = if (current !== solved.initial) {
+                formatPolarAngle(solved.initial.totalErrorDeg)
+            } else null,
+            warnings = warnings
+        )
+    }
+    val sampleUiList = (0..3).filter {
+        it < 3 || adjustment != null || samples[3].file != null ||
+            samples[3].phase != PolarSamplePhase.EMPTY
+    }.map { index ->
+        val sample = samples[index]
+        val file = sample.file
+        val solve = sample.result
+        val available = file?.isFile == true
+        val diagnostics = if (sample.result != null || sample.failure != null) {
+            buildString {
+                appendLine("point=${index + 1} phase=${sample.phase} failedPhase=${sample.failedPhase}")
+                appendLine("image=${file?.absolutePath} bytes=${file?.length()} capturedAt=${sample.capturedAt}")
+                appendLine("reason=${sample.failure.orEmpty()} elapsedMs=${sample.result?.elapsedMs}")
+                append(sample.result?.log.orEmpty())
+            }
+        } else null
+        val actionsEnabled = !taskBusy && !mountBusy
+        PolarSampleUi(
+            index = index,
+            phase = sample.phase.toPolarSamplePhaseUi(),
+            solving = solvingSlot == index,
+            available = available,
+            solvedText = solve?.takeIf { it.success }?.let { "RA ${it.raHms}  Dec ${it.decDms}" },
+            failureText = if (sample.phase == PolarSamplePhase.FAILED) {
+                sample.failure ?: solve?.message.orEmpty()
+            } else null,
+            advice = if (sample.phase == PolarSamplePhase.FAILED) sample.advice().toPolarSampleAdviceUi() else null,
+            showBlindRetry = sample.phase == PolarSamplePhase.FAILED &&
+                sample.failedPhase == PolarSamplePhase.SOLVING &&
+                sample.advice() !in listOf(PolarSampleAdvice.OPTICS, PolarSampleAdvice.DATABASE),
+            actionsVisible = true,
+            actionsEnabled = actionsEnabled,
+            selectEnabled = remoteSolve == null && actionsEnabled,
+            showRecapture = index == 3 || index == sampleModel.positionedPoint,
+            diagnostics = diagnostics,
+            onViewImage = { inspectFile = file },
+            onSolve = { runSingleSample(index, recapture = false) },
+            onRecapture = { runSingleSample(index, recapture = true) },
+            onSelect = {
+                selectedSlot = index
+                imagePickerSlot = index
+            },
+            onBlindRetry = { runSingleSample(index, recapture = false, blind = true) }
+        )
+    }
 
-                                                    runPolarAlignmentWorkflow(initialPoints = points, moveToPoint = { index ->
-                                                        if (index > sampleModel.positionedPoint) {
-                                                            sampleModel.canResume = false
-                                                            workflowStatus = context.getString(R.string.moving_ra_point, index + 1)
-                                                            if (useManual) {
-                                                                awaitingManualAdvance = true
-                                                                manualAdvanceRequested = false
-                                                                awaitManualMove(
-                                                                    latestMountCoordinates,
-                                                                    manualAdvanceState,
-                                                                    previousMountRaDeg,
-                                                                    distance
-                                                                ) { travelled ->
-                                                                    workflowStatus = if (travelled == null) {
-                                                                        context.getString(R.string.polar_move_axis_blind, distance)
-                                                                    } else {
-                                                                        context.getString(R.string.polar_move_axis_prompt, travelled, distance)
-                                                                    }
-                                                                }
-                                                                awaitingManualAdvance = false
-                                                                manualAdvanceRequested = false
-                                                            } else {
-                                                                onMoveMountRaBy(distance, moveEast, rate)
-                                                                when (com.indigo.mobileobservatory.polar.awaitPolarMove({ latestMountBusy.value }, distance, rate)) {
-                                                                    com.indigo.mobileobservatory.polar.PolarMoveOutcome.NOT_STARTED -> error(context.getString(R.string.polar_move_not_started))
-                                                                    com.indigo.mobileobservatory.polar.PolarMoveOutcome.TIMED_OUT -> error(context.getString(R.string.polar_move_timeout))
-                                                                    else -> Unit
-                                                                }
-                                                                val travelled = raSeparationDeg(
-                                                                    previousMountRaDeg,
-                                                                    latestMountCoordinates.value?.raDeg
-                                                                )
-                                                                if (travelled != null && travelled - distance < -1.0) {
-                                                                    error(context.getString(R.string.polar_short_move, travelled, distance))
-                                                                }
-                                                            }
-                                                            sampleModel.positionedPoint = index
-                                                            sampleModel.canResume = true
-                                                        }
-
-                                                    }, capturePoint = { index ->
-                                                        previousMountRaDeg = latestMountCoordinates.value?.raDeg
-                                                        workflowStatus = context.getString(R.string.capturing_point, index + 1)
-                                                        solvingSlot = index
-                                                        val solved = captureSample(index, configuration, exposure)
-                                                        val capturedAt = requireNotNull(sampleSession.samples.value[index].capturedAt)
-                                                        solvingSlot = null
-                                                        if (!solved.success) error(solved.message)
-                                                        val point = PolarSolvePoint(
-                                                            raDeg = solved.raDeg ?: error(solved.message),
-                                                            decDeg = solved.decDeg ?: error(solved.message),
-                                                            solvedAt = capturedAt
-                                                        )
-                                                        latestMountCoordinates.value?.let { mountDeclinations += it.decDeg }
-                                                        point
-                                                    }, determine = { allPoints ->
-                                                        workflowStatus = context.getString(R.string.polar_calculating)
-                                                        PolarAlignmentCalculator.determine(
-                                                            points = allPoints,
-                                                            site = site,
-                                                            refraction = refraction,
-                                                            correctForRefraction = useRefractionAdjustment,
-                                                            declinationSpreadArcsec =
-                                                                PolarAlignmentCalculator.declinationSpreadArcsec(mountDeclinations)
-                                                        )
-                                                    }, onDetermined = { solved ->
-                                                        publishAdjustment(solved, solved.initial, sampleSession.samples.value[2])
-                                                        workflowStatus = context.getString(R.string.tppa_complete)
-                                                    }, adjust = { solved ->
-                                                        correctAlignment(solved, configuration, exposure)
-                                                    })
-                                                } catch (cancel: CancellationException) {
-                                                    FileLogger.i("PolarAlign", "Workflow cancelled stage=$workflowStatus")
-                                                    workflowStatus = context.getString(R.string.stopped)
-                                                    throw cancel
-                                                } catch (e: Exception) {
-                                                    error = context.getString(R.string.polar_failure_at_stage, workflowStatus, e.message ?: tppaFailed)
-                                                    workflowStatus = tppaFailed
-                                                    FileLogger.e("PolarAlign", error.orEmpty(), e)
-                                                } finally {
-                                                    awaitingManualAdvance = false
-                                                    runningAuto = false
-                                                    solvingSlot = null
-                                                }
-                                            }
-                                        },
-                                        modifier = Modifier.testTag("polar-run"),
-                                        enabled = cameraConnected && requestedExposureUs != null && !taskBusy && !mountBusy && solvingSlot == null
-                                    ) {
-                                        Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text(stringResource(when {
-                                            taskBusy -> R.string.running
-                                            adjustment != null && !automaticRefresh -> R.string.polar_refresh_once
-                                            adjustment != null -> R.string.polar_start_adjustment
-                                            samples.take(3).all { it.phase == PolarSamplePhase.COMPLETE } -> R.string.polar_restart
-                                            !sampleModel.canResume && samples.take(3).any { it.phase != PolarSamplePhase.EMPTY } -> R.string.polar_restart
-                                            samples.take(3).any { it.phase != PolarSamplePhase.EMPTY } -> R.string.polar_continue
-                                            else -> R.string.run_tppa
-                                        }))
-                                    }
-                                    if (awaitingManualAdvance) {
-                                        Button(onClick = { manualAdvanceRequested = true }, modifier = Modifier.testTag("polar-next-point")) {
-                                            Text(stringResource(R.string.polar_next_point))
-                                        }
-                                    }
-                                    OutlinedButton(
-                                        onClick = {
-                                            FileLogger.i("PolarAlign", "User stop requested")
-                                            if (taskBusy) stopTask() else onStopMountRaMove()
-                                            workflowStatus = context.getString(R.string.stopped)
-                                        },
-                                        enabled = taskBusy || mountBusy,
-                                        modifier = Modifier.testTag("polar-stop")
-                                    ) { Text(stopLabel) }
-                                }
-                                if (!taskBusy && samples.any { it.file != null || it.failure != null }) {
-                                    TextButton(onClick = {
-                                        sampleSession.clear(); sampleModel.positionedPoint = 0; sampleModel.canResume = true
-                                        determination = null; currentResult = null; error = null; workflowStatus = ""
-                                        sampleModel.adjustment = null
-                                    }) { Text(stringResource(R.string.polar_restart)) }
-                                }
-                        }
-
-                        TextButton(onClick = { showParameters = !showParameters },
-                            modifier = Modifier.fillMaxWidth().testTag("polar-parameters-toggle"), enabled = !taskBusy) {
-                            Text(stringResource(R.string.polar_parameters), modifier = Modifier.weight(1f))
-                            Icon(if (showParameters) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null)
-                        }
-                        if (showParameters) {
-                                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text(stringResource(R.string.polar_site_environment), style = MaterialTheme.typography.titleSmall)
-                                    SolveParameterPair(
-                                        first = { modifier ->
-                                            OptionField(stringResource(R.string.latitude_deg), latitudeText,
-                                                modifier.testTag("polar-latitude"), parametersEnabled) { latitudeText = it.filterCoordinateText() }
-                                        },
-                                        second = { modifier ->
-                                            OptionField(stringResource(R.string.longitude_deg), longitudeText,
-                                                modifier.testTag("polar-longitude"), parametersEnabled) { longitudeText = it.filterCoordinateText() }
-                                        })
-                                    SolveParameterPair(first = { modifier ->
-                                        OptionField(stringResource(R.string.elevation_m), elevationText,
-                                            modifier.testTag("polar-elevation"), parametersEnabled) {
-                                            elevationText = it.filterCoordinateText()
-                                            it.toFloatOrNull()?.let { value ->
-                                                prefs.edit().putFloat("polar_elevation_m", value).apply()
-                                            }
-                                        }
-                                    }, second = { modifier ->
-                                        OptionField(stringResource(R.string.temperature_c), temperatureText,
-                                            modifier.testTag("polar-temperature"), parametersEnabled) {
-                                            temperatureText = it.filterCoordinateText()
-                                            it.toFloatOrNull()?.let { value -> prefs.edit().putFloat("polar_temperature_c", value).apply() }
-                                        }
-                                    })
-                                    SolveParameterPair(first = { modifier ->
-                                        OptionField(stringResource(R.string.pressure_hpa), pressureText,
-                                            modifier.testTag("polar-pressure"), parametersEnabled) {
-                                            pressureText = it.filterCoordinateText()
-                                            prefs.edit().putFloat("polar_pressure_hpa", it.toFloatOrNull() ?: 0f).apply()
-                                        }
-                                    }, second = { modifier ->
-                                        PolarParameterSwitch(stringResource(R.string.refraction), refractionAdjustment,
-                                            modifier, parametersEnabled) {
-                                            refractionAdjustment = it
-                                            prefs.edit().putBoolean("polar_refraction_adjustment", it).apply()
-                                        }
-                                    })
-                                    phoneSite?.let {
-                                        Text(stringResource(R.string.phone_gps_value, it.format()), fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
-                                    }
-                                    mountSite?.let {
-                                        Text(stringResource(R.string.mount_site_value, it.format()), fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
-                                    }
-                                    if (phoneSite != null && mountSite != null) {
-                                        val diffMeters = siteDifferenceMeters(phoneSite!!, mountSite)
-                                        if (diffMeters > 30.0) {
-                                            Text(
-                                                stringResource(R.string.site_mismatch_meters, diffMeters),
-                                                fontSize = 12.sp,
-                                                color = MaterialTheme.colorScheme.error
+    SharedPolarWorkflowPage(
+        state = PolarWorkflowPageUi(
+            title = PolarPageTitle.THREE_POINT,
+            canControl = true,
+            failureVisible = latestSample?.phase == PolarSamplePhase.FAILED || error != null,
+            resultVisible = adjustment != null,
+            settingsVisible = showParameters,
+            retry = retryUi,
+            exposure = PolarExposureUi(
+                seconds = exposureSeconds,
+                onSecondsChange = {
+                    exposureSeconds = it
+                    prefs.edit().putString("polar_exposure_seconds", it).apply()
+                },
+                minimumUs = cameraExposureMinUs,
+                maximumUs = cameraExposureMaxUs,
+                connected = cameraConnected,
+                busy = taskBusy || mountBusy,
+                captureEnabled = true,
+                onCapture = {
+                    val exposure = requestedExposureUs
+                    if (exposure != null) {
+                        showParameters = false
+                        workflowTask.start(stopMotionOnFinish = false) {
+                            error = null
+                            workflowStatus = context.getString(R.string.polar_test_capturing)
+                            try {
+                                val hostSolve = remoteSolve
+                                if (hostSolve != null) {
+                                    val configuration = solveConfiguration(fromCamera = true)
+                                    sampleSession.executeRemote(PolarSampleSession.PREVIEW_INDEX) {
+                                        val focal = configuration.focalLengthMm
+                                            ?: error(context.getString(R.string.plate_solve_need_optics))
+                                        val pixel = configuration.pixelSizeUm
+                                            ?: error(context.getString(R.string.plate_solve_need_optics))
+                                        hostSolve(
+                                            RemotePolarSolveRequest(
+                                                exposureUs = exposure,
+                                                focalLengthMm = focal,
+                                                pixelSizeUm = pixel,
+                                                searchRadiusDeg = configuration.searchRadiusDeg,
+                                                blindFallback = configuration.blindFallback,
+                                                useMountHint = configuration.useMountHint
                                             )
-                                        }
+                                        )
                                     }
-                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        TextButton(
-                                            onClick = {
-                                                if (hasLocationPermission(context)) {
-                                                    scope.launch {
-                                                        error = null
-                                                        val site = runCatching { getPhoneSite(context.applicationContext) }.getOrElse {
-                                                            error = it.message ?: phoneLocationFailed
-                                                            null
-                                                        }
-                                                        if (site != null) {
-                                                            phoneSite = site
-                                                            latitudeText = "%.6f".format(Locale.US, site.latitudeDeg)
-                                                            longitudeText = "%.6f".format(Locale.US, site.longitudeDeg)
-                                                            prefs.edit()
-                                                                .putFloat("polar_latitude_deg", site.latitudeDeg.toFloat())
-                                                                .putFloat("polar_longitude_deg", site.longitudeDeg.toFloat())
-                                                                .apply()
-                                                        }
-                                                    }
-                                                } else {
-                                                    locationPermissionLauncher.launch(
-                                                        arrayOf(
-                                                            Manifest.permission.ACCESS_FINE_LOCATION,
-                                                            Manifest.permission.ACCESS_COARSE_LOCATION
-                                                        )
-                                                    )
-                                                }
-                                            }
-                                        ) { Text(stringResource(R.string.phone_gps)) }
-                                        TextButton(
-                                            onClick = onReadMountSite,
-                                            enabled = !mountBusy
-                                        ) { Text(stringResource(if (mountBusy) R.string.mount_busy else R.string.read_mount)) }
-                                    }
-                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        TextButton(
-                                            onClick = {
-                                                val site = mountSite ?: return@TextButton
-                                                latitudeText = "%.6f".format(Locale.US, site.latitudeDeg)
-                                                longitudeText = "%.6f".format(Locale.US, site.longitudeDeg)
-                                                prefs.edit()
-                                                    .putFloat("polar_latitude_deg", site.latitudeDeg.toFloat())
-                                                    .putFloat("polar_longitude_deg", site.longitudeDeg.toFloat())
-                                                    .apply()
-                                            },
-                                            enabled = mountSite != null
-                                        ) { Text(stringResource(R.string.mount_to_app)) }
-                                        TextButton(
-                                            onClick = {
-                                                val site = phoneSite ?: return@TextButton
-                                                onSyncPhoneSiteToMount(site.latitudeDeg, site.longitudeDeg)
-                                            },
-                                            enabled = phoneSite != null && !mountBusy
-                                        ) { Text(stringResource(R.string.phone_to_mount)) }
-                                    }
-                                    Divider()
-                                    Text(stringResource(R.string.polar_optics_settings), style = MaterialTheme.typography.titleSmall)
-                                    SolveOpticsFields(
-                                        focalLengthText = focalLengthText,
-                                        onFocalLengthChange = { focalLengthText = it },
-                                        selectedSensorId = selectedSensorId,
-                                        onSensorSelected = { sensor ->
-                                            selectedSensorId = sensor.id
-                                            pixelSizeText = formatPixelSizeUm(sensor.pixelSizeUm)
-                                        },
-                                        pixelSizeText = pixelSizeText,
-                                        onPixelSizeChange = { pixelSizeText = it },
-                                        sensors = sensors,
-                                        computedFovHeightDeg = computedFovDeg,
-                                        enabled = parametersEnabled,
-                                        compact = true,
-                                        automaticSensor = automaticSensor
+                                } else {
+                                    sampleSession.capturePreview(
+                                        capture = { onCaptureFits(exposure) },
+                                        exposureTime = ::exposureTimeOf
                                     )
                                 }
-
-                                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Divider()
-                                    Text(stringResource(R.string.polar_axis_settings), style = MaterialTheme.typography.titleSmall)
-                                    SolveParameterPair(first = { modifier ->
-                                        PolarParameterSwitch(stringResource(R.string.manual), manualMode, modifier, parametersEnabled) {
-                                            manualMode = it
-                                            prefs.edit().putBoolean("polar_manual_mode", it).apply()
-                                        }
-                                    }, second = { modifier ->
-                                        PolarParameterSwitch(stringResource(R.string.east), eastDirection, modifier, parametersEnabled) {
-                                            eastDirection = it
-                                            prefs.edit().putBoolean("polar_east_direction", it).apply()
-                                        }
-                                    })
-                                    SolveParameterPair(first = { modifier ->
-                                        OptionField(stringResource(R.string.distance_deg), targetDistanceText, modifier, parametersEnabled) {
-                                            targetDistanceText = it.filterCoordinateText()
-                                            it.toIntOrNull()?.let { value -> prefs.edit().putInt("polar_target_distance_deg", value.coerceIn(1, 90)).apply() }
-                                        }
-                                    }, second = { modifier ->
-                                        OptionField(stringResource(R.string.polar_move_rate_deg_sec), moveRateText, modifier, parametersEnabled) {
-                                            moveRateText = it.filterCoordinateText()
-                                            it.toFloatOrNull()?.let { value -> prefs.edit().putFloat("polar_move_rate_deg_sec", value.coerceIn(0.1f, 20f)).apply() }
-                                        }
-                                    })
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        TextButton(onClick = {
-                                            onMoveMountRaBy(
-                                                targetDistanceText.toDoubleOrNull()?.coerceIn(1.0, 90.0) ?: 10.0,
-                                                eastDirection,
-                                                moveRateText.toDoubleOrNull()?.coerceIn(0.1, 20.0) ?: 3.0)
-                                        }, enabled = mountCoordinates != null && parametersEnabled && !manualMode) {
-                                            Text(stringResource(R.string.move_ra))
-                                        }
-                                        OutlinedButton(onClick = onStopMountRaMove, enabled = mountBusy) {
-                                            Text(stringResource(R.string.stop))
-                                        }
-                                    }
-                                    if (mountMoveStatus.isNotBlank()) {
-                                        Text(mountMoveStatus, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline)
-                                    }
-                                    Divider()
-                                    Text(stringResource(R.string.polar_solve_settings), style = MaterialTheme.typography.titleSmall)
-                                    SolveParameterPair(first = { modifier ->
-                                        OptionField(stringResource(R.string.polar_search_radius_deg), searchRadiusText,
-                                            modifier.testTag("polar-search-radius"), parametersEnabled) {
-                                            searchRadiusText = it.filterCoordinateText()
-                                            it.toFloatOrNull()?.let { value -> prefs.edit().putFloat("polar_search_radius_deg", value.coerceIn(.1f, 180f)).apply() }
-                                        }
-                                    }, second = { modifier ->
-                                        OptionField(stringResource(R.string.tolerance_arcmin), alignmentToleranceText,
-                                            modifier.testTag("polar-tolerance"), parametersEnabled) {
-                                            alignmentToleranceText = it.filterCoordinateText()
-                                            it.toFloatOrNull()?.let { value -> prefs.edit().putFloat("polar_alignment_tolerance_arcmin", value.coerceAtLeast(0f)).apply() }
-                                        }
-                                    })
-                                    SolveParameterPair(first = { modifier ->
-                                        PolarParameterSwitch(stringResource(R.string.polar_blind_retry), blindFallback, modifier, parametersEnabled) {
-                                            blindFallback = it
-                                            prefs.edit().putBoolean("polar_blind_fallback", it).apply()
-                                        }
-                                    }, second = { modifier ->
-                                        PolarParameterSwitch(stringResource(R.string.polar_coordinate_hint), useMountHint,
-                                            modifier.testTag("polar-mount-hint"), parametersEnabled) {
-                                            useMountHint = it
-                                            prefs.edit().putBoolean("polar_use_mount_hint", it).apply()
-                                        }
-                                    })
-                                    if (useMountHint && mountCoordinates != null) {
-                                        Text("${mountCoordinates.formatRa()}  ${mountCoordinates.formatDec()}",
-                                            fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall)
-                                    }
+                                workflowStatus = context.getString(R.string.polar_test_complete)
+                            } catch (cancel: CancellationException) {
+                                workflowStatus = context.getString(R.string.stopped)
+                                throw cancel
+                            } catch (failure: Exception) {
+                                error = failure.message ?: noCameraFrame
+                                workflowStatus = context.getString(R.string.tppa_failed)
+                            }
+                        }
+                    }
+                }
+            ),
+            progress = PolarProgressUi(
+                completedSamples = samples.take(3).count { it.phase == PolarSamplePhase.COMPLETE },
+                monochromePreview = monochromePreview,
+                onMonochromeChange = {
+                    monochromePreview = it
+                    prefs.edit().putBoolean("polar_monochrome_preview", it).apply()
+                }
+            ),
+            refresh = PolarRefreshUi(
+                automatic = automaticRefresh,
+                onMode = { auto ->
+                    automaticRefresh = auto
+                    prefs.edit().putBoolean("polar_automatic_refresh", auto).apply()
+                    if (auto) {
+                        if (taskBusy && !adjustmentLoopActive && sampleModel.adjustment != null) {
+                            pendingAutomaticRefresh = true
+                        } else startAutomaticRefresh()
+                    } else {
+                        pendingAutomaticRefresh = false
+                        if (adjustment != null && !taskBusy) {
+                            workflowStatus = context.getString(R.string.polar_manual_refresh_ready)
+                        }
+                    }
+                }
+            ),
+            error = error?.let { message ->
+                PolarErrorUi(
+                    message = message,
+                    openSettings = locationPermissionDeniedForever &&
+                        message == context.getString(R.string.location_permission_denied_forever),
+                    onOpenSettings = { AppSettingsNavigator.openApplicationDetails(context) }
+                )
+            },
+            primaryAction = PolarPrimaryActionUi(
+                label = primaryLabel,
+                enabled = cameraConnected && requestedExposureUs != null && !taskBusy && !mountBusy &&
+                    solvingSlot == null,
+                onClick = ::startWorkflow
+            ),
+            nextPoint = if (awaitingManualAdvance) {
+                PolarNextPointUi(enabled = true, onClick = { manualAdvanceRequested = true })
+            } else null,
+            stopAction = PolarStopActionUi(
+                label = stopLabelUi,
+                enabled = taskBusy || mountBusy,
+                onClick = {
+                    FileLogger.i("PolarAlign", "User stop requested")
+                    if (taskBusy) stopTask() else onStopMountRaMove()
+                    workflowStatus = context.getString(R.string.stopped)
+                }
+            ),
+            resetAction = PolarResetUi(
+                label = PolarResetLabel.START_AGAIN_HERE,
+                visible = !taskBusy && samples.any { it.file != null || it.failure != null },
+                enabled = true,
+                onClick = {
+                    sampleSession.clear()
+                    sampleModel.positionedPoint = 0
+                    sampleModel.canResume = true
+                    determination = null
+                    currentResult = null
+                    error = null
+                    workflowStatus = ""
+                    sampleModel.adjustment = null
+                }
+            ),
+            parameters = PolarParametersUi(
+                visible = showParameters,
+                toggleEnabled = !taskBusy,
+                onToggle = { showParameters = !showParameters },
+                enabled = parametersEnabled,
+                site = PolarSiteSettingsUi(
+                    latitudeText = latitudeText,
+                    onLatitudeChange = { latitudeText = it.filterCoordinateText() },
+                    longitudeText = longitudeText,
+                    onLongitudeChange = { longitudeText = it.filterCoordinateText() },
+                    elevationText = elevationText,
+                    onElevationChange = {
+                        elevationText = it.filterCoordinateText()
+                        elevationText.toFloatOrNull()?.let { value ->
+                            prefs.edit().putFloat("polar_elevation_m", value).apply()
+                        }
+                    },
+                    temperatureText = temperatureText,
+                    onTemperatureChange = {
+                        temperatureText = it.filterCoordinateText()
+                        temperatureText.toFloatOrNull()?.let { value ->
+                            prefs.edit().putFloat("polar_temperature_c", value).apply()
+                        }
+                    },
+                    pressureText = pressureText,
+                    onPressureChange = {
+                        pressureText = it.filterCoordinateText()
+                        prefs.edit().putFloat("polar_pressure_hpa", pressureText.toFloatOrNull() ?: 0f).apply()
+                    },
+                    refractionAdjustment = refractionAdjustment,
+                    onRefractionChange = {
+                        refractionAdjustment = it
+                        prefs.edit().putBoolean("polar_refraction_adjustment", it).apply()
+                    },
+                    enabled = parametersEnabled,
+                    phoneSiteText = phoneSite?.format(),
+                    mountSiteText = mountSite?.format(),
+                    siteMismatchText = siteMismatchText,
+                    mountBusy = mountBusy,
+                    onPhoneGps = {
+                        if (hasLocationPermission(context)) {
+                            scope.launch {
+                                error = null
+                                val site = runCatching { getPhoneSite(context.applicationContext) }.getOrElse {
+                                    error = it.message ?: phoneLocationFailed
+                                    null
                                 }
-
-                        }
-
-                        TextButton(onClick = { showSamples = !showSamples }, modifier = Modifier.testTag("polar-sample-details")) {
-                            Text(stringResource(R.string.polar_sample_details))
-                            Icon(if (showSamples) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null)
-                        }
-                        if (showSamples) {
-                            determination?.let { solved ->
-                                PolarAlignmentResultCard(
-                                    determination = solved,
-                                    current = currentResult ?: solved.initial,
-                                    correctionField = correctionField
-                                )
-                            }
-                            (0..3).filter { it < 3 || adjustment != null || samples[3].file != null ||
-                                samples[3].phase != PolarSamplePhase.EMPTY }.forEach { index ->
-                                MeasurementCard(
-                                    index = index,
-                                    file = samples[index].file,
-                                    solve = samples[index].result,
-                                    solving = solvingSlot == index,
-                                    sample = samples[index],
-                                    actionsEnabled = !taskBusy && !mountBusy,
-                                    selectEnabled = remoteSolve == null && !taskBusy && !mountBusy,
-                                    canRecapture = index == 3 || index == sampleModel.positionedPoint,
-                                    onSelect = {
-                                        selectedSlot = index
-                                        imagePickerSlot = index
-                                    },
-                                    onSolve = { runSingleSample(index, false) },
-                                    onRecapture = { runSingleSample(index, true) },
-                                    onBlindRetry = { runSingleSample(index, false, blind = true) },
-                                    onViewImage = { inspectFile = samples[index].file },
-                                    previewSettings = alignmentPreviewSettings
-                                )
-                            }
-
-                            Button(
-                                onClick = {
-                                    val site = currentSite()
-                                    if (site == null) {
-                                        error = context.getString(R.string.invalid_coordinates)
-                                        return@Button
-                                    }
-                                    val points = (0..2).mapNotNull { index ->
-                                        val solve = solves[index]
-                                        val time = solvedAt[index]
-                                        val ra = solve?.raDeg
-                                        val dec = solve?.decDeg
-                                        if (solve?.success == true && time != null && ra != null && dec != null) {
-                                            PolarSolvePoint(ra, dec, time)
-                                        } else {
-                                            null
-                                        }
-                                    }
-                                    if (points.size != 3) {
-                                        error = threeSolvesRequired
-                                        return@Button
-                                    }
+                                if (site != null) {
+                                    phoneSite = site
+                                    latitudeText = "%.6f".format(Locale.US, site.latitudeDeg)
+                                    longitudeText = "%.6f".format(Locale.US, site.longitudeDeg)
                                     prefs.edit()
                                         .putFloat("polar_latitude_deg", site.latitudeDeg.toFloat())
                                         .putFloat("polar_longitude_deg", site.longitudeDeg.toFloat())
                                         .apply()
-                                    try {
-                                        val solved = PolarAlignmentCalculator.determine(
-                                            points = points,
-                                            site = site,
-                                            refraction = currentRefraction(),
-                                            correctForRefraction = refractionAdjustment
-                                        )
-                                        publishAdjustment(solved, solved.initial, sampleSession.samples.value[2])
-                                        correctionField = null
-                                        error = null
-                                    } catch (failure: Exception) {
-                                        error = failure.message ?: tppaFailed
-                                        FileLogger.e("PolarAlign", "Three-point geometry failed", failure)
-                                    }
-                                },
-                                enabled = !runningAuto && solvingSlot == null && solves.count { it?.success == true } == 3
-                            ) {
-                                Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(stringResource(R.string.calculate))
+                                }
                             }
+                        } else {
+                            locationPermissionLauncher.launch(
+                                arrayOf(
+                                    Manifest.permission.ACCESS_FINE_LOCATION,
+                                    Manifest.permission.ACCESS_COARSE_LOCATION
+                                )
+                            )
                         }
-
-
-
+                    },
+                    onReadMountSite = onReadMountSite,
+                    mountSiteAvailable = mountSite != null,
+                    onUseMountSite = {
+                        val site = mountSite
+                        if (site != null) {
+                            latitudeText = "%.6f".format(Locale.US, site.latitudeDeg)
+                            longitudeText = "%.6f".format(Locale.US, site.longitudeDeg)
+                            prefs.edit()
+                                .putFloat("polar_latitude_deg", site.latitudeDeg.toFloat())
+                                .putFloat("polar_longitude_deg", site.longitudeDeg.toFloat())
+                                .apply()
+                        }
+                    },
+                    phoneSiteAvailable = phoneSite != null,
+                    onSendPhoneSite = {
+                        val site = phoneSite
+                        if (site != null) {
+                            onSyncPhoneSiteToMount(site.latitudeDeg, site.longitudeDeg)
+                        }
                     }
-                }
+                ),
+                optics = SolveOpticsUi(
+                    focalLengthText = focalLengthText,
+                    onFocalLengthChange = { focalLengthText = it },
+                    pixelSizeText = pixelSizeText,
+                    onPixelSizeChange = { pixelSizeText = it },
+                    selectedSensorId = selectedSensorId,
+                    onSensorSelected = { sensor ->
+                        selectedSensorId = sensor.id
+                        pixelSizeText = formatPixelSizeUm(sensor.pixelSizeUm)
+                    },
+                    sensors = sensors,
+                    computedFovHeightDeg = computedFovDeg,
+                    enabled = parametersEnabled,
+                    automaticSensor = automaticSensor
+                ),
+                axis = PolarAxisSettingsUi(
+                    manualMode = manualMode,
+                    onManualModeChange = {
+                        manualMode = it
+                        prefs.edit().putBoolean("polar_manual_mode", it).apply()
+                    },
+                    eastDirection = eastDirection,
+                    onEastDirectionChange = {
+                        eastDirection = it
+                        prefs.edit().putBoolean("polar_east_direction", it).apply()
+                    },
+                    targetDistanceText = targetDistanceText,
+                    onTargetDistanceChange = {
+                        targetDistanceText = it.filterCoordinateText()
+                        targetDistanceText.toIntOrNull()?.let { value ->
+                            prefs.edit().putInt("polar_target_distance_deg", value.coerceIn(1, 90)).apply()
+                        }
+                    },
+                    moveRateText = moveRateText,
+                    onMoveRateChange = {
+                        moveRateText = it.filterCoordinateText()
+                        moveRateText.toFloatOrNull()?.let { value ->
+                            prefs.edit().putFloat("polar_move_rate_deg_sec", value.coerceIn(0.1f, 20f)).apply()
+                        }
+                    },
+                    enabled = parametersEnabled,
+                    canMoveMount = mountCoordinates != null && parametersEnabled && !manualMode,
+                    mountBusy = mountBusy,
+                    mountMoveStatus = mountMoveStatus,
+                    onMoveMount = {
+                        onMoveMountRaBy(
+                            targetDistanceText.toDoubleOrNull()?.coerceIn(1.0, 90.0) ?: 10.0,
+                            eastDirection,
+                            moveRateText.toDoubleOrNull()?.coerceIn(0.1, 20.0) ?: 3.0
+                        )
+                    },
+                    onStopMount = onStopMountRaMove
+                ),
+                solve = PolarSolveSettingsUi(
+                    searchRadiusText = searchRadiusText,
+                    onSearchRadiusChange = {
+                        searchRadiusText = it.filterCoordinateText()
+                        searchRadiusText.toFloatOrNull()?.let { value ->
+                            prefs.edit().putFloat("polar_search_radius_deg", value.coerceIn(.1f, 180f)).apply()
+                        }
+                    },
+                    toleranceText = alignmentToleranceText,
+                    onToleranceChange = {
+                        alignmentToleranceText = it.filterCoordinateText()
+                        alignmentToleranceText.toFloatOrNull()?.let { value ->
+                            prefs.edit().putFloat("polar_alignment_tolerance_arcmin", value.coerceAtLeast(0f)).apply()
+                        }
+                    },
+                    toleranceLabel = PolarToleranceLabel.DEFAULT,
+                    blindFallback = blindFallback,
+                    onBlindFallbackChange = {
+                        blindFallback = it
+                        prefs.edit().putBoolean("polar_blind_fallback", it).apply()
+                    },
+                    useMountHint = useMountHint,
+                    onUseMountHintChange = {
+                        useMountHint = it
+                        prefs.edit().putBoolean("polar_use_mount_hint", it).apply()
+                    },
+                    mountCoordinatesText = if (useMountHint && mountCoordinates != null) {
+                        "${mountCoordinates.formatRa()}  ${mountCoordinates.formatDec()}"
+                    } else null,
+                    enabled = parametersEnabled
+                )
+            ),
+            samples = PolarSamplesUi(
+                showToggle = true,
+                initiallyExpanded = false,
+                toggleEnabled = true,
+                cards = sampleUiList,
+                showCalculate = true,
+                calculateEnabled = !runningAuto && solvingSlot == null &&
+                    solves.count { it?.success == true } == 3,
+                onCalculate = ::calculateThreePoints,
+                detailResult = adjustmentResultUi
             )
-        }
-    }
+        ),
+        onBack = {
+            stopTask()
+            onBack()
+        },
+        preview = { modifier ->
+            val label = if (previewFile != null && latestSample?.file == null) {
+                context.getString(R.string.polar_previous_image, previewLabel)
+            } else previewLabel
+            PolarWorkflowPreview(
+                file = previewFile,
+                label = label,
+                livePreview = cameraPreviewBitmap,
+                previewSettings = alignmentPreviewSettings,
+                sample = latestSample,
+                status = if (retryIndex != null && !taskBusy) {
+                    context.getString(R.string.polar_solve_abandoned)
+                } else workflowStatus,
+                error = error,
+                busy = taskBusy || mountBusy,
+                stopLabel = stopLabel,
+                onStop = {
+                    if (taskBusy) stopTask() else onStopMountRaMove()
+                    workflowStatus = context.getString(R.string.stopped)
+                },
+                inspectFile = inspectFile,
+                onInspect = { inspectFile = it },
+                adjustment = adjustment,
+                modifier = modifier
+            )
+        },
+        samplePreview = { sample ->
+            val file = samples.getOrNull(sample.index)?.file
+            if (file != null) {
+                PolarSampleThumbnail(
+                    file = file,
+                    onOpen = { inspectFile = file },
+                    settings = alignmentPreviewSettings
+                )
+            }
+        },
+        controlsScrollState = controlsScroll
+    )
 }
+
 
 
 /** Barometric pressure of the standard atmosphere at a given elevation. */
@@ -1301,143 +1333,68 @@ internal fun MeasurementCard(
     onViewImage: () -> Unit = {},
     onRecapture: () -> Unit = {},
     onBlindRetry: () -> Unit = {},
-    previewSettings: com.indigo.mobileobservatory.camera.CameraPreviewSettings = com.indigo.mobileobservatory.camera.CameraPreviewSettings()
+    previewSettings: com.indigo.mobileobservatory.camera.CameraPreviewSettings =
+        com.indigo.mobileobservatory.camera.CameraPreviewSettings()
 ) {
-    val clipboard = LocalClipboardManager.current
-    var showLog by rememberSaveable(file?.absolutePath) { mutableStateOf(false) }
     val available = file?.isFile == true
-    PolarMeasurementFrame(index) {
-        if (sample.phase == PolarSamplePhase.CAPTURING || sample.phase == PolarSamplePhase.SOLVING) {
-            LinearProgressIndicator(Modifier.fillMaxWidth())
-            Text(stringResource(if (sample.phase == PolarSamplePhase.CAPTURING) R.string.polar_wait_frame else R.string.solving))
+    val diagnostics = if (sample.result != null || sample.failure != null) {
+        buildString {
+            appendLine("point=${index + 1} phase=${sample.phase} failedPhase=${sample.failedPhase}")
+            appendLine("image=${file?.absolutePath} bytes=${file?.length()} capturedAt=${sample.capturedAt}")
+            appendLine("reason=${sample.failure.orEmpty()} elapsedMs=${sample.result?.elapsedMs}")
+            append(sample.result?.log.orEmpty())
         }
-        if (available) PolarSampleThumbnail(requireNotNull(file), onViewImage, previewSettings)
-        else if (sample.phase == PolarSamplePhase.FAILED) Text(stringResource(R.string.polar_no_image_captured))
-        solve?.takeIf { it.success }?.let { Text("RA ${it.raHms}  Dec ${it.decDms}", style = MaterialTheme.typography.bodySmall) }
-        if (sample.phase == PolarSamplePhase.CANCELLED) Text(stringResource(R.string.polar_sample_cancelled))
-        if (sample.phase == PolarSamplePhase.FAILED) {
-            Text(sample.failure ?: solve?.message.orEmpty(), color = MaterialTheme.colorScheme.error)
-            val advice = when (sample.advice()) {
-                PolarSampleAdvice.CAPTURE -> R.string.polar_capture_advice
-                PolarSampleAdvice.OPTICS -> R.string.polar_optics_advice
-                PolarSampleAdvice.STARS -> R.string.polar_stars_advice
-                PolarSampleAdvice.DATABASE -> R.string.polar_database_advice
-                PolarSampleAdvice.TIMEOUT -> R.string.polar_timeout_advice
-                PolarSampleAdvice.SOLVE -> R.string.polar_solve_advice
-            }
-            Text(stringResource(advice), style = MaterialTheme.typography.bodySmall)
-        }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = onViewImage, modifier = Modifier.testTag("polar-view-$index"), enabled = available) { Text(stringResource(R.string.polar_view_sample)) }
-            Button(onClick = onSolve, modifier = Modifier.testTag("polar-retry-$index"), enabled = available && actionsEnabled && !solving) { Text(stringResource(R.string.solve)) }
-        }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (canRecapture) OutlinedButton(onClick = onRecapture, modifier = Modifier.testTag("polar-recapture-$index"), enabled = actionsEnabled) { Text(stringResource(R.string.polar_recapture_sample)) }
-            TextButton(onClick = onSelect, modifier = Modifier.testTag("polar-select-$index"), enabled = selectEnabled) { Text(stringResource(R.string.select)) }
-        }
-        if (sample.phase == PolarSamplePhase.FAILED && sample.failedPhase == PolarSamplePhase.SOLVING &&
-            sample.advice() !in listOf(PolarSampleAdvice.OPTICS, PolarSampleAdvice.DATABASE)) {
-            TextButton(onClick = onBlindRetry, enabled = available && actionsEnabled) { Text(stringResource(R.string.polar_retry_blind)) }
-        }
-        if (sample.result != null || sample.failure != null) {
-            val diagnostics = buildString {
-                appendLine("point=${index + 1} phase=${sample.phase} failedPhase=${sample.failedPhase}")
-                appendLine("image=${file?.absolutePath} bytes=${file?.length()} capturedAt=${sample.capturedAt}")
-                appendLine("reason=${sample.failure.orEmpty()} elapsedMs=${sample.result?.elapsedMs}")
-                append(sample.result?.log.orEmpty())
-            }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(onClick = { showLog = !showLog }, modifier = Modifier.testTag("polar-log-$index")) { Text(stringResource(if (showLog) R.string.hide_log else R.string.show_log)) }
-                TextButton(onClick = { clipboard.setText(AnnotatedString(diagnostics)) }) { Text(stringResource(R.string.polar_copy_diagnostics)) }
-            }
-            if (showLog) SelectionContainer {
-                Text(diagnostics.take(64_000), fontSize = 11.sp, fontFamily = FontFamily.Monospace)
-            }
-        }
-    }
-}
-
-@Composable
-private fun OptionField(
-    label: String,
-    value: String,
-    modifier: Modifier = Modifier,
-    enabled: Boolean = true,
-    onValueChange: (String) -> Unit
-) {
-    OutlinedTextField(
-        value = value,
-        onValueChange = onValueChange,
-        label = { Text(label) },
-        singleLine = true,
-        enabled = enabled,
-        textStyle = MaterialTheme.typography.bodyMedium,
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-        modifier = modifier
+    } else null
+    val preview: (@Composable (PolarSampleUi) -> Unit)? = if (file != null) {
+        { PolarSampleThumbnail(file, onViewImage, previewSettings) }
+    } else null
+    SharedPolarSampleCard(
+        sample = PolarSampleUi(
+            index = index,
+            phase = sample.phase.toPolarSamplePhaseUi(),
+            solving = solving,
+            available = available,
+            solvedText = solve?.takeIf { it.success }?.let { "RA ${it.raHms}  Dec ${it.decDms}" },
+            failureText = if (sample.phase == PolarSamplePhase.FAILED) {
+                sample.failure ?: solve?.message.orEmpty()
+            } else null,
+            advice = if (sample.phase == PolarSamplePhase.FAILED) {
+                sample.advice().toPolarSampleAdviceUi()
+            } else null,
+            showBlindRetry = sample.phase == PolarSamplePhase.FAILED &&
+                sample.failedPhase == PolarSamplePhase.SOLVING &&
+                sample.advice() !in listOf(PolarSampleAdvice.OPTICS, PolarSampleAdvice.DATABASE),
+            actionsVisible = true,
+            actionsEnabled = actionsEnabled,
+            selectEnabled = selectEnabled,
+            showRecapture = canRecapture,
+            diagnostics = diagnostics,
+            onViewImage = onViewImage,
+            onSolve = onSolve,
+            onRecapture = onRecapture,
+            onSelect = onSelect,
+            onBlindRetry = onBlindRetry
+        ),
+        samplePreview = preview
     )
 }
 
-
-@Composable
-private fun PolarAlignmentResultCard(
-    determination: PolarErrorDetermination,
-    current: PolarAlignmentResult,
-    correctionField: CorrectionFieldInfo?
-) {
-    val latitudeDeg = determination.site.latitudeDeg
-    Surface(shape = MaterialTheme.shapes.medium, tonalElevation = 1.dp) {
-        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(stringResource(R.string.result), style = MaterialTheme.typography.titleSmall)
-            val moveDown = stringResource(R.string.polar_turn_down)
-            val moveUp = stringResource(R.string.polar_turn_up)
-            val moveLeft = stringResource(R.string.polar_turn_west)
-            val moveRight = stringResource(R.string.polar_turn_east)
-
-            PolarResultRow(stringResource(R.string.axis_azimuth), formatPolarAngle(current.axisAzimuthDeg))
-            PolarResultRow(stringResource(R.string.axis_altitude), formatPolarAngle(current.axisAltitudeDeg))
-            PolarResultRow(
-                stringResource(R.string.altitude),
-                stringResource(
-                    R.string.polar_error_value,
-                    formatPolarAngle(abs(current.altitudeErrorDeg)),
-                    altitudeDirection(current.altitudeErrorDeg, latitudeDeg, moveDown, moveUp)
-                )
-            )
-            PolarResultRow(
-                stringResource(R.string.azimuth),
-                stringResource(
-                    R.string.polar_error_value,
-                    formatPolarAngle(abs(current.azimuthErrorDeg)),
-                    azimuthDirection(current.azimuthErrorDeg, latitudeDeg, moveLeft, moveRight)
-                )
-            )
-            PolarResultRow(stringResource(R.string.total), stringResource(R.string.polar_total_value, formatPolarAngle(current.totalErrorDeg)))
-
-            if (current !== determination.initial) {
-                PolarResultRow(
-                    stringResource(R.string.polar_initial_error),
-                    stringResource(R.string.polar_total_value, formatPolarAngle(determination.initial.totalErrorDeg))
-                )
-            }
-
-            if (determination.declinationSpreadLarge) {
-                WarningText(stringResource(R.string.polar_warn_dec_spread, determination.declinationSpreadArcsec))
-            }
-            if (determination.initialErrorHuge) {
-                WarningText(stringResource(R.string.polar_warn_error_huge))
-            } else if (determination.initialErrorLarge) {
-                WarningText(stringResource(R.string.polar_warn_error_large))
-            }
-            correctionField?.takeIf { it.nearEastWest }?.let {
-                WarningText(stringResource(R.string.polar_warn_east_west, it.distanceToEastWestDeg))
-            }
-        }
-    }
+private fun PolarSamplePhase.toPolarSamplePhaseUi(): PolarSamplePhaseUi = when (this) {
+    PolarSamplePhase.EMPTY -> PolarSamplePhaseUi.EMPTY
+    PolarSamplePhase.CAPTURING -> PolarSamplePhaseUi.CAPTURING
+    PolarSamplePhase.SOLVING -> PolarSamplePhaseUi.SOLVING
+    PolarSamplePhase.COMPLETE -> PolarSamplePhaseUi.COMPLETE
+    PolarSamplePhase.FAILED -> PolarSamplePhaseUi.FAILED
+    PolarSamplePhase.CANCELLED -> PolarSamplePhaseUi.CANCELLED
 }
 
-@Composable
-private fun WarningText(message: String) {
-    Text(message, fontSize = 11.sp, color = MaterialTheme.colorScheme.error)
+private fun PolarSampleAdvice.toPolarSampleAdviceUi(): PolarSampleAdviceUi = when (this) {
+    PolarSampleAdvice.CAPTURE -> PolarSampleAdviceUi.CAPTURE
+    PolarSampleAdvice.OPTICS -> PolarSampleAdviceUi.OPTICS
+    PolarSampleAdvice.STARS -> PolarSampleAdviceUi.STARS
+    PolarSampleAdvice.DATABASE -> PolarSampleAdviceUi.DATABASE
+    PolarSampleAdvice.TIMEOUT -> PolarSampleAdviceUi.TIMEOUT
+    PolarSampleAdvice.SOLVE -> PolarSampleAdviceUi.SOLVE
 }
 
 private fun altitudeDirection(errorDeg: Double, latitudeDeg: Double, moveDown: String, moveUp: String): String {

@@ -103,6 +103,9 @@ class SharedUiArchitectureTest {
             "src/main/java/com/indigo/mobileobservatory/ui/screens/AndroidMediaWorkspace.kt"
         )
         val sharedCapture = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/ObservatoryCapturePage.kt"
+        )
+        val sharedCaptureAdapter = read(
             "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/ObservatoryCaptureScreen.kt"
         )
         val sharedRecordBar = read(
@@ -120,8 +123,23 @@ class SharedUiArchitectureTest {
         val plateSolve = read(
             "src/main/java/com/indigo/mobileobservatory/ui/screens/PlateSolveScreen.kt"
         )
+        val sharedPlateSolve = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/SharedPlateSolvePage.kt"
+        )
+        val sharedSolveScreens = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/ObservatorySolveScreens.kt"
+        )
         val polar = read(
             "src/main/java/com/indigo/mobileobservatory/ui/screens/PolarAlignmentScreen.kt"
+        )
+        val sharedPolar = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/SharedPolarWorkflowPage.kt"
+        )
+        val panel = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/components/ControlPanel.kt"
+        )
+        val cameraScreen = read(
+            "src/main/java/com/indigo/mobileobservatory/ui/screens/CameraScreen.kt"
         )
 
         assertTrue(mainActivity.contains("MobileObservatoryTheme("))
@@ -135,18 +153,26 @@ class SharedUiArchitectureTest {
         assertTrue(sharedTools.contains("Res.string.observatory_tools_title"))
         assertTrue(nativeEquipment.contains("ObservatoryEquipmentScreen("))
         assertTrue(nativeMedia.contains("ObservatoryMediaScreen("))
+        assertTrue(sharedCapture.contains("fun ObservatoryCapturePage("))
+        assertTrue(sharedCaptureAdapter.contains("ObservatoryCapturePage("))
+        assertTrue(cameraScreen.contains("ObservatoryCapturePage("))
         assertTrue(sharedCapture.contains("RecordBar("))
-        val panel = read("../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/components/ControlPanel.kt")
-        val cameraScreen = read("src/main/java/com/indigo/mobileobservatory/ui/screens/CameraScreen.kt")
         assertTrue(sharedCapture.contains("ControlPanel("))
-        assertTrue(cameraScreen.contains("ControlPanel("))
+        assertFalse(cameraScreen.contains("ControlPanel("))
+        assertFalse(sharedCaptureAdapter.contains("ControlPanel("))
+        assertTrue(cameraScreen.contains("CapturePagePlatform("))
+        assertTrue(cameraScreen.contains("AndroidCapturePreview("))
+        assertTrue(sharedCapture.contains("CameraPreviewTools("))
         assertTrue(sharedCapture.contains("CaptureControlPanelHost("))
         assertTrue(panel.contains("ExposureSlider("))
         assertTrue(panel.contains("GainControl("))
         assertTrue(panel.contains("actions.setBinning(n)"))
         assertTrue(panel.contains("onClick = onApplyRoi"))
         assertTrue(sharedCapture.contains("actions.capture.setRoi("))
-        assertTrue(sharedCapture.contains("onRoiChange = { draft = it }"))
+        assertTrue(sharedCapture.contains("onRoiChange = { updateDraftRoi(it) }"))
+        assertTrue(sharedCapture.contains("actions.capture.recommendSolarRoi"))
+        assertFalse(sharedCapture.contains("import android."))
+        assertFalse(sharedCapture.contains("CameraViewModel"))
         assertTrue(sharedRecordBar.contains("Res.string.observatory_record_capture_desc"))
         assertTrue(sharedCaptureLayout.contains("fun CapturePreviewLayout("))
         assertTrue(sharedCaptureLayout.contains("fun PortraitCaptureControls("))
@@ -156,8 +182,16 @@ class SharedUiArchitectureTest {
         assertTrue(nativeViewer.contains("ObservatoryFullscreenImageViewer("))
         assertTrue(sharedViewer.contains("detectTransformGestures"))
         assertTrue(remoteApp.contains("ObservatoryFullscreenImageViewer("))
-        assertTrue(plateSolve.contains("SolveOpticsFields("))
-        assertTrue(polar.contains("SolveOpticsFields("))
+        assertTrue(plateSolve.contains("SharedPlateSolvePage("))
+        assertTrue(sharedSolveScreens.contains("SharedPlateSolvePage("))
+        assertTrue(sharedPlateSolve.contains("fun SharedPlateSolvePage("))
+        assertTrue(sharedPlateSolve.contains("SolveOpticsFields("))
+        assertTrue(sharedPlateSolve.contains("SolvedFrameAction("))
+        assertTrue(sharedPlateSolve.contains("solved_focal_length_mm"))
+        assertTrue(polar.contains("SharedPolarWorkflowPage("))
+        assertTrue(sharedSolveScreens.contains("SharedPolarWorkflowPage("))
+        assertTrue(sharedPolar.contains("fun SharedPolarWorkflowPage("))
+        assertTrue(sharedPolar.contains("SolveOpticsFields("))
     }
 
     @Test
@@ -208,7 +242,7 @@ class SharedUiArchitectureTest {
         assertTrue(android.contains("actions = binding.actions"))
         assertTrue(equipment.contains("MountControlScreen(mount = state.mount, actions = actions.mount)"))
         assertTrue(details.contains("fun MountControlScreen("))
-        listOf("MountDeviceCard(", "MountConnectionSettings(", "MountSiteTimeDialog(", "MountManualControlCard(").forEach {
+        listOf("MountDeviceCard(", "MountConnectionSettings(", "MountSiteTimePanel(", "MountManualControlCard(").forEach {
             assertTrue(details.contains(it))
             assertFalse(android.contains(it))
         }
@@ -337,11 +371,17 @@ class SharedUiArchitectureTest {
         assertTrue(sharedMap.contains("StarMapTimeDialog("))
         assertTrue(sharedMap.contains("StarMapGotoConfirmation("))
         assertTrue(sharedMap.contains("StarMapSyncConfirmation("))
-        assertTrue(sharedMap.contains("ObservatoryTargetLibraryDialog("))
+        assertTrue(sharedMap.contains("ObservatoryTargetLibraryPage("))
+        assertTrue(nativeTargetLibrary.contains("ObservatoryTargetLibraryPage("))
         assertTrue(nativeTargetLibrary.contains("ObservatoryTargetLibraryContent("))
+        assertFalse(nativeTargetLibrary.contains("Scaffold("))
+        assertFalse(nativeTargetLibrary.contains("TopAppBar("))
         assertFalse(nativeTargetLibrary.contains("private fun TargetResultCard("))
         assertTrue(sharedTargetLibrary.contains("fun ObservatoryTargetLibraryContent("))
-        assertTrue(sharedTargetLibrary.contains("fun ObservatoryTargetLibraryDialog("))
+        assertTrue(sharedTargetLibrary.contains("fun ObservatoryTargetLibraryPage("))
+        assertTrue(sharedTargetLibrary.contains("ObservatoryPopupBackHandler("))
+        assertFalse(sharedTargetLibrary.contains("ObservatoryTargetLibraryDialog("))
+        assertFalse(sharedTargetLibrary.contains("DialogProperties"))
         assertTrue(sharedHud.contains("fun StarMapCornerControls("))
         assertTrue(sharedInteraction.contains("data class StarMapInteractionState("))
         assertTrue(sharedMountModels.contains("data class MountMotionState("))

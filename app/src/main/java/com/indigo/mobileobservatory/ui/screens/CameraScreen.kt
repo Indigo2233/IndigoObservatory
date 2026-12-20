@@ -1,56 +1,80 @@
 package com.indigo.mobileobservatory.ui.screens
 
-import androidx.compose.foundation.background
+import android.content.Context
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.Saver
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Divider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.zIndex
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.IntSize
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
-import androidx.lifecycle.viewmodel.compose.viewModel
-import com.indigo.mobileobservatory.camera.AutoExposureMode
+import com.indigo.mobileobservatory.R
 import com.indigo.mobileobservatory.camera.ConnectionState
-import com.indigo.mobileobservatory.ui.model.ObservatoryCameraUi
-import com.indigo.mobileobservatory.remote.RemoteClientPhase
-import com.indigo.mobileobservatory.camera.FocusTarget
-import com.indigo.mobileobservatory.camera.Roi
-import com.indigo.mobileobservatory.ui.components.*
-import com.indigo.mobileobservatory.ui.theme.ObservatoryTheme
-import com.indigo.mobileobservatory.ui.viewmodel.CameraViewModel
-import com.indigo.mobileobservatory.ui.viewmodel.CameraDeviceChoice
 import com.indigo.mobileobservatory.mount.MountMotionState
 import com.indigo.mobileobservatory.mount.MountMotionType
-import com.indigo.mobileobservatory.mount.MountConnectionState
-import com.indigo.mobileobservatory.R
+import com.indigo.mobileobservatory.remote.RemoteClientPhase
+import com.indigo.mobileobservatory.remote.RemoteSessionRole
 import com.indigo.mobileobservatory.sequence.SequenceFeature
-import com.indigo.mobileobservatory.sequence.SequencePhase
-import com.indigo.mobileobservatory.util.FileLogger
+import com.indigo.mobileobservatory.stacking.LiveStackPhase
+import com.indigo.mobileobservatory.ui.components.CameraCfaDialog
+import com.indigo.mobileobservatory.ui.components.HistogramView
+import com.indigo.mobileobservatory.ui.components.ReportObservatoryImmersion
+import com.indigo.mobileobservatory.ui.components.StackRoiControls
+import com.indigo.mobileobservatory.ui.model.ObservatoryControlUi
+import com.indigo.mobileobservatory.ui.model.ObservatoryNavigationActions
+import com.indigo.mobileobservatory.ui.model.ObservatoryRole
+import com.indigo.mobileobservatory.ui.model.ObservatorySessionPhase
+import com.indigo.mobileobservatory.ui.viewmodel.CameraDeviceChoice
+import com.indigo.mobileobservatory.ui.viewmodel.CameraViewModel
 import java.io.File
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
+/**
+ * Android local session adapter for [ObservatoryCapturePage].
+ *
+ * State and actions come from the native camera/mount/session layer. `LivePreview`
+ * supplies Android frame rendering, native zoom tiles and focus gestures; the
+ * shared page supplies every control bar, preview tool, menu and recording flow.
+ */
 @Composable
 internal fun CaptureWorkspaceScreen(
     viewModel: CameraViewModel,
@@ -63,51 +87,59 @@ internal fun CaptureWorkspaceScreen(
     onSolarReconstruction: () -> Unit,
     onCurrentFrameSolve: (File?) -> Unit
 ) {
+    val navigation = remember(
+        onPlateSolve, onFindWithScope, onTargets, onSequence, onSolarScan, viewModel
+    ) {
+        object : ObservatoryNavigationActions {
+            override fun openPlateSolve() = onPlateSolve()
+            override fun openTargetLibrary() = onTargets()
+            override fun openStarMap() = onFindWithScope()
+            override fun openSequence() = onSequence()
+            override fun openSolarScan() = onSolarScan()
+            override fun openMedia() = viewModel.openPlayer()
+        }
+    }
+    val baseSession = rememberAndroidObservatorySession(
+        viewModel = viewModel,
+        solarViewModel = viewModel.solarScanViewModel,
+        navigation = navigation
+    )
     val connectionState by viewModel.connectionState.collectAsStateWithPageLifecycle()
-    val remoteState = viewModel.remoteClient.state.collectAsStateWithPageLifecycle().value
-    var portraitDetails by rememberSaveable { mutableStateOf(false) }
-    val canControl = !remoteState.isRemoteActive ||
-        (remoteState.phase == RemoteClientPhase.CONNECTED && remoteState.isController)
-    var controlSection by rememberSaveable { mutableStateOf(ControlPanelSection.CAPTURE) }
-    var manualRoi by rememberSaveable { mutableStateOf(false) }
-    val exposureMin by viewModel.exposureUiMinUs.collectAsStateWithPageLifecycle()
-    val exposureMax by viewModel.exposureUiMaxUs.collectAsStateWithPageLifecycle()
-
-    val exposureUs by viewModel.exposureUs.collectAsStateWithPageLifecycle()
-    val gain by viewModel.gain.collectAsStateWithPageLifecycle()
-    val gainCapability by viewModel.gainCapability.collectAsStateWithPageLifecycle()
-    val gainWriteInProgress by viewModel.gainWriteInProgress.collectAsStateWithPageLifecycle()
-    val usbBandwidth by viewModel.usbBandwidth.collectAsStateWithPageLifecycle()
-    val usbBandwidthRange by viewModel.usbBandwidthRange.collectAsStateWithPageLifecycle()
-    val pixelFormat by viewModel.pixelFormat.collectAsStateWithPageLifecycle()
-    val interpretedFrameFormat by viewModel.liveStackPixelFormat.collectAsStateWithPageLifecycle()
-    val supportedPixelFormats by viewModel.supportedPixelFormats.collectAsStateWithPageLifecycle()
-    val supportsHostRoi by viewModel.supportsHostRoi.collectAsStateWithPageLifecycle()
-    val roi by viewModel.roi.collectAsStateWithPageLifecycle()
-    val roiApplying by viewModel.roiApplying.collectAsStateWithPageLifecycle()
-    val roiSyncRevision by viewModel.roiSyncRevision.collectAsStateWithPageLifecycle()
-    val binning by viewModel.binning.collectAsStateWithPageLifecycle()
-    val binningUsesHardware by viewModel.binningUsesHardware.collectAsStateWithPageLifecycle()
-    val binningUsesSdk by viewModel.binningUsesSdk.collectAsStateWithPageLifecycle()
-    val binningUsesSoftware by viewModel.binningUsesSoftware.collectAsStateWithPageLifecycle()
-    val imagingWidth by viewModel.imagingWidth.collectAsStateWithPageLifecycle()
-    val imagingHeight by viewModel.imagingHeight.collectAsStateWithPageLifecycle()
-    val autoStretch by viewModel.autoStretch.collectAsStateWithPageLifecycle()
-    val flipH by viewModel.flipH.collectAsStateWithPageLifecycle()
-    val flipV by viewModel.flipV.collectAsStateWithPageLifecycle()
-    val rotation by viewModel.rotation.collectAsStateWithPageLifecycle()
-    val longExposureEnabled by viewModel.longExposureEnabled.collectAsStateWithPageLifecycle()
-    val longExposureProgress by viewModel.longExposureProgress.collectAsStateWithPageLifecycle()
-    val exposureCountdown by viewModel.exposureCountdown.collectAsStateWithPageLifecycle()
-    val exposureProgressFraction by viewModel.exposureProgressFraction.collectAsStateWithPageLifecycle()
-    val autoExposureMode by viewModel.autoExposureMode.collectAsStateWithPageLifecycle()
-    val awbMode by viewModel.awbMode.collectAsStateWithPageLifecycle()
-    val fps by viewModel.fps.collectAsStateWithPageLifecycle()
+    val remoteClient by viewModel.remoteClient.state.collectAsStateWithPageLifecycle()
+    val capturePreviewFrame by viewModel.capturePreviewFrame.collectAsStateWithPageLifecycle()
+    val canInspectPreviewPixels by viewModel.canInspectPreviewPixels.collectAsStateWithPageLifecycle()
+    val planetTracking by viewModel.planetTrackingUi.collectAsStateWithPageLifecycle()
+    val planetMountAvailable by viewModel.planetTrackingMountAvailable.collectAsStateWithPageLifecycle()
+    val captureNotice by viewModel.captureNotice.collectAsStateWithPageLifecycle()
     val histogram by viewModel.histogram.collectAsStateWithPageLifecycle()
-    val isRecording by viewModel.isRecording.collectAsStateWithPageLifecycle()
-    var planetDialog by rememberSaveable { mutableStateOf(false) }
+    val tempHistory by viewModel.tempHistory.collectAsStateWithPageLifecycle()
+    val showDevicePicker by viewModel.showDevicePicker.collectAsStateWithPageLifecycle()
+    val availableMainCameras by viewModel.availableMainCameras.collectAsStateWithPageLifecycle()
+    val showCameraCfa by viewModel.showCameraCfaDialog.collectAsStateWithPageLifecycle()
+    val cameraCfaApplying by viewModel.cameraCfaApplying.collectAsStateWithPageLifecycle()
+    val cameraCfa by viewModel.cameraCfa.collectAsStateWithPageLifecycle()
+    val cfaPixelFormat by viewModel.pixelFormat.collectAsStateWithPageLifecycle()
+    val cfaLiveStackState by viewModel.liveStackState.collectAsStateWithPageLifecycle()
+    val interpretedFrameFormat by viewModel.liveStackPixelFormat.collectAsStateWithPageLifecycle()
+    val cfaCalibrationState by viewModel.stacking.calibration.state.collectAsStateWithPageLifecycle()
+    val vulkanPreviewEnabled by viewModel.vulkanPreviewEnabled.collectAsStateWithPageLifecycle()
+    val vulkanPreviewStatus by viewModel.vulkanPreviewStatus.collectAsStateWithPageLifecycle()
+    val virtualBinding = rememberAndroidVirtualObservation(viewModel)
     val captureForeground = rememberPageForeground()
     val hostActivity = LocalContext.current as? android.app.Activity
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val platePrefs = remember(context) {
+        context.applicationContext.getSharedPreferences("mobile_observatory", Context.MODE_PRIVATE)
+    }
+    val cfaCalibrationMessage = stringResource(R.string.camera_cfa_busy_calibration)
+    var capturePanelVisible by remember { mutableStateOf(true) }
+    var showFocalLengthDialog by rememberSaveable { mutableStateOf(false) }
+    var focalLengthText by rememberSaveable { mutableStateOf("") }
+    var currentFrameSolveBusy by remember { mutableStateOf(false) }
+    var currentFrameSolveError by rememberSaveable { mutableStateOf(false) }
+
+    ReportObservatoryImmersion(!capturePanelVisible)
     DisposableEffect(captureForeground, viewModel) {
         onDispose {
             if (captureForeground) {
@@ -116,89 +148,11 @@ internal fun CaptureWorkspaceScreen(
             }
         }
     }
-    val recordingFrameCount by viewModel.recordingFrameCount.collectAsStateWithPageLifecycle()
-    val recordingDurationMs by viewModel.recordingDurationMs.collectAsStateWithPageLifecycle()
-    val recordingBytes by viewModel.recordingBytes.collectAsStateWithPageLifecycle()
-    val captureSelection by viewModel.captureSelection.collectAsStateWithPageLifecycle()
-    val captureFormat by viewModel.captureFormat.collectAsStateWithPageLifecycle()
-    val recordFormat by viewModel.recordFormat.collectAsStateWithPageLifecycle()
-    val recordLimit by viewModel.recordLimit.collectAsStateWithPageLifecycle()
-    val liveStackState by viewModel.liveStackState.collectAsStateWithPageLifecycle()
-    val previewPaused by viewModel.previewPaused.collectAsStateWithPageLifecycle()
-    val captureNotice by viewModel.captureNotice.collectAsStateWithPageLifecycle()
-    val recordingFinalizing by viewModel.recordingFinalizing.collectAsStateWithPageLifecycle()
-    val sequencePhase = if (SequenceFeature.ENABLED) viewModel.sequenceRunState.collectAsStateWithPageLifecycle().value.phase else null
-    val selectionEditable = viewModel.canEditCaptureSelection(isRecording || recordingFinalizing, liveStackState.phase,
-        sequencePhase == SequencePhase.Running || sequencePhase == SequencePhase.Paused)
-    val focusAssistEnabled by viewModel.focusAssistEnabled.collectAsStateWithPageLifecycle()
-    val lp750Enabled by viewModel.lp750PreviewEnabled.collectAsStateWithPageLifecycle()
-    val cameraCfa by viewModel.cameraCfa.collectAsStateWithPageLifecycle()
-    val showCameraCfa by viewModel.showCameraCfaDialog.collectAsStateWithPageLifecycle()
-    val cameraCfaApplying by viewModel.cameraCfaApplying.collectAsStateWithPageLifecycle()
-    val cfaLiveState by viewModel.liveStackState.collectAsStateWithPageLifecycle()
-    val cfaCalibrationState by viewModel.stacking.calibration.state.collectAsStateWithPageLifecycle()
-    val cfaCalibrationMessage = stringResource(R.string.camera_cfa_busy_calibration)
-
-    val mountConnectionState by viewModel.mountConnectionState.collectAsStateWithPageLifecycle()
-    val mountBusy by viewModel.mountBusy.collectAsStateWithPageLifecycle()
-    val mountMotionState by viewModel.mountMotionState.collectAsStateWithPageLifecycle()
-    val mountSlewRate by viewModel.mountSlewRate.collectAsStateWithPageLifecycle()
-    val mountCapabilities by viewModel.mountPointingCapabilities.collectAsStateWithPageLifecycle()
-    val mountRevision by viewModel.mountModelRevision.collectAsStateWithPageLifecycle()
-    val mountConnected = mountConnectionState is MountConnectionState.Connected
-    var showMountPad by rememberSaveable(mountRevision.connection) { mutableStateOf(true) }
-    val mountPadVisible = mountConnected && showMountPad
-    val virtualSession by viewModel.virtualObservation.collectAsStateWithPageLifecycle()
-    val captureActions = rememberAndroidCaptureActions(viewModel)
-    val virtualBinding = rememberAndroidVirtualObservation(viewModel)
-    val virtualInMenu = virtualBinding != null && canControl && focusAssistEnabled && mountPadVisible &&
-        connectionState is ConnectionState.Connected
-    val virtualExpansion = remember(virtualSession, virtualInMenu, LocalObservatoryPageVisible.current,
-        connectionState is ConnectionState.Connected) { mutableStateOf(false) }
-    val mountPadWidth = if (LocalDensity.current.fontScale >= 1.5f) 168.dp else 144.dp
-    val manualMoveEnabled = mountCapabilities.manualMove && !mountBusy &&
-        !mountMotionState.isStopping &&
-        (mountMotionState.type == MountMotionType.IDLE || mountMotionState.type == MountMotionType.MANUAL)
-    val detectedBitDepth by viewModel.detectedBitDepth.collectAsStateWithPageLifecycle()
-    val readoutMode by viewModel.readoutMode.collectAsStateWithPageLifecycle()
-    val supportedReadoutModes by viewModel.supportedReadoutModes.collectAsStateWithPageLifecycle()
-
-    // Cooling
-    val coolingInfo by viewModel.coolingInfo.collectAsStateWithPageLifecycle()
-    val coolerOn by viewModel.coolerOn.collectAsStateWithPageLifecycle()
-    val sensorTempTenths by viewModel.sensorTempTenths.collectAsStateWithPageLifecycle()
-    val targetTempTenths by viewModel.targetTempTenths.collectAsStateWithPageLifecycle()
-    val coolingPowerPct by viewModel.coolingPowerPct.collectAsStateWithPageLifecycle()
-    val tempHistory by viewModel.tempHistory.collectAsStateWithPageLifecycle()
-    val rampStatus by viewModel.rampStatus.collectAsStateWithPageLifecycle()
-
-    val showDevicePicker by viewModel.showDevicePicker.collectAsStateWithPageLifecycle()
-    val availableMainCameras by viewModel.availableMainCameras.collectAsStateWithPageLifecycle()
-
-    var showPanel by rememberSaveable { mutableStateOf(true) }
-    var showOverlayPanel by rememberSaveable { mutableStateOf(true) }
-    var showFocusHistogram by rememberSaveable(focusAssistEnabled) { mutableStateOf(false) }
-    val overlayVisible = if (focusAssistEnabled) showFocusHistogram else showOverlayPanel
-    com.indigo.mobileobservatory.ui.components.ReportObservatoryImmersion(!showPanel)
-    androidx.activity.compose.BackHandler(enabled = !showPanel) { showPanel = true }
-    var showCenterMarker by rememberSaveable { mutableStateOf(false) }
-    var viewResetTrigger by rememberSaveable { mutableIntStateOf(0) }
-    var nativePreviewTrigger by rememberSaveable { mutableIntStateOf(0) }
-    var showFocalLengthDialog by rememberSaveable { mutableStateOf(false) }
-    var focalLengthText by rememberSaveable { mutableStateOf("") }
-    var currentFrameSolveBusy by remember { mutableStateOf(false) }
-    var currentFrameSolveError by rememberSaveable { mutableStateOf(false) }
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val platePrefs = remember(context) {
-        context.applicationContext.getSharedPreferences("mobile_observatory", android.content.Context.MODE_PRIVATE)
-    }
 
     fun captureCurrentFrameForSolve() {
         if (currentFrameSolveBusy) return
-        if (remoteState.isRemoteActive && "plate.solve" in remoteState.capabilities) {
-            if (remoteState.role == com.indigo.mobileobservatory.remote.RemoteSessionRole.CONTROL &&
-                remoteState.isController) {
+        if (remoteClient.isRemoteActive && "plate.solve" in remoteClient.capabilities) {
+            if (remoteClient.role == RemoteSessionRole.CONTROL && remoteClient.isController) {
                 onCurrentFrameSolve(null)
             } else {
                 currentFrameSolveError = true
@@ -215,685 +169,196 @@ internal fun CaptureWorkspaceScreen(
 
     fun requestCurrentFrameSolve() {
         val savedFocal = platePrefs.getFloat("plate_focal_length_mm", 0f)
-        if (savedFocal > 0f) captureCurrentFrameForSolve() else {
+        if (savedFocal > 0f) {
+            captureCurrentFrameForSolve()
+        } else {
             focalLengthText = ""
             showFocalLengthDialog = true
         }
     }
 
-    if (showDevicePicker && rememberPageForeground()) {
-        DevicePickerDialog(
-            devices = availableMainCameras,
-            emptyMessage = stringResource(R.string.no_camera_found),
-            onSelect = { entry ->
-                viewModel.hideDevicePicker()
-                viewModel.switchMainCamera(entry.serialNumber)
-            },
-            onDismiss = { viewModel.hideDevicePicker() }
-        )
-    }
-
-
-    val sensorWidth = imagingWidth
-    if (showCameraCfa && rememberPageForeground()) CameraCfaDialog(selection = cameraCfa, rawAvailable = !pixelFormat.isRgb,
-        requiresStackReset = cfaLiveState.phase !in setOf(com.indigo.mobileobservatory.stacking.LiveStackPhase.EMPTY,
-            com.indigo.mobileobservatory.stacking.LiveStackPhase.CLOSED), applying = cameraCfaApplying,
-        issue = { value -> if (cfaCalibrationState.busy) cfaCalibrationMessage
-            else viewModel.cameraCfaChangeMessage(value) },
-        onApply = { value, reset, gpu -> if (viewModel.applyCameraCfa(value, reset)) viewModel.setVulkanPreview(gpu) },
-        onDismiss = viewModel::dismissCameraCfaSettings,
-        supportsVulkan = viewModel.supportsVulkanPreview && !remoteState.isRemoteActive,
-        vulkanEnabled = viewModel.vulkanPreviewEnabled.collectAsStateWithPageLifecycle().value,
-        vulkanStatus = viewModel.vulkanPreviewStatus.collectAsStateWithPageLifecycle().value)
-    val sensorHeight = imagingHeight
+    val remoteActive = remoteClient.isRemoteActive
+    val canControl = !remoteActive ||
+        (remoteClient.phase == RemoteClientPhase.CONNECTED && remoteClient.isController)
     val simulated = connectionState is ConnectionState.Connected &&
-        if (remoteState.isRemoteActive) remoteState.camera.simulated
+        if (remoteActive) remoteClient.camera.simulated
         else viewModel.cameraManager.activeCamera is com.indigo.mobileobservatory.camera.SimulatedCamera
-    val activeCamera = viewModel.cameraManager.activeCamera
-    val remoteCamera = remoteState.camera
-    val roiMinW = if (remoteState.isRemoteActive) remoteCamera.roiMinWidth ?: 8 else activeCamera?.roiMinWidth ?: 8
-    val roiMinH = if (remoteState.isRemoteActive) remoteCamera.roiMinHeight ?: 8 else activeCamera?.roiMinHeight ?: 8
-    val roiWidthStep = if (remoteState.isRemoteActive) remoteCamera.roiWidthStep ?: 8 else activeCamera?.roiWidthStep ?: 8
-    val roiHeightStep = if (remoteState.isRemoteActive) remoteCamera.roiHeightStep ?: 8 else activeCamera?.roiHeightStep ?: 8
-    val roiOffsetXStep = if (remoteState.isRemoteActive) remoteCamera.roiOffsetXStep ?: 1 else activeCamera?.roiOffsetXStep ?: 1
-    val roiOffsetYStep = if (remoteState.isRemoteActive) remoteCamera.roiOffsetYStep ?: 1 else activeCamera?.roiOffsetYStep ?: 1
-    val roiLimits = RoiEditingLimits(
-        sensorWidth = sensorWidth,
-        sensorHeight = sensorHeight,
-        minWidth = roiMinW,
-        minHeight = roiMinH,
-        widthStep = roiWidthStep,
-        heightStep = roiHeightStep,
-        offsetXStep = roiOffsetXStep,
-        offsetYStep = roiOffsetYStep
+    val sessionPhase = when {
+        !remoteActive -> ObservatorySessionPhase.CONNECTED
+        remoteClient.phase == RemoteClientPhase.CONNECTED -> ObservatorySessionPhase.CONNECTED
+        remoteClient.phase == RemoteClientPhase.CONNECTING -> ObservatorySessionPhase.CONNECTING
+        remoteClient.phase == RemoteClientPhase.RECONNECTING -> ObservatorySessionPhase.RECONNECTING
+        else -> ObservatorySessionPhase.ERROR
+    }
+    val sessionRole = when {
+        !remoteActive -> ObservatoryRole.HOST
+        remoteClient.role == RemoteSessionRole.CONTROL -> ObservatoryRole.CONTROL
+        else -> ObservatoryRole.VIEW
+    }
+    val sessionControl = ObservatoryControlUi(
+        role = sessionRole,
+        isController = canControl,
+        heldByOther = remoteActive && !canControl
     )
-    val roiSaver = remember {
-        Saver<Roi, List<Int>>(
-            save = { listOf(it.x, it.y, it.width, it.height) },
-            restore = { Roi(it[0], it[1], it[2], it[3]) }
+    val planetPanel = if (connectionState is ConnectionState.Connected && canControl) {
+        planetTracking.panelState(planetMountAvailable)
+    } else null
+    val captureState = baseSession.state.copy(
+        phase = sessionPhase,
+        role = sessionRole,
+        control = sessionControl,
+        capabilities = baseSession.state.capabilities.copy(sequence = SequenceFeature.ENABLED),
+        camera = baseSession.state.camera.copy(
+            planet = planetPanel,
+            simulated = simulated
         )
+    )
+    val previewImage = remember(capturePreviewFrame) {
+        capturePreviewFrame?.bitmap?.asImageBitmap()
     }
-    var draftRoi by rememberSaveable(stateSaver = roiSaver) {
-        mutableStateOf(RoiEditing.clamp(roi, roiLimits))
-    }
-    val connectedCameraIdentity = (connectionState as? ConnectionState.Connected)
-        ?.info?.let { "${it.name}|${it.serialNumber}" }.orEmpty()
-    var draftRevision by remember { mutableIntStateOf(0) }
-    var findingSolarRoi by remember { mutableStateOf(false) }
-    var solarRoiFeedback by remember { mutableStateOf<Int?>(null) }
-    var hasSolarDraft by remember { mutableStateOf(false) }
-    LaunchedEffect(roi, roiLimits, connectedCameraIdentity, roiSyncRevision) {
-        draftRoi = RoiEditing.clamp(roi, roiLimits)
-        draftRevision++
-        hasSolarDraft = false
-        solarRoiFeedback = null
-    }
-    fun updateDraftRoi(next: Roi) {
-        draftRoi = RoiEditing.clamp(next, roiLimits)
-        draftRevision++
-    }
-    fun applyDraftRoi() {
-        viewModel.setRoi(draftRoi)
-    }
-    val hasSpectralRoi = canControl && if (remoteState.isRemoteActive) {
-        connectionState is ConnectionState.Connected && supportsHostRoi &&
-            remoteCamera.solarRoiAvailable &&
-            !remoteCamera.pixelFormat.isNullOrBlank() &&
-            !remoteCamera.pixelFormat.equals("RGB24", ignoreCase = true)
-    } else {
-        connectionState is ConnectionState.Connected && supportsHostRoi &&
-            activeCamera?.recordsLiveViewAsScience == true && !simulated &&
-            activeCamera !is com.indigo.mobileobservatory.simulation.VirtualCamera
-    }
-    val roiBusy = isRecording || recordingFinalizing || roiApplying
-    if (planetDialog && captureForeground && connectionState is ConnectionState.Connected) {
-        val tracking by viewModel.planetTrackingUi.collectAsStateWithPageLifecycle()
-        val planetTrackingMountAvailable by viewModel.planetTrackingMountAvailable.collectAsStateWithPageLifecycle()
-        PlanetTrackingDialog(
-            ui = tracking.panelState(planetTrackingMountAvailable),
-            recording = isRecording,
-            settingsLocked = isRecording || recordingFinalizing,
-            mountAvailable = planetTrackingMountAvailable,
-            select = viewModel::configurePlanetTracking,
-            arm = viewModel::armPlanetTracking,
-            editReadout = if (supportsHostRoi && !roiApplying) ({
-                planetDialog = false
-                controlSection = ControlPanelSection.ROI
-                manualRoi = true
-                showPanel = true
-                portraitDetails = portrait
-            }) else null,
-            motionStopButton = {
-                if (mountMotionState.showsGlobalStop) MountStopButton(mountMotionState, viewModel::stopMountMotion)
-            },
-            close = { planetDialog = false }
-        )
-    }
-    fun findSolarRoi() {
-        if (!hasSpectralRoi || !canControl || findingSolarRoi) return
-        portraitDetails = false
-        solarRoiFeedback = when {
-            roiBusy -> R.string.solar_capture_roi_busy
-            previewPaused -> R.string.capture_snapshot_paused
-            !(interpretedFrameFormat ?: pixelFormat).isMono -> R.string.solar_capture_use_mono
-            autoExposureMode != AutoExposureMode.OFF -> R.string.solar_capture_fix_exposure
-            else -> null
-        }
-        if (solarRoiFeedback != null) return
-        val previousRevision = draftRevision
-        findingSolarRoi = true
-        scope.launch {
-            try {
-                val strip = viewModel.recommendSolarRoi()
-                if (draftRevision != previousRevision) return@launch
-                val proposed = RoiEditing.fitSpectralStrip(strip, roi, roiLimits)
-                updateDraftRoi(proposed)
-                hasSolarDraft = proposed != roi
-                if (!hasSolarDraft) solarRoiFeedback = R.string.solar_capture_roi_no_change
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                FileLogger.e("SolarRoi", "Spectral ROI recommendation failed", failure)
-                if (draftRevision == previousRevision) solarRoiFeedback = R.string.solar_capture_line_missing
-            } finally {
-                findingSolarRoi = false
-            }
-        }
-    }
+    val autoExposure = !captureState.camera.autoExposureMode.equals("OFF", ignoreCase = true)
+    val focus = rememberAndroidCaptureFocus(viewModel, capturePreviewFrame, autoExposure)
+    val effectiveSolarFormat = (interpretedFrameFormat ?: cfaPixelFormat).name
 
-    val recordControls: @Composable () -> Unit = {
-        RecordBar(
-            isRecording = isRecording,
-            frameCount = recordingFrameCount,
-            durationMs = recordingDurationMs,
-            bytesWritten = recordingBytes,
-            selection = captureSelection,
-            captureFormatLabel = captureFormat.name,
-            recordFormatLabel = recordFormat.name,
-            recordLimit = recordLimit,
-            selectionEditable = selectionEditable,
-            canControl = canControl,
-            onFrameType = viewModel::setCaptureFrameType,
-            onChooseTarget = onTargets,
-            onStartRecord = { viewModel.startRecording() },
-            onStopRecord = { viewModel.stopRecording() },
-            onCapture = { viewModel.capture() },
-            onSelectCaptureFormat = { viewModel.setCaptureFormat(it) },
-            onSelectRecordFormat = { viewModel.setRecordFormat(it) },
-            onSelectRecordLimit = { viewModel.setRecordLimit(it) },
-            portrait = portrait,
-            panelExpanded = showPanel,
-            onOpenLibrary = { viewModel.openPlayer() },
-            isFinalizing = recordingFinalizing,
-            liveFrameCount = liveStackState.accepted.toInt(),
-            liveExposureSeconds = liveStackState.exposureSeconds,
-            limitPaused =
-                liveStackState.phase == com.indigo.mobileobservatory.stacking.LiveStackPhase.PAUSED &&
-                liveStackState.reason == com.indigo.mobileobservatory.stacking.LiveStackSession.CAPTURE_LIMIT_REASON,
-            onContinueWithoutLimit = viewModel::continueLiveStackAfterCaptureLimit
-        )
-    }
-    ObservatoryCapturePage(
-        portrait = portrait,
-        simulated = simulated,
-        connected = connectionState is ConnectionState.Connected,
-        showControls = showPanel,
-        previewAspectRatio = if (connectionState is ConnectionState.Connected && roi.width > 0 && roi.height > 0)
-            if (rotation == 90 || rotation == 270) roi.height.toFloat() / roi.width else roi.width.toFloat() / roi.height else null,
-        simulateStopEnabled = true,
-        onStopSimulated = viewModel::stopSimulatedCamera,
-        preview = {
-            // Preview area
-            BoxWithConstraints(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black)
-            ) {
-                val previewWidth = maxWidth
-                val previewHeight = maxHeight
-                val shortMountPreview = mountPadVisible && previewHeight < 208.dp
-                when (connectionState) {
-                    is ConnectionState.Connected -> {
-                        MainPreviewImage(
-                            viewModel = viewModel,
-                            flipH = flipH,
-                            flipV = flipV,
-                            rotation = rotation,
-                            resetTrigger = viewResetTrigger,
-                            nativeTrigger = nativePreviewTrigger,
-                            focusAssistEnabled = focusAssistEnabled,
-                            autoExposure = autoExposureMode != AutoExposureMode.OFF,
-                            showCenterMarker = showCenterMarker,
-                            preferFullWidth = portrait,
-                            proposedRoi = if (supportsHostRoi) draftRoi else null,
-                            sourceRoi = roi,
-                            focusPanelModifier = Modifier.align(Alignment.BottomEnd)
-                                .then(if (mountPadVisible) Modifier.widthIn(
-                                    max = (previewWidth - mountPadWidth - 24.dp).coerceAtLeast(80.dp)
-                                ) else Modifier)
-                                .padding(8.dp)
-                                .testTag("capture-focus-assist")
-                        )
-
-                        if (overlayVisible) {
-                            OverlayPanel(
-                                histogram = histogram,
-                                compact = previewHeight < 260.dp || (previewHeight < 340.dp && LocalDensity.current.fontScale >= 1.3f),
-                                roi = draftRoi,
-                                sensorWidth = sensorWidth,
-                                sensorHeight = sensorHeight,
-                                modifier = Modifier
-                                    .align(if (shortMountPreview && !focusAssistEnabled) Alignment.BottomEnd else Alignment.BottomStart)
-                                    .padding(8.dp)
-                            )
-                        }
-
-                        Column(
-                            modifier = Modifier
-                                .align(Alignment.TopStart)
-                                .zIndex(if (virtualExpansion.value) 1f else 0f)
-                                .padding(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            SmallFloatingActionButton(
-                                onClick = { viewModel.togglePreviewPause() },
-                                containerColor = if (previewPaused) MaterialTheme.colorScheme.errorContainer
-                                else MaterialTheme.colorScheme.surfaceVariant
-                            ) {
-                                Icon(
-                                    if (previewPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
-                                    contentDescription = if (previewPaused) stringResource(R.string.resume) else stringResource(R.string.pause),
-                                    tint = if (previewPaused) MaterialTheme.colorScheme.onErrorContainer
-                                    else MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-
-                            if (simulated && !portrait) {
-                                val exit = stringResource(R.string.sim_camera_stop)
-                                Surface(
-                                    modifier = Modifier.testTag("landscape-simulation-badge")
-                                        .clickable(onClickLabel = exit, role = androidx.compose.ui.semantics.Role.Button,
-                                            onClick = viewModel::stopSimulatedCamera),
-                                    shape = MaterialTheme.shapes.small,
-                                    color = MaterialTheme.colorScheme.tertiaryContainer
-                                ) {
-                                    Row(Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                        verticalAlignment = Alignment.CenterVertically) {
-                                        Text(stringResource(R.string.sim_camera_compact_badge),
-                                            style = MaterialTheme.typography.labelSmall)
-                                        Icon(Icons.Default.Close, exit, Modifier.size(14.dp))
-                                    }
-                                }
-                            }
-                            if (LocalObservatoryPageVisible.current && !virtualInMenu) {
-                                VirtualObservationBar(viewModel, captureOverlay = true, expansion = virtualExpansion)
-                            }
-                            val tracking by viewModel.planetTrackingUi.collectAsStateWithPageLifecycle()
-                            PlanetTrackingBadge(tracking.panelState(false), isRecording) { planetDialog = true }
-                            if (isRecording) {
-                                if (mountPadVisible && ((focusAssistEnabled && previewHeight < 320.dp) || shortMountPreview)) {
-                                    Spacer(Modifier.height(48.dp))
-                                }
-                                Surface(
-                                    color = Color(0xAAFF0000),
-                                    shape = MaterialTheme.shapes.small
-                                ) {
-                                    Text(
-                                        " ${stringResource(R.string.rec)} ",
-                                        color = Color.White,
-                                        fontSize = 12.sp,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                    )
-                                }
-                            }
-                        }
-
-                        // Only the save notice appears over the picture. It removes
-                        // itself after three seconds.
-                        if (captureNotice.isNotEmpty()) {
-                            Surface(
-                                modifier = Modifier
-                                    .align(Alignment.BottomStart)
-                                    .padding(12.dp)
-                                    .widthIn(max = 440.dp),
-                                color = ObservatoryTheme.colors.scrim,
-                                shape = RoundedCornerShape(10.dp)
-                            ) {
-                                Text(
-                                    captureNotice,
-                                    color = ObservatoryTheme.colors.onImage,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                    maxLines = 3
-                                )
-                            }
-                        }
-
-                        if (!simulated && exposureCountdown > 0.05f) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.Center)
-                                    .size(80.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                CircularProgressIndicator(
-                                    progress = exposureProgressFraction,
-                                    modifier = Modifier.size(72.dp),
-                                    strokeWidth = 4.dp,
-                                    color = Color(0xBBFFFFFF)
-                                )
-                                Text(
-                                    stringResource(R.string.countdown_format).format(exposureCountdown),
-                                    color = Color.White,
-                                    fontSize = 14.sp,
-                                    fontFamily = FontFamily.Monospace
-                                )
-                            }
-                        }
-                    }
-
-                    is ConnectionState.Disconnected -> {
-                        DisconnectedOverlay(
-                            onConnect = { viewModel.requestConnect() },
-                            onPlateSolve = onPlateSolve,
-                            onFindWithScope = onFindWithScope,
-                            onSimulate = viewModel::startSimulatedCamera,
-                            modifier = Modifier.align(Alignment.Center)
-                        )
-                    }
-
-                    is ConnectionState.Error -> {
-                        val err = (connectionState as ConnectionState.Error).message
-                        Column(
-                            modifier = Modifier.align(Alignment.Center),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Icon(Icons.Default.ErrorOutline, stringResource(R.string.error), tint = Color(0xFFFF6666))
-                            Text(err, color = Color(0xFFFF6666), fontSize = 13.sp)
-                            Spacer(Modifier.height(8.dp))
-                            Button(onClick = { viewModel.requestConnect() }) {
-                                Text(stringResource(R.string.retry))
-                            }
-                        }
-                    }
-
-                    is ConnectionState.Enumerating -> {
-                        Column(
-                            modifier = Modifier.align(Alignment.Center),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(32.dp),
-                                strokeWidth = 3.dp,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            Text(
-                                stringResource(R.string.searching_cameras),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontSize = 13.sp
-                            )
-                        }
-                    }
-
-                    is ConnectionState.Connecting -> {
-                        Column(
-                            modifier = Modifier.align(Alignment.Center),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(32.dp),
-                                strokeWidth = 3.dp,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            Text(
-                                stringResource(R.string.connecting),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontSize = 13.sp
-                            )
-                        }
-                    }
-                }
-
-                if (connectionState !is ConnectionState.Connected && LocalObservatoryPageVisible.current) {
-                    Box(Modifier.align(Alignment.TopStart).padding(8.dp)) {
-                        VirtualObservationBar(viewModel, captureOverlay = true)
-                    }
-                }
-                if (mountPadVisible) {
-                    key(mountRevision.connection) {
-                        CaptureMountPad(
-                            rate = mountSlewRate,
-                            enabled = manualMoveEnabled,
-                            onMoveStart = viewModel::startMountManualMove,
-                            onMoveStop = viewModel::stopMountManualMove,
-                            onRateChange = viewModel::setMountSlewRate,
-                            modifier = Modifier
-                                .align(when {
-                                    focusAssistEnabled -> Alignment.TopStart
-                                    shortMountPreview -> Alignment.BottomStart
-                                    else -> Alignment.BottomEnd
-                                })
-                                .padding(start = 8.dp, end = 8.dp, bottom = 8.dp,
-                                    top = if (focusAssistEnabled && previewHeight >= 320.dp) 60.dp else 8.dp)
-                        )
-                    }
-                }
-
-                val hasPreview by viewModel.canInspectPreviewPixels.collectAsStateWithPageLifecycle()
-                CameraPreviewTools(
-                    connected = connectionState is ConnectionState.Connected,
-                    showPanel = showPanel,
-                    showOverlayPanel = overlayVisible,
-                    focusAssistEnabled = focusAssistEnabled,
-                    showCenterMarker = showCenterMarker,
-                    lp750Enabled = lp750Enabled,
-                    lp750Available = (interpretedFrameFormat ?: pixelFormat).isBayer,
-                    selectedTarget = captureSelection.targetName?.let { captureTargetDisplayName(it) },
-                    chooseTargetEnabled = selectionEditable,
-                    currentFrameSolveBusy = currentFrameSolveBusy,
-                    onFitToView = { viewResetTrigger++ },
-                    onActualPixels = { nativePreviewTrigger++ },
-                    actualPixelsAvailable = hasPreview && !previewPaused && !focusAssistEnabled,
-                    onTogglePanel = { showPanel = !showPanel },
-                    onToggleOverlay = {
-                        if (focusAssistEnabled) showFocusHistogram = !showFocusHistogram
-                        else showOverlayPanel = !showOverlayPanel
+    val platform = CapturePagePlatform(
+        previewImage = previewImage,
+        previewAvailable = canInspectPreviewPixels,
+        notice = captureNotice.takeIf { it.isNotBlank() },
+        histogram = { chartModifier, _ ->
+            HistogramView(histogramData = histogram, modifier = chartModifier)
+        },
+        tempHistory = tempHistory,
+        roiBudgetControls = { StackRoiControls(viewModel) },
+        focus = focus.host,
+        cfaDialog = { _ ->
+            if (showCameraCfa && captureForeground) {
+                CameraCfaDialog(
+                    selection = cameraCfa,
+                    rawAvailable = !cfaPixelFormat.isRgb,
+                    requiresStackReset = cfaLiveStackState.phase !in setOf(
+                        LiveStackPhase.EMPTY, LiveStackPhase.CLOSED
+                    ),
+                    applying = cameraCfaApplying,
+                    issue = { value ->
+                        if (cfaCalibrationState.busy) cfaCalibrationMessage
+                        else viewModel.cameraCfaChangeMessage(value)
                     },
-                    onToggleFocusAssist = { viewModel.toggleFocusAssist() },
-                    onToggleCenterMarker = { showCenterMarker = !showCenterMarker },
-                    onToggleLp750 = viewModel::setLp750PreviewEnabled,
-                    onSolveCurrentFrame = ::requestCurrentFrameSolve,
-                    onChooseTarget = onTargets,
-                    onCfaSettings = viewModel::showCameraCfaSettings,
-                    onPlanetTracking = { planetDialog = true },
-                    portrait = portrait,
-                    showSequence = SequenceFeature.ENABLED,
-                    onOpenSequence = onSequence,
-                    onOpenSolarScan = onSolarScan,
-                    onOpenSolarReconstruction = onSolarReconstruction,
-                    onFindSolarRoi = if (hasSpectralRoi) ::findSolarRoi else null,
-                    findingSolarRoi = findingSolarRoi,
-                    mountConnected = mountConnected,
-                    showMountPad = showMountPad,
-                    onToggleMountPad = { showMountPad = !showMountPad },
-                    virtualControls = if (virtualInMenu && virtualBinding != null) ({
-                        CaptureVirtualObservationMenu(
-                            virtual = virtualBinding.state,
-                            canControl = canControl,
-                            actions = captureActions
-                        )
-                    }) else null,
-                    modifier = Modifier.align(Alignment.TopEnd)
+                    onApply = { value, reset, gpu ->
+                        if (viewModel.applyCameraCfa(value, reset)) viewModel.setVulkanPreview(gpu)
+                    },
+                    onDismiss = viewModel::dismissCameraCfaSettings,
+                    supportsVulkan = viewModel.supportsVulkanPreview && !remoteActive,
+                    vulkanEnabled = vulkanPreviewEnabled,
+                    vulkanStatus = vulkanPreviewStatus
                 )
-
-            }
-
-        }, quickControls = {
-            PortraitCaptureControls(exposureUs, exposureMin, exposureMax, gain, gainCapability, gainWriteInProgress,
-                autoExposureMode == com.indigo.mobileobservatory.camera.AutoExposureMode.OFF, autoStretch, portraitDetails,
-                viewModel::setExposure, viewModel::setGain, viewModel::setAutoStretch, { portraitDetails = true },
-                isRecording && canControl, viewModel::stopRecording,
-                canControl = canControl,
-                longExposureEnabled = longExposureEnabled, onToggleLongExposure = viewModel::toggleLongExposure,
-                safetyControls = { MountMotionStopBanner(mountMotionState, viewModel::stopMountMotion) })
-        }, fullControls = {
-            if (connectionState is ConnectionState.Connected) {
-                CaptureControlPanelHost(portrait, portraitDetails, isRecording && canControl, viewModel::stopRecording, { portraitDetails = false },
-                    safetyControls = { MountMotionStopBanner(mountMotionState, viewModel::stopMountMotion) }) {
-                    val camInfo = when (val cs = connectionState) {
-                        is ConnectionState.Connected -> cs.info
-                        else -> null
-                    }
-                    val offset by viewModel.offset.collectAsStateWithPageLifecycle()
-                    val offsetLabel by viewModel.offsetLabel.collectAsStateWithPageLifecycle()
-                    val offsetRange by viewModel.offsetRange.collectAsStateWithPageLifecycle()
-                    val offsetStep by viewModel.offsetStep.collectAsStateWithPageLifecycle()
-                    ControlPanel(
-                        camera = ObservatoryCameraUi(
-                            connected = true,
-                            name = camInfo?.name,
-                            serialNumber = camInfo?.serialNumber,
-                            sensorName = camInfo?.sensorName,
-                            sensorWidth = camInfo?.sensorWidth ?: 0,
-                            sensorHeight = camInfo?.sensorHeight ?: 0,
-                            detectedBitDepth = detectedBitDepth,
-                            bayer = (interpretedFrameFormat ?: pixelFormat).isBayer,
-                            canSetTarget = coolingInfo?.canSetTarget == true,
-                            binningUsesHardware = binningUsesHardware,
-                            binningUsesSdk = binningUsesSdk,
-                            binningUsesSoftware = binningUsesSoftware,
-                            exposureUs = exposureUs,
-                            exposureMinUs = exposureMin,
-                            exposureMaxUs = exposureMax,
-                            gain = gain,
-                            gainCapability = gainCapability,
-                            gainBusy = gainWriteInProgress,
-                            offset = offset,
-                            offsetLabel = offsetLabel,
-                            offsetMin = offsetRange?.min,
-                            offsetMax = offsetRange?.max,
-                            offsetStep = offsetStep,
-                            binning = binning,
-                            pixelFormat = pixelFormat.name,
-                            supportedPixelFormats = supportedPixelFormats.map { it.name },
-                            readoutMode = readoutMode.name,
-                            supportedReadoutModes = supportedReadoutModes.map { it.name },
-                            usbBandwidth = usbBandwidth,
-                            usbBandwidthRange = usbBandwidthRange,
-                            imagingWidth = imagingWidth,
-                            imagingHeight = imagingHeight,
-                            supportsRoi = supportsHostRoi,
-                            supportsBinning = supportsHostRoi,
-                            roiApplying = roiApplying || (roiBusy && (hasSolarDraft || viewModel.planetTrackingEnabled)),
-                            previewPaused = previewPaused,
-                            fps = fps,
-                            autoStretch = autoStretch,
-                            flipHorizontal = flipH,
-                            flipVertical = flipV,
-                            rotationDegrees = rotation,
-                            lp750Enabled = lp750Enabled,
-                            longExposureEnabled = longExposureEnabled,
-                            longExposureProgress = longExposureProgress,
-                            exposureCountdown = exposureCountdown,
-                            exposureProgress = exposureProgressFraction,
-                            autoExposureMode = autoExposureMode.name,
-                            awbMode = awbMode.name,
-                            cfa = cameraCfa.name,
-                            coolingSupported = coolingInfo?.hasTec == true,
-                            coolerOn = coolerOn,
-                            targetTempTenths = targetTempTenths,
-                            targetTempMinTenths = coolingInfo?.targetMinTenths,
-                            targetTempMaxTenths = coolingInfo?.targetMaxTenths,
-                            sensorTempC = if (coolingInfo != null || coolerOn) sensorTempTenths / 10.0 else null,
-                            coolingPowerPct = coolingPowerPct.toDouble(),
-                            rampStatus = rampStatus,
-                        ),
-                        actions = captureActions,
-                        canControl = canControl,
-                        fillWidth = true,
-                        captureSettingsOnly = portrait,
-                        activeSection = controlSection,
-                        onSectionChange = { controlSection = it },
-                        manualRoi = manualRoi,
-                        onToggleManualRoi = { manualRoi = !manualRoi },
-                        roiBudgetControls = { StackRoiControls(viewModel) },
-                        roi = draftRoi,
-                        appliedRoi = roi,
-                        limits = roiLimits,
-                        onRoiChange = ::updateDraftRoi,
-                        onApplyRoi = ::applyDraftRoi,
-                        onFlipH = viewModel::toggleFlipH,
-                        onFlipV = viewModel::toggleFlipV,
-                        onRotation = viewModel::setRotation,
-                        onSwitchCamera = { viewModel.requestConnect() },
-                        onScanDevices = { viewModel.requestConnect() },
-                        histogram = { HistogramView(histogramData = histogram) },
-                        tempHistory = tempHistory,
-                        mountControls = {
-                            val binding = rememberAndroidMount(viewModel)
-                            MountControlScreen(mount = binding.state, actions = binding.actions)
-                        }
-                    )
-                }
             }
         },
-        landscapeCapture = if (!portrait && connectionState is ConnectionState.Connected) recordControls else null,
-        portraitCapture = recordControls,
-        feedback = {
-        if (hasSpectralRoi && (findingSolarRoi || solarRoiFeedback != null || hasSolarDraft)) {
-            Surface(color = MaterialTheme.colorScheme.surfaceVariant) {
-                Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        val feedback = solarRoiFeedback
-                        Text(
-                            text = when {
-                                findingSolarRoi -> stringResource(R.string.solar_scan_phase_analyzing)
-                                feedback != null -> stringResource(feedback)
-                                else -> stringResource(R.string.solar_capture_roi_ready, draftRoi.width, draftRoi.height)
+        onOpenCfaSettings = viewModel::showCameraCfaSettings,
+        onChooseTarget = onTargets,
+        onSolveCurrentFrame = ::requestCurrentFrameSolve,
+        solveCurrentFrameBusy = currentFrameSolveBusy,
+        onRequestConnect = viewModel::requestConnect,
+        onPanelVisibilityChanged = { capturePanelVisible = it },
+        dismissPanelOnBack = true,
+        onFlipH = viewModel::toggleFlipH,
+        onFlipV = viewModel::toggleFlipV,
+        onRotation = viewModel::setRotation,
+        virtualObservationOverride = virtualBinding?.state,
+        solarPixelFormat = effectiveSolarFormat,
+        extras = {
+            if (showDevicePicker && captureForeground) {
+                DevicePickerDialog(
+                    devices = availableMainCameras,
+                    emptyMessage = stringResource(R.string.no_camera_found),
+                    onSelect = { entry ->
+                        viewModel.hideDevicePicker()
+                        viewModel.switchMainCamera(entry.serialNumber)
+                    },
+                    onDismiss = viewModel::hideDevicePicker
+                )
+            }
+            if (showFocalLengthDialog) {
+                AlertDialog(
+                    onDismissRequest = { showFocalLengthDialog = false },
+                    title = { Text(stringResource(R.string.plate_solve_current_frame)) },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(stringResource(R.string.plate_solve_current_frame_focal_prompt))
+                            OutlinedTextField(
+                                value = focalLengthText,
+                                onValueChange = { value ->
+                                    focalLengthText = value.filter { char ->
+                                        char.isDigit() || char == '.'
+                                    }
+                                },
+                                label = { Text(stringResource(R.string.focal_length_mm)) },
+                                singleLine = true
+                            )
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                val focal = focalLengthText.toFloatOrNull()?.takeIf { it > 0f }
+                                    ?: return@TextButton
+                                platePrefs.edit().putFloat("plate_focal_length_mm", focal).apply()
+                                showFocalLengthDialog = false
+                                captureCurrentFrameForSolve()
                             },
-                            modifier = Modifier.weight(1f).padding(vertical = 8.dp),
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                        if (!findingSolarRoi) {
-                            IconButton(onClick = {
-                                if (hasSolarDraft) updateDraftRoi(roi)
-                                hasSolarDraft = false
-                                solarRoiFeedback = null
-                            }) {
-                                Icon(Icons.Default.Close, stringResource(R.string.close))
-                            }
+                            enabled = focalLengthText.toFloatOrNull()?.let { it > 0f } == true
+                        ) {
+                            Text(stringResource(R.string.solve))
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showFocalLengthDialog = false }) {
+                            Text(stringResource(android.R.string.cancel))
                         }
                     }
-                    if (hasSolarDraft && !findingSolarRoi) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            TextButton(enabled = !roiApplying, onClick = {
-                                controlSection = ControlPanelSection.ROI
-                                manualRoi = true
-                                showPanel = true
-                                portraitDetails = portrait
-                            }) {
-                                Text(stringResource(R.string.solar_capture_adjust_roi))
-                            }
-                            Button(
-                                enabled = !roiBusy && draftRoi != roi,
-                                onClick = ::applyDraftRoi
-                            ) {
-                                Text(stringResource(R.string.solar_capture_apply_roi))
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        }
-    )
-
-    if (showFocalLengthDialog) AlertDialog(
-        onDismissRequest = { showFocalLengthDialog = false },
-        title = { Text(stringResource(R.string.plate_solve_current_frame)) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(stringResource(R.string.plate_solve_current_frame_focal_prompt))
-                OutlinedTextField(
-                    value = focalLengthText,
-                    onValueChange = { focalLengthText = it.filter { char -> char.isDigit() || char == '.' } },
-                    label = { Text(stringResource(R.string.focal_length_mm)) },
-                    singleLine = true
                 )
             }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = {
-                    val focal = focalLengthText.toFloatOrNull()?.takeIf { it > 0f } ?: return@TextButton
-                    platePrefs.edit().putFloat("plate_focal_length_mm", focal).apply()
-                    showFocalLengthDialog = false
-                    captureCurrentFrameForSolve()
-                },
-                enabled = focalLengthText.toFloatOrNull()?.let { it > 0f } == true
-            ) { Text(stringResource(R.string.solve)) }
-        },
-        dismissButton = {
-            TextButton(onClick = { showFocalLengthDialog = false }) {
-                Text(stringResource(android.R.string.cancel))
+            if (currentFrameSolveError) {
+                AlertDialog(
+                    onDismissRequest = { currentFrameSolveError = false },
+                    title = { Text(stringResource(R.string.plate_solve_current_frame)) },
+                    text = {
+                        Text(stringResource(R.string.plate_solve_current_frame_capture_failed))
+                    },
+                    confirmButton = {
+                        TextButton(onClick = { currentFrameSolveError = false }) {
+                            Text(stringResource(android.R.string.ok))
+                        }
+                    }
+                )
             }
         }
     )
 
-    if (currentFrameSolveError) AlertDialog(
-        onDismissRequest = { currentFrameSolveError = false },
-        title = { Text(stringResource(R.string.plate_solve_current_frame)) },
-        text = { Text(stringResource(R.string.plate_solve_current_frame_capture_failed)) },
-        confirmButton = {
-            TextButton(onClick = { currentFrameSolveError = false }) {
-                Text(stringResource(android.R.string.ok))
+    ObservatoryCapturePage(
+        state = captureState,
+        actions = baseSession.actions,
+        portrait = portrait,
+        modifier = Modifier,
+        platform = platform,
+        onOpenSolarReconstruction = onSolarReconstruction,
+        preview = { view, previewModifier ->
+            BackHandler(enabled = focus.host.enabled && captureForeground) {
+                if (focus.host.selection == null) {
+                    viewModel.closeFocusAssist()
+                } else {
+                    viewModel.reselectFocusTarget()
+                }
             }
+            AndroidCapturePreview(
+                viewModel = viewModel,
+                frame = capturePreviewFrame,
+                tracking = planetTracking,
+                view = view,
+                focusPanelSize = focus.panelSize,
+                modifier = previewModifier
+            )
         }
     )
-
 }
 
 @Composable
@@ -914,60 +379,6 @@ internal fun MountMotionStopPopup(
             onStop = onStop,
             modifier = Modifier.padding(12.dp)
         )
-    }
-}
-@Composable
-@OptIn(ExperimentalLayoutApi::class)
-private fun DisconnectedOverlay(
-    onConnect: () -> Unit,
-    onPlateSolve: () -> Unit,
-    onFindWithScope: () -> Unit,
-    onSimulate: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Column(
-        modifier = modifier.verticalScroll(rememberScrollState()),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Icon(
-            Icons.Default.CameraAlt,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(48.dp)
-        )
-        Text(
-            stringResource(R.string.no_camera_connected),
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Text(
-            stringResource(R.string.connect_camera_hint),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.outline
-        )
-        Button(
-            onClick = onConnect,
-            modifier = Modifier.height(48.dp)
-        ) {
-            Icon(Icons.Default.Usb, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
-            Text(stringResource(R.string.scan_devices))
-        }
-        OutlinedButton(
-            onClick = onPlateSolve,
-            modifier = Modifier.height(48.dp)
-        ) {
-            Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
-            Text(stringResource(R.string.plate_solve_image))
-        }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
-            TextButton(onClick = onFindWithScope, modifier = Modifier.testTag("capture-open-sky-guide")) {
-                Text(stringResource(R.string.capture_open_sky_guide))
-            }
-            TextButton(onClick = onSimulate) { Text(stringResource(R.string.sim_camera_start)) }
-        }
     }
 }
 
@@ -1033,7 +444,8 @@ fun FilterWheelEditDialog(
         if (editedSlotCount != editedNames.size) {
             editedNames = List(editedSlotCount) { i ->
                 editedNames.getOrElse(i) {
-                    listOf("L", "R", "G", "B", "R+", "UV", "CH4", "R+610").getOrElse(i) { "${i + 1}" }
+                    listOf("L", "R", "G", "B", "R+", "UV", "CH4", "R+610")
+                        .getOrElse(i) { "${i + 1}" }
                 }
             }.toMutableList()
         }
@@ -1090,81 +502,12 @@ fun FilterWheelEditDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = { onSave(editedNames, editedSlotCount) }) { Text(stringResource(R.string.save)) }
+            TextButton(onClick = { onSave(editedNames, editedSlotCount) }) {
+                Text(stringResource(R.string.save))
+            }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
         }
     )
-}
-
-
-@Composable
-private fun MainPreviewImage(
-    viewModel: CameraViewModel,
-    flipH: Boolean,
-    flipV: Boolean,
-    rotation: Int,
-    resetTrigger: Int,
-    nativeTrigger: Int,
-    focusAssistEnabled: Boolean,
-    autoExposure: Boolean,
-    showCenterMarker: Boolean,
-    preferFullWidth: Boolean,
-    proposedRoi: Roi?,
-    sourceRoi: Roi,
-    focusPanelModifier: Modifier
-) {
-    val frame by viewModel.capturePreviewFrame.collectAsStateWithPageLifecycle()
-    val tracking by viewModel.planetTrackingUi.collectAsStateWithPageLifecycle()
-    val geometryMatches = frame?.sourceWidth == tracking.width && frame?.sourceHeight == tracking.height
-    val width = frame?.sourceWidth ?: 0
-    val height = frame?.sourceHeight ?: 0
-    val trace by viewModel.focusTrace.collectAsStateWithPageLifecycle()
-    val selected = trace.selection?.takeIf { it.sourceWidth == width && it.sourceHeight == height }
-    var centerX by rememberSaveable(focusAssistEnabled, width, height) { mutableFloatStateOf(.5f) }
-    var centerY by rememberSaveable(focusAssistEnabled, width, height) { mutableFloatStateOf(.5f) }
-    var boxSize by rememberSaveable(focusAssistEnabled, width, height) { mutableIntStateOf(1) }
-    var target by rememberSaveable(focusAssistEnabled) { mutableStateOf(FocusTarget.STAR) }
-    var focusPanelSize by remember { mutableStateOf(IntSize.Zero) }
-    val focusBox = if (focusAssistEnabled) selected?.region ?: focusSelectionBox(width, height, centerX, centerY, boxSize)
-        else null
-    LivePreview(
-        bitmap = frame?.bitmap,
-        flipH = flipH,
-        flipV = flipV,
-        rotationDeg = rotation,
-        resetTrigger = resetTrigger,
-        nativeTrigger = nativeTrigger,
-        nativeSourceSize = frame?.let { IntSize(it.sourceWidth, it.sourceHeight) },
-        nativeTile = frame?.nativeTile,
-        onNativeRegionChanged = viewModel::setNativePreviewRegion,
-        showCenterMarker = showCenterMarker,
-        trackingWindow = tracking.crop.takeIf { geometryMatches && !focusAssistEnabled },
-        trackingCenter = tracking.target?.takeIf { geometryMatches }?.let {
-            androidx.compose.ui.geometry.Offset(it.x.toFloat(), it.y.toFloat())
-        },
-        proposedRoi = proposedRoi.takeUnless { focusAssistEnabled },
-        sourceRoi = sourceRoi,
-        preferFullWidth = preferFullWidth && !focusAssistEnabled,
-        focusWindow = focusBox,
-        focusPanelSize = focusPanelSize,
-        onFocusPosition = if (focusAssistEnabled && selected == null) { x, y -> centerX = x; centerY = y } else null,
-        modifier = Modifier.fillMaxSize()
-    )
-    if (focusAssistEnabled) {
-        androidx.activity.compose.BackHandler(enabled = rememberPageForeground()) {
-            if (selected == null) viewModel.closeFocusAssist() else viewModel.reselectFocusTarget()
-        }
-        FocusAssistOverlay(bitmap = frame?.bitmap, sourceWidth = width, sourceHeight = height,
-            region = focusBox, target = selected?.target ?: target, measuring = selected != null,
-            samples = trace.samples, onTargetChange = { target = it },
-            onApply = { if (focusBox != null) viewModel.applyFocusTarget(width, height, focusBox, target) },
-            onReselect = viewModel::reselectFocusTarget, onResetScale = viewModel::resetFocusScale,
-            onChangeSize = { boxSize = (boxSize + 1) % 3 },
-            autoExposure = autoExposure,
-            onDismiss = viewModel::closeFocusAssist, modifier = focusPanelModifier.onSizeChanged {
-                focusPanelSize = it
-            })
-    }
 }

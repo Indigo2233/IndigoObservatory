@@ -40,25 +40,28 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.indigo.mobileobservatory.remote.shared.resources.*
 import com.indigo.mobileobservatory.ui.components.ObservatoryPopupBackHandler
 import com.indigo.mobileobservatory.ui.model.ObservatoryTargetUi
@@ -274,16 +277,158 @@ fun ObservatoryTargetLibraryContent(
     }
 }
 
+/**
+ * Page state shared by every target library page: independent deep-sky and
+ * solar-system search texts plus the active catalog filter.
+ */
+@Stable
+class ObservatoryTargetLibraryState internal constructor(
+    filter: ObservatoryTargetLibraryFilter,
+    catalogQuery: String,
+    solarQuery: String
+) {
+    var filter by mutableStateOf(filter)
+        private set
+    var catalogQuery by mutableStateOf(catalogQuery)
+        private set
+    var solarQuery by mutableStateOf(solarQuery)
+        private set
+
+    val isSolar: Boolean
+        get() = filter == ObservatoryTargetLibraryFilter.SOLAR
+    val query: String
+        get() = if (isSolar) solarQuery else catalogQuery
+
+    fun selectFilter(value: ObservatoryTargetLibraryFilter) {
+        filter = value
+    }
+
+    fun updateQuery(value: String) {
+        if (isSolar) solarQuery = value else catalogQuery = value
+    }
+}
+
+private val TargetLibraryStateSaver = listSaver<ObservatoryTargetLibraryState, String>(
+    save = { listOf(it.filter.name, it.catalogQuery, it.solarQuery) },
+    restore = { saved ->
+        ObservatoryTargetLibraryState(
+            filter = ObservatoryTargetLibraryFilter.entries.firstOrNull { option ->
+                option.name == saved.getOrNull(0)
+            } ?: ObservatoryTargetLibraryFilter.ALL,
+            catalogQuery = saved.getOrNull(1).orEmpty(),
+            solarQuery = saved.getOrNull(2).orEmpty()
+        )
+    }
+)
+
 @Composable
-fun ObservatoryTargetLibraryDialog(
+fun rememberObservatoryTargetLibraryState(
+    initialFilter: ObservatoryTargetLibraryFilter = ObservatoryTargetLibraryFilter.ALL
+): ObservatoryTargetLibraryState =
+    rememberSaveable(saver = TargetLibraryStateSaver) {
+        ObservatoryTargetLibraryState(initialFilter, "", "")
+    }
+
+/** Keeps touches inside a full-screen page from reaching content behind it. */
+private fun Modifier.consumePagePointerInput(): Modifier = pointerInput(Unit) {
+    awaitPointerEventScope {
+        while (true) {
+            awaitPointerEvent().changes.forEach { it.consume() }
+        }
+    }
+}
+
+/**
+ * Full-screen target library page shared by the Android host route, the remote
+ * workspace route and the star-map picker overlay. Title, back action, search,
+ * filters and result cards live here; callers supply entries and actions.
+ */
+@Composable
+fun ObservatoryTargetLibraryPage(
+    entries: List<ObservatoryTargetLibraryEntry>,
+    state: ObservatoryTargetLibraryState,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+    title: String? = null,
+    loading: Boolean = false,
+    showSolarFilter: Boolean = entries.any { it.solarSystem },
+    showSequenceActions: Boolean = true,
+    backEnabled: Boolean = true,
+    onGuideTo: ((ObservatoryTargetLibraryEntry) -> Unit)? = null,
+    onSelectTarget: ((ObservatoryTargetLibraryEntry) -> Unit)? = null,
+    onAddToSequence: (ObservatoryTargetLibraryEntry) -> Unit = {}
+) {
+    LaunchedEffect(showSolarFilter) {
+        if (!showSolarFilter && state.filter == ObservatoryTargetLibraryFilter.SOLAR) {
+            state.selectFilter(ObservatoryTargetLibraryFilter.ALL)
+        }
+    }
+    Surface(
+        modifier = modifier
+            .fillMaxSize()
+            .testTag("target-library-page")
+            .consumePagePointerInput(),
+        color = MaterialTheme.colorScheme.background,
+        contentColor = MaterialTheme.colorScheme.onBackground
+    ) {
+        ObservatoryPopupBackHandler(enabled = backEnabled, onBack = onDismiss)
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            topBar = {
+                TopAppBar(
+                    title = { Text(title ?: stringResource(Res.string.target_library_title)) },
+                    navigationIcon = {
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.testTag("target-library-back")
+                        ) {
+                            Icon(
+                                Icons.Default.ArrowBack,
+                                stringResource(Res.string.back)
+                            )
+                        }
+                    }
+                )
+            }
+        ) { padding ->
+            ObservatoryTargetLibraryContent(
+                entries = entries,
+                query = state.query,
+                onQueryChange = state::updateQuery,
+                filter = state.filter,
+                onFilterChange = state::selectFilter,
+                loading = loading,
+                showSolarFilter = showSolarFilter,
+                showSequenceActions = showSequenceActions,
+                onGuideTo = onGuideTo,
+                onSelectTarget = onSelectTarget,
+                onAddToSequence = onAddToSequence,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(padding)
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+            )
+        }
+    }
+}
+
+/**
+ * Catalog-backed target library page for the remote workspace and star-map
+ * picker. Both routes share the same page host and entry mapping.
+ */
+@Composable
+fun ObservatoryTargetLibraryPage(
     targets: List<ObservatoryTargetUi>,
     selectedId: String?,
     showSequenceActions: Boolean,
     onSelect: (ObservatoryTargetUi) -> Unit,
     onAddToSequence: (ObservatoryTargetUi) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+    backEnabled: Boolean = true,
+    onGuideTo: ((ObservatoryTargetUi) -> Unit)? = null
 ) {
-    val entries = remember(targets) {
+    val entries = remember(targets, selectedId) {
         targets.map { target ->
             val solar = target.type.equals("Solar system", ignoreCase = true)
             ObservatoryTargetLibraryEntry(
@@ -307,54 +452,28 @@ fun ObservatoryTargetLibraryDialog(
         }
     }
     val byId = remember(targets) { targets.associateBy { it.id } }
-    var query by rememberSaveable { mutableStateOf("") }
-    var filter by remember {
-        mutableStateOf(
-            if (selectedId != null && byId[selectedId]?.type?.equals("Solar system", true) == true) {
-                ObservatoryTargetLibraryFilter.SOLAR
-            } else {
-                ObservatoryTargetLibraryFilter.ALL
-            }
-        )
-    }
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        androidx.compose.material3.Surface(Modifier.fillMaxSize()) {
-            ObservatoryPopupBackHandler(enabled = true, onBack = onDismiss)
-            Scaffold(
-                topBar = {
-                    TopAppBar(
-                        title = { Text(stringResource(Res.string.target_library_title)) },
-                        navigationIcon = {
-                            IconButton(onClick = onDismiss) {
-                                Icon(
-                                    Icons.Default.ArrowBack,
-                                    stringResource(Res.string.back)
-                                )
-                            }
-                        }
-                    )
-                }
-            ) { padding ->
-                ObservatoryTargetLibraryContent(
-                    entries = entries,
-                    query = query,
-                    onQueryChange = { query = it },
-                    filter = filter,
-                    onFilterChange = { filter = it },
-                    showSequenceActions = showSequenceActions,
-                    onSelectTarget = { entry -> byId[entry.id]?.let(onSelect) },
-                    onAddToSequence = { entry -> byId[entry.id]?.let(onAddToSequence) },
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(padding)
-                        .padding(horizontal = 16.dp, vertical = 8.dp)
-                )
-            }
+    val selectedIsSolar = selectedId != null &&
+        byId[selectedId]?.type?.equals("Solar system", ignoreCase = true) == true
+    val state = rememberObservatoryTargetLibraryState(
+        initialFilter = if (selectedIsSolar) {
+            ObservatoryTargetLibraryFilter.SOLAR
+        } else {
+            ObservatoryTargetLibraryFilter.ALL
         }
-    }
+    )
+    ObservatoryTargetLibraryPage(
+        entries = entries,
+        state = state,
+        onDismiss = onDismiss,
+        modifier = modifier,
+        showSequenceActions = showSequenceActions,
+        backEnabled = backEnabled,
+        onGuideTo = onGuideTo?.let { callback ->
+            { entry -> byId[entry.id]?.let(callback) }
+        },
+        onSelectTarget = { entry -> byId[entry.id]?.let(onSelect) },
+        onAddToSequence = { entry -> byId[entry.id]?.let(onAddToSequence) }
+    )
 }
 
 @Composable

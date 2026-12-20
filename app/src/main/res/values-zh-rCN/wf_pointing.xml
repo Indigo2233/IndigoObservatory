@@ -14,7 +14,7 @@
     <string name="wfp_auto_progress">自动采样 %1$d / %2$d · 可随时 STOP</string>
     <string name="wfp_auto_cancel">停止自动采样</string>
     <string name="wfp_auto_timeout">自动采样超时，已停止。请改用手动采样，或重新预览计划。</string>
-    <string name="wfp_prepare_mount">请先检查架台地点、时间和初始化，再自动采样</string>
+    <string name="wfp_prepare_mount">请先检查架台位置、时间和初始化，再自动采样</string>
     <string name="wfp_configuration_changed">器材或架台模型已变化，请重新开始校准</string>
     <string name="wfp_target_not_visible">计划采样点已不在合适高度</string>
     <string name="wfp_auto_moving">正在移向 %1$s</string>

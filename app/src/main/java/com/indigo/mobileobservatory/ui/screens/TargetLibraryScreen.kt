@@ -1,25 +1,14 @@
 package com.indigo.mobileobservatory.ui.screens
 
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
 import com.indigo.mobileobservatory.R
 import com.indigo.mobileobservatory.astro.ObserverSite
 import com.indigo.mobileobservatory.astro.PushSolarBody
@@ -34,10 +23,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * Target library. The visual list, filters and cards are shared with the Web
- * remote client; Android supplies the catalog loader and site ranking.
+ * Target library route. The full-screen page, title, back action, filters and
+ * result cards come from the shared page host; Android supplies the catalog
+ * loader, phone site ranking and host navigation callbacks.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TargetLibraryScreen(
     onBack: () -> Unit,
@@ -49,46 +38,36 @@ fun TargetLibraryScreen(
     captureTargetName: String? = null,
     onGuideSolarSystemTarget: ((String, String) -> Unit)? = null
 ) {
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        stringResource(
-                            if (onSelectSolarSystemTarget != null || onGuideSolarSystemTarget != null) {
-                                R.string.wf_choose_target
-                            } else {
-                                R.string.target_library_title
-                            }
-                        )
-                    )
-                },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(
-                            Icons.Default.ArrowBack,
-                            stringResource(R.string.back)
-                        )
-                    }
-                }
-            )
-        }
-    ) { padding ->
-        TargetLibraryContent(
-            modifier = Modifier
-                .padding(padding)
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            onGuideTo = onGuideTo,
-            onSelectTarget = onSelectTarget,
-            onAddToSequence = onAddToSequence,
-            showSequenceActions = showSequenceActions,
-            onSelectSolarSystemTarget = onSelectSolarSystemTarget,
-            captureTargetName = captureTargetName,
-            onGuideSolarSystemTarget = onGuideSolarSystemTarget
-        )
-    }
+    val hasSolarTab = onSelectSolarSystemTarget != null || onGuideSolarSystemTarget != null
+    val state = rememberObservatoryTargetLibraryState()
+    val binding = rememberTargetLibraryBinding(
+        state = state,
+        hasSolarTab = hasSolarTab,
+        onGuideTo = onGuideTo,
+        onSelectTarget = onSelectTarget,
+        onAddToSequence = onAddToSequence,
+        onSelectSolarSystemTarget = onSelectSolarSystemTarget,
+        captureTargetName = captureTargetName,
+        onGuideSolarSystemTarget = onGuideSolarSystemTarget
+    )
+    ObservatoryTargetLibraryPage(
+        entries = binding.entries,
+        state = state,
+        onDismiss = onBack,
+        title = stringResource(
+            if (hasSolarTab) R.string.wf_choose_target else R.string.target_library_title
+        ),
+        loading = binding.loading,
+        showSolarFilter = hasSolarTab,
+        showSequenceActions = showSequenceActions,
+        backEnabled = rememberPageForeground(),
+        onGuideTo = binding.onGuideTo,
+        onSelectTarget = binding.onSelectTarget,
+        onAddToSequence = binding.onAddToSequence
+    )
 }
 
+/** Embedded catalog list used inside the sky workspace panel. */
 @Composable
 fun TargetLibraryContent(
     onGuideTo: (CatalogObject) -> Unit,
@@ -100,18 +79,59 @@ fun TargetLibraryContent(
     captureTargetName: String? = null,
     onGuideSolarSystemTarget: ((String, String) -> Unit)? = null
 ) {
+    val hasSolarTab = onSelectSolarSystemTarget != null || onGuideSolarSystemTarget != null
+    val state = rememberObservatoryTargetLibraryState()
+    val binding = rememberTargetLibraryBinding(
+        state = state,
+        hasSolarTab = hasSolarTab,
+        onGuideTo = onGuideTo,
+        onSelectTarget = onSelectTarget,
+        onAddToSequence = onAddToSequence,
+        onSelectSolarSystemTarget = onSelectSolarSystemTarget,
+        captureTargetName = captureTargetName,
+        onGuideSolarSystemTarget = onGuideSolarSystemTarget
+    )
+    ObservatoryTargetLibraryContent(
+        entries = binding.entries,
+        query = state.query,
+        onQueryChange = state::updateQuery,
+        filter = state.filter,
+        onFilterChange = state::selectFilter,
+        modifier = modifier,
+        loading = binding.loading,
+        showSolarFilter = hasSolarTab,
+        showSequenceActions = showSequenceActions,
+        onGuideTo = binding.onGuideTo,
+        onSelectTarget = binding.onSelectTarget,
+        onAddToSequence = binding.onAddToSequence
+    )
+}
+
+private class TargetLibraryBinding(
+    val entries: List<ObservatoryTargetLibraryEntry>,
+    val loading: Boolean,
+    val onGuideTo: ((ObservatoryTargetLibraryEntry) -> Unit)?,
+    val onSelectTarget: ((ObservatoryTargetLibraryEntry) -> Unit)?,
+    val onAddToSequence: (ObservatoryTargetLibraryEntry) -> Unit
+)
+
+@Composable
+private fun rememberTargetLibraryBinding(
+    state: ObservatoryTargetLibraryState,
+    hasSolarTab: Boolean,
+    onGuideTo: (CatalogObject) -> Unit,
+    onSelectTarget: ((CatalogObject) -> Unit)?,
+    onAddToSequence: (CatalogObject) -> Unit,
+    onSelectSolarSystemTarget: ((String) -> Unit)?,
+    captureTargetName: String?,
+    onGuideSolarSystemTarget: ((String, String) -> Unit)?
+): TargetLibraryBinding {
     val context = LocalContext.current
     val catalog = remember { AssetDeepSkyCatalog(context.applicationContext) }
-    val hasSolarTab = onSelectSolarSystemTarget != null || onGuideSolarSystemTarget != null
-    var catalogQuery by rememberSaveable { mutableStateOf("") }
-    var solarQuery by rememberSaveable { mutableStateOf("") }
-    var filter by rememberSaveable(hasSolarTab) {
-        mutableStateOf(ObservatoryTargetLibraryFilter.ALL)
-    }
     var site by remember { mutableStateOf<ObserverSite?>(null) }
     var results by remember { mutableStateOf<List<CatalogObject>?>(null) }
-    val isSolar = filter == ObservatoryTargetLibraryFilter.SOLAR
-    val query = if (isSolar) solarQuery else catalogQuery
+    val isSolar = state.filter == ObservatoryTargetLibraryFilter.SOLAR
+    val query = state.query
     val solarNames = remember(hasSolarTab, onGuideSolarSystemTarget) {
         if (!hasSolarTab) {
             emptyList()
@@ -134,10 +154,9 @@ fun TargetLibraryContent(
             selected = captureTargetName == name
         )
     }
-
     LaunchedEffect(hasSolarTab) {
-        if (!hasSolarTab && filter == ObservatoryTargetLibraryFilter.SOLAR) {
-            filter = ObservatoryTargetLibraryFilter.ALL
+        if (!hasSolarTab && state.filter == ObservatoryTargetLibraryFilter.SOLAR) {
+            state.selectFilter(ObservatoryTargetLibraryFilter.ALL)
         }
     }
     LaunchedEffect(Unit) {
@@ -146,8 +165,8 @@ fun TargetLibraryContent(
             withContext(Dispatchers.Default) { PhoneSiteProvider.currentSite(context) }
         }.getOrNull()
     }
-    LaunchedEffect(catalogQuery, filter, site) {
-        val category = filter.toCatalogBrowseFilter() ?: return@LaunchedEffect
+    LaunchedEffect(state.catalogQuery, state.filter, site) {
+        val category = state.filter.toCatalogBrowseFilter() ?: return@LaunchedEffect
         results = withContext(Dispatchers.Default) {
             if (query.isBlank()) {
                 catalog.suggest(site, Instant.now(), filter = category)
@@ -173,18 +192,9 @@ fun TargetLibraryContent(
             )
         }
     }
-    ObservatoryTargetLibraryContent(
+    return TargetLibraryBinding(
         entries = if (isSolar) solarEntries else deepEntries,
-        query = query,
-        onQueryChange = {
-            if (isSolar) solarQuery = it else catalogQuery = it
-        },
-        filter = filter,
-        onFilterChange = { filter = it },
-        modifier = modifier,
         loading = !isSolar && results == null,
-        showSolarFilter = hasSolarTab,
-        showSequenceActions = showSequenceActions,
         onGuideTo = { entry ->
             if (entry.solarSystem) {
                 onGuideSolarSystemTarget?.invoke(entry.id, entry.title)

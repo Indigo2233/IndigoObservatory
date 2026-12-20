@@ -1,13 +1,18 @@
 package com.indigo.mobileobservatory.ui.screens
 
+import com.indigo.mobileobservatory.ui.model.ObservatoryMediaItem
+
 /**
  * Shared media preview and playback decisions for Android and Web.
  * Host-rendered preview frames cover images, FITS/FTS, SER, PSER and MP4.
  */
+const val MEDIA_FITS_SEQUENCE_SCOPE: String = "fits-sequence"
+
 const val MEDIA_LEGACY_PREVIEW_MAX_BYTES: Long = 32L * 1024L * 1024L
 const val MEDIA_FRAME_MIN_INTERVAL_MS: Long = 33L
 const val MEDIA_MP4_FRAME_INTERVAL_MS: Long = 100L
 const val MEDIA_FRAME_REQUEST_TIMEOUT_MS: Long = 8_000L
+private val MEDIA_PLATE_SOLVE_KINDS = setOf("FIT", "FITS", "JPG", "JPEG", "PNG")
 
 enum class MediaViewKind {
     STILL_IMAGE,
@@ -49,6 +54,20 @@ fun mediaKindSupportsClientEdit(kind: String): Boolean = when (kind.trim().upper
     "JPG", "JPEG", "PNG", "FIT", "FITS" -> true
     else -> false
 }
+
+/** Plate solving accepts only still image files; sequence folders, video and SER are excluded. */
+fun mediaKindSupportsPlateSolve(kind: String): Boolean =
+    kind.trim().uppercase() in MEDIA_PLATE_SOLVE_KINDS
+
+/** A FITS sequence folder is exposed as a virtual media item with this scope. */
+fun mediaItemIsDirectory(item: ObservatoryMediaItem): Boolean =
+    item.scope.equals(MEDIA_FITS_SEQUENCE_SCOPE, ignoreCase = true)
+
+/** File-only actions stay hidden for sequence folders while browsing and batch archiving remain. */
+fun mediaItemIsFile(item: ObservatoryMediaItem): Boolean = !mediaItemIsDirectory(item)
+
+fun mediaItemSupportsPlateSolve(item: ObservatoryMediaItem): Boolean =
+    mediaItemIsFile(item) && mediaKindSupportsPlateSolve(item.kind)
 
 /**
  * Host frame previews render any supported kind without transferring the original file.

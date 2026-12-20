@@ -29,6 +29,9 @@ sealed interface StarMapFovRequest {
 
 interface StarMapHostFovClient {
     suspend fun computeStarMapFov(request: StarMapFovRequest): FovComputation?
+
+    /** Old hosts return null, so sensor-angle controls stay disabled. */
+    suspend fun computeSensorAngle(request: SensorAngleRequest): SensorAngleComputation? = null
 }
 
 object StarMapHostFovRpc {

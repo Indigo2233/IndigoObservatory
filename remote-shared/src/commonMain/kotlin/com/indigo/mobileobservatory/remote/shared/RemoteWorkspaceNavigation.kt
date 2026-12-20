@@ -6,9 +6,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
 import com.indigo.mobileobservatory.ui.model.ObservatoryExposureFrame
 import com.indigo.mobileobservatory.ui.model.ObservatoryMediaItem
-import com.indigo.mobileobservatory.ui.model.ObservatoryNavigationActions
+import com.indigo.mobileobservatory.ui.navigation.ObservatoryDestination
 import com.indigo.mobileobservatory.ui.navigation.ObservatoryDestination.*
 import com.indigo.mobileobservatory.ui.navigation.ObservatoryNavigation
+import com.indigo.mobileobservatory.ui.navigation.ObservatoryNavigationCommands
 import com.indigo.mobileobservatory.ui.navigation.ObservatoryPage
 import com.indigo.mobileobservatory.ui.navigation.ObservatoryWorkspace
 import com.indigo.mobileobservatory.ui.screens.SolarTab
@@ -18,7 +19,7 @@ import com.indigo.mobileobservatory.stacking.StackMode
 internal class RemoteWorkspaceNavigation(
     private val discardPage: (Int) -> Unit = {},
     private val leavePage: () -> Unit = {}
-) : ObservatoryNavigationActions {
+) : ObservatoryNavigationCommands() {
     var stack by mutableStateOf(ObservatoryNavigation())
         private set
     var fullscreen by mutableStateOf<ImageBitmap?>(null)
@@ -32,22 +33,32 @@ internal class RemoteWorkspaceNavigation(
         fullscreen = null
         if (next == stack) return
         leavePage()
-        val retained = next.allPages
-        stack.allPages.filter { old -> retained.none { it.id == old.id } }.forEach {
-            discardPage(it.id)
-            media.remove(it.id)
+        next.pageIdsRemovedFrom(stack).forEach {
+            discardPage(it)
+            media.remove(it)
         }
-        if (retained.none { it.destination == SOLVED_FRAMING }) exposure = null
+        if (next.allPages.none { it.destination == SOLVED_FRAMING }) exposure = null
         stack = next
     }
 
     fun select(next: ObservatoryWorkspace) {
-        navigate(if (next == ObservatoryWorkspace.CAPTURE && stack.current == SOLVED_FRAMING)
-            stack.returnFromSolvedFramingToPreview() else stack.select(next))
+        navigate(stack.selectWorkspace(next))
     }
 
+    override fun openRoute(destination: ObservatoryDestination, argument: String?, category: String?) {
+        navigate(stack.open(destination, argument, category))
+    }
+
+    override fun selectWorkspaceRoute(workspace: ObservatoryWorkspace) = select(workspace)
+
+    override fun visitWorkspaceRootRoute(workspace: ObservatoryWorkspace) {
+        navigate(stack.visitRoot(workspace))
+    }
+
+    override fun closePageRoute() = closePage()
+
     fun toggleSettings() {
-        if (stack.current == SETTINGS) closePage() else navigate(stack.open(SETTINGS))
+        navigate(stack.toggleSettings())
     }
 
     fun openDevice(key: String) {
@@ -55,20 +66,7 @@ internal class RemoteWorkspaceNavigation(
         equipmentKey = key
     }
 
-    override fun openStarMap() = select(ObservatoryWorkspace.STAR_MAP)
-    override fun openCapture() = navigate(stack.visitRoot(ObservatoryWorkspace.CAPTURE))
-    override fun openMedia() = navigate(stack.visitRoot(ObservatoryWorkspace.MEDIA))
-    override fun openEquipment() = select(ObservatoryWorkspace.EQUIPMENT)
-    override fun openTools() = select(ObservatoryWorkspace.TOOLS)
-    override fun openTargetLibrary() = navigate(stack.open(TARGETS))
-    override fun openPreparation() = navigate(stack.open(PREPARATION))
-    override fun openPointingCalibration() = navigate(stack.open(POINTING_SETUP))
-    override fun openPlateSolve() = navigate(stack.open(PLATE_SOLVE))
     override fun openPlateSolveFile(fileId: String, name: String) = navigate(stack.open(PLATE_SOLVE, fileId, name))
-    override fun openPolarSolve() = navigate(stack.open(POLAR_ALIGNMENT))
-    override fun openGuide() = navigate(stack.open(GUIDE))
-    override fun openSequence() = navigate(stack.open(SEQUENCE))
-    override fun openLiveStack() = navigate(stack.open(STACK, StackMode.LIVE.name))
     override fun openPostStack() = openOffline(null)
     override fun openPostStackFile(item: ObservatoryMediaItem) = openOffline(item)
 
@@ -109,7 +107,6 @@ internal class RemoteWorkspaceNavigation(
         media[page.id] = item
         return stack.copy(pages = stack.pages + page, nextId = stack.nextId + 1)
     }
-    override fun openSolarScan() = navigate(stack.open(SOLAR_SCAN, category = SolarTab.HARDWARE.name))
     fun openSolarReconstruction() = navigate(stack.open(SOLAR_SCAN, category = SolarTab.RECONSTRUCT.name))
     fun selectSolarTab(id: Int, tab: SolarTab) {
         stack = stack.updateSolarTab(id, tab.name)

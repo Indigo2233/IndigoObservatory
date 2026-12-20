@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="wf_observer_missing">Location not set</string>
+    <string name="wf_observer_manual">Enter coordinates</string>
+    <string name="wf_observer_phone">Use phone location</string>
+    <string name="wf_observer_locating">Getting location…</string>
+    <string name="wf_observer_saved">Saved location</string>
+    <string name="wf_observer_mount">Mount location</string>
+    <string name="wf_observer_latitude">Latitude (−90…90°)</string>
+    <string name="wf_observer_longitude">Longitude (−180…180°)</string>
+    <string name="wf_observer_use">Use this location</string>
+    <string name="star_site_phone_unavailable">Phone location is unavailable on this client.</string>
+    <string name="star_site_location_failed">Could not get location.</string>
+    <string name="star_site_mount_title">Mount site</string>
+    <string name="star_site_mount_unknown">Mount site not reported.</string>
+    <string name="star_site_use_mount">Use mount site</string>
+    <string name="star_site_mount_sent">Site sent to mount.</string>
+    <string name="star_site_mount_unavailable">Mount site controls are unavailable on this connection.</string>
+    <string name="star_map_sensor_angle_unavailable">Angle computation unavailable on this host.</string>
+</resources>

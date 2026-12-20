@@ -179,7 +179,7 @@ class StackingEndToEndTest {
             // Also exercise discovery of the independently named FITS through the actual library.
             compose.runOnIdle { browse=false;openedResult=null }
             compose.onNodeWithText(app.getString(R.string.stack_all_results)).performScrollTo().performClick()
-            compose.onNodeWithText(app.getString(R.string.media_category_fits)).performScrollTo().performClick()
+            compose.onNodeWithTag("media-category-STACK_RESULTS").performScrollTo().assertIsSelected().performClick()
             compose.waitUntil(10_000) { compose.onAllNodesWithText(fits.name).fetchSemanticsNodes().isNotEmpty() }
             compose.onNodeWithText(fits.name).performScrollTo().performClick()
             compose.waitUntil(20_000) { compose.onAllNodesWithContentDescription(app.getString(R.string.image_desc)).fetchSemanticsNodes().isNotEmpty() }

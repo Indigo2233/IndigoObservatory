@@ -1,6 +1,8 @@
 package com.indigo.mobileobservatory.remote.shared
 
 import com.indigo.mobileobservatory.astro.FovComputation
+import com.indigo.mobileobservatory.astro.SensorAngleComputation
+import com.indigo.mobileobservatory.astro.SensorAngleRequest
 import com.indigo.mobileobservatory.astro.StarMapFovRequest
 import com.indigo.mobileobservatory.astro.StarMapHostFovClient
 import com.indigo.mobileobservatory.sequence.SEQUENCE_WIRE_CHAR_LIMIT
@@ -414,6 +416,10 @@ fun remoteObservatoryActions(
         override suspend fun computeStarMapFov(
             request: StarMapFovRequest
         ): FovComputation? = controller.computeStarMapFov(request)
+
+        override suspend fun computeSensorAngle(
+            request: SensorAngleRequest
+        ): SensorAngleComputation? = controller.computeSensorAngle(request)
     }
     val guide = object : ObservatoryGuideActions {
         override fun setNativeReadoutMode(id: String) {
@@ -612,6 +618,33 @@ fun remoteObservatoryActions(
                     blindFallback = blindFallback
                 )
             )
+        }
+        override fun captureAndSolveCurrentFrameForPushTo(
+            focalLengthMm: Double?,
+            pixelSizeUm: Double?,
+            blindFallback: Boolean,
+            searchRadiusDeg: Double?,
+            useMountHint: Boolean,
+            onStarted: (Long) -> Unit,
+            onUnconfirmed: (String?) -> Unit
+        ) {
+            val currentState = controller.state.value
+            if (!currentState.canControl || currentState.snapshot?.supports("plate.solve") != true) {
+                onUnconfirmed(null)
+                return
+            }
+            controller.sendForResult(
+                RemoteCommands.captureAndSolveCurrentFrame(
+                    focalLengthMm = focalLengthMm,
+                    pixelSizeUm = pixelSizeUm,
+                    useMountHint = useMountHint,
+                    searchRadiusDeg = searchRadiusDeg ?: 30.0,
+                    blindFallback = blindFallback
+                )
+            ) { result ->
+                val sequence = result?.long("sequence")?.takeIf { it > 0L }
+                if (sequence != null) onStarted(sequence) else onUnconfirmed(null)
+            }
         }
         override fun solveHostFile(
             fileId: String,

@@ -5,14 +5,6 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
-data class MediaImageEditSettings(
-    val lp700: Boolean = false, val redGain: Float = 1f, val greenGain: Float = 1f,
-    val blueGain: Float = 1f, val blackPoint: Float = 0f, val whitePoint: Float = 1f,
-    val gamma: Float = 1f, val exposureStops: Float = 0f
-)
-
-enum class MediaImageExportFormat(val extension: String) { JPG("jpg"), PNG("png"), FIT("fit") }
-
 /** Unsigned 16-bit mono / interleaved RGB. The range describes the original physical samples.
  * Processing consumes this range and quantizes once into display intensities 0..65535. */
 data class MediaImagePixels(val width: Int, val height: Int, val channels: Int, val pixels: ShortArray,

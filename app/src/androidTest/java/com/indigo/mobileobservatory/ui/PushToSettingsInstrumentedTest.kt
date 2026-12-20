@@ -120,12 +120,27 @@ class PushToSettingsInstrumentedTest {
             }
         }
 
-        compose.onNodeWithTag("push-exposure-slider").performTouchInput {
-            down(centerLeft)
-            repeat(12) { step ->
+        compose.waitForIdle()
+        val slider = compose.onNodeWithTag("push-exposure-slider")
+        slider.assertIsDisplayed()
+        slider.performTouchInput {
+            down(centerLeft + (centerRight - centerLeft) * 0.1f)
+        }
+        compose.waitForIdle()
+        // Flush each move separately and advance the clock so recomposition runs
+        // between pointer events instead of batching all moves into one frame.
+        repeat(12) { step ->
+            slider.performTouchInput {
                 advanceEventTime(50)
-                moveTo(centerLeft + (centerRight - centerLeft) * ((step + 1) / 12f))
+                val start = centerLeft + (centerRight - centerLeft) * 0.1f
+                val end = centerLeft + (centerRight - centerLeft) * 0.9f
+                moveTo(start + (end - start) * ((step + 1) / 12f))
             }
+            compose.mainClock.advanceTimeBy(50)
+            compose.waitForIdle()
+        }
+        slider.performTouchInput {
+            advanceEventTime(50)
             up()
         }
         compose.waitForIdle()

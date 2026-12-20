@@ -172,10 +172,11 @@ PHD2 自动选星前的整帧 `Median3` 未移植，该步骤只用于消除热�
 | 拖动 | 单指移动超过约 16 px **暂停跟随**，并通知 Android 关掉开关。双指缩放不因此关掉跟随。 |
 | 按下期间 | 坐标轮询不得抢居中，否则一拖就弹回。 |
 | 需要看指向时 | 打开「跟随赤道仪指向」，或点「居中到赤道仪」。 |
+| 手机浏览跟随 | 使用独立手机姿态传感器，只移动浏览天空；样本超过 1 秒或拖动后暂停并报告 Off。手机朝向不能证明镜筒或相机指向，未验证光路时「跟随赤道仪指向」保持关闭且不可用；两者互斥。 |
 
 视场框按天空坐标投影：目标黄虚线在选中目标时钉目标坐标，未选目标时显示中心构图预览。当前绿实线优先使用有效工作光路定位；仅有架台回读时显示“当前参考 · 架台估计”，随回读移动。无有效来源时清除当前框。天空坐标参考框可在地点未设置时绘制。跟随默认关闭、拖动暂停、缩放不抢镜头的约定保留。
 
-**代码：** `StarMapScreen.kt`（`followMount`、`onFollowMountChanged`）、`app/src/stellarium/assets/stellarium/app.js`（`followMount`、`userPointerActive`、`pauseFollowAfterUserPan`）
+手机跟随的 UI 接线回归只验证面板开关、偏好和光路跟随禁用，需隔离模拟器姿态传感器节拍；过期样本暂停、互斥和未验证光路不可跟随由共享 JS 回归覆盖。`scripts/tests/star-map-interaction.test.cjs` 于 2026-12-20 复测退出码 0，19/19 项通过、99 次运行时断言，结果见[验证顺序](remote-client/05-validation.md)。相关代码为 `StarMapPhoneOrientation.kt`、`StarMapScreen.kt`（`followPhone`、`onPhoneFollowChanged`、`setPhoneFollowEnabled`）、`app.js`（`stopPhoneFollow`、`applyPhoneOrientation`）与 `scripts/tests/star-map-interaction.test.cjs`。
 
 ---
 
@@ -228,7 +229,9 @@ PHD2 自动选星前的整帧 `Median3` 未移植，该步骤只用于消除热�
 | 板解焦距 | 仅当**导星且为相机**时，在视场设置里改焦距才写 `plate_focal_length_mm`。主镜目视不改板解焦距。`persistFovPrefs()` 不得顺手覆盖该键。 |
 | 旧安装 | 现有 `star_map_*` 键迁到主镜。 |
 
-**代码：** `StarMapOpticsTrain.kt`、`StarMapMosaicConfig.kt`、`StarMapMosaicPlanner.kt`、`SensorAngleCalibration.kt`、`UserOpticsCatalog.kt`、`StarMapFovOverlay.kt`、`StarMapFovSheet.kt`、`StarMapHud.kt`、`SimpleSequence.kt`、`SequenceRuntime.kt`、`FitsWcsParser.kt`、`stellarium/styles.css`、`fov-position-angle.js`、`app.js` `projectRaDecToScreen` / `renderProjectedRectOverlay`
+**代码：** `StarMapOpticsTrain.kt`、`StarMapMosaicConfig.kt`、`StarMapMosaicPlanner.kt`、`SensorAngleRuntime.kt`、`SensorAngleUiHost.kt`、`HostStarMapFovEndpoint.kt`、`observatory_domain/src/optics.rs`、`UserOpticsCatalog.kt`、`StarMapFovOverlay.kt`、`StarMapFovSheet.kt`、`StarMapHud.kt`、`SimpleSequence.kt`、`SequenceRuntime.kt`、`FitsWcsParser.kt`、`stellarium/styles.css`、`fov-position-angle.js`、`app.js` `projectRaDecToScreen` / `renderProjectedRectOverlay`
+
+旋转器的传感器角映射、误差、校准和机械角换算经 Host Rust `optics.computeSensorAngle` 执行；Android 本机经 JNI，Android 远程与 Web 经 `POST /api/v1/star-map/fov` 的 `operation:"sensorAngle"`，旧 Host 不支持时对应控件不可用，Web 无本地 Rust 回退。原 Kotlin `SensorAngleCalibration.kt` 计算实现已移除。
 
 **回归：** `StarMapOpticsTrainTest`、`UserOpticsCatalogTest`、`StarMapFovOverlayTest`、`StarMapMosaicPlannerTest`、`SensorAngleCalibrationTest`、`FitsWcsParserPositionAngleTest`、`SequenceRuntimeHardwareMappingTest`、`FovOverlayLayoutTest.skyOffsetUsesTheSameLinearDegreeMappingAsTheBox`、`StarMapAssetsRegressionTest.overlayApiUsesCurrentAndTargetRoles`、`scripts/tests/star-map-position-angle.test.cjs`
 
@@ -248,7 +251,7 @@ PHD2 自动选星前的整帧 `Median3` 未移植，该步骤只用于消除热�
 
 同一时刻只允许一种运动（`MountMotionRunner`）。GOTO、回零、定距 RA 期间显示全局 STOP。
 
-**手动方向键（按住移动、松手停止）不弹全局 STOP。** 方向盘里已经有停止键。弹窗与左下角方向盘重叠，新窗口一出现会取消当前按住，表现为「按钮被顶上去、断触」。
+**手动方向键（按住移动、松手停止）不弹全局 STOP。** 方向盘里已经有停止键。弹窗与左下角方向盘重叠，新窗口一出现会取消当前按住，表现为「按钮被顶上去、断触」。共享拍摄页和星图页保持同一规则：状态提示以叠加或独立状态显示，不改变方向键布局和按压所有权；指令成功不额外弹出成功提示。
 
 星图在 GOTO / 回零 / 定距 RA 时**独占底栏 STOP**：收起观测工具、星图图层和目标卡，STOP 常驻底栏中央且不随浮层自动隐藏。其它页仍用左下角 Popup。
 
@@ -258,7 +261,7 @@ PHD2 自动选星前的整帧 `Median3` 未移植，该步骤只用于消除热�
 
 赤道仪页的速率芯片是**手动方向键**速度，不是跟踪。跟踪单独一排：停止、恒星、月球、太阳。停止发送 `:Td#`（OnStep）或对应协议的停跟踪，并读掉应答，避免串口里留下一个字节。
 
-拍摄预览提供紧凑方向控制：四个方向箭头围绕速度下拉按钮，普通字号约 144 × 144 dp，触控区域各为 48 dp。新连接赤道仪后默认显示，拍摄预览三点菜单中的赤道仪方向控制可切换显示；同一连接中保留用户选择。控件使用共享手动移动和速度状态，按住移动，松手、取消、隐藏或页面失去前台时停止当前按住动作。自动运动及只读连接禁用方向和速度选择。对焦辅助开启时调整控件位置并限制对焦浮层宽度，为方向按钮留出空间；短预览窗下将方向控件移到左侧，避开右上工具栏。常规回归通过控件状态与真实按压验证，截图仅在必要时单独采集。
+拍摄预览提供紧凑方向控制：四个方向箭头围绕速度下拉按钮，普通字号约 144 × 144 dp，触控区域各为 48 dp。新连接赤道仪后默认显示，拍摄预览三点菜单中的赤道仪方向控制可切换显示；同一连接中保留用户选择。控件使用共享手动移动和速度状态，按住移动，松手、取消、隐藏或页面失去前台时停止当前按住动作。自动运动及只读连接禁用方向和速度选择；速度选择还要求会话或设备提供 `canSetSlewRate` 能力，缺少能力时不显示可展开菜单并保留静态速度读数和方向点动。共享赤道仪卡片与太阳硬件页的调速芯片同样按 `canSetSlewRate` 启用。对焦辅助开启时调整控件位置并限制对焦浮层宽度，为方向按钮留出空间；短预览窗下将方向控件移到左侧，避开右上工具栏。
 
 跟踪状态采用设备读回，包含开启、关闭和未知。连接完成、GOTO 到达、回零位完成、RA 移动结束及停止操作后刷新；空闲期间持续读取，反映手控器等外部控制源的变化。未知状态不选中停止芯片。连接本身只观察跟踪状态。
 
@@ -272,7 +275,7 @@ PHD2 自动选星前的整帧 `Median3` 未移植，该步骤只用于消除热�
 
 星图方向盘在南键下提供「回零位」（先确认）。赤道仪页与相机侧栏同样有回零 / 重设零位。
 
-**代码：** `MountMotionState.showsGlobalStop`、`MountMotionStopBanner`、`CameraScreen.MountMotionStopPopup`、`StarMapScreen`
+**代码：** `MountMotionState.showsGlobalStop`、`MountMotionStopBanner`、`ObservatoryCapturePage`、`StarMapHud`、`MountControlScreen`
 
 ---
 
@@ -281,6 +284,8 @@ PHD2 自动选星前的整帧 `Median3` 未移植，该步骤只用于消除热�
 USB、TCP、蓝牙及 SynScan Wi-Fi 使用统一的连接收尾流程：支持时间写入的连接从手机同步日期、时间和时区，再回读校验，误差超过 10 秒时显示失败原因；只读连接仅查询时间，不支持时间的协议跳过。同步失败保留实际连接状态，清空未经确认的时间，并提示检查日期、时区和观测位置。观测位置沿用既有同步入口。
 
 OnStep 的 `:SG` 偏移表示 UTC 减本地时间，例如 UTC+8 写入 `:SG-08#`。其 `:SG`、`:SC`、`:SL` 应答按单字节读取；读取时间时同时读取 `:GG#`，使用赤道仪的偏移换算 UTC。手动时间同步也必须回读校验。
+
+**地点与时间面板：** 三端共用 `SharedMountControlScreen` 内的内联 `MountSiteTimePanel`，保留读取、应用地点和时间、手动坐标应用、取消、系统返回与 Escape。面板不创建 Dialog 模态层，避免 Compose Web 关闭模态层时主语义 Owner 被解除；`ObservatoryPopupBackHandler` 处理系统返回和 Escape，按钮保持原有能力门控。相关回归入口为 `MountSiteTimeAccessibilityTest`。
 
 **回归：** `OnStepClockTest`、`MountClockConnectionInstrumentedTest`、`MountReadOnlyLoopbackTest`。
 
@@ -421,9 +426,23 @@ OnStep 的 `:SG` 偏移表示 UTC 减本地时间，例如 UTC+8 写入 `:SG-08#
 
 **WF-01 首批已接入：** 搜索、目标库与今夜推荐归属星图，共享所选目标、历元、工作光路和返回来源；推镜是星图中的引导模式，不要求先去赤道仪标签。极轴校准和指向校准在“观测准备”中分别命名，不再保留一级工具台；无 Stellarium 构建使用原生目标库和观测准备路径。运行中任务保留自己开始时的目标快照，不被浏览新天体改写。
 
-**代码：** `TargetLibraryScreen.kt`、`AssetDeepSkyCatalog.kt`、`StarMapScreen.kt`
+**共享目标库：** Android 本机 `TargetLibraryScreen`、远程工作区和星图内选择共用 `ObservatoryTargetLibraryPage`，统一标题、搜索、分类、结果卡和返回动作；星表数据、定位排序与动作由会话或平台注入，旧 `ObservatoryTargetLibraryDialog` 已移除。
 
-**回归：** `ObservingUiWiringTest.targetLibraryUsesTheStarMapCatalog`
+**代码：** `ObservatoryTargetLibrary.kt`、`TargetLibraryScreen.kt`、`ObservatoryStarMapScreen.kt`、`RemoteWorkspaceApp.kt`、`AssetDeepSkyCatalog.kt`
+
+**回归：** `ObservingUiWiringTest.targetLibraryUsesTheStarMapCatalog`、`StarMapPageSharingTest`
+
+---
+
+## 共享媒体库与 FITS 序列
+
+影像页由共享 `ObservatoryMediaScreen` 和 `ObservatoryMediaDetailScreen` 承载，旧 `MediaFileBrowser` 与 `MediaBatchActions` 已移除。Android 本机由 `AndroidMediaWorkspace`、`LocalMediaDetailAdapter` 接入文件、编辑、后期叠加与 `MediaBatchViewModel` 批量分享/导出/移入回收站。
+
+编辑动作契约仅接受非目录文件且 `mediaKindSupportsClientEdit`（JPG、JPEG、PNG、FIT、FITS），并要求控制权及媒体编辑能力或本地编辑槽位。Android 本机 `ObservatoryMediaDetailScreen` 的 `onLocalEdit` 槽位可在列表编辑能力关闭时仍打开本地编辑器，例如可编辑 JPG；FTS 仅经 Host 帧预览，不进入本机编辑。普通文件保留预览、下载、解析和平台编辑入口，Android 本机保留单文件分享。
+
+FITS 序列目录以 `scope=fits-sequence` 虚拟条目展示，只保留目录级入口；单文件分享、重命名、编辑、下载和解析对目录隐藏。Android 本机可启用复核帧、FITS 叠加和批量分享/导出/移入回收站。远程媒体页使用 Host 授权预览帧与一次性票据，预览帧索引必须合法（非法查询由 Host 返回 400）；远程协议不提供本机批量归档槽位，Web 无本地编辑或后期叠加槽位。相关回归入口为 `MediaParityPolicyTest`、`MediaParityWiringTest` 与 `MediaSolveShareInstrumentedTest`。
+
+**代码：** `ObservatoryMediaScreen.kt`、`ObservatoryMediaDetailScreen.kt`、`MediaParityPolicy.kt`、`AndroidMediaWorkspace.kt`、`LocalMediaDetailAdapter.kt`、`ObservatoryMediaLibraryExtras.kt`
 
 ---
 
@@ -442,6 +461,12 @@ OnStep 的 `:SG` 偏移表示 UTC 减本地时间，例如 UTC+8 写入 `:SG-08#
 ---
 
 相机、赤道仪、导星相机、配件各自连接、互不绑定。协议细节留在 adapter 里，UI 只看统一 ViewModel 状态。包名/JNI 符号约定见 `AGENTS.md`。
+
+---
+
+## 序列：离线草稿保全
+
+远程简单序列新增或编辑曝光后立即形成待提交编辑，保存 Host 修订和基线草稿用于冲突校验。`pendingSimpleEdit` 修正了 original 与 draft 反转问题；此前新增编辑会被判定为与 Host 草稿相同并立即清除。连接离线且仍有未提交编辑时，共享序列页显示“修改已保留，连接恢复后可继续”的离线提示，不发送隐式写入；Host 修订或基线草稿变化仍使旧草稿失效。相关回归入口为 `RemoteSequenceEditBindingTest`、`SequenceActionGuardTest` 与 `RemoteSequenceDraftTest`。
 
 ---
 

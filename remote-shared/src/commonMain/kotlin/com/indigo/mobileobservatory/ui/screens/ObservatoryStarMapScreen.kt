@@ -55,6 +55,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.indigo.mobileobservatory.astro.OpticsTrainId
+import com.indigo.mobileobservatory.astro.SensorAngleConfiguration
+import com.indigo.mobileobservatory.astro.SensorAnglePreferenceKeys
 import com.indigo.mobileobservatory.astro.FovComputation
 import com.indigo.mobileobservatory.astro.FovInstrumentMode
 import com.indigo.mobileobservatory.astro.StarMapHostFovClient
@@ -72,6 +74,7 @@ import com.indigo.mobileobservatory.mount.MountSlewRate
 import com.indigo.mobileobservatory.remote.shared.resources.*
 import com.indigo.mobileobservatory.ui.components.StarMapGotoConfirmation
 import com.indigo.mobileobservatory.ui.components.StarMapSyncConfirmation
+import com.indigo.mobileobservatory.ui.components.ObservatoryPopupBackHandler
 import com.indigo.mobileobservatory.ui.components.formatDec
 import com.indigo.mobileobservatory.ui.components.formatRa
 import com.indigo.mobileobservatory.ui.model.ObservatoryActions
@@ -87,11 +90,33 @@ private enum class StarMapFovUiState {
     UNAVAILABLE
 }
 
+private fun opticsConfirmationKey(train: OpticsTrainId): String =
+    "star_map_${train.prefValue()}_pointing_optics_confirmed"
+
 @Composable
 fun ObservatoryStarMapScreen(
     state: ObservatorySessionUi,
     actions: ObservatoryActions,
     modifier: Modifier = Modifier,
+    exposure: com.indigo.mobileobservatory.ui.model.ObservatoryExposureFrame? = null,
+    platform: StarMapPlatform? = null,
+    optics: StarMapConnectedOptics = StarMapConnectedOptics()
+) {
+    Box(modifier = modifier.fillMaxSize()) {
+        ObservatoryStarMapContent(
+            state = state,
+            actions = actions,
+            exposure = exposure,
+            platform = platform,
+            optics = optics
+        )
+    }
+}
+
+@Composable
+private fun ObservatoryStarMapContent(
+    state: ObservatorySessionUi,
+    actions: ObservatoryActions,
     exposure: com.indigo.mobileobservatory.ui.model.ObservatoryExposureFrame? = null,
     platform: StarMapPlatform? = null,
     optics: StarMapConnectedOptics = StarMapConnectedOptics()
@@ -105,6 +130,32 @@ fun ObservatoryStarMapScreen(
         platform ?: providedPlatform ?: createStarMapPlatform()
     }
     val opticsPrefs = remember(resolvedPlatform) { StarMapPlatformPrefReader(resolvedPlatform) }
+    val observerSiteStore = remember(resolvedPlatform) {
+        StarMapPlatformSiteStore(resolvedPlatform)
+    }
+    var savedObserverSite by remember(observerSiteStore) {
+        mutableStateOf(observerSiteStore.savedSite())
+    }
+    var showSiteDialog by remember { mutableStateOf(false) }
+    val savedSite = savedObserverSite
+    val mountLatitude = mount.siteLatitudeDeg
+    val mountLongitude = mount.siteLongitudeDeg
+    val mountSiteUi = if (mountLatitude != null && mountLongitude != null) {
+        StarMapObserverSite(mountLatitude, mountLongitude)
+    } else null
+    val observerSite = savedSite?.site ?: mountSiteUi
+    val observerSiteLabel = when {
+        savedSite?.origin == "manual" -> stringResource(Res.string.wf_observer_manual)
+        savedSite != null -> stringResource(Res.string.wf_observer_saved)
+        mountSiteUi != null -> stringResource(Res.string.wf_observer_mount)
+        else -> null
+    }
+    val mapMount = if (savedSite != null) {
+        mount.copy(
+            siteLatitudeDeg = savedSite.site.latitudeDeg,
+            siteLongitudeDeg = savedSite.site.longitudeDeg
+        )
+    } else mount
     val connectedSensorName = stringResource(Res.string.connected_camera_sensor)
     val resolvedOptics = remember(state.camera, state.plateSolve.hints, optics, connectedSensorName) {
         optics.withSessionGeometry(state.camera, state.plateSolve.hints, connectedSensorName)
@@ -212,6 +263,26 @@ fun ObservatoryStarMapScreen(
         )
     }
     var positionAngleText by remember { mutableStateOf("0") }
+    var angleCalibration by remember(resolvedPlatform) {
+        mutableStateOf(
+            SensorAngleConfiguration(
+                offsetDeg = resolvedPlatform.getPreference(
+                    SensorAnglePreferenceKeys.OFFSET
+                )?.toDoubleOrNull() ?: 0.0,
+                reversed = resolvedPlatform.getPreference(
+                    SensorAnglePreferenceKeys.REVERSED
+                ) == "true"
+            )
+        )
+    }
+    fun updateAngleCalibration(next: SensorAngleConfiguration) {
+        angleCalibration = next
+        resolvedPlatform.putPreference(SensorAnglePreferenceKeys.OFFSET, next.offsetDeg.toString())
+        resolvedPlatform.putPreference(
+            SensorAnglePreferenceKeys.REVERSED,
+            next.reversed.toString()
+        )
+    }
     var followPhone by remember { mutableStateOf(false) }
     var phoneFollowFailed by remember { mutableStateOf(false) }
     var phoneFollowHasSample by remember { mutableStateOf(false) }
@@ -232,6 +303,15 @@ fun ObservatoryStarMapScreen(
         mutableStateOf(resolvedPlatform.supportsOnlineSurvey && resolvedPlatform.initialOnlineSurveyEnabled())
     }
     var hipsCacheBytes by remember { mutableStateOf(resolvedPlatform.imageryCacheBytes()) }
+    var confirmedTrains by remember(resolvedPlatform) {
+        mutableStateOf(
+            OpticsTrainId.entries.filter {
+                resolvedPlatform.getPreference(
+                    "star_map_${it.prefValue()}_pointing_optics_confirmed"
+                ) == "true"
+            }.toSet()
+        )
+    }
 
     fun wakeHud() {
         overlaysVisible = true
@@ -392,6 +472,61 @@ fun ObservatoryStarMapScreen(
         editingComputation = result
         editingFovState = if (result != null) StarMapFovUiState.READY else StarMapFovUiState.UNAVAILABLE
     }
+    val rotator = state.equipment.rotator
+    val solvedPositionAngle = state.plateSolve.rotationDeg
+    val sensorAngleSessionKey = sensorAngleAuthorityKey(state)
+    val sensorAngleInput = sensorAngleUiInput(
+        hasSelectedTarget = selectedTarget != null,
+        skyPositionAngleText = positionAngleText,
+        configuration = angleCalibration,
+        rotatorConnected = rotator.connected,
+        rotatorAngleDegrees = rotator.angleDegrees,
+        solvedSkyPositionAngleDeg = solvedPositionAngle
+    )
+    val sensorAngleResult = rememberSensorAngleUiResult(
+        hostClient = hostFovClient,
+        sessionKey = sensorAngleSessionKey,
+        input = sensorAngleInput
+    )
+    val sensorAngleComputation = sensorAngleResult.computation
+    val adjustSensorAngle = rememberSensorAngleAdjuster(
+        hostClient = hostFovClient,
+        sessionKey = sensorAngleSessionKey,
+        currentText = positionAngleText,
+        onTextChange = { positionAngleText = it }
+    )
+    val targetMechanicalAngle = if (rotator.connected) {
+        sensorAngleComputation?.targetMechanicalAngleDeg
+    } else null
+    val sensorAngleError = if (rotator.connected && solvedPositionAngle != null) {
+        sensorAngleComputation?.angularErrorDeg
+    } else null
+    val sensorAngleModel = if (selectedTarget != null) {
+        StarMapPageSensorAngle(
+            text = positionAngleText,
+            previewActive = showFovOverlay && activeComputation?.mode == FovInstrumentMode.SENSOR,
+            solvedAngleText = sensorAngleComputation?.normalizedSolvedSkyPositionAngleDeg
+                ?.let(::formatSensorAngleText),
+            angleErrorDeg = sensorAngleError,
+            rotatorConnected = rotator.connected,
+            rotatorMechanicalAngleDeg = rotator.angleDegrees,
+            targetMechanicalAngleDeg = targetMechanicalAngle,
+            calibrationOffsetDeg = angleCalibration.offsetDeg,
+            calibrationReversed = angleCalibration.reversed,
+            canCalibrateRotator = solvedPositionAngle != null && state.canControl &&
+                !rotator.moving && sensorAngleComputation?.calibratedOffsetDeg != null,
+            canMoveRotator = state.canControl && rotator.connected && !rotator.moving &&
+                targetMechanicalAngle != null,
+            canAddMosaicToSequence = state.canControl && state.capabilities.sequence,
+            angularControlsEnabled = sensorAngleComputation != null,
+            hostUnavailable = sensorAngleResult.unavailable && state.canControl
+        )
+    } else null
+    val precisionProgressText = mount.precisionGotoMessage?.takeIf {
+        mount.precisionGotoActive ||
+            (mount.precisionGotoPhase != null &&
+                !mount.precisionGotoPhase.equals("idle", ignoreCase = true))
+    }
     val trainName = UserOpticsCatalog.combinationName(activeConfig, telescopes, eyepieces, activeSensors)
     val starMapCurrentLabel = stringResource(Res.string.wf_fov_mount_estimate)
     val starMapTargetLabel = stringResource(Res.string.star_map_fov_target)
@@ -399,7 +534,7 @@ fun ObservatoryStarMapScreen(
         !resolvedPlatform.supportsOrientationSensor -> Res.string.sky_phone_follow_unavailable
         phoneFollowFailed -> Res.string.sky_phone_follow_failed
         followPhone && !phoneFollowHasSample -> Res.string.sky_phone_follow_waiting
-        mount.siteLatitudeDeg == null || mount.siteLongitudeDeg == null -> Res.string.sky_phone_follow_magnetic
+        mapMount.siteLatitudeDeg == null || mapMount.siteLongitudeDeg == null -> Res.string.sky_phone_follow_magnetic
         else -> Res.string.sky_phone_follow_hint
     })
     val overlayRequest = remember(
@@ -423,37 +558,21 @@ fun ObservatoryStarMapScreen(
         )
     }
     LaunchedEffect(overlaysVisible, overlaysLocked, hudPointerActive, hudRevision, interaction, fovDialogVisible,
-        starMapTimeDialogVisible, showPicker, searchDialogVisible, showGlobalStop) {
+        starMapTimeDialogVisible, showPicker, searchDialogVisible, showGlobalStop, showSiteDialog) {
         if (!overlaysVisible || overlaysLocked || hudPointerActive || showGlobalStop ||
             interaction.targetExpanded || interaction.panel != StarMapCornerPanel.NONE ||
-            fovDialogVisible || starMapTimeDialogVisible || showPicker || searchDialogVisible ||
+            fovDialogVisible || starMapTimeDialogVisible || showPicker || searchDialogVisible || showSiteDialog ||
             gotoConfirmation != null || syncConfirmation != null || precisionConfirmation != null
         ) return@LaunchedEffect
         delay(4_000L)
         if (!overlaysLocked && !hudPointerActive && !fovDialogVisible && !starMapTimeDialogVisible &&
-            !searchDialogVisible &&
+            !searchDialogVisible && !showPicker && !showSiteDialog &&
             interaction.panel == StarMapCornerPanel.NONE && !interaction.targetExpanded
         ) overlaysVisible = false
     }
     val dialogsVisible = showPicker || searchDialogVisible || gotoConfirmation != null ||
         syncConfirmation != null || precisionConfirmation != null ||
-        fovDialogVisible || starMapTimeDialogVisible
-    if (showPicker) {
-        ObservatoryTargetLibraryDialog(
-            targets = catalog,
-            selectedId = selectedTarget?.id,
-            showSequenceActions = state.canControl && state.capabilities.sequence,
-            onSelect = { target ->
-                selectedTarget = target
-                interaction = interaction.selectTarget()
-                focusRequest += 1
-                actions.mount.selectTarget(target)
-                showPicker = false
-            },
-            onAddToSequence = actions.tasks::addToSequence,
-            onDismiss = { showPicker = false }
-        )
-    }
+        fovDialogVisible || starMapTimeDialogVisible || showSiteDialog
     if (searchDialogVisible) {
         val searchResults = remember(catalog, searchQuery) {
             searchStarMapTargets(catalog, searchQuery)
@@ -565,11 +684,12 @@ fun ObservatoryStarMapScreen(
     StarMapPage(
         modifier = Modifier.fillMaxSize(),
         showConnectMountHint = true,
+        sensorAngle = sensorAngleModel,
         mapContent = { mapModifier, cuts ->
             key(mapReloadKey) {
                 ObservatoryStellariumMapHost(
                     selectedTarget = selectedTarget?.takeIf { it.hasPosition },
-                    mount = mount,
+                    mount = mapMount,
                     skyStyle = skyStyle,
                     atmosphereVisible = atmosphereVisible,
                     landscapeVisible = landscapeVisible,
@@ -626,12 +746,17 @@ fun ObservatoryStarMapScreen(
             panel = interaction.panel
         ),
         layout = StarMapPageLayout(
-            overlaysVisible = overlaysVisible,
+            // The target picker is an opaque full-screen overlay. Remove the map HUD
+            // from composition while it is open so Compose Web never reuses a
+            // semantics node id after a subtree was hidden, and so no HUD control
+            // stays clickable or readable underneath the picker.
+            overlaysVisible = overlaysVisible && !showPicker,
             overlaysLocked = overlaysLocked,
-            showGlobalStop = showGlobalStop,
+            showGlobalStop = showGlobalStop && !showPicker,
             motionState = motionState,
             globalStopDetail = mount.precisionGotoMessage?.takeIf(String::isNotBlank),
-            hasObserverSite = mount.siteLatitudeDeg != null && mount.siteLongitudeDeg != null
+            hasObserverSite = observerSite != null,
+            observerSiteLabel = observerSiteLabel
         ),
         mount = StarMapPageMount(
             connected = mount.connected,
@@ -640,10 +765,12 @@ fun ObservatoryStarMapScreen(
             supportsGoto = supportsGotoSelected,
             supportsSync = supportsSyncSelected,
             canManualMove = mount.canManualMove,
+            canSetSlewRate = mount.canSetSlewRate,
             canHome = mount.canHome,
             homeEnabled = canHome,
             moveEnabled = canManualMove,
             slewRate = slewRate,
+            precisionProgressText = precisionProgressText,
             followAvailable = followAvailable,
             followMount = followMount,
             followPhone = followPhone,
@@ -685,10 +812,19 @@ fun ObservatoryStarMapScreen(
                 searchDialogVisible = true
                 wakeHud()
             },
-            onOpenLocation = if (mount.connected && mount.canUseSiteTime) {
-                actions.mount::readMountSite
-            } else {
-                null
+            onOpenLocation = {
+                wakeHud()
+                showSiteDialog = true
+            },
+            onOpenPushTo = {
+                selectedTarget?.let(actions.mount::selectTarget)
+                actions.navigation.openPushTo()
+            },
+            onPushToTarget = selectedTarget?.let { target ->
+                {
+                    actions.mount.selectTarget(target)
+                    actions.navigation.openPushTo()
+                }
             },
             onOpenPreparation = {
                 wakeHud()
@@ -745,8 +881,8 @@ fun ObservatoryStarMapScreen(
                     phoneFollowHasSample = false
                     phoneFollowFailed = false
                     followPhone = resolvedPlatform.startOrientationFollow(
-                        mount.siteLatitudeDeg,
-                        mount.siteLongitudeDeg
+                        mapMount.siteLatitudeDeg,
+                        mapMount.siteLongitudeDeg
                     ) { sample ->
                         phoneOrientation = sample
                         phoneFollowHasSample = true
@@ -817,10 +953,57 @@ fun ObservatoryStarMapScreen(
             onClearHipsCache = {
                 resolvedPlatform.clearImageryCache()
                 hipsCacheBytes = resolvedPlatform.imageryCacheBytes()
-            }
+            },
+            onSensorAngleChange = { positionAngleText = it },
+            onSensorAngleAdjust = adjustSensorAngle,
+            onUseSolvedSensorAngle = {
+                sensorAngleComputation?.normalizedSolvedSkyPositionAngleDeg?.let {
+                    positionAngleText = formatSensorAngleText(it)
+                }
+            },
+            onRotatorReversedChange = { reversed ->
+                updateAngleCalibration(angleCalibration.copy(reversed = reversed))
+            },
+            onCalibrateRotator = {
+                val calibrated = sensorAngleComputation?.calibratedOffsetDeg
+                if (calibrated != null && solvedPositionAngle != null &&
+                    state.canControl && !rotator.moving
+                ) {
+                    updateAngleCalibration(angleCalibration.copy(offsetDeg = calibrated))
+                }
+            },
+            onMoveRotatorToComposition = {
+                val target = sensorAngleComputation?.targetMechanicalAngleDeg
+                if (target != null && state.canControl && rotator.connected && !rotator.moving) {
+                    actions.equipment.moveRotatorTo(target)
+                }
+            },
+            onAddMosaicToSequence = if (state.canControl && state.capabilities.sequence &&
+                state.capabilities.sequenceTargetAdd
+            ) {
+                val target = selectedTarget
+                if (target != null) ({ actions.tasks.addToSequence(target) }) else null
+            } else null,
+            onCenterOnTarget = {
+                focusRequest += 1
+                overlaysVisible = true
+            },
+            onCenterOnMount = if (followAvailable) {
+                {
+                    mountFocusRequest += 1
+                    overlaysVisible = true
+                }
+            } else null
         )
     )
 
+    ObservatoryPopupBackHandler(
+        enabled = !dialogsVisible && !showSiteDialog &&
+            (interaction.panel != StarMapCornerPanel.NONE || interaction.targetCardVisible)
+    ) {
+        interaction = interaction.dismissTopLayer()
+        wakeHud()
+    }
 
     if (starMapTimeDialogVisible) {
         StarMapTimeDialog(
@@ -864,8 +1047,16 @@ fun ObservatoryStarMapScreen(
             positionAngleText = positionAngleText,
             onEditingTrainChange = { editingTrain = it },
             onConfigChange = { updated ->
+                val previous = if (updated.id == OpticsTrainId.PRIMARY) primaryTrain else secondaryTrain
                 if (updated.id == OpticsTrainId.PRIMARY) primaryTrain = updated
                 else secondaryTrain = updated
+                if (previous != updated) {
+                    confirmedTrains = confirmedTrains - updated.id
+                    resolvedPlatform.putPreference(
+                        opticsConfirmationKey(updated.id),
+                        "false"
+                    )
+                }
                 showFovOverlay = true
                 persistOptics()
                 wakeHud()
@@ -908,11 +1099,71 @@ fun ObservatoryStarMapScreen(
                 fovDialogVisible = false
                 wakeHud()
             },
+            configurationConfirmed = editingTrain in confirmedTrains,
             onConfirmConfiguration = {
+                confirmedTrains = confirmedTrains + editingTrain
+                resolvedPlatform.putPreference(
+                    opticsConfirmationKey(editingTrain),
+                    "true"
+                )
                 persistOptics()
-                fovDialogVisible = false
                 wakeHud()
+            },
+            onInvalidConfigurationDraft = {
+                confirmedTrains = confirmedTrains - editingTrain
+                resolvedPlatform.putPreference(
+                    opticsConfirmationKey(editingTrain),
+                    "false"
+                )
             }
+        )
+    }
+
+    if (showSiteDialog) {
+        val canReadSite = state.canControl && mount.connected && mount.canRead && mount.canReadSite
+        val canWriteSite = state.canControl && mount.connected && mount.canSubmitSite
+        ObserverSiteDialog(
+            initial = observerSite,
+            platform = observerSiteStore,
+            onDismiss = {
+                savedObserverSite = observerSiteStore.savedSite()
+                showSiteDialog = false
+            },
+            mountSite = mountSiteUi,
+            showMountControls = true,
+            canReadMountSite = canReadSite,
+            canWriteMountSite = canWriteSite,
+            mountBusy = mount.busy,
+            onReadMountSite = if (canReadSite) ({ actions.mount.readMountSite() }) else null,
+            onWriteMountSite = if (canWriteSite) ({
+                site -> actions.mount.setMountSite(site.latitudeDeg, site.longitudeDeg)
+            }) else null
+        )
+    }
+
+    if (showPicker) {
+        ObservatoryTargetLibraryPage(
+            targets = catalog,
+            selectedId = selectedTarget?.id,
+            showSequenceActions = state.canControl && state.capabilities.sequence,
+            onGuideTo = { target ->
+                selectedTarget = target
+                interaction = interaction.selectTarget()
+                focusRequest += 1
+                actions.mount.selectTarget(target)
+                showPicker = false
+                actions.navigation.openPushTo()
+            },
+            onSelect = { target ->
+                selectedTarget = target
+                interaction = interaction.selectTarget()
+                focusRequest += 1
+                actions.mount.selectTarget(target)
+                showPicker = false
+            },
+            onAddToSequence = actions.tasks::addToSequence,
+            onDismiss = { showPicker = false },
+            modifier = Modifier.fillMaxSize()
         )
     }
 }

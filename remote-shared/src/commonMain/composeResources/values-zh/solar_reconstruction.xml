@@ -4,7 +4,7 @@
     <string name="media_file_actions">%1$s 的文件操作</string>
     <string name="media_more_actions">更多操作</string>
     <string name="media_move_to_trash">移入回收站</string>
-    <string name="remote_feature_unavailable">连接的 Host 未声明此能力，请更新 Host 应用。</string>
+    <string name="remote_feature_unavailable">连接的主机未声明此能力，请更新主机应用。</string>
     <string name="restore">恢复</string>
     <string name="restore_all">全部恢复</string>
     <string name="solar_choose_ser">选择 SER</string>
@@ -40,8 +40,8 @@
     <string name="solar_reconstruct_tone">显示亮度</string>
     <string name="solar_reconstruct_wavelength">谱线波长（Å，未知时填 0）</string>
     <string name="solar_reconstruct_wing_offset">谱翼偏移（像素）</string>
-    <string name="solar_remote_control_required">当前为只读会话，请扫描 Host 控制二维码后再开始重建。</string>
-    <string name="solar_remote_reconstruct_host">重建在 Host 上执行，只下载选中的结果文件。</string>
+    <string name="solar_remote_control_required">当前为只读会话，请扫描主机控制二维码后再开始重建。</string>
+    <string name="solar_remote_reconstruct_host">重建在主机上执行，只下载选中的结果文件。</string>
     <string name="solar_scan_align_rows">对齐扫描行</string>
     <string name="solar_scan_banding_auto">自动（横竖）</string>
     <string name="solar_scan_banding_horizontal">横条带</string>

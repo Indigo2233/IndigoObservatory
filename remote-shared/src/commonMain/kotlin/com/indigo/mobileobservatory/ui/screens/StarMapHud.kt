@@ -148,6 +148,7 @@ fun StarMapCornerControls(
     followAvailable: Boolean,
     pointingSourceCaption: String,
     canManualMove: Boolean,
+    canSetSlewRate: Boolean,
     canHome: Boolean,
     homeEnabled: Boolean,
     moveEnabled: Boolean,
@@ -229,9 +230,17 @@ fun StarMapCornerControls(
             ) {
                 if (mountConnected) {
                     MountControls(
-                        canManualMove, moveEnabled, mountSlewRate, onSlewRateChange,
-                        onManualMoveStart, onManualMoveStop, onStopMount,
-                        canHome, homeEnabled, onConfirmHome
+                        canManualMove = canManualMove,
+                        canSetSlewRate = canSetSlewRate,
+                        moveEnabled = moveEnabled,
+                        rate = mountSlewRate,
+                        onRateChange = onSlewRateChange,
+                        onMoveStart = onManualMoveStart,
+                        onMoveStop = onManualMoveStop,
+                        onStop = onStopMount,
+                        canHome = canHome,
+                        homeEnabled = homeEnabled,
+                        onConfirmHome = onConfirmHome
                     )
                 }
                 PanelSection(stringResource(Res.string.sky_pointing_section))
@@ -667,6 +676,7 @@ private fun OpticsTrainSelector(active: OpticsTrainId, onSelect: (OpticsTrainId)
 @Composable
 private fun MountControls(
     canManualMove: Boolean,
+    canSetSlewRate: Boolean,
     moveEnabled: Boolean,
     rate: MountSlewRate,
     onRateChange: (MountSlewRate) -> Unit,
@@ -686,11 +696,17 @@ private fun MountControls(
 
     PanelSection(stringResource(Res.string.mount_control_title))
     if (canManualMove) {
-        var expanded by remember { mutableStateOf(false) }
+        val rateMenuEnabled = canSetSlewRate && moveEnabled
+        var expanded by remember(rateMenuEnabled) { mutableStateOf(false) }
         Box {
             Row(
-                Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                    .clickable(enabled = moveEnabled, role = Role.Button) { expanded = true },
+                Modifier.fillMaxWidth().heightIn(min = 48.dp).then(
+                    if (canSetSlewRate) {
+                        Modifier.clickable(enabled = rateMenuEnabled, role = Role.Button) { expanded = true }
+                    } else {
+                        Modifier
+                    }
+                ),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
@@ -698,19 +714,23 @@ private fun MountControls(
                     style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f)
                 )
                 Text(rate.label, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                Icon(Icons.Default.ArrowDropDown, null, tint = MaterialTheme.colorScheme.primary)
+                if (canSetSlewRate) {
+                    Icon(Icons.Default.ArrowDropDown, null, tint = MaterialTheme.colorScheme.primary)
+                }
             }
-            DropdownMenu(
-                expanded = expanded && moveEnabled,
-                onDismissRequest = { expanded = false },
-                modifier = Modifier.heightIn(max = 320.dp)
-            ) {
-                MountSlewRate.entries.forEach { option ->
-                    DropdownMenuItem(
-                        text = { Text(option.label) },
-                        trailingIcon = { if (option == rate) Icon(Icons.Default.Check, null) },
-                        onClick = { expanded = false; onRateChange(option) }
-                    )
+            if (canSetSlewRate) {
+                DropdownMenu(
+                    expanded = expanded && rateMenuEnabled,
+                    onDismissRequest = { expanded = false },
+                    modifier = Modifier.heightIn(max = 320.dp)
+                ) {
+                    MountSlewRate.entries.forEach { option ->
+                        DropdownMenuItem(
+                            text = { Text(option.label) },
+                            trailingIcon = { if (option == rate) Icon(Icons.Default.Check, null) },
+                            onClick = { expanded = false; onRateChange(option) }
+                        )
+                    }
                 }
             }
         }

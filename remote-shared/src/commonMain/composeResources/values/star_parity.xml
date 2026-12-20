@@ -19,7 +19,7 @@
     <string name="fov_mosaic_order_rows">Rows</string>
     <string name="fov_mosaic_order_snake">Snake</string>
     <string name="fov_mosaic_overlap">Overlap</string>
-    <string name="fov_mosaic_panel_count">%1$d panels</string>
+    <string name="fov_mosaic_panel_count">%1$s panels</string>
     <string name="fov_mosaic_rotation">Position angle</string>
     <string name="fov_mosaic_rows">Rows</string>
     <string name="fov_mosaic_show_numbers">Show panel numbers</string>
@@ -32,10 +32,10 @@
     <string name="fov_named_telescope">Telescope</string>
     <string name="fov_sensor">Camera / sensor</string>
     <string name="fov_simulator_title">Field of view simulator</string>
-    <string name="fov_summary_eyepiece">Circle %1$.2f° · %2$.0f×</string>
-    <string name="fov_summary_eyepiece_only">Circle %1$.2f°</string>
+    <string name="fov_summary_eyepiece">Circle %1$s° · %2$s×</string>
+    <string name="fov_summary_eyepiece_only">Circle %1$s°</string>
     <string name="fov_summary_incomplete">Select a telescope and eyepiece or sensor</string>
-    <string name="fov_summary_sensor">Frame %1$.3f° × %2$.3f°</string>
+    <string name="fov_summary_sensor">Frame %1$s° × %2$s°</string>
     <string name="fov_telescope">Telescope</string>
     <string name="sensor_height_px">Height (px)</string>
     <string name="sensor_pixel_size_um">Pixel size (µm)</string>

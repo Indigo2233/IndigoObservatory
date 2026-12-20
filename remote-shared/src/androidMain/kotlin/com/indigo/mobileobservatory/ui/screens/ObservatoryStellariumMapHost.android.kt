@@ -129,6 +129,11 @@ internal actual fun ObservatoryStellariumMapHost(
     LaunchedEffect(webView, visible) {
         val view = webView ?: return@LaunchedEffect
         view.visibility = if (visible) View.VISIBLE else View.INVISIBLE
+        view.importantForAccessibility = if (visible) {
+            View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+        } else {
+            View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+        }
         if (visible) view.onResume() else view.onPause()
     }
 
@@ -369,7 +374,7 @@ internal actual fun ObservatoryStellariumMapHost(
                 (released as? WebView)?.let(::destroyStellariumWebView)
             }
         )
-        if (!ready.value || failed.value) {
+        if (visible && (!ready.value || failed.value)) {
             Box(
                 modifier = Modifier.fillMaxSize().background(Color(0xFF02040A)),
                 contentAlignment = Alignment.Center

@@ -2,10 +2,10 @@
     <string name="media_loading">正在读取拍摄文件…</string>
     <string name="mount_hint">赤道仪坐标提示</string>
     <string name="plate_image_library">应用内影像</string>
-    <string name="remote_plate_solve_choose_host">选择 Host 图像</string>
-    <string name="remote_plate_solve_current_host">Host 当前帧</string>
-    <string name="remote_plate_solve_host_note">拍摄与 ASTAP 解算在 Host 上执行，仅返回解算结果。</string>
-    <string name="remote_plate_solve_no_images">Host 上没有可解析的图像。</string>
+    <string name="remote_plate_solve_choose_host">选择主机图像</string>
+    <string name="remote_plate_solve_current_host">主机当前帧</string>
+    <string name="remote_plate_solve_host_note">拍摄与 ASTAP 解算在主机上执行，仅返回解算结果。</string>
+    <string name="remote_plate_solve_no_images">主机上没有可解析的图像。</string>
     <string name="remote_plate_solve_source">图像来源</string>
     <string name="solve">解析</string>
     <string name="solving">解析中…</string>

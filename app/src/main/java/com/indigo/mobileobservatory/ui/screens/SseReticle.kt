@@ -4,9 +4,7 @@ import android.content.Context
 import android.os.Build
 import android.view.HapticFeedbackConstants
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material3.*
@@ -150,16 +148,5 @@ internal fun LivePushChart(
  * Keep the action dock usable at large font scales and on short landscape devices. */
 @Composable
 internal fun ExpandedPushGuide(modifier: Modifier, chart: @Composable (Modifier) -> Unit, actions: @Composable () -> Unit) {
-    BoxWithConstraints(modifier.testTag("push-expanded-guide")) {
-        val wide = maxWidth >= 520.dp && maxWidth > maxHeight
-        val chartHeight = (maxHeight * if (wide) .70f else .65f).coerceAtLeast(128.dp)
-        if (wide) Row(Modifier.fillMaxSize()) {
-            Column(Modifier.weight(2f).fillMaxHeight().verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(4.dp)) { chart(Modifier.fillMaxWidth().height(chartHeight)) }
-            Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState())) { actions() }
-        } else Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            chart(Modifier.fillMaxWidth().height(chartHeight))
-            actions()
-        }
-    }
+    ObservatoryPushToExpandedGuide(modifier = modifier, chart = chart, actions = actions)
 }

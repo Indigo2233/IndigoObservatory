@@ -102,24 +102,6 @@ data class SequenceMosaicPlan(
     val rotateWithRotator: Boolean = false
 )
 
-data class SessionFrame(
-    val name: String,
-    val filter: String?,
-    val exposureSeconds: Double,
-    val hfr: Double?,
-    val starCount: Int? = null,
-    val instructionId: String? = null
-)
-
-data class AutofocusRun(
-    val atMillis: Long,
-    val temperatureC: Double?,
-    val filter: String?,
-    val position: Int,
-    val hfr: Double,
-    val curve: List<Pair<Int, Double>>
-)
-
 interface SequenceHardware {
     suspend fun awaitExposureReady() = Unit
 

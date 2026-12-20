@@ -8,7 +8,7 @@ import pathlib
 import sys
 import time
 
-from cdp_client import ChromeBrowser
+from cdp_client import ChromeBrowser, UiTarget
 from mock_host import MockHostState, MockRemoteHost
 from test_mount_manual_move import LABELS_CLAIM, LABELS_RELEASE, wait_until, _assert_no_browser_errors
 
@@ -62,10 +62,67 @@ class CameraState(MockHostState):
 
 
 def exercise(page, host, artifacts):
+    actionable_roles = {
+        "button", "tab", "checkbox", "switch", "radio", "menuitem",
+        "menuitemcheckbox", "menuitemradio", "link",
+    }
+
+    def find_actionable_ax(*labels):
+        """Prefer an interactive AX node when a preview legend repeats a control label."""
+        wants = {label.strip().lower() for label in labels if label.strip()}
+        tree = page.send("Accessibility.getFullAXTree")
+        for node in tree.get("nodes") or []:
+            if node.get("ignored"):
+                continue
+            role = str((node.get("role") or {}).get("value") or "").lower()
+            if role not in actionable_roles:
+                continue
+            name = str((node.get("name") or {}).get("value") or "").strip()
+            if name.lower() not in wants:
+                continue
+            backend_id = node.get("backendDOMNodeId")
+            if not backend_id:
+                continue
+            try:
+                box = page.send("DOM.getBoxModel", {"backendNodeId": backend_id})
+            except Exception:
+                continue
+            quad = (box.get("model") or {}).get("border") or []
+            if len(quad) < 8:
+                continue
+            xs = quad[0::2]
+            ys = quad[1::2]
+            left, right = min(xs), max(xs)
+            top, bottom = min(ys), max(ys)
+            width, height = right - left, bottom - top
+            if width < 2 or height < 2:
+                continue
+            disabled = any(
+                prop.get("name") == "disabled"
+                and (prop.get("value") or {}).get("value") is True
+                for prop in node.get("properties") or []
+            )
+            return UiTarget(
+                label=name,
+                x=(left + right) / 2.0,
+                y=(top + bottom) / 2.0,
+                left=left,
+                top=top,
+                width=width,
+                height=height,
+                disabled=disabled,
+                source="axtree-actionable",
+            )
+        return None
+
     def click(*labels):
         # The preview legend repeats the ROI tab title as static text. Resolve the
-        # interactive element in the accessibility tree before scanning DOM text.
-        item = page._find_via_axtree(labels, exact=True) or page.wait_for_target(labels, timeout=5.0, exact=True)
+        # interactive element before falling back to the generic text lookup.
+        item = (
+            find_actionable_ax(*labels)
+            or page._find_via_axtree(labels, exact=True)
+            or page.wait_for_target(labels, timeout=5.0, exact=True)
+        )
         page.click(item.x, item.y)
         time.sleep(.2)
         return item

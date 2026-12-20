@@ -1,0 +1,497 @@
+package com.indigo.mobileobservatory.ui.screens
+
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.indigo.mobileobservatory.remote.shared.resources.*
+import com.indigo.mobileobservatory.ui.components.NoticeTone
+import com.indigo.mobileobservatory.ui.components.ObservatoryCard
+import com.indigo.mobileobservatory.ui.components.ObservatoryItemLine
+import com.indigo.mobileobservatory.ui.components.ObservatoryMetric
+import com.indigo.mobileobservatory.ui.components.ObservatoryNotice
+import com.indigo.mobileobservatory.ui.components.formatDecimal
+import org.jetbrains.compose.resources.stringResource
+
+/** One business page for local image solving and Host-backed remote solving. */
+@Composable
+fun SharedPlateSolvePage(
+    state: PlateSolvePageUi,
+    actions: PlateSolvePageActions,
+    modifier: Modifier = Modifier,
+    localSlot: (@Composable () -> Unit)? = null
+) {
+    val title = stringResource(
+        if (state.title == PlateSolvePageTitle.CURRENT_FRAME) Res.string.plate_solve_current_frame
+        else Res.string.plate_solve
+    )
+    Column(
+        modifier = if (state.embedded) modifier.fillMaxWidth() else modifier.fillMaxSize(),
+        verticalArrangement = if (state.embedded) Arrangement.spacedBy(12.dp) else Arrangement.Top
+    ) {
+        if (!state.embedded) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = actions.onBack) {
+                    Icon(Icons.Default.ArrowBack, contentDescription = stringResource(Res.string.back))
+                }
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            if (state.source.style == PlateSolveSourceStyle.LOCAL_IMAGES) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = state.source.onOpenImageLibrary,
+                        enabled = state.source.enabled,
+                        modifier = Modifier.testTag("plate-choose-library")
+                    ) {
+                        Text(stringResource(Res.string.plate_image_library))
+                    }
+                    TextButton(
+                        onClick = state.source.onOpenDeviceFile,
+                        enabled = state.source.enabled,
+                        modifier = Modifier.testTag("plate-choose-device")
+                    ) {
+                        Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(Res.string.plate_image_device))
+                    }
+                }
+                if (state.source.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+            }
+        }
+        if (state.embedded) {
+            SharedPlateSolveContent(state, actions, localSlot)
+        } else {
+            Column(
+                modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                SharedPlateSolveContent(state, actions, localSlot)
+            }
+        }
+    }
+}
+
+@Composable
+private fun androidx.compose.foundation.layout.ColumnScope.SharedPlateSolveContent(
+    state: PlateSolvePageUi,
+    actions: PlateSolvePageActions,
+    localSlot: (@Composable () -> Unit)?
+) {
+            if (state.readOnly) {
+                ObservatoryNotice(
+                    title = stringResource(Res.string.observatory_read_only),
+                    body = state.readOnlyReason ?: stringResource(Res.string.observatory_read_only),
+                    tone = NoticeTone.WARNING
+                )
+            }
+            state.database?.let { database ->
+                SharedPlateSolveDatabaseCard(database, actions)
+            }
+            if (state.source.style == PlateSolveSourceStyle.HOST_FILES) {
+                HostSolveSource(
+                    current = state.source.currentFrame,
+                    fileName = state.source.fileName,
+                    enabled = state.source.enabled,
+                    onChoose = state.source.onChooseHostFile,
+                    onCurrent = state.source.onChooseCurrentFrame
+                )
+            }
+            Surface(shape = MaterialTheme.shapes.medium, tonalElevation = 1.dp) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (state.source.style == PlateSolveSourceStyle.LOCAL_IMAGES) {
+                        Text(stringResource(Res.string.image_desc), style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            state.source.fileName ?: stringResource(Res.string.no_image_selected),
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.sp,
+                            modifier = Modifier.testTag("plate-selected-image")
+                        )
+                        state.source.hintText?.takeIf(String::isNotBlank)?.let {
+                            Text(it, color = MaterialTheme.colorScheme.outline, fontSize = 12.sp)
+                        }
+                    }
+                    SharedSolveMountHint(
+                        coordinates = state.mountCoordinates,
+                        useMountHint = state.useMountHint,
+                        editable = state.mountHintEditable,
+                        onMountHintChange = actions.onMountHintChange
+                    )
+                    SolveOpticsFields(
+                        focalLengthText = state.optics.focalLengthText,
+                        onFocalLengthChange = state.optics.onFocalLengthChange,
+                        selectedSensorId = state.optics.selectedSensorId,
+                        onSensorSelected = state.optics.onSensorSelected,
+                        pixelSizeText = state.optics.pixelSizeText,
+                        onPixelSizeChange = state.optics.onPixelSizeChange,
+                        sensors = state.optics.sensors,
+                        computedFovHeightDeg = state.optics.computedFovHeightDeg,
+                        enabled = state.optics.enabled,
+                        automaticSensor = state.optics.automaticSensor
+                    )
+                    if (state.searchRadiusText != null) {
+                        OutlinedTextField(
+                            value = state.searchRadiusText,
+                            onValueChange = actions.onSearchRadiusChange,
+                            label = { Text(stringResource(Res.string.observatory_solve_radius)) },
+                            singleLine = true,
+                            enabled = state.mountHintEditable,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    if (state.showBlindFallback) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                            Text(stringResource(Res.string.observatory_solve_blind), Modifier.weight(1f))
+                            Switch(
+                                checked = state.blindFallback,
+                                onCheckedChange = actions.onBlindFallbackChange,
+                                enabled = state.mountHintEditable
+                            )
+                        }
+                    }
+                    SharedSolveRunButton(
+                        solving = state.solving,
+                        enabled = state.canSolve,
+                        onSolve = actions.onSolve
+                    )
+                }
+            }
+            state.progress?.let { progress ->
+                LinearProgressIndicator(progress = { progress.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
+            }
+            if (state.solving) {
+                val onStop = actions.onStop
+                if (onStop != null) {
+                    OutlinedButton(
+                        onClick = onStop,
+                        modifier = Modifier.testTag("plate-solve-stop")
+                    ) {
+                        Text(stringResource(Res.string.stop))
+                    }
+                } else {
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                }
+            }
+            state.accessNotice?.let { notice ->
+                Text(
+                    stringResource(
+                        when (notice) {
+                            PlateSolveAccessNotice.VIEW_ONLY -> Res.string.remote_client_view_only
+                            PlateSolveAccessNotice.FEATURE_UNAVAILABLE -> Res.string.remote_feature_unavailable
+                        }
+                    ),
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall
+                )
+            }
+            state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            state.deviceHints?.let { hints ->
+                if (hints.width > 0 && hints.height > 0) {
+                    ObservatoryCard(title = stringResource(Res.string.observatory_equipment_device_info)) {
+                        ObservatoryItemLine(
+                            stringResource(Res.string.observatory_capture_roi),
+                            "${hints.width} × ${hints.height} · Bin ${hints.binning}"
+                        )
+                        hints.instrumentName?.takeIf(String::isNotBlank)?.let {
+                            ObservatoryItemLine(stringResource(Res.string.observatory_equipment_optical_path), it)
+                        }
+                    }
+                }
+            }
+            state.result?.let { result ->
+                SharedSolveResultCard(result, actions.onOpenFraming)
+            }
+            localSlot?.invoke()
+}
+
+@Composable
+internal fun SharedPlateSolveDatabaseCard(
+    database: PlateSolveDatabaseUi,
+    actions: PlateSolvePageActions
+) {
+    Surface(shape = MaterialTheme.shapes.medium, tonalElevation = 1.dp) {
+        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(stringResource(Res.string.astap_database), style = MaterialTheme.typography.titleSmall)
+            PlateSolveDatabaseKind.entries.forEach { kind ->
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    RadioButton(
+                        modifier = Modifier.testTag("solve-database-${kind.name}"),
+                        selected = database.selected == kind,
+                        onClick = { actions.onSelectDatabase(kind) },
+                        enabled = !database.downloading && !database.installed
+                    )
+                    Text(
+                        text = stringResource(
+                            if (kind == PlateSolveDatabaseKind.D20) Res.string.astap_d20_database
+                            else Res.string.astap_d50_database
+                        ),
+                        modifier = Modifier.padding(start = 4.dp)
+                    )
+                }
+            }
+            Text(
+                if (database.installed) {
+                    stringResource(
+                        Res.string.database_installed_named,
+                        database.installedKind?.name ?: database.selected.name,
+                        database.installedFileCount,
+                        database.installedBytesText
+                    )
+                } else {
+                    stringResource(Res.string.database_not_installed_named, database.selectedDownloadSize)
+                },
+                fontSize = 12.sp
+            )
+            if (database.downloading) {
+                val fraction = database.downloadFraction
+                if (fraction != null) {
+                    LinearProgressIndicator(
+                        progress = { fraction.coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        listOfNotNull(
+                            database.downloadMessage.takeIf(String::isNotBlank),
+                            database.downloadBytesText
+                        ).joinToString("  "),
+                        fontSize = 12.sp
+                    )
+                } else {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    if (database.downloadMessage.isNotBlank()) Text(database.downloadMessage, fontSize = 12.sp)
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (database.downloading) {
+                    OutlinedButton(onClick = actions.onCancelDownload) {
+                        Text(stringResource(Res.string.cancel))
+                    }
+                } else {
+                    Button(
+                        onClick = actions.onDownloadDatabase,
+                        enabled = !database.installed
+                    ) {
+                        Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(Res.string.download_database, database.selected.name))
+                    }
+                    OutlinedButton(
+                        onClick = actions.onDeleteDatabase,
+                        enabled = database.installed
+                    ) {
+                        Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(Res.string.delete))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun SharedSolveMountHint(
+    coordinates: String?,
+    useMountHint: Boolean,
+    editable: Boolean,
+    onMountHintChange: (Boolean) -> Unit
+) {
+    if (coordinates == null) return
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                stringResource(Res.string.mount_hint),
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.outline
+            )
+            Text(coordinates, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+        }
+        Switch(checked = useMountHint, onCheckedChange = onMountHintChange, enabled = editable)
+    }
+}
+
+@Composable
+internal fun SharedSolveRunButton(
+    solving: Boolean,
+    enabled: Boolean,
+    onSolve: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Button(
+        onClick = onSolve,
+        enabled = enabled,
+        modifier = modifier.fillMaxWidth().testTag("remote-plate-solve")
+    ) {
+        Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(stringResource(if (solving) Res.string.solving else Res.string.solve))
+    }
+}
+
+@Composable
+internal fun SharedSolveResultCard(
+    result: PlateSolveResultUi,
+    onOpenFraming: (() -> Unit)? = null
+) {
+    ObservatoryCard(
+        title = stringResource(Res.string.observatory_solve_result),
+        subtitle = result.status
+    ) {
+        if (result.status != null) {
+            ObservatoryItemLine(
+                label = stringResource(Res.string.observatory_solve_status),
+                value = listOfNotNull(
+                    result.status,
+                    result.message?.takeIf(String::isNotBlank)
+                ).joinToString(" · "),
+                valueColor = if (result.success) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.onSurface
+            )
+        }
+        if (result.showMetrics) {
+            if (result.matchedStars <= 0 && result.status.equals("IDLE", true)) {
+                Text(
+                    stringResource(Res.string.observatory_solve_no_result),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+                    ObservatoryMetric(
+                        label = stringResource(Res.string.observatory_solve_stars),
+                        value = result.matchedStars.toString(),
+                        modifier = Modifier.weight(1f)
+                    )
+                    ObservatoryMetric(
+                        label = stringResource(Res.string.observatory_solve_elapsed),
+                        value = "${result.elapsedMs} ms",
+                        modifier = Modifier.weight(1f)
+                    )
+                    ObservatoryMetric(
+                        label = stringResource(Res.string.observatory_solve_confidence),
+                        value = result.confidenceText ?: "--",
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        } else {
+            result.message?.let { message ->
+                Text(
+                    message,
+                    color = if (result.success) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.titleSmall
+                )
+            }
+            Text(
+                stringResource(
+                    Res.string.elapsed_seconds,
+                    formatDecimal(result.elapsedMs / 1000.0, 1)
+                ),
+                fontSize = 12.sp
+            )
+        }
+        result.lines.forEach { line ->
+            when (line.field) {
+                SolveResultField.RA, SolveResultField.DEC, SolveResultField.WCS ->
+                    SharedSolveResultRow(sharedSolveResultLabel(line.field), line.value)
+                SolveResultField.CENTER, SolveResultField.FIELD, SolveResultField.ROTATION,
+                SolveResultField.SCALE, SolveResultField.RESIDUAL, SolveResultField.MEASURED_FOCAL,
+                SolveResultField.SOLVED_FOCAL ->
+                    ObservatoryItemLine(sharedSolveResultLabel(line.field), line.value)
+            }
+        }
+        var showLog by rememberSaveable(result.log) { mutableStateOf(false) }
+        if (result.log.isNotBlank()) {
+            TextButton(onClick = { showLog = !showLog }) {
+                Text(stringResource(if (showLog) Res.string.hide_log else Res.string.show_log))
+            }
+            if (showLog) {
+                Text(
+                    result.log,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 11.sp,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+        if (result.framingAvailable && onOpenFraming != null) {
+            onOpenFraming?.let { SolvedFrameAction(it) }
+        }
+    }
+}
+
+@Composable
+private fun sharedSolveResultLabel(field: SolveResultField): String = when (field) {
+    SolveResultField.RA -> "RA"
+    SolveResultField.DEC -> "Dec"
+    SolveResultField.CENTER -> stringResource(Res.string.observatory_solve_center)
+    SolveResultField.FIELD -> stringResource(Res.string.observatory_solve_field)
+    SolveResultField.ROTATION -> stringResource(Res.string.observatory_solve_rotation)
+    SolveResultField.SCALE -> stringResource(Res.string.observatory_solve_scale)
+    SolveResultField.RESIDUAL -> stringResource(Res.string.observatory_solve_residual)
+    SolveResultField.MEASURED_FOCAL -> stringResource(Res.string.observatory_solve_measured_focal)
+    SolveResultField.SOLVED_FOCAL -> stringResource(Res.string.solved_focal_length_mm)
+    SolveResultField.WCS -> "WCS"
+}
+
+@Composable
+private fun SharedSolveResultRow(label: String, value: String) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(label, fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.width(88.dp))
+        Text(value, fontSize = 12.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.weight(1f))
+    }
+}

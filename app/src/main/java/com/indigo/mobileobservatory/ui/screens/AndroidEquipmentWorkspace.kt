@@ -26,30 +26,9 @@ import com.indigo.mobileobservatory.ui.viewmodel.SolarScanViewModel
 internal fun AndroidEquipmentWorkspace(
     viewModel: CameraViewModel,
     solarScanViewModel: SolarScanViewModel,
-    onOpenCamera: () -> Unit,
-    onOpenOptics: () -> Unit,
-    onOpenGuide: () -> Unit,
-    onOpenStarMap: () -> Unit,
-    onBack: () -> Unit,
+    navigation: ObservatoryNavigationActions,
     modifier: Modifier = Modifier
 ) {
-    val navigation = remember {
-        object : ObservatoryNavigationActions {
-            override fun openStarMap() = onOpenStarMap()
-            override fun openCapture() = onOpenCamera()
-            override fun openTools() = Unit
-            override fun openTargetLibrary() = onOpenStarMap()
-            override fun openPointingCalibration() = onOpenOptics()
-            override fun openGuide() = onOpenGuide()
-            override fun openPlateSolve() = Unit
-            override fun openPolarSolve() = Unit
-            override fun openSequence() = Unit
-            override fun openLiveStack() = Unit
-            override fun openPostStack() = Unit
-            override fun openSolarScan() = Unit
-            override fun closePage() = onBack()
-        }
-    }
     val session = rememberAndroidObservatorySession(
         viewModel = viewModel,
         solarViewModel = solarScanViewModel,

@@ -1,5 +1,6 @@
 package com.indigo.mobileobservatory.ui.screens
 
+import com.indigo.mobileobservatory.ui.model.ObservatoryMediaItem
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -119,5 +120,37 @@ class MediaParityPolicyTest {
         assertEquals(MediaViewKind.MP4, mediaViewKind("mp4"))
         assertEquals(MediaViewKind.SER, mediaViewKind(" pser "))
         assertEquals(MediaViewKind.FITS, mediaViewKind("fts"))
+    }
+
+    @Test
+    fun plateSolveAcceptsOnlySolvableImageFiles() {
+        listOf("FIT", "FITS", "JPG", "JPEG", "PNG", " fits ").forEach { kind ->
+            assertTrue(mediaKindSupportsPlateSolve(kind), kind)
+        }
+        listOf("FTS", "WEBP", "SER", "PSER", "MP4", "TXT", "").forEach { kind ->
+            assertFalse(mediaKindSupportsPlateSolve(kind), kind)
+        }
+
+        val image = ObservatoryMediaItem("captures/M42.fit", "M42.fit", "FIT", scope = "captures")
+        val sequenceFolder = ObservatoryMediaItem(
+            "recordings/FITS/Sun",
+            "Sun",
+            "FITS",
+            scope = MEDIA_FITS_SEQUENCE_SCOPE
+        )
+        val video = ObservatoryMediaItem("recordings/MP4/Jupiter.mp4", "Jupiter.mp4", "MP4", scope = "recordings")
+        val ser = ObservatoryMediaItem("recordings/SER/Saturn.ser", "Saturn.ser", "SER", scope = "recordings")
+        val still = ObservatoryMediaItem("captures/JPG/M31.jpg", "M31.jpg", "JPG", scope = "captures")
+
+        assertTrue(mediaItemIsFile(image))
+        assertTrue(mediaItemSupportsPlateSolve(image))
+        assertTrue(mediaItemSupportsPlateSolve(still))
+        assertTrue(mediaItemIsDirectory(sequenceFolder))
+        assertFalse(mediaItemIsFile(sequenceFolder))
+        assertFalse(mediaItemSupportsPlateSolve(sequenceFolder))
+        assertTrue(mediaItemIsFile(video))
+        assertFalse(mediaItemSupportsPlateSolve(video))
+        assertTrue(mediaItemIsFile(ser))
+        assertFalse(mediaItemSupportsPlateSolve(ser))
     }
 }

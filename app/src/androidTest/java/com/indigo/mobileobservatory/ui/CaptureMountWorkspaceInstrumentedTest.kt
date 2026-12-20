@@ -348,8 +348,22 @@ class CaptureMountWorkspaceInstrumentedTest {
         compose.onNodeWithTag("capture-mount-rate-RATE_2X").performClick()
         compose.waitUntil(5000) { vm.mountSlewRate.value == MountSlewRate.RATE_2X }
         compose.runOnIdle { vm.setMountAccessMode(MountAccessMode.READ_ONLY) }
-        compose.onNodeWithTag("capture-mount-north").assertIsNotEnabled()
-        compose.onNodeWithTag("capture-mount-speed").assertIsNotEnabled()
+        compose.waitUntil(5000) { vm.mountAccessMode.value == MountAccessMode.READ_ONLY }
+        compose.onNodeWithTag("capture-mount-pad").assertIsDisplayed()
+        MountDirection.entries.forEach { direction ->
+            compose.onNodeWithTag("capture-mount-${direction.name.lowercase()}").assertIsNotEnabled()
+        }
+        compose.onNodeWithTag("capture-mount-speed").assertDoesNotExist()
+        compose.onNodeWithTag("capture-mount-rate-RATE_2X").assertDoesNotExist()
+        compose.onNode(
+            hasText("R${MountSlewRate.RATE_2X.index}") and hasAnyAncestor(hasTestTag("capture-mount-pad"))
+        ).assertIsDisplayed()
+        compose.onNodeWithTag("capture-mount-north").performTouchInput { down(center); up() }
+        compose.runOnIdle {
+            assertEquals(MountAccessMode.READ_ONLY, vm.mountAccessMode.value)
+            assertEquals(MountSlewRate.RATE_2X, vm.mountSlewRate.value)
+            assertFalse(vm.mountMotionState.value.isActive)
+        }
     }
 
     @Test fun navigationWhileHoldingStopsTheMoveAndLandscapeLargeFontKeepsThePadCompact() {

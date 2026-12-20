@@ -1,0 +1,19 @@
+<resources>
+    <string name="media_library_title">Media library</string>
+    <string name="media_category_photos">Photos</string>
+    <string name="media_category_results">Stacking results</string>
+    <string name="media_stack_action">Stack</string>
+    <string name="stack_planetary">Post stacking</string>
+    <string name="media_library_select_all">Select all</string>
+    <string name="media_library_clear_selection">Clear selection</string>
+    <string name="media_library_selected_count">%1$d selected</string>
+    <string name="media_library_batch_export">Export ZIP</string>
+    <string name="media_library_batch_working">Exporting media… %1$d/%2$d</string>
+    <string name="media_library_batch_failed">Export or sharing failed. Check the files and storage.</string>
+    <string name="media_library_batch_saved">ZIP saved with image sidecars and a relationship manifest.</string>
+    <string name="media_library_operation_partial">Could not complete %1$d items.</string>
+    <string name="media_library_move_selected">Move %1$d selected items to trash?</string>
+    <string name="media_library_empty_trash_confirm">Permanently delete all items in Trash?</string>
+    <string name="media_library_review_frames">Review frames</string>
+    <string name="media_library_go_capture">Go to capture</string>
+</resources>

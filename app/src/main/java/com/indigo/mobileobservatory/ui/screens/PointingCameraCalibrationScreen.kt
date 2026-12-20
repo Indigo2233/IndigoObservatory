@@ -9,8 +9,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -331,9 +329,10 @@ fun CalibrationWizardScreen(viewModel: CameraViewModel, onBack: () -> Unit,
         }
     }
     // UI is split by task step; acquisition parameters and coordinate provenance stay collapsed.
-    Scaffold(topBar = { TopAppBar(title = { Text(stringResource(R.string.wf_pointing_setup)) }, navigationIcon = {
-        IconButton(onClick = ::back) { Icon(Icons.Default.ArrowBack, stringResource(R.string.back)) }
-    }) }) { padding ->
+    ObservatoryPointingCalibrationTaskScaffold(
+        title = stringResource(R.string.wf_pointing_setup),
+        onBack = ::back
+    ) { padding ->
         Column(Modifier.padding(padding).fillMaxSize().verticalScroll(scroll).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
             MountMotionStopBanner(motion, viewModel::stopMountMotion)

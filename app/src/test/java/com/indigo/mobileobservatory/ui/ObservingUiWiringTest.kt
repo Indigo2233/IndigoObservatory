@@ -42,12 +42,20 @@ class ObservingUiWiringTest {
         val camera = read(
             "src/main/java/com/indigo/mobileobservatory/ui/screens/CameraScreen.kt"
         )
+        val sharedCapture = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/ObservatoryCapturePage.kt"
+        )
         assertTrue(bar.contains("custom_frame_limit"))
         assertTrue(bar.contains("custom_duration_limit"))
         assertTrue(bar.contains("parseCustomRecordDuration"))
         assertTrue(!bar.contains("supportsCustomRecordLimit"))
-        assertTrue(camera.contains("liveFrameCount = liveStackState.accepted.toInt()"))
-        assertTrue(camera.contains("liveExposureSeconds = liveStackState.exposureSeconds"))
+        assertTrue(camera.contains("ObservatoryCapturePage("))
+        assertTrue(sharedCapture.contains("liveFrameCount = state.stack.accepted"))
+        assertTrue(
+            sharedCapture.contains(
+                "liveExposureSeconds = state.stack.exposureSeconds.takeIf { it > 0.0 }"
+            )
+        )
     }
 
     @Test
@@ -68,9 +76,13 @@ class ObservingUiWiringTest {
         val mountScreen = read("../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/SharedMountControlScreen.kt")
         val cameraScreen = read("src/main/java/com/indigo/mobileobservatory/ui/screens/CameraScreen.kt")
         val webCapture = read("../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/ObservatoryCaptureScreen.kt")
+        val sharedCapture = read("../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/ObservatoryCapturePage.kt")
         assertTrue(mountScreen.contains("setup.showSetupPanel && !mount.connected"))
-        assertTrue(cameraScreen.contains("MountControlScreen(mount = binding.state"))
-        assertTrue(webCapture.contains("MountControlScreen(mount = mount"))
+        assertTrue(cameraScreen.contains("ObservatoryCapturePage("))
+        assertTrue(webCapture.contains("ObservatoryCapturePage("))
+        assertTrue(sharedCapture.contains("MountControlScreen(mount = mount, actions = actions.mount)"))
+        assertTrue(!cameraScreen.contains("MountControlScreen("))
+        assertTrue(!webCapture.contains("MountControlScreen("))
     }
 
     @Test
@@ -81,6 +93,12 @@ class ObservingUiWiringTest {
         val camera = read(
             "src/main/java/com/indigo/mobileobservatory/ui/screens/CameraScreen.kt"
         )
+        val sharedCapture = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/ObservatoryCapturePage.kt"
+        )
+        val androidCaptureAdapter = read(
+            "src/main/java/com/indigo/mobileobservatory/ui/screens/AndroidCapturePageAdapter.kt"
+        )
         val tools = read(
             "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/components/CameraPreviewTools.kt"
         )
@@ -88,20 +106,22 @@ class ObservingUiWiringTest {
         val markerIndex = preview.indexOf("if (showCenterMarker)")
         assertTrue(transformIndex >= 0)
         assertTrue(markerIndex > transformIndex)
-        assertTrue(camera.contains("showCenterMarker = showCenterMarker"))
+        assertTrue(camera.contains("ObservatoryCapturePage("))
+        assertTrue(sharedCapture.contains("showCenterMarker = showCenterMarker"))
+        assertTrue(androidCaptureAdapter.contains("showCenterMarker = view.showCenterMarker"))
         assertTrue(tools.contains("Res.string.image_center_marker"))
     }
 
     @Test
     fun cameraPreviewChromeUsesOverflowMenuInsteadOfVerticalFabStack() {
-        val camera = read(
-            "src/main/java/com/indigo/mobileobservatory/ui/screens/CameraScreen.kt"
+        val sharedCapture = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/ObservatoryCapturePage.kt"
         )
         val tools = read(
             "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/components/CameraPreviewTools.kt"
         )
-        assertTrue(camera.contains("CameraPreviewTools("))
-        assertTrue(camera.contains(".align(Alignment.BottomEnd)"))
+        assertTrue(sharedCapture.contains("CameraPreviewTools("))
+        assertTrue(sharedCapture.contains(".align(Alignment.BottomEnd)"))
         assertTrue(tools.contains("Res.string.camera_preview_tools"))
         assertTrue(tools.contains("Icons.Default.MoreVert"))
         assertTrue(tools.contains("onClick = onFitToView"))
@@ -314,15 +334,21 @@ class ObservingUiWiringTest {
         val screen = read(
             "src/main/java/com/indigo/mobileobservatory/ui/screens/PlateSolveScreen.kt"
         )
-        assertTrue(screen.contains("SolveOpticsFields("))
+        val sharedSolvePage = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/SharedPlateSolvePage.kt"
+        )
+        assertTrue(screen.contains("SharedPlateSolvePage("))
+        assertTrue(sharedSolvePage.contains("fun SharedPlateSolvePage("))
+        assertTrue(sharedSolvePage.contains("SolveOpticsFields("))
         assertTrue(screen.contains("PlateSolveOptics.astapFovDeg"))
         assertTrue(screen.contains("measuredFocalLengthMm"))
-        assertTrue(screen.contains("solved_focal_length_mm"))
         assertTrue(screen.contains("onViewFraming"))
-        assertTrue(screen.contains("onOpenStarMap?.let { SolvedFrameAction(it) }"))
+        assertTrue(sharedSolvePage.contains("onOpenFraming?.let { SolvedFrameAction(it) }"))
+        assertTrue(sharedSolvePage.contains("solved_focal_length_mm"))
         val sharedSolve = read(
             "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/ObservatorySolveScreens.kt"
         )
+        assertTrue(sharedSolve.contains("SharedPlateSolvePage("))
         assertTrue(sharedSolve.contains("fun SolvedFrameAction("))
         assertTrue(sharedSolve.contains("plate-solve-view-framing"))
         assertTrue(screen.contains("SolvedFrameFraming.fromSolveResult"))
@@ -335,7 +361,13 @@ class ObservingUiWiringTest {
         val polar = read(
             "src/main/java/com/indigo/mobileobservatory/ui/screens/PolarAlignmentScreen.kt"
         )
-        assertTrue(polar.contains("SolveOpticsFields("))
+        val sharedPolar = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/SharedPolarWorkflowPage.kt"
+        )
+        assertTrue(polar.contains("SharedPolarWorkflowPage("))
+        assertTrue(sharedPolar.contains("fun SharedPolarWorkflowPage("))
+        assertTrue(sharedPolar.contains("SolveOpticsFields("))
+        assertTrue(sharedSolve.contains("SharedPolarWorkflowPage("))
         assertTrue(!polar.contains("estimated_field_height_deg"))
         val catalog = read(
             "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/astro/OpticsEquipment.kt"
@@ -637,14 +669,30 @@ class ObservingUiWiringTest {
         val sequence = read(
             "src/main/java/com/indigo/mobileobservatory/ui/screens/SequenceScreen.kt"
         )
+        val remoteSequence = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/ObservatorySequenceScreen.kt"
+        )
+        val sharedSequence = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/SequenceWorkspace.kt"
+        )
         assertTrue(shell.contains("ObservatoryDestination.SEQUENCE"))
         assertTrue(tools.contains("Res.string.tab_sequence"))
         assertTrue(shell.contains("SequenceScreen("))
         assertTrue(shell.contains("SequenceProgressStrip("))
-        assertTrue(camera.contains("showSequence = SequenceFeature.ENABLED"))
+        assertTrue(
+            camera.contains(
+                "capabilities = baseSession.state.capabilities.copy(sequence = SequenceFeature.ENABLED)"
+            )
+        )
         assertTrue(shell.contains("ObservatoryDestination.SEQUENCE -> if (SequenceFeature.ENABLED)"))
-        assertTrue(sequence.contains("R.string.sequence_edit"))
-        assertTrue(sequence.contains("R.string.sequence_status"))
+        assertTrue(sequence.contains("SequencePage("))
+        assertTrue(remoteSequence.contains("SequencePage("))
+        assertTrue(sharedSequence.contains("fun SequencePage("))
+        assertTrue(sharedSequence.contains("Res.string.sequence_edit"))
+        assertTrue(sharedSequence.contains("Res.string.sequence_status"))
+        assertTrue(sharedSequence.contains("SequencePageTabs("))
+        assertTrue(sharedSequence.contains("SimpleEditor("))
+        assertTrue(sharedSequence.contains("SharedSequenceAdvancedEditor("))
         assertTrue(!camera.contains("SequenceScreen("))
     }
 
@@ -720,16 +768,32 @@ class ObservingUiWiringTest {
         val screen = read(
             "src/main/java/com/indigo/mobileobservatory/ui/screens/SolarScanScreen.kt"
         )
+        val sharedScan = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/ObservatorySolarScanScreen.kt"
+        )
+        val sharedWorkflow = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/ObservatorySolarWorkflow.kt"
+        )
         val lifecycle = shell.substringAfter("val observer = LifecycleEventObserver")
             .substringBefore("lifecycleOwner.lifecycle.addObserver(observer)")
         val onStop = lifecycle.substringAfter("if (event == Lifecycle.Event.ON_STOP")
             .substringBefore("if (event == Lifecycle.Event.ON_START)")
         assertTrue("The shell must cancel solar work on backgrounding", onStop.contains("solarScanViewModel.cancel()"))
         assertTrue("The scan page must not register another background observer", !screen.contains("LifecycleEventObserver"))
-        val reconstruction = screen.substringAfter("private fun ReconstructionTab(")
-            .substringBefore("private fun SolarSourceDialog(")
-        assertTrue("The reconstruction button must still allow manual cancellation",
-            reconstruction.contains("if (state.busy) viewModel.cancel()"))
+        assertTrue(screen.contains("ObservatorySolarScanScreen("))
+        assertTrue(sharedScan.contains("SolarReconstructionHost("))
+        assertTrue(sharedScan.contains("onCancel = tasks::solarCancel"))
+        assertTrue(
+            "The shared reconstruction button must still allow manual cancellation",
+            sharedWorkflow.contains(
+                "onClick = { if (ui.busy) actions.cancel() else actions.reconstruct() }"
+            )
+        )
+        val reconstructionCancel = screen
+            .substringAfter("override fun cancel() {")
+            .substringBefore("override fun openProduct(")
+        assertTrue(reconstructionCancel.contains("val state = viewModel.state.value"))
+        assertTrue(reconstructionCancel.contains("if (state.busy) viewModel.cancel()"))
     }
 
     @Test
@@ -866,13 +930,26 @@ class ObservingUiWiringTest {
         val viewerCore = read(
             "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/components/ObservatoryFullscreenImageViewer.kt"
         )
+        val sharedStack = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/ObservatoryStackWorkflow.kt"
+        )
         assertTrue(stacking.contains("FullscreenImageViewer("))
+        assertTrue(stacking.contains("onOpenFullscreen = { image ->"))
+        assertTrue(stacking.contains("fullscreenBitmap = image.asAndroidBitmap()"))
         assertTrue(stacking.contains("fullscreenImage = true"))
         assertTrue(stacking.contains("fullscreenImage -> fullscreenImage = false"))
+        assertTrue(stacking.contains("fullscreenBitmap = null"))
+        assertTrue(stacking.contains("SharedStackWorkflowScreen("))
+        assertTrue(stacking.contains("StackPageUi("))
+        assertTrue(stacking.contains("StackPageActions("))
         // A magnify control opens the viewer, so it does not depend on a hidden gesture.
-        assertTrue(stacking.contains("stack-fullscreen-open"))
+        assertTrue(sharedStack.contains("fun SharedStackWorkflowScreen("))
+        assertTrue(sharedStack.contains("fullscreenTestTag: String = \"stack-fullscreen-open\""))
+        assertTrue(sharedStack.contains("Modifier.testTag(fullscreenTestTag)"))
+        assertTrue(sharedStack.contains("onOpenFullscreen"))
         // The system back button closes the viewer.
         assertTrue(viewer.contains("BackHandler(onBack = onDismiss)"))
+        assertTrue(viewer.contains("ObservatoryFullscreenImageViewer("))
         // Pinch zoom, drag and rotation.
         assertTrue(viewerCore.contains("detectTransformGestures"))
         assertTrue(viewerCore.contains("detectTapGestures"))
@@ -882,26 +959,46 @@ class ObservingUiWiringTest {
     @Test
     fun solarLineSelectionUsesTheCapturePreviewAndTheSharedRoiDraft() {
         val tools = read("../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/components/CameraPreviewTools.kt")
-        val capture = read("src/main/java/com/indigo/mobileobservatory/ui/screens/CameraScreen.kt")
+        val cameraScreen = read("src/main/java/com/indigo/mobileobservatory/ui/screens/CameraScreen.kt")
+        val sharedCapture = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/ObservatoryCapturePage.kt"
+        )
+        val nativeActions = read(
+            "src/main/java/com/indigo/mobileobservatory/ui/screens/AndroidObservatorySession.kt"
+        )
         assertTrue(tools.contains("onClick = { menu = PreviewMenu.SOLAR }"))
         val submenu = tools.substringAfter("private fun SolarPreviewMenu(").substringBefore("private fun PreviewChromeButton")
         assertTrue(submenu.contains("Res.string.solar_capture_find_roi"))
         assertTrue(submenu.contains("Res.string.solar_hardware_tab"))
         assertTrue(submenu.contains("Res.string.solar_scan_reconstruct"))
-        assertTrue(capture.contains("onFindSolarRoi = if (hasSpectralRoi) ::findSolarRoi else null"))
-        val findSolarRoi = capture.substringAfter("fun findSolarRoi()").substringBefore("val previousRevision")
-        assertTrue(findSolarRoi.contains("!(interpretedFrameFormat ?: pixelFormat).isMono -> R.string.solar_capture_use_mono"))
-        assertTrue(capture.contains("proposedRoi = if (supportsHostRoi) draftRoi else null"))
-        assertTrue(capture.contains("onApplyRoi = ::applyDraftRoi"))
-        assertTrue(capture.contains("onClick = ::applyDraftRoi"))
+        assertTrue(cameraScreen.contains("ObservatoryCapturePage("))
+        assertTrue(sharedCapture.contains("onFindSolarRoi = if (solarAvailable) ({ findSolarRoi() }) else null"))
+        val findSolarRoi = sharedCapture
+            .substringAfter("fun findSolarRoi()")
+            .substringBefore("val virtualObservation = platform.virtualObservationOverride")
+        assertTrue(findSolarRoi.contains("solarRoiIssue("))
+        assertTrue(findSolarRoi.contains("actions.capture.recommendSolarRoi"))
+        assertTrue(sharedCapture.contains("RoiEditing.fitSpectralStrip("))
+        assertTrue(sharedCapture.contains("proposedRoi = if (camera.supportsRoi) effectiveDraft else null"))
+        assertTrue(sharedCapture.contains("onRoiChange = { updateDraftRoi(it) }"))
+        assertTrue(sharedCapture.contains("onApplyRoi = { applyDraftRoi() }"))
+        assertTrue(sharedCapture.contains("onClick = { applyDraftRoi() }"))
+        assertTrue(nativeActions.contains("override fun solarRoiAvailable()"))
+        assertTrue(nativeActions.contains("override fun recommendSolarRoi("))
     }
 
     @Test
     fun solarScanOffersTrackingSetupAndRequiresVerifiedSolarRate() {
         val screen = read("src/main/java/com/indigo/mobileobservatory/ui/screens/SolarScanScreen.kt")
         val mount = read("src/main/java/com/indigo/mobileobservatory/mount/MountModule.kt")
-        assertTrue(screen.contains("camera.setMountTrackingRate(MountTrackingRate.SOLAR)"))
-        assertTrue(screen.contains("SharedSolarHardwareTab("))
+        val sharedScan = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/ObservatorySolarScanScreen.kt"
+        )
+        assertTrue(screen.contains("camera::setMountTrackingRate"))
+        assertTrue(screen.contains("ObservatorySolarScanScreen("))
+        assertTrue(sharedScan.contains("SharedSolarHardwareTab("))
+        assertTrue(sharedScan.contains("onSetTracking = { actions.mount.setTrackingRate(\"SOLAR\") }"))
+        assertTrue(!screen.contains("SharedSolarHardwareTab("))
         val shared = read("../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/SharedSolarHardwareTab.kt")
         val mountSetup = shared.substringAfter("val mountSetupBlocker = when {").substringBefore("val timedBlocker")
         assertTrue(mountSetup.contains("!solarTracking -> Res.string.solar_hardware_tracking_required"))
@@ -941,7 +1038,13 @@ class ObservingUiWiringTest {
     @Test
     fun solarMountTestCanRunWithoutCameraAndUsesTheOwnedTimedMotion() {
         val screen = read("src/main/java/com/indigo/mobileobservatory/ui/screens/SolarScanScreen.kt")
+        val sharedScan = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/ObservatorySolarScanScreen.kt"
+        )
+        assertTrue(screen.contains("ObservatorySolarScanScreen("))
         assertTrue(screen.contains("viewModel.testMountMotion(camera, direction)"))
+        assertTrue(screen.contains("testLocal(dir)"))
+        assertTrue(sharedScan.contains("onTest = { tasks.solarTestMountMotion(it.name) }"))
         val shared = read("../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/SharedSolarHardwareTab.kt")
         val controls = shared.substringAfter("val testEnabled =").substringBefore("trials.forEach")
         assertTrue(controls.contains("mountSetupBlocker == null && !state.busy && !mountBusy && !motionActive"))

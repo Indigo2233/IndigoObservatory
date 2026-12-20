@@ -23,6 +23,9 @@
     <string name="capture_focus_window">Last %1$d samples</string>
     <string name="capture_focus_unavailable">Focus assist unavailable on this client</string>
     <string name="capture_focus_auto_exposure">Turn off auto exposure for stable readings</string>
+    <string name="capture_camera_searching">Searching cameras…</string>
+    <string name="capture_camera_retry">Retry</string>
+    <string name="capture_countdown_format">%1$s s</string>
     <string name="capture_solar_roi_ready">Spectral line ROI %1$d × %2$d</string>
     <string name="capture_solar_roi_adjust">Adjust ROI</string>
     <string name="capture_solar_roi_found_busy">Wait for capture to finish</string>
@@ -38,7 +41,7 @@
     <string name="capture_virtual_start_failed">Simulation did not start</string>
     <string name="capture_virtual_stop">Exit simulation</string>
     <string name="capture_virtual_start">Start simulation</string>
-    <string name="capture_virtual_errors">Specified polar offset: azimuth %1$.1f′ · altitude %2$.1f′</string>
+    <string name="capture_virtual_errors">Specified polar offset: azimuth %1$s′ · altitude %2$s′</string>
     <string name="capture_virtual_preset_large">Set 1° polar offset</string>
     <string name="capture_virtual_preset_small">Restore ~6′ polar offset</string>
     <string name="capture_virtual_east">East</string>

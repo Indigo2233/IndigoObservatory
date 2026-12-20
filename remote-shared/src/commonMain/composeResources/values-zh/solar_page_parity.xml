@@ -1,0 +1,14 @@
+<resources>
+    <string name="solar_reconstruction_options">产物与校正</string>
+    <string name="solar_spectrum_placeholder">选择 SER 录像以预览光谱。</string>
+    <string name="solar_spectrum_unavailable">光谱不可用，请手动选线或重试。</string>
+    <string name="solar_reconstruction_status">重建状态</string>
+    <string name="solar_scan_source_busy">该 SER 仍在录制。</string>
+    <string name="solar_reconstruct_pick_line">点击光谱中的暗线选择谱线，再用偏移量微调。</string>
+    <string name="solar_reconstruct_reset_line">自动选线</string>
+    <string name="solar_scan_manual_keeps_source">手动重建保留源 SER。</string>
+    <string name="solar_scan_confidence">置信度</string>
+    <string name="solar_scan_line_depth">谱线深度</string>
+    <string name="solar_scan_valid_columns">有效列数</string>
+    <string name="solar_reconstruct_spectrum">平均光谱</string>
+</resources>

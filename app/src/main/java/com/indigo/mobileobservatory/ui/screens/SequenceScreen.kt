@@ -1,5 +1,3 @@
-@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
-
 package com.indigo.mobileobservatory.ui.screens
 
 import android.content.Context
@@ -8,80 +6,58 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.Icon
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExposedDropdownMenuBox
-import androidx.compose.material3.ExposedDropdownMenuDefaults
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import com.indigo.mobileobservatory.R
+import com.indigo.mobileobservatory.astro.EquatorialCoordinates
+import com.indigo.mobileobservatory.astro.EquatorialEpoch
 import com.indigo.mobileobservatory.camera.ConnectionState
 import com.indigo.mobileobservatory.mount.MountConnectionState
 import com.indigo.mobileobservatory.mount.MountCoordinates
-import com.indigo.mobileobservatory.sequence.catalog.SequenceCatalog
-import com.indigo.mobileobservatory.sequence.SessionFrame
-import com.indigo.mobileobservatory.sequence.SimpleSequenceDraft
+import com.indigo.mobileobservatory.remote.RemoteClientPhase
+import com.indigo.mobileobservatory.remote.RemoteSessionRole
 import com.indigo.mobileobservatory.sequence.SequenceEditorMode
 import com.indigo.mobileobservatory.sequence.SequencePhase
-import com.indigo.mobileobservatory.sequence.SimpleExposureRow
+import com.indigo.mobileobservatory.sequence.SimpleSequenceDraft
+import com.indigo.mobileobservatory.sequence.catalog.SequenceCatalog
 import com.indigo.mobileobservatory.sequence.catalog.SequenceHardwareSnapshot
-import com.indigo.mobileobservatory.sequence.catalog.SequenceIssue
 import com.indigo.mobileobservatory.sequence.catalog.validateSequence
 import com.indigo.mobileobservatory.sequence.plannedFrames
 import com.indigo.mobileobservatory.sequence.targetAltitudeCurve
+import com.indigo.mobileobservatory.sequence.textField
 import com.indigo.mobileobservatory.sequence.toNinaSequence
 import com.indigo.mobileobservatory.sequence.tonightWindow
+import com.indigo.mobileobservatory.ui.model.ObservatoryCameraUi
+import com.indigo.mobileobservatory.ui.model.ObservatoryGuideUi
+import com.indigo.mobileobservatory.ui.model.ObservatoryMountUi
 import com.indigo.mobileobservatory.ui.viewmodel.CameraViewModel
-import com.indigo.mobileobservatory.astro.EquatorialCoordinates
-import com.indigo.mobileobservatory.astro.EquatorialEpoch
+import java.io.IOException
 import java.time.Instant
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONException
 
 @Composable
 fun SequenceProgressStrip(
@@ -94,11 +70,11 @@ fun SequenceProgressStrip(
     onResume: () -> Unit,
     onStop: () -> Unit
 ) {
-    Row(
+    androidx.compose.foundation.layout.Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 4.dp),
-        verticalAlignment = Alignment.CenterVertically
+        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
     ) {
         TextButton(onClick = onOpen, modifier = Modifier.weight(1f)) {
             Column {
@@ -112,6 +88,10 @@ fun SequenceProgressStrip(
     }
 }
 
+/**
+ * Android local/legacy-remote session binding for the shared sequence page. File pickers,
+ * notifications and the native runtime stay here; layout and copy come from commonMain.
+ */
 @Composable
 fun SequenceScreen(
     viewModel: CameraViewModel,
@@ -124,14 +104,21 @@ fun SequenceScreen(
     val scope = rememberCoroutineScope()
     val runtime = viewModel.sequenceRuntime
     val state by runtime.state.collectAsStateWithPageLifecycle()
-    val remoteActive by viewModel.remoteSessionActive.collectAsStateWithPageLifecycle()
-    val remoteRequiresSkip by viewModel.sequenceRequiresSkip.collectAsStateWithPageLifecycle()
-    val requiresSkip = if (remoteActive) remoteRequiresSkip else runtime.control.requiresSkip
     val mode by runtime.mode.collectAsStateWithPageLifecycle()
     val draft by runtime.draft.collectAsStateWithPageLifecycle()
     val document by runtime.document.collectAsStateWithPageLifecycle()
     val frames by runtime.frames.collectAsStateWithPageLifecycle()
     val autofocus by runtime.autofocus.collectAsStateWithPageLifecycle()
+    val remainingDraft by runtime.remainingDraft.collectAsStateWithPageLifecycle()
+    val unconfirmedExposure by runtime.unconfirmedExposure.collectAsStateWithPageLifecycle()
+    val locked by runtime.locked.collectAsStateWithPageLifecycle()
+    val showSavedDraft by runtime.showSavedDraft.collectAsStateWithPageLifecycle()
+    val templateCatalog by runtime.templateCatalog.collectAsStateWithPageLifecycle()
+
+    val remote by viewModel.remoteClient.state.collectAsStateWithPageLifecycle()
+    val remoteActive by viewModel.remoteSessionActive.collectAsStateWithPageLifecycle()
+    val remoteRequiresSkip by viewModel.sequenceRequiresSkip.collectAsStateWithPageLifecycle()
+    val requiresSkip = if (remoteActive) remoteRequiresSkip else runtime.control.requiresSkip
     val sensorTemp by viewModel.sensorTempTenths.collectAsStateWithPageLifecycle()
     val coolerOn by viewModel.coolerOn.collectAsStateWithPageLifecycle()
     val coordinates by viewModel.mountCoordinates.collectAsStateWithPageLifecycle()
@@ -139,7 +126,7 @@ fun SequenceScreen(
     val tracking by viewModel.mountTrackingEnabled.collectAsStateWithPageLifecycle()
     val guideRms by viewModel.guideTotalRmsPx.collectAsStateWithPageLifecycle()
     val guideRunning by viewModel.guideRunning.collectAsStateWithPageLifecycle()
-    val wheelConnected by viewModel.filterWheelConnected.collectAsStateWithPageLifecycle()
+    val filterWheelConnected by viewModel.filterWheelConnected.collectAsStateWithPageLifecycle()
     val filterNames by viewModel.filterWheelSlotNames.collectAsStateWithPageLifecycle()
     val skyTarget by viewModel.sequenceSkyPick.collectAsStateWithPageLifecycle()
     val connection by viewModel.connectionState.collectAsStateWithPageLifecycle()
@@ -155,102 +142,38 @@ fun SequenceScreen(
     val coolingInfo by viewModel.coolingInfo.collectAsStateWithPageLifecycle()
     val usbBandwidthRange by viewModel.usbBandwidthRange.collectAsStateWithPageLifecycle()
     val virtualStatus by viewModel.virtualSequenceStatus.collectAsStateWithPageLifecycle()
-    var startIssues by remember { mutableStateOf<List<SequenceIssue>?>(null) }
-    var page by rememberSaveable { mutableStateOf("edit") }
-    var templateName by rememberSaveable { mutableStateOf("") }
-    val showSavedDraft by runtime.showSavedDraft.collectAsStateWithPageLifecycle()
-    LaunchedEffect(showSavedDraft) {
-        if (showSavedDraft) {
-            page = "edit"
-            templateName = ""
-            runtime.savedDraftShown()
-        }
-    }
-    var fileMessage by rememberSaveable { mutableStateOf<String?>(null) }
-    var pendingExportJson by remember { mutableStateOf<String?>(null) }
-    val running = state.phase == SequencePhase.Running || state.phase == SequencePhase.Paused
-    val chartColor = if (redNightMode) Color(0xFFE53935) else MaterialTheme.colorScheme.primary
-    val realHardware = SequenceHardwareSnapshot(
-        cameraConnected = connection is ConnectionState.Connected,
-        coolingCapable = coolingInfo != null,
-        usbBandwidthCapable = usbBandwidthRange != null,
-        dewHeater = heaterSupported && heaterMaxLevel > 0,
-        filterWheelConnected = wheelConnected,
-        focuserConnected = eafConnected,
-        guiderConnected = guideConnection is ConnectionState.Connected,
-        mountConnected = mountConnection is MountConnectionState.Connected,
-        coverConnected = coverConnected,
-        rotatorConnected = rotatorConnected,
-        flatPanelConnected = coverConnected && calibratorMaxBrightness > 0,
-        filterNames = filterNames.filter { it.isNotBlank() }
-    )
-    val hardware = viewModel.virtualSequenceHardwareSnapshot ?: realHardware
-    val displayCoordinates = virtualStatus?.let { MountCoordinates(it.raHours, it.decDeg) } ?: coordinates
-    val displayTracking = virtualStatus?.tracking ?: tracking
-    val displaySensorTemp = virtualStatus?.sensorTemperatureTenths ?: sensorTemp
-    val displayCoolerOn = virtualStatus?.coolerOn ?: coolerOn
-    val displayGuideRms = virtualStatus?.guideRmsPx ?: guideRms
-    val displayGuideRunning = virtualStatus?.guiding ?: guideRunning
-    val displayFilterNames = viewModel.virtualSequenceHardwareSnapshot?.filterNames ?: filterNames
-    val remainingDraft by runtime.remainingDraft.collectAsStateWithPageLifecycle()
-    val unconfirmedExposure by runtime.unconfirmedExposure.collectAsStateWithPageLifecycle()
-    var confirmFullRestart by remember { mutableStateOf(false) }
-    var checkingRecovery by remember(runtime) { mutableStateOf(true) }
-    var restartAfterPreflight by remember { mutableStateOf(false) }
-    var saveTemplate by rememberSaveable { mutableStateOf(false) }
-    val plannedFrameCount = if (mode == SequenceEditorMode.Simple) {
-        draft.plannedFrames()
-    } else {
-        document?.plannedFrames()
-    }
-    fun requestStart(confirmRestart: Boolean = false) {
-        if (checkingRecovery || viewModel.sequenceStartBlockedByAutofocus()) return
-        if (state.phase == SequencePhase.Interrupted && !confirmRestart) {
-            confirmFullRestart = true
-            return
-        }
-        val root = if (mode == SequenceEditorMode.Simple) draft.toNinaSequence() else runtime.document.value
-        val issues = root?.let { validateSequence(it, hardware) }.orEmpty()
-        if (issues.isEmpty()) runtime.start(sequenceSettings, confirmRestart = confirmRestart)
-        else {
-            restartAfterPreflight = confirmRestart
-            startIssues = issues
-        }
-    }
+    val autofocusProgress by viewModel.autofocusProgress.collectAsStateWithPageLifecycle()
+
     val fileErrorText = stringResource(R.string.sequence_file_error)
-    val fileAction: (() -> Unit) -> Unit = { action ->
-        try {
-            action()
-            fileMessage = null
-        } catch (error: Exception) {
-            fileMessage = fileErrorText.format(error.message.orEmpty())
-        }
-    }
     val fileImportedText = stringResource(R.string.sequence_file_imported)
     val fileExportedText = stringResource(R.string.sequence_file_exported)
     val fileSharedText = stringResource(R.string.sequence_file_shared)
     val shareTitle = stringResource(R.string.sequence_share_file)
+    var fileMessage by remember { mutableStateOf<String?>(null) }
+    var pendingExportJson by remember { mutableStateOf<String?>(null) }
+    var checkingRecovery by remember(runtime) { mutableStateOf(true) }
+    var editorRequest by remember { mutableIntStateOf(0) }
+
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
-        scope.launch {
-            val result = runCatching {
-                val name = withContext(Dispatchers.IO) { sequenceDisplayName(context, uri) ?: uri.lastPathSegment }
-                val json = withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)?.use { input ->
-                        input.bufferedReader(Charsets.UTF_8).use { it.readText() }
-                    } ?: error("open")
+        if (!runtime.running() && !runtime.locked.value) {
+            scope.launch {
+                val result = runCatching {
+                    val name = withContext(Dispatchers.IO) { sequenceDisplayName(context, uri) ?: uri.lastPathSegment }
+                    val json = withContext(Dispatchers.IO) {
+                        context.contentResolver.openInputStream(uri)?.use { input ->
+                            input.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                        } ?: error("open")
+                    }
+                    runtime.importJson(name, json)
+                    editorRequest++
+                    name ?: runtime.suggestedFileName()
                 }
-                runtime.importJson(name, json)
-                templateName = name?.substringBeforeLast('.', missingDelimiterValue = name)
-                    ?.takeIf { it.isNotBlank() }
-                    ?: runtime.suggestedFileName().substringBeforeLast('.')
-                page = "edit"
-                name ?: runtime.suggestedFileName()
+                fileMessage = result.fold(
+                    onSuccess = { fileImportedText.format(it) },
+                    onFailure = { fileErrorText.format(it.message.orEmpty()) }
+                )
             }
-            fileMessage = result.fold(
-                onSuccess = { fileImportedText.format(it) },
-                onFailure = { fileErrorText.format(it.message.orEmpty()) }
-            )
         }
     }
     val exportLauncher = rememberLauncherForActivityResult(
@@ -276,10 +199,10 @@ fun SequenceScreen(
 
     LaunchedEffect(runtime) {
         try {
-            if (runtime.restoreInterruptedSession()) page = "status"
-        } catch (error: java.io.IOException) {
+            runtime.restoreInterruptedSession()
+        } catch (error: IOException) {
             fileMessage = fileErrorText.format(error.message.orEmpty())
-        } catch (error: org.json.JSONException) {
+        } catch (error: JSONException) {
             fileMessage = fileErrorText.format(error.message.orEmpty())
         } catch (error: IllegalArgumentException) {
             fileMessage = fileErrorText.format(error.message.orEmpty())
@@ -287,380 +210,302 @@ fun SequenceScreen(
             checkingRecovery = false
         }
     }
-    LaunchedEffect(state.phase) {
-        if (running || state.phase == SequencePhase.Interrupted) page = "status"
+    LaunchedEffect(showSavedDraft) {
+        if (showSavedDraft) {
+            editorRequest++
+            runtime.savedDraftShown()
+        }
     }
 
-    Column(modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (virtualStatus != null) {
-            Text(
-                stringResource(R.string.sequence_virtual_devices_banner),
-                color = MaterialTheme.colorScheme.secondary,
-                style = MaterialTheme.typography.labelMedium
-            )
-        }
-        SequencePageTabs(page, stringResource(R.string.sequence_edit), stringResource(R.string.sequence_status)) {
-            page = it
-        }
-        if (page == "edit") {
-            val runningReadonly = running
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (runningReadonly) {
-                    Text(stringResource(R.string.sequence_running_readonly))
-                    TextButton(onClick = { page = "status" }) { Text(stringResource(R.string.sequence_open_status)) }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = mode == SequenceEditorMode.Simple,
-                        onClick = { runtime.setMode(SequenceEditorMode.Simple) },
-                        enabled = !running,
-                        label = { Text(stringResource(R.string.sequence_simple)) }
-                    )
-                    FilterChip(
-                        selected = mode == SequenceEditorMode.Advanced,
-                        onClick = { runtime.setMode(SequenceEditorMode.Advanced) },
-                        enabled = !running,
-                        label = { Text(stringResource(R.string.sequence_advanced)) }
-                    )
-                    SequenceFileActions(
-                        enabled = !running,
-                        onSave = if (mode == SequenceEditorMode.Simple) { { saveTemplate = true } } else null,
-                        onConvert = if (mode == SequenceEditorMode.Simple) { { runtime.importSimpleDraft() } } else null,
-                        onImport = { importLauncher.launch(arrayOf("application/json", "text/json", "text/plain", "*/*")) },
-                        onExport = {
-                            pendingExportJson = runtime.exportJson()
-                            exportLauncher.launch(runtime.suggestedFileName())
-                        },
-                        onShare = {
-                            scope.launch {
-                                val result = runCatching {
-                                    val file = withContext(Dispatchers.IO) { runtime.shareFile() }
-                                    val uri = FileProvider.getUriForFile(
-                                        context,
-                                        "${context.packageName}.fileprovider",
-                                        file
-                                    )
-                                    val intent = Intent(Intent.ACTION_SEND).apply {
-                                        type = "application/json"
-                                        putExtra(Intent.EXTRA_STREAM, uri)
-                                        putExtra(Intent.EXTRA_SUBJECT, file.name)
-                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                    }
-                                    context.startActivity(Intent.createChooser(intent, shareTitle))
-                                }
-                                fileMessage = result.fold(
-                                    onSuccess = { fileSharedText },
-                                    onFailure = { fileErrorText.format(it.message.orEmpty()) }
-                                )
-                            }
-                        }
-                    )
-                }
-                fileMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
-                if (mode == SequenceEditorMode.Simple) {
-                    Column(
-                        Modifier.weight(1f).verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        SimpleEditor(
-                            draft = draft,
-                            enabled = !running,
-                            rotatorConnected = hardware.rotatorConnected,
-                            skyTarget = skyTarget,
-                            filterNames = hardware.filterNames
-                        ) { runtime.updateDraft(it) }
-                    }
-                } else {
-                    // Sequence targets are J2000. Only live mount readings arrive as JNOW.
-                    val pointing = remember(displayCoordinates, virtualStatus != null) {
-                        displayCoordinates?.let { value ->
-                            if (virtualStatus != null) value else {
-                                val converted = EquatorialEpoch.jnowToJ2000(EquatorialCoordinates(value.raHours * 15.0, value.decDeg))
-                                MountCoordinates((converted.raDeg / 15.0).mod(24.0), converted.decDeg)
-                            }
-                        }
-                    }
-                    SequenceAdvancedEditor(
-                        runtime = runtime,
-                        fileAction = fileAction,
-                        enabled = !running,
-                        hardware = hardware,
-                        latitudeDeg = site?.latitudeDeg,
-                        longitudeDeg = site?.longitudeDeg,
-                        chartColor = chartColor,
-                        skyTarget = skyTarget,
-                        pointingRaHours = pointing?.raHours,
-                        pointingDecDeg = pointing?.decDeg,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(
-                        if (checkingRecovery) stringResource(R.string.seq_check_last_run)
-                        else plannedFrameCount?.let { stringResource(R.string.seq_planned_frames, it) }.orEmpty(),
-                        modifier = Modifier.weight(1f),
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    Button(
-                        modifier = Modifier.testTag("sequence_start_plan"),
-                        onClick = { requestStart() },
-                        enabled = !checkingRecovery && !running && (mode != SequenceEditorMode.Simple || draft.plannedFrames() > 0)
-                    ) { Text(stringResource(R.string.sequence_start)) }
-                }
+    val canControl = !remote.isRemoteActive ||
+        (remote.phase == RemoteClientPhase.CONNECTED && remote.role == RemoteSessionRole.CONTROL && remote.isController)
+    val running = state.phase == SequencePhase.Running || state.phase == SequencePhase.Paused
+    val realHardware = SequenceHardwareSnapshot(
+        cameraConnected = connection is ConnectionState.Connected,
+        coolingCapable = coolingInfo != null,
+        usbBandwidthCapable = usbBandwidthRange != null,
+        dewHeater = heaterSupported && heaterMaxLevel > 0,
+        filterWheelConnected = filterWheelConnected,
+        focuserConnected = eafConnected,
+        guiderConnected = guideConnection is ConnectionState.Connected,
+        mountConnected = mountConnection is MountConnectionState.Connected,
+        coverConnected = coverConnected,
+        rotatorConnected = rotatorConnected,
+        flatPanelConnected = coverConnected && calibratorMaxBrightness > 0,
+        filterNames = filterNames.filter { it.isNotBlank() }
+    )
+    val hardware = viewModel.virtualSequenceHardwareSnapshot ?: realHardware
+    fun liveHardware(): SequenceHardwareSnapshot = viewModel.virtualSequenceHardwareSnapshot
+        ?: SequenceHardwareSnapshot(
+            cameraConnected = viewModel.connectionState.value is ConnectionState.Connected,
+            coolingCapable = viewModel.coolingInfo.value != null,
+            usbBandwidthCapable = viewModel.usbBandwidthRange.value != null,
+            dewHeater = viewModel.heaterSupported.value && viewModel.heaterMaxLevel.value > 0,
+            filterWheelConnected = viewModel.filterWheelConnected.value,
+            focuserConnected = viewModel.eafConnected.value,
+            guiderConnected = viewModel.guideConnectionState.value is ConnectionState.Connected,
+            mountConnected = viewModel.mountConnectionState.value is MountConnectionState.Connected,
+            coverConnected = viewModel.coverConnected.value,
+            rotatorConnected = viewModel.rotatorConnected.value,
+            flatPanelConnected = viewModel.coverConnected.value && viewModel.calibratorMaxBrightness.value > 0,
+            filterNames = viewModel.filterWheelSlotNames.value.filter { it.isNotBlank() }
+        )
+    val displayCoordinates = virtualStatus?.let { MountCoordinates(it.raHours, it.decDeg) } ?: coordinates
+    val displayTracking = virtualStatus?.tracking ?: tracking
+    val displaySensorTemp = virtualStatus?.sensorTemperatureTenths ?: sensorTemp
+    val displayCoolerOn = virtualStatus?.coolerOn ?: coolerOn
+    val displayGuideRms = virtualStatus?.guideRmsPx ?: guideRms
+    val displayGuideRunning = virtualStatus?.guiding ?: guideRunning
+    val displayFilterNames = viewModel.virtualSequenceHardwareSnapshot?.filterNames ?: filterNames
+    val plannedFrameCount = if (mode == SequenceEditorMode.Simple) draft.plannedFrames() else document?.plannedFrames()
+    val pointing = remember(displayCoordinates, virtualStatus != null) {
+        displayCoordinates?.let { value ->
+            if (virtualStatus != null) value else {
+                val converted = EquatorialEpoch.jnowToJ2000(EquatorialCoordinates(value.raHours * 15.0, value.decDeg))
+                MountCoordinates((converted.raDeg / 15.0).mod(24.0), converted.decDeg)
             }
+        }
+    }
+    val altitudeCurve = remember(draft.raHours, draft.decDegrees, site?.latitudeDeg, site?.longitudeDeg) {
+        if (site != null) {
+            val window = tonightWindow(Instant.now())
+            targetAltitudeCurve(
+                raHours = draft.raHours,
+                decDeg = draft.decDegrees,
+                latitudeDeg = site!!.latitudeDeg,
+                longitudeDeg = site!!.longitudeDeg,
+                from = window.first,
+                until = window.second
+            ).map { it.altitudeDeg }
+        } else emptyList()
+    }
+    val advancedBinding = rememberRuntimeAdvancedBinding(
+        runtime = runtime,
+        enabled = canControl,
+        hardware = hardware,
+        latitudeDeg = site?.latitudeDeg,
+        longitudeDeg = site?.longitudeDeg,
+        onFileError = { error -> fileMessage = fileErrorText.format(error.message.orEmpty()) }
+    )
+    val virtualUi = virtualStatus?.let { status ->
+        SequenceVirtualStatusUi(
+            dewHeaterOn = status.dewHeaterOn,
+            usbLimit = status.usbLimit,
+            flatLightOn = status.flatLightOn,
+            flatBrightness = status.flatBrightness,
+            lastCoolingDurationMinutes = status.lastCoolingDurationMinutes,
+            lastWarmingDurationMinutes = status.lastWarmingDurationMinutes,
+            guideForceCalibration = status.guideForceCalibration
+        )
+    }
+    val workspaceUi = SequenceWorkspaceUi(
+        canControl = canControl,
+        phase = state.phase.name.lowercase(),
+        message = state.message,
+        statusTitle = state.currentClassName?.let { sequenceCommandTitle(it) }.orEmpty(),
+        framesDone = state.framesDone,
+        plannedFrames = plannedFrameCount,
+        mode = if (mode == SequenceEditorMode.Simple) "simple" else "advanced",
+        draft = draft,
+        simpleDirty = false,
+        simpleConflict = false,
+        simpleSaveEnabled = false,
+        simpleValid = true,
+        canStart = canControl && !checkingRecovery && !running &&
+            (mode != SequenceEditorMode.Simple || draft.plannedFrames() > 0),
+        confirmStart = false,
+        title = draft.title,
+        planTitle = document?.textField("Name") ?: draft.title,
+        overviewComplete = true,
+        revision = null,
+        locked = locked,
+        requiresSkip = requiresSkip,
+        applying = false,
+        templates = templateCatalog?.templates ?: runtime.templateNames(),
+        setTemplates = templateCatalog?.setTemplates ?: runtime.setTemplateNames(),
+        savedTargets = templateCatalog?.savedTargets ?: runtime.savedTargetNames(),
+        showEditTemplates = false,
+        skyTarget = skyTarget,
+        hardware = hardware,
+        mount = ObservatoryMountUi(
+            connected = mountConnection is MountConnectionState.Connected,
+            raHours = displayCoordinates?.raHours,
+            decDegrees = displayCoordinates?.decDeg,
+            trackingEnabled = displayTracking,
+            siteLatitudeDeg = site?.latitudeDeg,
+            siteLongitudeDeg = site?.longitudeDeg
+        ),
+        camera = ObservatoryCameraUi(
+            connected = connection is ConnectionState.Connected,
+            sensorTempC = displaySensorTemp / 10.0,
+            coolerOn = displayCoolerOn,
+            coolingSupported = coolingInfo != null,
+            usbBandwidthRange = usbBandwidthRange
+        ),
+        guide = ObservatoryGuideUi(
+            connected = guideConnection is ConnectionState.Connected,
+            running = displayGuideRunning,
+            totalRmsPx = displayGuideRms.toDouble()
+        ),
+        filters = displayFilterNames.filter { it.isNotBlank() },
+        siteLatitudeDeg = site?.latitudeDeg,
+        siteLongitudeDeg = site?.longitudeDeg,
+        pointingRaHours = pointing?.raHours,
+        pointingDecDeg = pointing?.decDeg,
+        frames = frames,
+        autofocus = autofocus,
+        altitudeCurve = altitudeCurve,
+        virtualStatus = virtualUi,
+        remainingDraft = remainingDraft,
+        unconfirmedExposure = unconfirmedExposure,
+        checkingRecovery = checkingRecovery,
+        redNightMode = redNightMode,
+        fileMessage = fileMessage,
+        executionReady = !autofocusProgress.running,
+        confirmTemplateLoad = false,
+        advancedSupported = true,
+        advanced = advancedBinding.ui,
+        sessionKey = if (remote.isRemoteActive) {
+            listOfNotNull(remote.hostAddress, remote.role?.name).joinToString("|")
+        } else "android-local",
+        controlEpoch = if (remote.isRemoteActive) remote.controlEpoch else 0L,
+        openEditorRequest = editorRequest
+    )
+    val workspaceGuard = workspaceUi.actionGuard()
+
+    fun canControlLive(): Boolean {
+        val live = viewModel.remoteClient.state.value
+        return !live.isRemoteActive ||
+            (live.phase == RemoteClientPhase.CONNECTED &&
+                live.role == RemoteSessionRole.CONTROL && live.isController)
+    }
+    fun requestStart(confirmRestart: Boolean, guard: SequenceActionGuard): SequenceStartDecision {
+        if (!canControlLive() || guard != workspaceGuard || !guard.startableFor(workspaceUi) ||
+            runtime.running() || runtime.locked.value || checkingRecovery ||
+            viewModel.sequenceStartBlockedByAutofocus() || guard.hardware != liveHardware() ||
+            runtime.mode.value.name.lowercase() != guard.mode ||
+            (runtime.mode.value == SequenceEditorMode.Simple && runtime.draft.value != guard.draft)
+        ) return SequenceStartDecision.Blocked
+        if (runtime.state.value.phase == SequencePhase.Interrupted && !confirmRestart) {
+            return SequenceStartDecision.ConfirmRestart
+        }
+        val root = if (runtime.mode.value == SequenceEditorMode.Simple) {
+            runtime.draft.value.toNinaSequence()
         } else {
-            Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (state.phase == SequencePhase.Interrupted) {
-                    Text(stringResource(R.string.sequence_interrupted))
-                    state.message?.takeIf { it.isNotBlank() }?.let { Text(it) }
-                    if (unconfirmedExposure) Text(stringResource(R.string.seq_unconfirmed_exposure))
-                    remainingDraft?.let { remainder ->
-                        Button(onClick = { if (runtime.prepareRemainingDraft()) page = "edit" }) {
-                            Text(stringResource(R.string.seq_prepare_remaining, remainder.plannedFrames()))
-                        }
-                    }
-                } else {
-                    val phaseText = when (state.phase) {
-                        SequencePhase.Idle -> R.string.seq_idle
-                        SequencePhase.Running -> R.string.running
-                        SequencePhase.Paused -> R.string.seq_paused
-                        SequencePhase.Completed -> R.string.seq_completed
-                        SequencePhase.Stopped -> R.string.seq_stopped
-                        SequencePhase.Failed -> R.string.seq_failed
-                        SequencePhase.Interrupted -> R.string.sequence_interrupted
-                    }
-                    Text(listOfNotNull(stringResource(phaseText), state.currentClassName?.let { sequenceCommandTitle(it) })
-                        .joinToString(" · "), style = MaterialTheme.typography.titleMedium)
-                    state.message?.takeIf { it.isNotBlank() }?.let { Text(it) }
+            runtime.document.value
+        }
+        val issues = root?.let { validateSequence(it, hardware) }.orEmpty()
+        return if (issues.isEmpty()) SequenceStartDecision.Start(confirmRestart)
+        else SequenceStartDecision.ReviewIssues(issues, confirmRestart)
+    }
+    fun startSequence(confirmRestart: Boolean, guard: SequenceActionGuard) {
+        if (!canControlLive() || guard != workspaceGuard || !guard.startableFor(workspaceUi) ||
+            runtime.running() || runtime.locked.value || checkingRecovery ||
+            viewModel.sequenceStartBlockedByAutofocus() || guard.hardware != liveHardware() ||
+            runtime.mode.value.name.lowercase() != guard.mode ||
+            (runtime.mode.value == SequenceEditorMode.Simple && runtime.draft.value != guard.draft)
+        ) return
+        if (runtime.state.value.phase == SequencePhase.Interrupted && !confirmRestart) return
+        runtime.start(sequenceSettings, confirmRestart = confirmRestart)
+    }
+    fun canEditLive(): Boolean =
+        canControlLive() && !runtime.running() && !runtime.locked.value &&
+            !runtime.state.value.phase.name.equals("Interrupted", true)
+
+    val actions = SequenceWorkspaceActions(
+        advanced = advancedBinding.actions,
+        requestStart = ::requestStart,
+        start = ::startSequence,
+        pause = { if (canControlLive() && runtime.running()) runtime.pause() },
+        resume = {
+            val skip = if (viewModel.remoteSessionActive.value) viewModel.sequenceRequiresSkip.value else runtime.control.requiresSkip
+            if (canControlLive() && runtime.running() && !skip) runtime.resume()
+        },
+        stop = { if (canControlLive() && runtime.running()) runtime.stop() },
+        skip = { if (canControlLive() && runtime.running()) runtime.skip() },
+        skipToEnd = { if (canControlLive() && runtime.running()) runtime.skipToEnd() },
+        setMode = { next ->
+            if (canEditLive()) {
+                when (next) {
+                    "simple" -> runtime.setMode(SequenceEditorMode.Simple)
+                    "advanced" -> runtime.setMode(SequenceEditorMode.Advanced)
+                    "import" -> runtime.importSimpleDraft()
                 }
-                Text(sequenceFrameProgress(state.framesDone, plannedFrameCount))
-                if (running) SequenceNotificationOption()
-                if (running) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = runtime::skip, enabled = running, modifier = Modifier.weight(1f)) {
-                        Text(stringResource(R.string.sequence_skip))
-                    }
-                    Button(onClick = runtime::skipToEnd, enabled = running, modifier = Modifier.weight(1f)) {
-                        Text(stringResource(R.string.sequence_skip_to_end))
-                    }
-                }
-                if (frames.isNotEmpty()) SequenceFrameHistory(frames, chartColor)
-                SequenceDisclosure(stringResource(R.string.seq_observing_details)) {
-                    virtualStatus?.let { status ->
-                        Card(Modifier.fillMaxWidth()) {
-                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(stringResource(R.string.sequence_virtual_device_status))
-                                Text(stringResource(
-                                    R.string.sequence_virtual_accessory_status,
-                                    if (status.dewHeaterOn) 1 else 0,
-                                    status.usbLimit
-                                ))
-                                Text(stringResource(
-                                    R.string.sequence_virtual_flat_status,
-                                    if (status.flatLightOn) 1 else 0,
-                                    status.flatBrightness
-                                ))
-                                Text(stringResource(
-                                    R.string.sequence_virtual_duration_status,
-                                    status.lastCoolingDurationMinutes,
-                                    status.lastWarmingDurationMinutes
-                                ))
-                                Text(stringResource(
-                                    R.string.sequence_virtual_guiding_status,
-                                    if (status.guideForceCalibration) 1 else 0
-                                ))
-                            }
+            }
+        },
+        onDraftChange = { changed ->
+            if (canEditLive() && runtime.mode.value == SequenceEditorMode.Simple) runtime.updateDraft(changed)
+        },
+        saveSimple = {},
+        reloadSimple = {},
+        loadTemplate = { name ->
+            if (canEditLive()) {
+                runCatching { runtime.load(name) }
+                    .onFailure { fileMessage = fileErrorText.format(it.message.orEmpty()) }
+            }
+        },
+        saveSimpleTemplate = { name ->
+            if (canEditLive()) {
+                runCatching { runtime.save(name) }
+                    .onFailure { fileMessage = fileErrorText.format(it.message.orEmpty()) }
+            }
+        },
+        requestDocument = {},
+        prepareRemainingDraft = {
+            if (canControlLive() && !runtime.running() && !runtime.locked.value) {
+                runtime.prepareRemainingDraft()
+            } else false
+        },
+        openGuiding = onOpenGuiding,
+        openAccessories = onOpenAccessories,
+        importFile = {
+            if (canControlLive() && !runtime.running()) {
+                importLauncher.launch(arrayOf("application/json", "text/json", "text/plain", "*/*"))
+            }
+        },
+        exportFile = {
+            if (canControlLive() && !runtime.running()) {
+                runCatching {
+                    pendingExportJson = runtime.exportJson()
+                    exportLauncher.launch(runtime.suggestedFileName())
+                }.onFailure { fileMessage = fileErrorText.format(it.message.orEmpty()) }
+            }
+        },
+        shareFile = {
+            if (canControlLive() && !runtime.running()) {
+                scope.launch {
+                    val result = runCatching {
+                        val file = withContext(Dispatchers.IO) { runtime.shareFile() }
+                        val uri = FileProvider.getUriForFile(
+                            context,
+                            "${context.packageName}.fileprovider",
+                            file
+                        )
+                        val intent = Intent(Intent.ACTION_SEND).apply {
+                            type = "application/json"
+                            putExtra(Intent.EXTRA_STREAM, uri)
+                            putExtra(Intent.EXTRA_SUBJECT, file.name)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         }
+                        context.startActivity(Intent.createChooser(intent, shareTitle))
                     }
-                    SequenceDeviceStatusCard(
-                        ra = displayCoordinates?.formatRa().orEmpty(),
-                        dec = displayCoordinates?.formatDec().orEmpty(),
-                        tracking = displayTracking,
-                        sensorTempC = displaySensorTemp / 10.0,
-                        coolerOn = displayCoolerOn,
-                        guideRms = displayGuideRms.toDouble(),
-                        guiding = displayGuideRunning,
-                        filters = displayFilterNames,
-                        onOpenGuiding = onOpenGuiding,
-                        onOpenAccessories = onOpenAccessories,
-                        accessoriesLabel = stringResource(R.string.tab_accessories)
+                    fileMessage = result.fold(
+                        onSuccess = { fileSharedText },
+                        onFailure = { fileErrorText.format(it.message.orEmpty()) }
                     )
-                    Card(Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(12.dp)) {
-                            Text(stringResource(R.string.sequence_target_altitude))
-                            val curve = if (site != null) {
-                                val window = tonightWindow(Instant.now())
-                                targetAltitudeCurve(
-                                    raHours = draft.raHours,
-                                    decDeg = draft.decDegrees,
-                                    latitudeDeg = site!!.latitudeDeg,
-                                    longitudeDeg = site!!.longitudeDeg,
-                                    from = window.first,
-                                    until = window.second
-                                ).map { it.altitudeDeg }
-                            } else {
-                                emptyList()
-                            }
-                            MetricChart(curve, chartColor, Modifier.fillMaxWidth().height(120.dp))
-                        }
-                    }
-                    if (autofocus.isNotEmpty()) Card(Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(12.dp)) {
-                            Text(stringResource(R.string.sequence_autofocus_history))
-                            autofocus.forEach { run ->
-                                Text("${run.position}  HFR ${run.hfr}  ${run.filter.orEmpty()}  ${run.temperatureC ?: "-"}")
-                                MetricChart(run.curve.map { it.second }, chartColor, Modifier.fillMaxWidth().height(80.dp))
-                            }
-                        }
-                    }
                 }
             }
-            if (running) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (state.phase == SequencePhase.Paused) {
-                    Button(onClick = runtime::resume, enabled = !requiresSkip, modifier = Modifier.weight(1f)) {
-                        Text(stringResource(R.string.resume))
-                    }
-                } else {
-                    Button(
-                        onClick = runtime::pause,
-                        enabled = state.phase == SequencePhase.Running,
-                        modifier = Modifier.weight(1f)
-                    ) { Text(stringResource(R.string.pause)) }
-                }
-                Button(onClick = runtime::stop, enabled = running, modifier = Modifier.weight(1f)) {
-                    Text(stringResource(R.string.sequence_stop))
-                }
-            }
-        }
-    }
-    if (saveTemplate) {
-        var saveName by rememberSaveable { mutableStateOf(templateName.ifBlank { draft.title }) }
-        AlertDialog(
-            onDismissRequest = { saveTemplate = false },
-            title = { Text(stringResource(R.string.sequence_save_as_template)) },
-            text = {
-                OutlinedTextField(value = saveName, onValueChange = { saveName = it },
-                    singleLine = true, label = { Text(stringResource(R.string.sequence_template)) })
-            },
-            confirmButton = {
-                TextButton(enabled = saveName.isNotBlank(), onClick = {
-                    saveTemplate = false
-                    fileAction {
-                        runtime.save(saveName)
-                        templateName = saveName
-                    }
-                }) { Text(stringResource(R.string.sequence_save)) }
-            },
-            dismissButton = { TextButton(onClick = { saveTemplate = false }) { Text(stringResource(R.string.cancel)) } }
-        )
-    }
-    if (confirmFullRestart) {
-        AlertDialog(
-            onDismissRequest = { confirmFullRestart = false },
-            title = { Text(stringResource(R.string.seq_restart_title)) },
-            text = { Text(stringResource(R.string.seq_restart_detail)) },
-            confirmButton = { TextButton(onClick = { confirmFullRestart = false; requestStart(true) }) {
-                Text(stringResource(R.string.seq_restart_full))
-            } },
-            dismissButton = { TextButton(onClick = { confirmFullRestart = false }) { Text(stringResource(R.string.cancel)) } }
-        )
-    }
-    val pendingIssues = startIssues
-    if (pendingIssues != null) {
-        AlertDialog(
-            onDismissRequest = { startIssues = null },
-            title = { Text(stringResource(R.string.sequence_preflight_title)) },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    pendingIssues.forEach { issue ->
-                        val chinese = context.resources.configuration.locales[0].language == "zh"
-                        Text("${sequenceCommandTitle(issue.className)} · ${if (chinese) issue.messageZh else issue.messageEn}", style = MaterialTheme.typography.bodySmall)
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(enabled = !checkingRecovery, onClick = {
-                    startIssues = null
-                    if (!viewModel.sequenceStartBlockedByAutofocus()) {
-                        runtime.start(sequenceSettings, confirmRestart = restartAfterPreflight)
-                    }
-                }) {
-                    Text(stringResource(R.string.sequence_preflight_continue))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { startIssues = null }) {
-                    Text(stringResource(R.string.cancel))
-                }
-            }
-        )
-    }
-}
+        },
+        reloadAdvanced = {}
+    )
 
-@Composable
-internal fun SequenceFrameHistory(frames: List<SessionFrame>, chartColor: Color) {
-    val latest = frames.lastOrNull() ?: return
-    SequenceDisclosure(stringResource(R.string.sequence_history), latest.name) {
-        val pageSize = 12
-        var endAt by rememberSaveable { mutableStateOf<Int?>(null) }
-        val end = endAt?.coerceIn(1, frames.size) ?: frames.size
-        val start = (end - pageSize).coerceAtLeast(0)
-        val pageFrames = frames.subList(start, end)
-        if (frames.size > pageSize) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = { endAt = start }, enabled = start > 0) {
-                    Text(stringResource(R.string.seq_earlier))
-                }
-                Text(stringResource(R.string.seq_frame_range, start + 1, end, frames.size))
-                TextButton(onClick = {
-                    endAt = (end + pageSize).takeIf { it < frames.size }
-                }, enabled = end < frames.size) { Text(stringResource(R.string.seq_newer)) }
-            }
-        }
-        pageFrames.asReversed().forEach { frame ->
-            Text("${frame.name}  ${frame.filter.orEmpty()}  ${simpleNumber(frame.exposureSeconds)} s  HFR ${frame.hfr ?: "–"}")
-            frame.starCount?.let { Text(stringResource(R.string.seq_stars, it), style = MaterialTheme.typography.bodySmall) }
-        }
-        val hfr = remember(frames) { sessionHfrPoints(frames) }
-        if (hfr.isNotEmpty()) {
-            Text(stringResource(R.string.seq_session_hfr), style = MaterialTheme.typography.labelMedium)
-            MetricChart(hfr, frames.size, chartColor, Modifier.fillMaxWidth().height(100.dp))
-        }
-    }
-}
-
-@Composable
-private fun sequenceCommandTitle(className: String): String {
-    val spec = SequenceCatalog.specByClass(className) ?: return className
-    return if (LocalConfiguration.current.locales[0].language == "zh") spec.titleZh else spec.titleEn
-}
-
-@Composable
-private fun SequenceFileActions(
-    enabled: Boolean,
-    onSave: (() -> Unit)?,
-    onConvert: (() -> Unit)?,
-    onImport: () -> Unit,
-    onExport: () -> Unit,
-    onShare: () -> Unit
-) {
-    var expanded by remember { mutableStateOf(false) }
-    Box {
-        TextButton(onClick = { expanded = true }, enabled = enabled) {
-            Text(stringResource(R.string.seq_file))
-            Icon(Icons.Default.ExpandMore, contentDescription = null)
-        }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            val actions = listOfNotNull(
-                onSave?.let { R.string.sequence_save_as_template to it },
-                R.string.sequence_import_file to onImport,
-                R.string.sequence_export_file to onExport,
-                R.string.sequence_share_file to onShare,
-                onConvert?.let { R.string.sequence_convert_advanced to it }
-            )
-            actions.forEach { (label, action) ->
-                DropdownMenuItem(text = { Text(stringResource(label)) }, onClick = { expanded = false; action() })
-            }
-        }
+    Box(modifier.fillMaxSize().padding(12.dp)) {
+        SequencePage(
+            state = workspaceUi,
+            actions = actions,
+            modifier = Modifier.fillMaxSize(),
+            notificationOption = { SequenceNotificationOption() }
+        )
     }
 }
 
@@ -679,55 +524,8 @@ private fun sequenceDisplayName(context: Context, uri: Uri): String? =
         }
     }
 
-/** Keep each time bucket's extremes at their actual frame indices, including narrow HFR spikes. */
-internal fun sessionHfrPoints(frames: List<SessionFrame>): List<Pair<Int, Double>> = buildList {
-    if (frames.isEmpty()) return@buildList
-    frames.first().hfr?.takeIf { it.isFinite() }?.let { add(0 to it) }
-    val stride = 1 + (frames.size - 1) / 96
-    for (start in 1 until frames.lastIndex step stride) {
-        val end = start + minOf(stride, frames.lastIndex - start)
-        var low = Double.POSITIVE_INFINITY
-        var high = Double.NEGATIVE_INFINITY
-        var lowIndex = -1
-        var highIndex = -1
-        for (index in start until end) {
-            val value = frames[index].hfr ?: continue
-            if (!value.isFinite()) continue
-            if (value < low) { low = value; lowIndex = index }
-            if (value >= high) { high = value; highIndex = index }
-        }
-        if (lowIndex < 0) continue
-        if (highIndex < lowIndex) add(highIndex to high)
-        add(lowIndex to low)
-        if (highIndex > lowIndex) add(highIndex to high)
-    }
-    if (frames.size > 1) frames.last().hfr?.takeIf { it.isFinite() }?.let { add(frames.lastIndex to it) }
-}
-
 @Composable
-private fun MetricChart(values: List<Double?>, color: Color, modifier: Modifier) {
-    val points = values.mapIndexedNotNull { index, value -> value?.let { index to it } }
-    MetricChart(points, values.size, color, modifier)
-}
-
-@Composable
-private fun MetricChart(points: List<Pair<Int, Double>>, sampleCount: Int, color: Color, modifier: Modifier) {
-    Canvas(modifier) {
-        if (points.size < 2) return@Canvas
-        val min = points.minOf { it.second }
-        val max = points.maxOf { it.second }
-        val span = (max - min).takeIf { it > 1e-6 } ?: 1.0
-        val path = Path()
-        points.forEachIndexed { drawn, (index, value) ->
-            val x = size.width * index / (sampleCount - 1).coerceAtLeast(1)
-            val y = size.height - ((value - min) / span).toFloat() * size.height
-            if (drawn == 0) path.moveTo(x, y) else path.lineTo(x, y)
-        }
-        drawPath(path, color, style = Stroke(width = 3f))
-        points.forEach { (index, value) ->
-            val x = size.width * index / (sampleCount - 1).coerceAtLeast(1)
-            val y = size.height - ((value - min) / span).toFloat() * size.height
-            drawCircle(color, radius = 4f, center = Offset(x, y))
-        }
-    }
+private fun sequenceCommandTitle(className: String): String {
+    val spec = SequenceCatalog.specByClass(className) ?: return className
+    return if (LocalConfiguration.current.locales[0].language == "zh") spec.titleZh else spec.titleEn
 }

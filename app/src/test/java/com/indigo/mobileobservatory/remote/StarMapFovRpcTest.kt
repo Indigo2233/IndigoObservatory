@@ -1,10 +1,12 @@
 package com.indigo.mobileobservatory.remote
 
 import com.indigo.mobileobservatory.astro.StarMapFovRequest
+import com.indigo.mobileobservatory.astro.SensorAngleRequest
 import com.indigo.mobileobservatory.astro.StarMapHostFovClient
 import com.indigo.mobileobservatory.remote.shared.RemoteConnectionPhase
 import com.indigo.mobileobservatory.remote.shared.RemoteWorkspaceController
 import com.indigo.mobileobservatory.remote.shared.computeStarMapFov
+import com.indigo.mobileobservatory.remote.shared.computeSensorAngle
 import com.indigo.mobileobservatory.remote.shared.remoteObservatoryActions
 import com.indigo.mobileobservatory.ui.model.NoopNavigationActions
 import kotlinx.coroutines.flow.first
@@ -79,6 +81,122 @@ class StarMapFovRpcTest {
             val owner = server.first
             server.second.set(Long.MAX_VALUE)
             owner.stop()
+        }
+    }
+
+    @Test
+    fun hostFovRpcComputesSensorAngleThroughRustAndRejectsInvalidRequests() {
+        val (server, clock) = startServer()
+        try {
+            val base = "http://127.0.0.1:${server.listeningPort}"
+            val cookie = session(base, "control")
+            val credential = claim(base, cookie)
+            val sensorAngle = """
+                {"operation":"sensorAngle","action":"evaluate","mode":"SENSOR_ANGLE",
+                "skyPositionAngleDeg":87.0,"offsetDeg":75.0,"reversed":false,
+                "mechanicalAngleDeg":12.0,"solvedSkyPositionAngleDeg":87.0}
+            """.trimIndent()
+            val response = request(
+                "$base${HostStarMapFovEndpoint.PATH}",
+                method = "POST",
+                cookie = cookie,
+                headers = mapOf("X-Indigo-Control" to credential),
+                body = sensorAngle
+            )
+            assertEquals(200, response.first)
+            val body = JSONObject(response.second)
+            assertTrue(body.getBoolean("ok"))
+            val value = body.getJSONObject("value")
+            assertEquals("sensorAngle", value.getString("operation"))
+            assertEquals("evaluate", value.getString("action"))
+            assertEquals(12.0, value.getDouble("targetMechanicalAngleDeg"), 1e-9)
+            assertEquals(87.0, value.getDouble("skyPositionAngleDeg"), 1e-9)
+            assertEquals(0.0, value.getDouble("angularErrorDeg"), 1e-9)
+            assertEquals(75.0, value.getDouble("calibratedOffsetDeg"), 1e-9)
+
+            val invalid = request(
+                "$base${HostStarMapFovEndpoint.PATH}",
+                method = "POST",
+                cookie = cookie,
+                headers = mapOf("X-Indigo-Control" to credential),
+                body = """
+                    {"operation":"sensorAngle","action":"evaluate",
+                    "skyPositionAngleDeg":90.0,"offsetDeg":0.0,"reversed":"false"}
+                """.trimIndent()
+            )
+            assertEquals(400, invalid.first)
+            assertFalse(JSONObject(invalid.second).getBoolean("ok"))
+
+            val unsupported = request(
+                "$base${HostStarMapFovEndpoint.PATH}",
+                method = "POST",
+                cookie = cookie,
+                headers = mapOf("X-Indigo-Control" to credential),
+                body = """
+                    {"operation":"unknown","mode":"SENSOR","focalLengthMm":500.0,
+                    "sensor":{"pixelSizeUm":3.75,"widthPx":1920,"heightPx":1080}}
+                """.trimIndent()
+            )
+            assertEquals(400, unsupported.first)
+        } finally {
+            clock.set(Long.MAX_VALUE)
+            server.stop()
+        }
+    }
+
+    @Test
+    fun hostFovRpcSensorAngleRequiresControlSessionAndRejectsRevokedControl() {
+        val (server, clock) = startServer()
+        try {
+            val base = "http://127.0.0.1:${server.listeningPort}"
+            val body = """
+                {"operation":"sensorAngle","action":"angularError",
+                "firstDeg":359.0,"secondDeg":1.0}
+            """.trimIndent()
+            assertEquals(401, request("$base${HostStarMapFovEndpoint.PATH}", "POST", body = body).first)
+
+            val viewer = session(base, "view")
+            assertEquals(403, request(
+                "$base${HostStarMapFovEndpoint.PATH}", "POST", viewer, body = body
+            ).first)
+
+            val control = session(base, "control")
+            assertEquals(409, request(
+                "$base${HostStarMapFovEndpoint.PATH}", "POST", control, body = body
+            ).first)
+
+            val credential = claim(base, control)
+            val wrong = request(
+                "$base${HostStarMapFovEndpoint.PATH}",
+                "POST",
+                control,
+                body = body,
+                headers = mapOf("X-Indigo-Control" to "${credential}x")
+            )
+            assertEquals(409, wrong.first)
+
+            val accepted = request(
+                "$base${HostStarMapFovEndpoint.PATH}",
+                "POST",
+                control,
+                body = body,
+                headers = mapOf("X-Indigo-Control" to credential)
+            )
+            assertEquals(200, accepted.first)
+            val value = JSONObject(accepted.second).getJSONObject("value")
+            assertEquals(2.0, value.getDouble("angularErrorDeg"), 1e-9)
+
+            clock.addAndGet(2_000L)
+            assertEquals(409, request(
+                "$base${HostStarMapFovEndpoint.PATH}",
+                "POST",
+                control,
+                body = body,
+                headers = mapOf("X-Indigo-Control" to credential)
+            ).first)
+        } finally {
+            clock.set(Long.MAX_VALUE)
+            server.stop()
         }
     }
 
@@ -200,6 +318,45 @@ class StarMapFovRpcTest {
             assertNull(controller.computeStarMapFov(
                 StarMapFovRequest.Sensor(500.0, 3.75, 1920, 1080)
             ))
+        } finally {
+            controller.close()
+            clock.set(Long.MAX_VALUE)
+            server.stop()
+        }
+    }
+
+    @Test
+    fun remoteControllerComputesSensorAngleThroughHostAndClearsAfterDisconnect() = runBlocking {
+        val (server, clock) = startServer()
+        val controller = RemoteWorkspaceController(pollIntervalMs = 60)
+        try {
+            val link = "http://127.0.0.1:${server.listeningPort}/session?token=control"
+            controller.start(link)
+            withTimeout(10_000) {
+                controller.state.first {
+                    it.phase == RemoteConnectionPhase.CONNECTED && it.snapshot != null
+                }
+            }
+            controller.claimControl()
+            withTimeout(10_000) {
+                controller.state.first { it.isController && it.canControl }
+            }
+            val request = SensorAngleRequest.Evaluate(
+                skyPositionAngleDeg = 7.0,
+                offsetDeg = 19.0,
+                reversed = true,
+                mechanicalAngleDeg = 12.0,
+                solvedSkyPositionAngleDeg = 7.0
+            )
+            val computed = controller.computeSensorAngle(request)
+            assertNotNull(computed)
+            assertEquals(12.0, computed?.targetMechanicalAngleDeg ?: 0.0, 1e-9)
+            assertEquals(7.0, computed?.skyPositionAngleDeg ?: 0.0, 1e-9)
+            assertEquals(0.0, computed?.angularErrorDeg ?: 0.0, 1e-9)
+            assertEquals(19.0, computed?.calibratedOffsetDeg ?: 0.0, 1e-9)
+
+            controller.disconnect()
+            assertNull(controller.computeSensorAngle(request))
         } finally {
             controller.close()
             clock.set(Long.MAX_VALUE)

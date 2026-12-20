@@ -205,8 +205,8 @@ fun SharedVirtualObservationBar(
                     Text(
                         stringResource(
                             Res.string.capture_virtual_errors,
-                            eastDeg * 60.0,
-                            upDeg * 60.0
+                            formatDecimal(eastDeg * 60.0, 1),
+                            formatDecimal(upDeg * 60.0, 1)
                         ),
                         style = MaterialTheme.typography.labelSmall
                     )

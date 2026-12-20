@@ -23,3 +23,15 @@ internal actual fun computeStarMapFovWithHostRust(
     }
     return parseStarMapFovResponse(output, request)
 }
+
+internal actual fun computeSensorAngleWithLocalRust(
+    request: SensorAngleRequest
+): SensorAngleComputation? {
+    if (!StarMapOpticsNative.available) return null
+    val output = try {
+        StarMapOpticsNative.execute("optics.computeSensorAngle", request.toHostRpcJson())
+    } catch (_: LinkageError) {
+        return null
+    }
+    return parseStarMapSensorAngleResponse(output, request)
+}

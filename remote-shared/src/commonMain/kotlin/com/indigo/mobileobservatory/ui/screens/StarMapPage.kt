@@ -8,11 +8,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -27,6 +29,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -51,6 +54,8 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -59,6 +64,7 @@ import com.indigo.mobileobservatory.mount.MountSlewRate
 import com.indigo.mobileobservatory.mount.MountMotionState
 import com.indigo.mobileobservatory.remote.shared.resources.*
 import com.indigo.mobileobservatory.ui.components.formatDec
+import com.indigo.mobileobservatory.ui.components.formatDecimal
 import com.indigo.mobileobservatory.ui.components.formatRa
 import com.indigo.mobileobservatory.ui.model.ObservatoryTargetUi
 import org.jetbrains.compose.resources.stringResource
@@ -91,6 +97,7 @@ data class StarMapPageMount(
     val supportsGoto: Boolean = canGoto,
     val supportsSync: Boolean = canSync,
     val canManualMove: Boolean = false,
+    val canSetSlewRate: Boolean = false,
     val canHome: Boolean = false,
     val homeEnabled: Boolean = false,
     val moveEnabled: Boolean = false,
@@ -100,7 +107,30 @@ data class StarMapPageMount(
     val followPhone: Boolean = false,
     val phoneFollowAvailable: Boolean = false,
     val phoneFollowCaption: String = "",
-    val pointingSourceCaption: String = ""
+    val pointingSourceCaption: String = "",
+    val precisionProgressText: String? = null
+)
+
+/** Rate selection requires a connected manual-move mount with reported slew-rate control. */
+internal fun starMapMountRateChangeAvailable(mount: StarMapPageMount): Boolean =
+    mount.connected && mount.canManualMove && mount.canSetSlewRate
+
+/** Native-shaped sensor-angle and rotator calibration controls. */
+data class StarMapPageSensorAngle(
+    val text: String = "0",
+    val previewActive: Boolean = false,
+    val solvedAngleText: String? = null,
+    val angleErrorDeg: Double? = null,
+    val rotatorConnected: Boolean = false,
+    val rotatorMechanicalAngleDeg: Double = 0.0,
+    val targetMechanicalAngleDeg: Double? = null,
+    val calibrationOffsetDeg: Double = 0.0,
+    val calibrationReversed: Boolean = false,
+    val canCalibrateRotator: Boolean = false,
+    val canMoveRotator: Boolean = false,
+    val canAddMosaicToSequence: Boolean = false,
+    val angularControlsEnabled: Boolean = true,
+    val hostUnavailable: Boolean = false
 )
 
 data class StarMapPageOptics(
@@ -169,7 +199,17 @@ data class StarMapPageActions(
     val onOverlaysLockedChange: (Boolean) -> Unit = {},
     val onRefreshHipsCache: () -> Unit = {},
     val onClearHipsCache: () -> Unit = {},
-    val onGlobalStopDetails: (() -> Unit)? = null
+    val onGlobalStopDetails: (() -> Unit)? = null,
+    val onSensorAngleChange: (String) -> Unit = {},
+    val onSensorAngleAdjust: (Double) -> Unit = {},
+    val onUseSolvedSensorAngle: () -> Unit = {},
+    val onRotatorReversedChange: (Boolean) -> Unit = {},
+    val onCalibrateRotator: () -> Unit = {},
+    val onMoveRotatorToComposition: () -> Unit = {},
+    val onAddMosaicToSequence: (() -> Unit)? = null,
+    val onCenterOnTarget: (() -> Unit)? = null,
+    val onCenterOnMount: (() -> Unit)? = null,
+    val onPrecisionDetails: (() -> Unit)? = null
 )
 
 /**
@@ -186,6 +226,7 @@ fun StarMapPage(
     actions: StarMapPageActions,
     modifier: Modifier = Modifier,
     showConnectMountHint: Boolean = false,
+    sensorAngle: StarMapPageSensorAngle? = null,
     targetDetailsContent: (@Composable ColumnScope.() -> Unit)? = null,
     targetProgressContent: (@Composable ColumnScope.() -> Unit)? = null,
     targetFooterContent: (@Composable ColumnScope.() -> Unit)? = null,
@@ -415,6 +456,7 @@ fun StarMapPage(
                         followAvailable = mount.followAvailable,
                         pointingSourceCaption = mount.pointingSourceCaption,
                         canManualMove = mount.canManualMove,
+                        canSetSlewRate = starMapMountRateChangeAvailable(mount),
                         canHome = mount.canHome,
                         homeEnabled = mount.homeEnabled,
                         moveEnabled = mount.moveEnabled,
@@ -514,9 +556,74 @@ fun StarMapPage(
                                 actions.showSequenceAction
                             },
                             sequenceEnabled = actions.sequenceEnabled,
-                            detailsContent = targetDetailsContent,
-                            progressContent = targetProgressContent,
-                            detailsFooterContent = targetFooterContent,
+                            detailsContent = if (sensorAngle != null || targetDetailsContent != null) {
+                                {
+                                    val columnScope = this
+                                    sensorAngle?.let { StarMapSensorAngleControls(it, actions) }
+                                    targetDetailsContent?.invoke(columnScope)
+                                }
+                            } else null,
+                            progressContent = if (mount.precisionProgressText != null ||
+                                targetProgressContent != null
+                            ) {
+                                {
+                                    val columnScope = this
+                                    val progress = mount.precisionProgressText
+                                    val precisionDetails = actions.onPrecisionDetails
+                                    if (!progress.isNullOrBlank()) {
+                                        Text(
+                                            progress,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            maxLines = 2
+                                        )
+                                    }
+                                    if (progress != null && precisionDetails != null) {
+                                        TextButton(onClick = precisionDetails) {
+                                            Text(stringResource(Res.string.solve_view_capture))
+                                        }
+                                    }
+                                    targetProgressContent?.invoke(columnScope)
+                                }
+                            } else null,
+                            detailsFooterContent = if (actions.onCenterOnTarget != null ||
+                                actions.onCenterOnMount != null || targetFooterContent != null
+                            ) {
+                                {
+                                    val columnScope = this
+                                    if (actions.onCenterOnTarget != null ||
+                                        actions.onCenterOnMount != null
+                                    ) {
+                                        Text(
+                                            stringResource(Res.string.star_map_visual_sync_hint),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.outline
+                                        )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        actions.onCenterOnTarget?.let { center ->
+                                            TextButton(
+                                                onClick = center,
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                Text(stringResource(Res.string.center_on_target))
+                                            }
+                                        }
+                                        actions.onCenterOnMount?.let { center ->
+                                            TextButton(
+                                                onClick = center,
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                Text(stringResource(Res.string.center_on_mount))
+                                            }
+                                        }
+                                    }
+                                    }
+                                    targetFooterContent?.invoke(columnScope)
+                                }
+                            } else null,
                             modifier = Modifier
                                 .widthIn(max = panelMax)
                                 .heightIn(max = availablePanelHeight)
@@ -539,4 +646,155 @@ private fun LayoutCoordinates.toMapCutout(): ObservatoryMapCutout? {
         width = bounds.width,
         height = bounds.height
     )
+}
+
+@Composable
+private fun StarMapSensorAngleControls(
+    state: StarMapPageSensorAngle,
+    actions: StarMapPageActions
+) {
+    Text(
+        stringResource(Res.string.sequence_sensor_angle),
+        style = MaterialTheme.typography.labelMedium
+    )
+    Text(
+        stringResource(
+            if (state.previewActive) Res.string.sequence_sensor_angle_preview_active
+            else Res.string.sequence_sensor_angle_preview_hint
+        ),
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    if (state.hostUnavailable) {
+        Text(
+            stringResource(Res.string.star_map_sensor_angle_unavailable),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error
+        )
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        OutlinedTextField(
+            value = state.text,
+            onValueChange = actions.onSensorAngleChange,
+            suffix = { Text("°") },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            modifier = Modifier.weight(1f).testTag("star-map-sensor-angle")
+        )
+        OutlinedButton(
+            enabled = state.angularControlsEnabled,
+            onClick = { actions.onSensorAngleAdjust(-1.0) },
+            contentPadding = PaddingValues(horizontal = 8.dp),
+            modifier = Modifier.defaultMinSize(minWidth = 0.dp)
+        ) { Text("−1°") }
+        OutlinedButton(
+            enabled = state.angularControlsEnabled,
+            onClick = { actions.onSensorAngleAdjust(1.0) },
+            contentPadding = PaddingValues(horizontal = 8.dp),
+            modifier = Modifier.defaultMinSize(minWidth = 0.dp)
+        ) { Text("+1°") }
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        listOf(0, 90, 180, 270).forEach { angle ->
+            TextButton(
+                onClick = { actions.onSensorAngleChange(angle.toString()) },
+                contentPadding = PaddingValues(horizontal = 2.dp),
+                modifier = Modifier.weight(1f).defaultMinSize(minWidth = 0.dp)
+            ) {
+                Text("$angle°", maxLines = 1)
+            }
+        }
+    }
+    val solvedAngle = state.solvedAngleText
+    if (!solvedAngle.isNullOrBlank()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                stringResource(Res.string.fov_solved_sensor_angle, solvedAngle),
+                style = MaterialTheme.typography.bodySmall,
+                modifier = Modifier.weight(1f)
+            )
+            TextButton(onClick = actions.onUseSolvedSensorAngle) {
+                Text(stringResource(Res.string.fov_use_solved_angle))
+            }
+        }
+    }
+    val angleError = state.angleErrorDeg
+    if (state.rotatorConnected && angleError != null && angleError > 1.0) {
+        Text(
+            stringResource(
+                Res.string.fov_sensor_angle_error,
+                formatDecimal(angleError, 1)
+            ),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error
+        )
+    }
+    if (state.rotatorConnected) {
+        val targetAngle = state.targetMechanicalAngleDeg
+        if (targetAngle != null) {
+            Text(
+                stringResource(
+                    Res.string.fov_rotator_angle_summary,
+                    formatDecimal(state.rotatorMechanicalAngleDeg, 1),
+                    formatDecimal(targetAngle, 1),
+                    formatDecimal(state.calibrationOffsetDeg, 1)
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            FilterChip(
+                selected = state.calibrationReversed,
+                onClick = {
+                    actions.onRotatorReversedChange(!state.calibrationReversed)
+                },
+                label = { Text(stringResource(Res.string.fov_rotator_reverse_mapping)) }
+            )
+            TextButton(
+                enabled = state.angularControlsEnabled && state.canCalibrateRotator,
+                onClick = actions.onCalibrateRotator,
+                modifier = Modifier.testTag("star-map-calibrate-rotator")
+            ) {
+                Text(stringResource(Res.string.fov_calibrate_rotator_angle))
+            }
+        }
+        OutlinedButton(
+            enabled = state.angularControlsEnabled && state.canMoveRotator && targetAngle != null,
+            onClick = actions.onMoveRotatorToComposition,
+            modifier = Modifier.fillMaxWidth().testTag("star-map-rotate-composition")
+        ) {
+            Text(stringResource(Res.string.fov_rotate_to_composition))
+        }
+    }
+    val addMosaic = actions.onAddMosaicToSequence
+    if (state.canAddMosaicToSequence && addMosaic != null) {
+        OutlinedButton(
+            onClick = addMosaic,
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+            modifier = Modifier.fillMaxWidth().testTag("star-map-add-mosaic")
+        ) {
+            Text(
+                stringResource(Res.string.sequence_add_from_star_map),
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
 }

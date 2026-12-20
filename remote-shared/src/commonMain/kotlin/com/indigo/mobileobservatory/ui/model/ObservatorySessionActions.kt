@@ -177,6 +177,23 @@ interface ObservatoryTaskActions {
         searchRadiusDeg: Double? = null,
         useMountHint: Boolean = true
     ) {}
+    fun captureAndSolveCurrentFrameForPushTo(
+        focalLengthMm: Double? = null,
+        pixelSizeUm: Double? = null,
+        blindFallback: Boolean = false,
+        searchRadiusDeg: Double? = null,
+        useMountHint: Boolean = true,
+        onStarted: (Long) -> Unit = {},
+        onUnconfirmed: (String?) -> Unit = {}
+    ) {
+        captureAndSolveCurrentFrame(
+            focalLengthMm = focalLengthMm,
+            pixelSizeUm = pixelSizeUm,
+            blindFallback = blindFallback,
+            searchRadiusDeg = searchRadiusDeg,
+            useMountHint = useMountHint
+        )
+    }
     fun solveHostFile(
         fileId: String,
         focalLengthMm: Double? = null,
@@ -293,6 +310,8 @@ interface ObservatoryNavigationActions {
     fun openTargetLibrary() {}
     fun openPreparation() {}
     fun openPointingCalibration() {}
+    fun openPushTo() {}
+    fun openFindWithScope() = openPushTo()
     fun openPlateSolve() {}
     fun openPlateSolveFile(fileId: String, name: String) {}
     fun openPolarSolve() {}

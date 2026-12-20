@@ -1,0 +1,19 @@
+<resources>
+    <string name="media_library_title">影像库</string>
+    <string name="media_category_photos">照片</string>
+    <string name="media_category_results">叠加结果</string>
+    <string name="media_stack_action">叠加</string>
+    <string name="stack_planetary">后期叠加</string>
+    <string name="media_library_select_all">全选</string>
+    <string name="media_library_clear_selection">取消选择</string>
+    <string name="media_library_selected_count">已选 %1$d 项</string>
+    <string name="media_library_batch_export">导出 ZIP</string>
+    <string name="media_library_batch_working">正在导出… %1$d/%2$d</string>
+    <string name="media_library_batch_failed">导出或分享失败，请检查文件和存储空间。</string>
+    <string name="media_library_batch_saved">ZIP 已保存，包含图像参数文件和关联清单。</string>
+    <string name="media_library_operation_partial">有 %1$d 项未能完成。</string>
+    <string name="media_library_move_selected">将选中的 %1$d 项移入回收站？</string>
+    <string name="media_library_empty_trash_confirm">永久删除回收站中的所有项目？</string>
+    <string name="media_library_review_frames">逐帧检查</string>
+    <string name="media_library_go_capture">去拍摄</string>
+</resources>

@@ -1,0 +1,1273 @@
+package com.indigo.mobileobservatory.ui.screens
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.indigo.mobileobservatory.remote.shared.resources.*
+import com.indigo.mobileobservatory.sequence.*
+import com.indigo.mobileobservatory.sequence.catalog.SequenceCatalog
+import com.indigo.mobileobservatory.sequence.catalog.SequenceHardwareSnapshot
+import com.indigo.mobileobservatory.sequence.catalog.SequenceIssue
+import com.indigo.mobileobservatory.ui.components.formatDecimal
+import com.indigo.mobileobservatory.ui.components.ObservatoryActionButton
+import com.indigo.mobileobservatory.ui.components.ObservatorySectionHeader
+import com.indigo.mobileobservatory.ui.model.ObservatoryCameraUi
+import com.indigo.mobileobservatory.ui.model.ObservatoryGuideUi
+import com.indigo.mobileobservatory.ui.model.ObservatoryMountUi
+import org.jetbrains.compose.resources.stringResource
+
+data class SequenceVirtualStatusUi(
+    val dewHeaterOn: Boolean = false,
+    val usbLimit: Int = 40,
+    val flatLightOn: Boolean = false,
+    val flatBrightness: Int = 0,
+    val lastCoolingDurationMinutes: Double = 0.0,
+    val lastWarmingDurationMinutes: Double = 0.0,
+    val guideForceCalibration: Boolean = false
+)
+
+data class SequenceAdvancedUi(
+    val root: NinaNode,
+    val generation: Int,
+    val baseRevision: Int? = null,
+    val canUndo: Boolean = false,
+    val canRedo: Boolean = false,
+    val locked: Boolean = false,
+    val dirty: Boolean = false,
+    val applying: Boolean = false,
+    val templateNames: List<String> = emptyList(),
+    val setTemplateNames: List<String> = emptyList(),
+    val savedTargetNames: List<String> = emptyList(),
+    val confirmOverwrite: Boolean = true,
+    val templateActionLabel: String = "save",
+    val runNodeId: String? = null,
+    val nodeStatus: Map<String, String> = emptyMap()
+)
+
+data class SequenceAdvancedActions(
+    val edit: ((NinaNode) -> Boolean) -> Unit = {},
+    val undo: () -> Unit = {},
+    val redo: () -> Unit = {},
+    val setLocked: (Boolean) -> Unit = {},
+    val load: (String) -> Unit = {},
+    val saveSequence: (name: String, onResult: (Boolean) -> Unit) -> Unit = { _, done -> done(true) },
+    val saveSet: (id: String, name: String, onResult: (Boolean) -> Unit) -> Unit = { _, _, done -> done(true) },
+    val saveTarget: (id: String, name: String, onResult: (Boolean) -> Unit) -> Unit = { _, _, done -> done(true) },
+    val insertSnippet: (kind: String, parentId: String, name: String, onResult: (Boolean) -> Unit) -> Unit =
+        { _, _, _, done -> done(false) },
+    val addTarget: (SequenceSkyTarget) -> Unit = {},
+    val apply: () -> Unit = {},
+    val discard: () -> Unit = {},
+    val readPointing: ((String) -> Unit)? = null,
+    val readAltitude: ((Double, Double, (List<Double>) -> Unit) -> Unit)? = null,
+    val altitudeCurve: (Double, Double) -> List<Double> = { _, _ -> emptyList() }
+)
+
+sealed class SequenceStartDecision {
+    data class Start(val confirmRestart: Boolean = false) : SequenceStartDecision()
+    object ConfirmRestart : SequenceStartDecision()
+    data class ReviewIssues(
+        val issues: List<SequenceIssue>,
+        val confirmRestart: Boolean = false
+    ) : SequenceStartDecision()
+    object Blocked : SequenceStartDecision()
+}
+
+/** Values that make a confirmation meaningful. Any change invalidates the pending action. */
+data class SequenceActionGuard(
+    val sessionKey: String?,
+    val controlEpoch: Long,
+    val canControl: Boolean,
+    val phase: String,
+    val revision: Int?,
+    val mode: String,
+    val draft: SimpleSequenceDraft?,
+    val simpleDirty: Boolean,
+    val simpleConflict: Boolean,
+    val locked: Boolean,
+    val applying: Boolean,
+    val checkingRecovery: Boolean,
+    val canStart: Boolean,
+    val planTitle: String,
+    val overviewZh: String,
+    val overviewEn: String,
+    val advancedGeneration: Int?,
+    val advancedDirty: Boolean,
+    val advancedLocked: Boolean,
+    val advancedConflict: Boolean,
+    val hardware: SequenceHardwareSnapshot,
+    val executionReady: Boolean
+)
+
+fun SequenceWorkspaceUi.actionGuard(): SequenceActionGuard = SequenceActionGuard(
+    sessionKey = sessionKey,
+    controlEpoch = controlEpoch,
+    canControl = canControl,
+    phase = sequencePhaseKind(phase).name,
+    revision = revision,
+    mode = mode.lowercase(),
+    draft = draft,
+    simpleDirty = simpleDirty,
+    simpleConflict = simpleConflict,
+    locked = locked,
+    applying = applying,
+    checkingRecovery = checkingRecovery,
+    canStart = canStart,
+    planTitle = planTitle,
+    overviewZh = overviewZh,
+    overviewEn = overviewEn,
+    advancedGeneration = advanced?.generation,
+    advancedDirty = advanced?.dirty == true,
+    advancedLocked = advanced?.locked == true || locked,
+    advancedConflict = advancedConflict,
+    hardware = hardware,
+    executionReady = executionReady
+)
+
+fun SequenceActionGuard.matches(state: SequenceWorkspaceUi): Boolean = this == state.actionGuard()
+
+fun SequenceActionGuard.editableFor(state: SequenceWorkspaceUi): Boolean =
+    matches(state) && canControl && !locked && !applying && !simpleConflict && !advancedConflict &&
+        sequencePhaseKind(phase) !in listOf(SequencePhaseKind.Running, SequencePhaseKind.Paused)
+
+fun SequenceActionGuard.startableFor(state: SequenceWorkspaceUi): Boolean =
+    editableFor(state) && canStart && executionReady && !simpleDirty && !advancedDirty && !advancedLocked
+
+private sealed class PendingSequenceAction {
+    abstract val guard: SequenceActionGuard
+    data class StartReview(override val guard: SequenceActionGuard) : PendingSequenceAction()
+    data class Restart(override val guard: SequenceActionGuard) : PendingSequenceAction()
+    data class ReviewIssues(
+        override val guard: SequenceActionGuard,
+        val issues: List<SequenceIssue>,
+        val restart: Boolean
+    ) : PendingSequenceAction()
+    data class ImportSimple(override val guard: SequenceActionGuard) : PendingSequenceAction()
+    data class LoadTemplate(
+        override val guard: SequenceActionGuard,
+        val name: String
+    ) : PendingSequenceAction()
+    data class SaveTemplate(
+        override val guard: SequenceActionGuard,
+        val initialName: String
+    ) : PendingSequenceAction()
+}
+
+data class SequenceWorkspaceUi(
+    val canControl: Boolean = true,
+    val readOnlyReason: String? = null,
+    val phase: String = "idle",
+    val message: String? = null,
+    val statusTitle: String = "",
+    val framesDone: Int = 0,
+    val plannedFrames: Int? = null,
+    val mode: String = "simple",
+    val draft: SimpleSequenceDraft? = null,
+    val simpleDirty: Boolean = false,
+    val simpleConflict: Boolean = false,
+    val simpleSaveEnabled: Boolean = false,
+    val simpleValid: Boolean = true,
+    val canStart: Boolean = true,
+    val confirmStart: Boolean = false,
+    val title: String = "",
+    val planTitle: String = "",
+    val overviewZh: String = "",
+    val overviewEn: String = "",
+    val overviewComplete: Boolean = false,
+    val revision: Int? = null,
+    val locked: Boolean = false,
+    val requiresSkip: Boolean = false,
+    val applying: Boolean = false,
+    val templates: List<String> = emptyList(),
+    val setTemplates: List<String> = emptyList(),
+    val savedTargets: List<String> = emptyList(),
+    val showEditTemplates: Boolean = false,
+    val skyTarget: SequenceSkyTarget? = null,
+    val hardware: SequenceHardwareSnapshot = SequenceHardwareSnapshot(),
+    val mount: ObservatoryMountUi = ObservatoryMountUi(),
+    val camera: ObservatoryCameraUi = ObservatoryCameraUi(),
+    val guide: ObservatoryGuideUi = ObservatoryGuideUi(),
+    val filters: List<String> = emptyList(),
+    val siteLatitudeDeg: Double? = null,
+    val siteLongitudeDeg: Double? = null,
+    val pointingRaHours: Double? = null,
+    val pointingDecDeg: Double? = null,
+    val frames: List<SessionFrame> = emptyList(),
+    val autofocus: List<AutofocusRun> = emptyList(),
+    val altitudeCurve: List<Double> = emptyList(),
+    val virtualStatus: SequenceVirtualStatusUi? = null,
+    val remainingDraft: SimpleSequenceDraft? = null,
+    val unconfirmedExposure: Boolean = false,
+    val checkingRecovery: Boolean = false,
+    val redNightMode: Boolean = false,
+    val fileMessage: String? = null,
+    val openEditorRequest: Int = 0,
+    val executionReady: Boolean = true,
+    val confirmTemplateLoad: Boolean = true,
+    val advancedSupported: Boolean = false,
+    val advancedLoading: Boolean = false,
+    val advancedLoadFailed: Boolean = false,
+    val advancedConflict: Boolean = false,
+    val advanced: SequenceAdvancedUi? = null,
+    val sessionKey: String? = null,
+    val controlEpoch: Long = 0L
+)
+
+data class SequenceWorkspaceActions(
+    val advanced: SequenceAdvancedActions = SequenceAdvancedActions(),
+    val start: (confirmRestart: Boolean, guard: SequenceActionGuard) -> Unit = { _, _ -> },
+    val requestStart: (confirmRestart: Boolean, guard: SequenceActionGuard) -> SequenceStartDecision =
+        { confirmRestart, _ -> SequenceStartDecision.Start(confirmRestart) },
+    val pause: () -> Unit = {},
+    val resume: () -> Unit = {},
+    val stop: () -> Unit = {},
+    val skip: () -> Unit = {},
+    val skipToEnd: () -> Unit = {},
+    val setMode: (mode: String) -> Unit = {},
+    val onDraftChange: (SimpleSequenceDraft) -> Unit = {},
+    val saveSimple: () -> Unit = {},
+    val reloadSimple: () -> Unit = {},
+    val loadTemplate: (String) -> Unit = {},
+    val saveSimpleTemplate: ((String) -> Unit)? = null,
+    val requestDocument: () -> Unit = {},
+    val prepareRemainingDraft: () -> Boolean = { false },
+    val openGuiding: () -> Unit = {},
+    val openAccessories: () -> Unit = {},
+    val importFile: (() -> Unit)? = null,
+    val exportFile: (() -> Unit)? = null,
+    val shareFile: (() -> Unit)? = null,
+    val reloadAdvanced: () -> Unit = {}
+)
+
+internal enum class SequencePhaseKind { Idle, Running, Paused, Completed, Stopped, Failed, Interrupted }
+
+internal fun sequencePhaseKind(phase: String): SequencePhaseKind = when (phase.lowercase()) {
+    "running", "starting" -> SequencePhaseKind.Running
+    "paused", "pausing" -> SequencePhaseKind.Paused
+    "completed" -> SequencePhaseKind.Completed
+    "stopped" -> SequencePhaseKind.Stopped
+    "failed" -> SequencePhaseKind.Failed
+    "interrupted" -> SequencePhaseKind.Interrupted
+    else -> SequencePhaseKind.Idle
+}
+
+internal fun SequenceWorkspaceUi.isActive(): Boolean = sequencePhaseKind(phase) in
+    listOf(SequencePhaseKind.Running, SequencePhaseKind.Paused)
+
+internal fun SequenceWorkspaceUi.isPaused(): Boolean = sequencePhaseKind(phase) == SequencePhaseKind.Paused
+
+internal fun SequenceWorkspaceUi.showsOfflineDraftNotice(): Boolean =
+    !canControl && (simpleDirty || advanced?.dirty == true)
+
+@Composable
+fun SequencePage(
+    state: SequenceWorkspaceUi,
+    actions: SequenceWorkspaceActions,
+    modifier: Modifier = Modifier,
+    notificationOption: @Composable () -> Unit = {}
+) {
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val bounded = constraints.hasBoundedHeight
+        Column(
+            if (bounded) Modifier.fillMaxSize() else Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            SequenceWorkspaceContent(state, actions, bounded, notificationOption)
+        }
+    }
+}
+
+@Composable
+private fun ColumnScope.SequenceWorkspaceContent(
+    state: SequenceWorkspaceUi,
+    actions: SequenceWorkspaceActions,
+    bounded: Boolean,
+    notificationOption: @Composable () -> Unit
+) {
+    val active = state.isActive()
+    val interrupted = sequencePhaseKind(state.phase) == SequencePhaseKind.Interrupted
+    val advanced = !state.mode.equals("simple", ignoreCase = true)
+    val currentGuard = state.actionGuard()
+    val canEdit = currentGuard.editableFor(state)
+    val offlineEdits = state.showsOfflineDraftNotice()
+    val chartColor = if (state.redNightMode) Color(0xFFE53935) else MaterialTheme.colorScheme.primary
+    var page by rememberSaveable(state.sessionKey, state.controlEpoch) {
+        mutableStateOf(if (active || interrupted) "status" else "edit")
+    }
+    LaunchedEffect(state.phase) {
+        if (active || interrupted) page = "status"
+    }
+    LaunchedEffect(state.openEditorRequest) {
+        if (state.openEditorRequest > 0) page = "edit"
+    }
+    LaunchedEffect(
+        page, state.mode, state.revision, state.advancedSupported,
+        state.advanced == null, state.advancedConflict
+    ) {
+        if (page == "edit" && advanced && state.advancedSupported && state.advanced == null && !state.advancedConflict) {
+            actions.requestDocument()
+        }
+    }
+    var templateQuery by rememberSaveable { mutableStateOf("") }
+    var pending by remember { mutableStateOf<PendingSequenceAction?>(null) }
+    val activePending = pending?.takeIf { it.guard.matches(state) }
+    LaunchedEffect(currentGuard) {
+        if (pending != null && pending?.guard != currentGuard) pending = null
+    }
+
+    fun handleStart(confirmRestartFlag: Boolean) {
+        val guard = state.actionGuard()
+        if (!guard.startableFor(state)) {
+            pending = null
+            return
+        }
+        if (state.confirmStart && !confirmRestartFlag) {
+            pending = PendingSequenceAction.StartReview(guard)
+            return
+        }
+        when (val decision = actions.requestStart(confirmRestartFlag, guard)) {
+            is SequenceStartDecision.Start -> actions.start(decision.confirmRestart, guard)
+            SequenceStartDecision.ConfirmRestart -> pending = PendingSequenceAction.Restart(guard)
+            is SequenceStartDecision.ReviewIssues -> {
+                pending = PendingSequenceAction.ReviewIssues(guard, decision.issues, decision.confirmRestart)
+            }
+            SequenceStartDecision.Blocked -> Unit
+        }
+    }
+
+    if (state.virtualStatus != null) {
+        Text(
+            stringResource(Res.string.sequence_virtual_devices_banner),
+            color = MaterialTheme.colorScheme.secondary,
+            style = MaterialTheme.typography.labelMedium
+        )
+    }
+    if (!state.canControl) {
+        Text(
+            if (offlineEdits) stringResource(Res.string.sequence_edits_offline)
+            else state.readOnlyReason ?: stringResource(Res.string.observatory_read_only),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.labelMedium
+        )
+    }
+    SequencePageTabs(page, stringResource(Res.string.sequence_edit), stringResource(Res.string.sequence_status)) {
+        page = it
+    }
+
+    if (page == "edit") {
+        if (!state.canControl) {
+            return@SequenceWorkspaceContent
+        }
+        if (active) {
+            Text(stringResource(Res.string.sequence_running_readonly), style = MaterialTheme.typography.bodyMedium)
+            TextButton(onClick = { page = "status" }) {
+                Text(stringResource(Res.string.sequence_open_status))
+            }
+        }
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            FilterChip(
+                selected = !advanced,
+                onClick = { actions.setMode("simple") },
+                enabled = canEdit && advanced,
+                label = { Text(stringResource(Res.string.sequence_simple)) }
+            )
+            FilterChip(
+                selected = advanced,
+                onClick = { actions.setMode("advanced") },
+                enabled = canEdit && !advanced && state.advancedSupported,
+                label = { Text(stringResource(Res.string.sequence_advanced)) }
+            )
+            SequenceFileMenu(
+                state = state,
+                actions = actions,
+                enabled = canEdit,
+                onSaveTemplate = {
+                    if (currentGuard.editableFor(state)) {
+                        pending = PendingSequenceAction.SaveTemplate(currentGuard, state.draft?.title.orEmpty())
+                    }
+                },
+                onConvertToAdvanced = {
+                    val guard = state.actionGuard()
+                    if (state.advancedSupported && guard.editableFor(state) &&
+                        !guard.simpleDirty && !guard.advancedDirty
+                    ) {
+                        if (advanced) pending = PendingSequenceAction.ImportSimple(guard)
+                        else actions.setMode("import")
+                    }
+                }
+            )
+        }
+        state.fileMessage?.takeIf(String::isNotBlank)?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall)
+        }
+
+        val simpleConflict = state.simpleConflict
+        val advancedConflict = state.advancedConflict
+        if (simpleConflict || advancedConflict) {
+            Text(stringResource(Res.string.sequence_conflict), color = MaterialTheme.colorScheme.error)
+            OutlinedButton(onClick = {
+                if (advancedConflict) actions.reloadAdvanced() else actions.reloadSimple()
+            }) {
+                Text(stringResource(Res.string.sequence_reload))
+            }
+            return@SequenceWorkspaceContent
+        }
+
+        if (state.showEditTemplates && (!advanced || !state.advancedSupported) &&
+            (state.templates.isNotEmpty() || state.setTemplates.isNotEmpty() || state.savedTargets.isNotEmpty())
+        ) {
+            SequenceDisclosure(stringResource(Res.string.observatory_sequence_templates)) {
+                TemplateRow(
+                    label = stringResource(Res.string.observatory_sequence_template_sequence),
+                    names = state.templates,
+                    enabled = canEdit && !state.simpleDirty && state.revision != null,
+                    onLoad = {
+                        val guard = state.actionGuard()
+                        if (guard.editableFor(state) && !guard.simpleDirty && !advanced &&
+                            guard.revision != null && !guard.advancedDirty
+                        ) pending = PendingSequenceAction.LoadTemplate(guard, it)
+                    }
+                )
+                if (!advanced && (state.setTemplates.isNotEmpty() || state.savedTargets.isNotEmpty())) {
+                    Text(stringResource(Res.string.sequence_snippets_host))
+                }
+            }
+        }
+
+        if (advanced) {
+            if (!state.advancedSupported) {
+                Text(stringResource(Res.string.sequence_advanced_on_host))
+                val title = state.planTitle
+                if (title.isNotBlank()) Text(title, style = MaterialTheme.typography.titleMedium)
+                val overview = stringResource(Res.string.sequence_overview, state.overviewZh, state.overviewEn)
+                if (overview.isNotBlank()) Text(overview)
+            } else if (state.advanced != null) {
+                if (state.applying) LinearProgressIndicator(Modifier.fillMaxWidth())
+                val windowHeight = with(LocalDensity.current) {
+                    LocalWindowInfo.current.containerSize.height.toDp()
+                }
+                val editorModifier = if (bounded) Modifier.weight(1f).fillMaxWidth()
+                else Modifier.fillMaxWidth().height((windowHeight * .70f).coerceAtLeast(310.dp))
+                SequenceAdvancedEditorHost(
+                    ui = state.advanced,
+                    actions = actions.advanced,
+                    enabled = canEdit,
+                    actionGuard = currentGuard,
+                    hardware = state.hardware,
+                    skyTarget = state.skyTarget,
+                    pointingRaHours = state.pointingRaHours,
+                    pointingDecDeg = state.pointingDecDeg,
+                    chartColor = chartColor,
+                    modifier = editorModifier,
+                    onRequestLoadTemplate = { name ->
+                        val guard = state.actionGuard()
+                        if (state.confirmTemplateLoad) {
+                            if (guard.editableFor(state) && !guard.simpleDirty && !guard.advancedDirty &&
+                                guard.revision != null
+                            ) pending = PendingSequenceAction.LoadTemplate(guard, name)
+                        } else if (guard.editableFor(state)) {
+                            actions.loadTemplate(name)
+                        }
+                    }
+                )
+            } else if (state.advancedLoading) {
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+            } else {
+                OutlinedButton(onClick = actions.requestDocument) {
+                    Text(stringResource(Res.string.sequence_tree_retry))
+                }
+            }
+            val dirty = state.advanced?.dirty == true
+            if (!dirty && !state.overviewComplete) {
+                Text(stringResource(Res.string.sequence_review_host), style = MaterialTheme.typography.bodySmall)
+            }
+        } else {
+            val draft = state.draft
+            if (draft != null) {
+                val editor: @Composable () -> Unit = {
+                    SimpleEditor(
+                        draft = draft,
+                        enabled = canEdit,
+                        rotatorConnected = state.hardware.rotatorConnected,
+                        skyTarget = state.skyTarget,
+                        filterNames = state.filters
+                    ) { actions.onDraftChange(it) }
+                }
+                if (bounded) {
+                    Column(
+                        Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) { editor() }
+                } else {
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) { editor() }
+                }
+                if (state.simpleDirty) {
+                    Text(
+                        stringResource(if (state.simpleValid) Res.string.sequence_unsaved else Res.string.sequence_invalid),
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Button(
+                        onClick = { actions.saveSimple() },
+                        enabled = canEdit && state.simpleValid && state.simpleSaveEnabled,
+                        modifier = Modifier.fillMaxWidth().testTag("sequence-save")
+                    ) {
+                        Text(stringResource(Res.string.observatory_sequence_save_config))
+                    }
+                }
+            } else {
+                Text(stringResource(Res.string.sequence_invalid))
+            }
+        }
+
+        val dirty = state.simpleDirty || state.advanced?.dirty == true
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(
+                if (state.checkingRecovery) stringResource(Res.string.seq_check_last_run)
+                else state.plannedFrames?.let { stringResource(Res.string.seq_planned_frames, it) }.orEmpty(),
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.bodyMedium
+            )
+            Button(
+                onClick = { handleStart(false) },
+                enabled = state.canStart && !dirty && canEdit,
+                modifier = Modifier.testTag("sequence_start_plan")
+            ) {
+                Text(stringResource(Res.string.sequence_start))
+            }
+        }
+    } else {
+        val statusModifier = if (bounded) Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
+        else Modifier.fillMaxWidth()
+        Column(statusModifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (interrupted) {
+                Text(stringResource(Res.string.sequence_interrupted))
+                state.message?.takeIf(String::isNotBlank)?.let { Text(it) }
+                if (state.unconfirmedExposure) Text(stringResource(Res.string.seq_unconfirmed_exposure))
+                state.remainingDraft?.let { remainder ->
+                    Button(onClick = {
+                        if (actions.prepareRemainingDraft()) page = "edit"
+                    }) {
+                        Text(stringResource(Res.string.seq_prepare_remaining, remainder.plannedFrames()))
+                    }
+                }
+            } else {
+                val kind = sequencePhaseKind(state.phase)
+                val phaseText = stringResource(when (kind) {
+                    SequencePhaseKind.Idle -> Res.string.sequence_idle
+                    SequencePhaseKind.Running -> Res.string.sequence_running
+                    SequencePhaseKind.Paused -> Res.string.seq_paused
+                    SequencePhaseKind.Completed -> Res.string.seq_completed
+                    SequencePhaseKind.Stopped -> Res.string.seq_stopped
+                    SequencePhaseKind.Failed -> Res.string.seq_failed
+                    SequencePhaseKind.Interrupted -> Res.string.sequence_interrupted
+                })
+                Text(
+                    listOf(phaseText, state.statusTitle).filter { it.isNotBlank() }.joinToString(" · "),
+                    style = MaterialTheme.typography.titleMedium
+                )
+                state.message?.takeIf(String::isNotBlank)?.let { Text(it) }
+            }
+            Text(sequenceFrameProgressText(state.framesDone, state.plannedFrames))
+            if (state.isActive()) notificationOption()
+            if (state.isActive()) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { actions.skip() },
+                        enabled = state.canControl && !state.applying,
+                        modifier = Modifier.weight(1f)
+                    ) { Text(stringResource(Res.string.sequence_skip)) }
+                    Button(
+                        onClick = { actions.skipToEnd() },
+                        enabled = state.canControl && !state.applying,
+                        modifier = Modifier.weight(1f)
+                    ) { Text(stringResource(Res.string.sequence_skip_to_end)) }
+                }
+            }
+            if (state.frames.isNotEmpty()) SequenceFrameHistory(state.frames, chartColor)
+            SequenceDisclosure(stringResource(Res.string.seq_observing_details)) {
+                state.virtualStatus?.let { status ->
+                    Card(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(stringResource(Res.string.sequence_virtual_device_status))
+                            Text(stringResource(
+                                Res.string.sequence_virtual_accessory_status,
+                                if (status.dewHeaterOn) 1 else 0, status.usbLimit
+                            ))
+                            Text(stringResource(
+                                Res.string.sequence_virtual_flat_status,
+                                if (status.flatLightOn) 1 else 0, status.flatBrightness
+                            ))
+                            Text(stringResource(
+                                Res.string.sequence_virtual_duration_status,
+                                formatDecimal(status.lastCoolingDurationMinutes, 1),
+                                formatDecimal(status.lastWarmingDurationMinutes, 1)
+                            ))
+                            Text(stringResource(
+                                Res.string.sequence_virtual_guiding_status,
+                                if (status.guideForceCalibration) 1 else 0
+                            ))
+                        }
+                    }
+                }
+                SequenceDeviceStatusCard(
+                    ra = state.mount.raHours?.let { formatDecimal(it, 4) + " h" } ?: "–",
+                    dec = state.mount.decDegrees?.let { formatDecimal(it, 4) + "°" } ?: "–",
+                    tracking = state.mount.trackingEnabled,
+                    sensorTempC = state.camera.sensorTempC,
+                    coolerOn = state.camera.coolerOn,
+                    guideRms = state.guide.totalRmsPx.takeIf { state.guide.connected },
+                    guiding = state.guide.running,
+                    filters = state.filters,
+                    onOpenGuiding = actions.openGuiding,
+                    onOpenAccessories = actions.openAccessories,
+                    accessoriesLabel = stringResource(Res.string.tab_accessories)
+                )
+                if (state.altitudeCurve.isNotEmpty() ||
+                    (state.siteLatitudeDeg != null && state.siteLongitudeDeg != null)
+                ) {
+                    Card(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(12.dp)) {
+                            Text(stringResource(Res.string.sequence_target_altitude))
+                            SequenceMetricChart(state.altitudeCurve, chartColor, Modifier.fillMaxWidth().height(120.dp))
+                        }
+                    }
+                }
+                if (state.autofocus.isNotEmpty()) {
+                    Card(Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(12.dp)) {
+                            Text(stringResource(Res.string.sequence_autofocus_history))
+                            state.autofocus.forEach { run ->
+                                Text("${run.position}  HFR ${run.hfr}  ${run.filter.orEmpty()}  ${run.temperatureC ?: "-"}")
+                                SequenceMetricChart(
+                                    run.curve.map { it.second },
+                                    chartColor,
+                                    Modifier.fillMaxWidth().height(80.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (active) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (state.isPaused()) {
+                    Button(
+                        onClick = { actions.resume() },
+                        enabled = state.canControl && !state.applying && !state.requiresSkip,
+                        modifier = Modifier.weight(1f)
+                    ) { Text(stringResource(Res.string.resume)) }
+                } else {
+                    Button(
+                        onClick = { actions.pause() },
+                        enabled = state.canControl && !state.applying,
+                        modifier = Modifier.weight(1f)
+                    ) { Text(stringResource(Res.string.pause)) }
+                }
+                Button(
+                    onClick = { actions.stop() },
+                    enabled = state.canControl,
+                    modifier = Modifier.weight(1f)
+                ) { Text(stringResource(Res.string.sequence_stop)) }
+            }
+        }
+    }
+
+    activePending?.let { item ->
+        when (item) {
+            is PendingSequenceAction.SaveTemplate -> {
+                var saveName by rememberSaveable(item.guard, item.initialName) {
+                    mutableStateOf(item.initialName.ifBlank { templateQuery })
+                }
+                AlertDialog(
+                    onDismissRequest = { pending = null },
+                    title = { Text(stringResource(Res.string.sequence_save_as_template)) },
+                    text = {
+                        OutlinedTextField(
+                            value = saveName,
+                            onValueChange = { saveName = it },
+                            singleLine = true,
+                            label = { Text(stringResource(Res.string.sequence_template)) }
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(
+                            enabled = saveName.isNotBlank() && item.guard.editableFor(state) &&
+                                actions.saveSimpleTemplate != null,
+                            onClick = {
+                                val guard = item.guard
+                                val name = saveName
+                                pending = null
+                                if (guard.editableFor(state)) {
+                                    templateQuery = name
+                                    actions.saveSimpleTemplate?.invoke(name)
+                                }
+                            }
+                        ) { Text(stringResource(Res.string.sequence_save)) }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { pending = null }) {
+                            Text(stringResource(Res.string.cancel))
+                        }
+                    }
+                )
+            }
+            is PendingSequenceAction.LoadTemplate -> {
+                val valid = item.guard.editableFor(state) && !item.guard.simpleDirty &&
+                    !item.guard.advancedDirty && !item.guard.advancedLocked &&
+                    item.guard.revision != null
+                AlertDialog(
+                    onDismissRequest = { pending = null },
+                    title = { Text(stringResource(Res.string.sequence_load_confirm, item.name)) },
+                    text = { Text(stringResource(Res.string.sequence_load_hint)) },
+                    confirmButton = {
+                        Button(enabled = valid, onClick = {
+                            val guard = item.guard
+                            val name = item.name
+                            pending = null
+                            if (guard.editableFor(state) && !guard.simpleDirty && !guard.advancedDirty &&
+                                !guard.advancedLocked && guard.revision != null
+                            ) actions.loadTemplate(name)
+                        }) { Text(stringResource(Res.string.sequence_load_apply)) }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { pending = null }) {
+                            Text(stringResource(Res.string.cancel))
+                        }
+                    }
+                )
+            }
+            is PendingSequenceAction.ImportSimple -> {
+                val valid = item.guard.editableFor(state) && !item.guard.simpleDirty && !item.guard.advancedDirty
+                AlertDialog(
+                    onDismissRequest = { pending = null },
+                    title = { Text(stringResource(Res.string.sequence_tree_import_confirm)) },
+                    confirmButton = {
+                        Button(enabled = valid, onClick = {
+                            val guard = item.guard
+                            pending = null
+                            if (guard.editableFor(state) && !guard.simpleDirty && !guard.advancedDirty) {
+                                actions.setMode("import")
+                            }
+                        }) { Text(stringResource(Res.string.sequence_tree_import)) }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { pending = null }) {
+                            Text(stringResource(Res.string.cancel))
+                        }
+                    }
+                )
+            }
+            is PendingSequenceAction.StartReview -> {
+                val title = if (advanced) state.planTitle else state.title
+                val overview = if (advanced) {
+                    stringResource(Res.string.sequence_overview, state.overviewZh, state.overviewEn)
+                } else {
+                    state.draft?.rows?.filter { it.enabled }?.joinToString("\n") { row ->
+                        listOfNotNull(
+                            row.filterName,
+                            row.count.toString() + " × " + row.exposureSeconds + " s"
+                        ).joinToString(" · ")
+                    }.orEmpty()
+                }
+                AlertDialog(
+                    onDismissRequest = { pending = null },
+                    title = { Text(stringResource(Res.string.sequence_start_confirm)) },
+                    text = {
+                        Column(
+                            Modifier.verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (title.isNotBlank()) Text(title, style = MaterialTheme.typography.titleMedium)
+                            state.plannedFrames?.let { Text(stringResource(Res.string.seq_planned_frames, it)) }
+                            Text(overview)
+                            Text(stringResource(Res.string.sequence_start_hint))
+                        }
+                    },
+                    confirmButton = {
+                        Button(enabled = item.guard.startableFor(state), onClick = {
+                            val guard = item.guard
+                            pending = null
+                            if (guard.startableFor(state)) actions.start(false, guard)
+                        }) { Text(stringResource(Res.string.sequence_start)) }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { pending = null }) {
+                            Text(stringResource(Res.string.cancel))
+                        }
+                    }
+                )
+            }
+            is PendingSequenceAction.Restart -> AlertDialog(
+                onDismissRequest = { pending = null },
+                title = { Text(stringResource(Res.string.seq_restart_title)) },
+                text = { Text(stringResource(Res.string.seq_restart_detail)) },
+                confirmButton = {
+                    TextButton(enabled = item.guard.startableFor(state), onClick = {
+                        val guard = item.guard
+                        pending = null
+                        if (guard.startableFor(state)) handleStart(true)
+                    }) { Text(stringResource(Res.string.seq_restart_full)) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pending = null }) {
+                        Text(stringResource(Res.string.cancel))
+                    }
+                }
+            )
+            is PendingSequenceAction.ReviewIssues -> {
+                val chinese = stringResource(Res.string.sequence_tree_zh) == "true"
+                AlertDialog(
+                    onDismissRequest = { pending = null },
+                    title = { Text(stringResource(Res.string.sequence_preflight_title)) },
+                    text = {
+                        Column(
+                            Modifier.verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            item.issues.forEach { issue ->
+                                Text(
+                                    "${sequenceCommandTitle(issue.className, chinese)} · " +
+                                        if (chinese) issue.messageZh else issue.messageEn,
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(
+                            enabled = item.guard.startableFor(state) && !state.checkingRecovery,
+                            onClick = {
+                                val guard = item.guard
+                                val restart = item.restart
+                                pending = null
+                                if (guard.startableFor(state) && !state.checkingRecovery) {
+                                    actions.start(restart, guard)
+                                }
+                            }
+                        ) { Text(stringResource(Res.string.sequence_preflight_continue)) }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { pending = null }) {
+                            Text(stringResource(Res.string.cancel))
+                        }
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SequenceFileMenu(
+    state: SequenceWorkspaceUi,
+    actions: SequenceWorkspaceActions,
+    enabled: Boolean,
+    onSaveTemplate: () -> Unit,
+    onConvertToAdvanced: () -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val simple = state.mode.equals("simple", ignoreCase = true)
+    val items = buildList {
+        if (simple && actions.saveSimpleTemplate != null) {
+            add(Res.string.sequence_save_as_template to onSaveTemplate)
+        }
+        actions.importFile?.let { add(Res.string.sequence_import_file to it) }
+        actions.exportFile?.let { add(Res.string.sequence_export_file to it) }
+        actions.shareFile?.let { add(Res.string.sequence_share_file to it) }
+        if (state.advancedSupported) {
+            if (simple) {
+                add(Res.string.sequence_convert_advanced to onConvertToAdvanced)
+            } else {
+                add(Res.string.sequence_tree_import to onConvertToAdvanced)
+            }
+        }
+    }
+    Box {
+        TextButton(onClick = { expanded = true }, enabled = enabled && items.isNotEmpty()) {
+            Text(stringResource(Res.string.seq_file))
+            Icon(Icons.Default.ExpandMore, contentDescription = null)
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            items.forEach { (label, action) ->
+                DropdownMenuItem(
+                    text = { Text(stringResource(label)) },
+                    onClick = {
+                        expanded = false
+                        action()
+                    }
+                )
+            }
+        }
+    }
+}
+
+private data class PendingTemplateSave(
+    val kind: String,
+    val id: String?,
+    val name: String,
+    val guard: SequenceActionGuard,
+    val baseRevision: Int?,
+    val generation: Int
+)
+
+@Composable
+fun SequenceAdvancedEditorHost(
+    ui: SequenceAdvancedUi,
+    actions: SequenceAdvancedActions,
+    enabled: Boolean,
+    actionGuard: SequenceActionGuard,
+    hardware: SequenceHardwareSnapshot,
+    skyTarget: SequenceSkyTarget?,
+    pointingRaHours: Double?,
+    pointingDecDeg: Double?,
+    chartColor: Color,
+    modifier: Modifier = Modifier,
+    onRequestLoadTemplate: ((String) -> Unit)? = null
+) {
+    val root = ui.root
+    val editable = enabled && !ui.locked
+    val tooLarge = remember(root, ui.generation) { root.editorJson().length > SEQUENCE_WIRE_CHAR_LIMIT }
+    var pendingSave by remember(root, ui.generation, ui.baseRevision, actionGuard) {
+        mutableStateOf<PendingTemplateSave?>(null)
+    }
+    var failed by remember(root, ui.generation, ui.baseRevision, actionGuard) { mutableStateOf(false) }
+    var saved by remember(root, ui.generation, ui.baseRevision, actionGuard) { mutableStateOf(false) }
+
+    fun performSave(kind: String, id: String?, name: String) {
+        val done: (Boolean) -> Unit = { ok ->
+            saved = ok
+            failed = !ok
+        }
+        when (kind) {
+            "sequence" -> actions.saveSequence(name, done)
+            "set" -> if (id != null) actions.saveSet(id, name, done) else done(false)
+            "target" -> if (id != null) actions.saveTarget(id, name, done) else done(false)
+            else -> done(false)
+        }
+    }
+    fun offerSave(kind: String, id: String?, name: String) {
+        if (!editable || tooLarge) return
+        val existing = when (kind) {
+            "sequence" -> ui.templateNames
+            "set" -> ui.setTemplateNames
+            "target" -> ui.savedTargetNames
+            else -> emptyList()
+        }
+        val stem = sequenceFileStem(name)
+        if (ui.confirmOverwrite && stem in existing) {
+            pendingSave = PendingTemplateSave(kind, id, stem, actionGuard, ui.baseRevision, ui.generation)
+        } else {
+            performSave(kind, id, stem)
+        }
+    }
+    fun saveNode(kind: String, id: String) {
+        val node = findSequenceNode(root, id) ?: return
+        val fallback = if (kind == "target") dsoTargetName(node) else null
+        val name = fallback ?: node.textField("Name") ?: node.className
+        offerSave(kind, id, name)
+    }
+
+    val activeSave = pendingSave?.takeIf {
+        editable && !tooLarge && it.guard == actionGuard &&
+            it.baseRevision == ui.baseRevision && it.generation == ui.generation
+    }
+    LaunchedEffect(actionGuard) {
+        if (pendingSave != null && pendingSave?.guard != actionGuard) pendingSave = null
+    }
+    activeSave?.let { pending ->
+        AlertDialog(
+            onDismissRequest = { pendingSave = null },
+            title = { Text(stringResource(Res.string.sequence_tree_overwrite, pending.name)) },
+            confirmButton = {
+                Button(enabled = editable && !tooLarge, onClick = {
+                    val current = pendingSave?.takeIf {
+                        it == pending && it.guard == actionGuard &&
+                            it.baseRevision == ui.baseRevision && it.generation == ui.generation
+                    }
+                    pendingSave = null
+                    if (current != null) performSave(current.kind, current.id, current.name)
+                }) { Text(stringResource(Res.string.sequence_save)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingSave = null }) { Text(stringResource(Res.string.cancel)) }
+            }
+        )
+    }
+
+    val chinese = stringResource(Res.string.sequence_tree_zh) == "true"
+    BoxWithConstraints(modifier) {
+        val landscape = maxWidth > maxHeight
+        SharedSequenceAdvancedEditor(
+            runtime = AdvancedEditorActions(
+                onEdit = if (editable) actions.edit else { _ -> },
+                undoEdit = actions.undo,
+                redoEdit = actions.redo,
+                setLocked = actions.setLocked,
+                load = { name -> onRequestLoadTemplate?.invoke(name) ?: actions.load(name) },
+                save = { name ->
+                    val nodeName = root.textField("Name")?.takeIf(String::isNotBlank) ?: name.ifBlank { "sequence" }
+                    offerSave("sequence", null, nodeName)
+                },
+                saveSetTemplate = { id -> saveNode("set", id) },
+                saveTargetSnippet = { id -> saveNode("target", id) },
+                insertSetTemplate = { parent, name ->
+                    actions.insertSnippet("set", parent, name) { ok ->
+                        if (!ok) failed = true
+                    }
+                },
+                insertSavedTarget = { parent, name ->
+                    actions.insertSnippet("target", parent, name) { ok ->
+                        if (!ok) failed = true
+                    }
+                },
+                addTarget = actions.addTarget
+            ),
+            root = root,
+            generation = ui.generation,
+            chinese = chinese,
+            landscape = landscape,
+            canUndo = ui.canUndo,
+            canRedo = ui.canRedo,
+            locked = ui.locked,
+            templateNames = ui.templateNames,
+            setTemplateNames = ui.setTemplateNames,
+            savedTargetNames = ui.savedTargetNames,
+            runNodeId = ui.runNodeId,
+            nodeStatus = ui.nodeStatus,
+            enabled = enabled,
+            hardware = hardware,
+            altitudeCurve = actions.altitudeCurve,
+            readAltitude = actions.readAltitude,
+            readPointing = actions.readPointing,
+            chartColor = chartColor,
+            skyTarget = skyTarget,
+            pointingRaHours = pointingRaHours,
+            pointingDecDeg = pointingDecDeg,
+            templateAction = stringResource(
+                if (ui.templateActionLabel == "saveAs") Res.string.sequence_tree_save_as
+                else Res.string.sequence_save
+            )
+        )
+    }
+    if (tooLarge) Text(stringResource(Res.string.sequence_tree_large), color = MaterialTheme.colorScheme.error)
+    if (failed) Text(stringResource(Res.string.sequence_tree_failed), color = MaterialTheme.colorScheme.error)
+    if (saved) Text(stringResource(Res.string.sequence_tree_saved))
+    if (ui.dirty) {
+        Text(stringResource(Res.string.sequence_unsaved))
+        Button(
+            enabled = editable && !tooLarge && !ui.applying,
+            modifier = Modifier.fillMaxWidth().testTag("sequence_tree_apply"),
+            onClick = { actions.apply() }
+        ) { Text(stringResource(Res.string.sequence_tree_apply)) }
+        TextButton(onClick = { actions.discard() }, enabled = editable) {
+            Text(stringResource(Res.string.sequence_reload))
+        }
+    }
+}
+
+@Composable
+fun SequencePageTabs(page: String, edit: String, status: String, select: (String) -> Unit) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        FilterChip(selected = page == "edit", onClick = { select("edit") }, label = { Text(edit) })
+        FilterChip(selected = page == "status", onClick = { select("status") }, label = { Text(status) })
+    }
+}
+
+@Composable
+private fun TemplateRow(
+    label: String,
+    names: List<String>,
+    enabled: Boolean,
+    onLoad: (String) -> Unit
+) {
+    if (names.isEmpty()) return
+    ObservatorySectionHeader(label)
+    Row(
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        names.forEach { name ->
+            ObservatoryActionButton(text = name, onClick = { onLoad(name) }, enabled = enabled)
+        }
+    }
+}
+
+@Composable
+fun SequenceDeviceStatusCard(
+    ra: String,
+    dec: String,
+    tracking: Boolean?,
+    sensorTempC: Double?,
+    coolerOn: Boolean,
+    guideRms: Double?,
+    guiding: Boolean,
+    filters: List<String>,
+    onOpenGuiding: () -> Unit,
+    onOpenAccessories: () -> Unit,
+    accessoriesLabel: String
+) {
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp)) {
+            Text(stringResource(Res.string.sequence_mount_attitude))
+            Text("RA $ra  Dec $dec")
+            Text(if (tracking == null) stringResource(Res.string.tracking_unknown)
+                else stringResource(Res.string.sequence_tracking, if (tracking) 1 else 0))
+            sensorTempC?.let {
+                Text(stringResource(Res.string.sequence_camera_temp, formatDecimal(it, 1), if (coolerOn) 1 else 0))
+            }
+            guideRms?.let {
+                Text(stringResource(Res.string.sequence_guide_rms, formatDecimal(it, 2), if (guiding) 1 else 0))
+            }
+            if (filters.isNotEmpty()) Text(filters.joinToString())
+            Row {
+                TextButton(onClick = onOpenGuiding) { Text(stringResource(Res.string.guiding)) }
+                TextButton(onClick = onOpenAccessories) { Text(accessoriesLabel) }
+            }
+        }
+    }
+}
+
+@Composable
+fun SequenceFrameHistory(frames: List<SessionFrame>, chartColor: Color) {
+    val latest = frames.lastOrNull() ?: return
+    SequenceDisclosure(stringResource(Res.string.sequence_history), latest.name) {
+        val pageSize = 12
+        var endAt by rememberSaveable { mutableStateOf<Int?>(null) }
+        val end = endAt?.coerceIn(1, frames.size) ?: frames.size
+        val start = (end - pageSize).coerceAtLeast(0)
+        val pageFrames = frames.subList(start, end)
+        if (frames.size > pageSize) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = { endAt = start }, enabled = start > 0) {
+                    Text(stringResource(Res.string.seq_earlier))
+                }
+                Text(stringResource(Res.string.seq_frame_range, start + 1, end, frames.size))
+                TextButton(onClick = { endAt = (end + pageSize).takeIf { it < frames.size } }, enabled = end < frames.size) {
+                    Text(stringResource(Res.string.seq_newer))
+                }
+            }
+        }
+        pageFrames.asReversed().forEach { frame ->
+            Text("${frame.name}  ${frame.filter.orEmpty()}  ${simpleNumber(frame.exposureSeconds)} s  HFR ${frame.hfr ?: "–"}")
+            frame.starCount?.let { Text(stringResource(Res.string.seq_stars, it), style = MaterialTheme.typography.bodySmall) }
+        }
+        val hfr = remember(frames) { sessionHfrPoints(frames) }
+        if (hfr.isNotEmpty()) {
+            Text(stringResource(Res.string.seq_session_hfr), style = MaterialTheme.typography.labelMedium)
+            SequenceMetricChart(hfr, frames.size, chartColor, Modifier.fillMaxWidth().height(100.dp))
+        }
+    }
+}
+
+internal fun sessionHfrPoints(frames: List<SessionFrame>): List<Pair<Int, Double>> = buildList {
+    if (frames.isEmpty()) return@buildList
+    frames.first().hfr?.takeIf { it.isFinite() }?.let { add(0 to it) }
+    val stride = 1 + (frames.size - 1) / 96
+    for (start in 1 until frames.lastIndex step stride) {
+        val end = start + minOf(stride, frames.lastIndex - start)
+        var low = Double.POSITIVE_INFINITY
+        var high = Double.NEGATIVE_INFINITY
+        var lowIndex = -1
+        var highIndex = -1
+        for (index in start until end) {
+            val value = frames[index].hfr ?: continue
+            if (!value.isFinite()) continue
+            if (value < low) { low = value; lowIndex = index }
+            if (value >= high) { high = value; highIndex = index }
+        }
+        if (lowIndex < 0) continue
+        if (highIndex < lowIndex) add(highIndex to high)
+        add(lowIndex to low)
+        if (highIndex > lowIndex) add(highIndex to high)
+    }
+    if (frames.size > 1) frames.last().hfr?.takeIf { it.isFinite() }?.let { add(frames.lastIndex to it) }
+}
+
+@Composable
+private fun SequenceMetricChart(values: List<Double?>, color: Color, modifier: Modifier) {
+    val points = values.mapIndexedNotNull { index, value -> value?.let { index to it } }
+    SequenceMetricChart(points, values.size, color, modifier)
+}
+
+@Composable
+private fun SequenceMetricChart(points: List<Pair<Int, Double>>, sampleCount: Int, color: Color, modifier: Modifier) {
+    Canvas(modifier) {
+        if (points.size < 2) return@Canvas
+        val min = points.minOf { it.second }
+        val max = points.maxOf { it.second }
+        val span = (max - min).takeIf { it > 1e-6 } ?: 1.0
+        val path = Path()
+        points.forEachIndexed { drawn, (index, value) ->
+            val x = size.width * index / (sampleCount - 1).coerceAtLeast(1)
+            val y = size.height - ((value - min) / span).toFloat() * size.height
+            if (drawn == 0) path.moveTo(x, y) else path.lineTo(x, y)
+        }
+        drawPath(path, color, style = Stroke(width = 3f))
+        points.forEach { (index, value) ->
+            val x = size.width * index / (sampleCount - 1).coerceAtLeast(1)
+            val y = size.height - ((value - min) / span).toFloat() * size.height
+            drawCircle(color, radius = 4f, center = Offset(x, y))
+        }
+    }
+}
+
+@Composable
+private fun sequenceFrameProgressText(done: Int, planned: Int?): String =
+    if (planned == null) stringResource(Res.string.sequence_frames_saved, done)
+    else stringResource(Res.string.sequence_progress, done, planned)
+
+private fun sequenceCommandTitle(className: String, chinese: Boolean): String {
+    val spec = SequenceCatalog.specByClass(className) ?: return className
+    return if (chinese) spec.titleZh else spec.titleEn
+}

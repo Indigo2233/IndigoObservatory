@@ -8,6 +8,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.Density
@@ -25,6 +26,7 @@ import java.io.File
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.abs
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -184,21 +186,92 @@ class MediaLibraryInstrumentedTest {
             PlayerScreen(recordings, File(root, "captures"), initialCategory = MediaCategory.PHOTOS, onBack = {})
         } }
         compose.waitUntil(10_000) { compose.onAllNodesWithText(files.first().name).fetchSemanticsNodes().isNotEmpty() }
+
+        fun visibleFiles(listBounds: Rect): List<Pair<String, Rect>> =
+            files.mapNotNull { file ->
+                val bounds = compose.onAllNodesWithText(file.name, useUnmergedTree = true)
+                    .fetchSemanticsNodes()
+                    .map { it.boundsInRoot }
+                    .filter { !it.isEmpty && it.bottom > listBounds.top && it.top < listBounds.bottom }
+                    .minByOrNull { it.top }
+                bounds?.let { file.name to it }
+            }.sortedBy { it.second.top }
+
         compose.onNodeWithTag("media-file-list").performScrollToIndex(16)
+        val baselineList = compose.onNodeWithTag("media-file-list").fetchSemanticsNode().boundsInRoot
+        val baselineFirst = visibleFiles(baselineList).firstOrNull()
+        assertEquals(files[16].name, baselineFirst?.first)
+        val baselineOffsetPx = baselineFirst!!.second.top - baselineList.top
         compose.onNodeWithTag("media-file-menu-${files[16].name}").performClick()
         compose.onNodeWithText(context.getString(R.string.media_move_to_trash)).performClick()
         compose.onNodeWithTag("media-confirm-trash").performClick()
         val trash = File(recordings, ".trash")
         compose.waitUntil(10_000) { !files[16].exists() && File(trash, files[16].name).isFile }
+        // Two dp absorbs subpixel rounding; one row is about 64dp, so an item-index
+        // shift cannot satisfy this comparison.
+        val offsetTolerancePx = 2f * context.resources.displayMetrics.density
         // LazyColumn retains prefetched nodes, including their last bounds. Check the current
         // data via its key index and the actual viewport, not the existence of cached text nodes.
         fun checkAnchor(firstSurvivor: Int) {
-            compose.waitUntil(10_000) {
-                val list = compose.onNodeWithTag("media-file-list").fetchSemanticsNode().config
-                val indexOf = list[SemanticsProperties.IndexForKey]
-                val scroll = list[SemanticsProperties.VerticalScrollAxisRange].value()
-                (16 until firstSurvivor).all { indexOf(files[it].absolutePath) < 0 } &&
-                    indexOf(files[firstSurvivor].absolutePath) == 16 && scroll >= 15f && scroll < 17f
+            val recent = mutableListOf<String>()
+            try {
+                compose.waitUntil(10_000) {
+                    val listNode = compose.onNodeWithTag("media-file-list").fetchSemanticsNode()
+                    val list = listNode.config
+                    val indexOf = list[SemanticsProperties.IndexForKey]
+                    val scroll = list[SemanticsProperties.VerticalScrollAxisRange].value()
+                    val deletedIndices = (16 until firstSurvivor).joinToString(",") {
+                        "$it->${indexOf(files[it].absolutePath)}"
+                    }
+                    val survivorIndex = indexOf(files[firstSurvivor].absolutePath)
+                    val nextIndex = firstSurvivor + 1
+                    val nextKeyIndex = if (nextIndex <= files.lastIndex) {
+                        indexOf(files[nextIndex].absolutePath)
+                    } else 17
+                    val prefixPreserved = (0 until 16).all {
+                        indexOf(files[it].absolutePath) == it
+                    }
+                    val keysMatched = prefixPreserved &&
+                        (16 until firstSurvivor).all { indexOf(files[it].absolutePath) < 0 } &&
+                        survivorIndex == 16 && nextKeyIndex == 17
+                    val firstVisible = if (keysMatched) {
+                        visibleFiles(listNode.boundsInRoot).firstOrNull()
+                    } else null
+                    val visibleOffsetPx = firstVisible?.let { it.second.top - listNode.boundsInRoot.top }
+                    val matched = keysMatched &&
+                        firstVisible?.first == files[firstSurvivor].name &&
+                        visibleOffsetPx != null &&
+                        abs(visibleOffsetPx - baselineOffsetPx) <= offsetTolerancePx
+                    if (!matched) {
+                        recent += "scroll=$scroll survivor=$firstSurvivor:$survivorIndex " +
+                            "next=$nextKeyIndex prefix=$prefixPreserved deleted=[$deletedIndices] " +
+                            "first=${firstVisible?.first}@offset=$visibleOffsetPx baseline=$baselineOffsetPx"
+                        while (recent.size > 10) recent.removeAt(0)
+                    }
+                    matched
+                }
+            } catch (failure: Throwable) {
+                val diagnostics = try {
+                    val listNode = compose.onNodeWithTag("media-file-list").fetchSemanticsNode()
+                    val listConfig = listNode.config
+                    val indexOf = listConfig[SemanticsProperties.IndexForKey]
+                    val scroll = listConfig[SemanticsProperties.VerticalScrollAxisRange].value()
+                    val keyIndices = (14..minOf(files.lastIndex, firstSurvivor + 2)).joinToString(",") {
+                        "$it->${indexOf(files[it].absolutePath)}"
+                    }
+                    val displayed = visibleFiles(listNode.boundsInRoot)
+                    "scroll=$scroll listBounds=${listNode.boundsInRoot} listSize=${listNode.size} " +
+                        "baselineOffset=$baselineOffsetPx tolerance=$offsetTolerancePx " +
+                        "keyIndices=[$keyIndices] displayed=" +
+                        displayed.take(5).joinToString(";") {
+                            "${it.first}@offset=${it.second.top - listNode.boundsInRoot.top} bounds=${it.second}"
+                        }
+                } catch (diagnosticFailure: Throwable) {
+                    "diagnosticsUnavailable=${diagnosticFailure.message}"
+                }
+                throw AssertionError(
+                    "checkAnchor($firstSurvivor) failed; recent=$recent; current=$diagnostics"
+                ).apply { initCause(failure) }
             }
             compose.onNodeWithText(files[firstSurvivor].name).assertIsDisplayed()
             compose.onNodeWithTag("media-file-menu-${files[firstSurvivor].name}").assertIsDisplayed().assertIsEnabled()

@@ -85,6 +85,7 @@ fun ObservatoryMediaPlayer(
     subtitle: String? = null,
     placeholder: (@Composable () -> Unit)? = null,
     onImageClick: (() -> Unit)? = null,
+    imageContent: (@Composable (Modifier) -> Unit)? = null,
     imageTestTag: String = "media-player-image",
     playerTestTag: String = "observatory-media-player"
 ) {
@@ -114,12 +115,18 @@ fun ObservatoryMediaPlayer(
             contentAlignment = Alignment.Center
         ) {
             when {
-                image != null -> Image(
-                    bitmap = image,
-                    contentDescription = imageDescription,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize().testTag(imageTestTag)
-                )
+                image != null -> if (imageContent != null) {
+                    Box(Modifier.fillMaxSize().testTag(imageTestTag)) {
+                        imageContent(Modifier.fillMaxSize())
+                    }
+                } else {
+                    Image(
+                        bitmap = image,
+                        contentDescription = imageDescription,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize().testTag(imageTestTag)
+                    )
+                }
                 error != null -> Text(
                     text = error,
                     color = Color(0xFFFF8A80),

@@ -329,8 +329,8 @@ fun RecordLimitSelector(
                     Text(
                         stringResource(
                             Res.string.observatory_record_record_limit_live_summary,
-                            liveFrameCount ?: 0,
-                            liveExposureSeconds ?: 0.0
+                            (liveFrameCount ?: 0).toString(),
+                            formatRecordDecimal(liveExposureSeconds ?: 0.0)
                         ),
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                         style = MaterialTheme.typography.bodySmall,

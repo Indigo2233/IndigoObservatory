@@ -12,6 +12,28 @@ from test_mount_manual_move import _assert_no_browser_errors, wait_until
 from test_observing_tools import ToolsHost, click, run
 
 
+def reveal_dialog_control(
+    page, close_button, labels, *, exact=True, direction=1, timeout=10.0
+):
+    dialog_top = close_button.top - 20.0
+    top_limit = close_button.top + close_button.height + 8.0
+    bottom_limit = page.viewport[1] - dialog_top - 8.0
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        page.ensure_accessibility()
+        hit = page.find_target(labels, exact=exact)
+        if (
+            hit is not None
+            and hit.height < 200
+            and hit.top >= top_limit
+            and hit.top + hit.height <= bottom_limit
+        ):
+            return hit
+        page.scroll(page.viewport[0] / 2.0, page.viewport[1] / 2.0, direction * 180.0)
+        time.sleep(.18)
+    raise TimeoutError(f"Timed out after {timeout:.1f}s scrolling dialog to {list(labels)}")
+
+
 class DetailsHost(ToolsHost):
     stacked = False
     propose_crop = False
@@ -118,14 +140,24 @@ def calibration(host, page, work, command):
 
 def masks(host, page, work, command):
     click(page, ("Live stacking", "实时叠加"))
-    background = ("Background ·", "背景 ·")
-    page.wait_for_target(("Calibration · None", "校准 · 未使用"), timeout=8)
-    page.scroll(820, 600, 1800)
-    time.sleep(.5)
-    page.wait_for_target(background, timeout=8, scroll_into_view=True)
-    export = page.wait_for_target(("Save FITS + PNG", "保存 FITS + PNG"), exact=True, timeout=8)
-    click(page, background, exact=False)
-    page.wait_for_target(("Manual DBE", "手动 DBE"), timeout=5)
+    background = ("Background · Auto GC", "背景 · 自动 GC")
+    page.wait_for_target(("Calibration · None", "校准 · 未使用"), exact=True, timeout=8)
+    details = page.wait_for_target(
+        ("Quality and dropped-frame details", "质量与丢帧详情"),
+        exact=True,
+        timeout=8,
+        scroll_into_view=True,
+    )
+    page.click(details.x, details.y)
+    page.wait_for_target(background, exact=True, timeout=8, scroll_into_view=True)
+    export = page.wait_for_target(
+        ("Save FITS + PNG", "保存 FITS + PNG"),
+        exact=True,
+        timeout=8,
+        scroll_into_view=True,
+    )
+    click(page, background, exact=True)
+    page.wait_for_target(("Manual DBE", "手动 DBE"), exact=True, timeout=5)
     click(page, ("Advanced image adjustments", "展开高级图像调节"))
     click(page, ("Protect background target", "框选需要保护的天体"))
     page.wait_for_target(("Drag a rectangle", "拖动", "拖出"), exact=False, timeout=5)
@@ -150,14 +182,16 @@ def masks(host, page, work, command):
 def recommendations(host, page, work, command):
     click(page, ("Live stacking", "实时叠加"))
     details = page.wait_for_target(("Quality and dropped-frame details", "质量与丢帧详情"),
-                                   timeout=10, scroll_into_view=True)
+                                   exact=True, timeout=10, scroll_into_view=True)
     page.click(details.x, details.y)
-    roi = page.wait_for_target(("Use 768×512 capture ROI", "使用 768×512 可启动裁切"),
-                               timeout=10, scroll_into_view=True)
+    roi_labels = ("Use 768×512 capture ROI", "使用 768×512 可启动裁切")
+    bin_labels = ("Use full-frame 2× camera binning", "使用全幅 2× 像素合并")
+    roi = page.wait_for_target(roi_labels, exact=True, timeout=10, scroll_into_view=True)
     page.screenshot(work / "recommendations.png")
     command(roi, "stack.edit", operation="USE_ROI", generation=7, target="DEEP_SKY",
             recommendedRoi=dict(x=20, y=16, width=768, height=512))
-    command(("Use full-frame 2× camera binning", "使用全幅 2× 像素合并"), "stack.edit", operation="USE_BIN",
+    bin_target = page.wait_for_target(bin_labels, exact=True, timeout=10, scroll_into_view=True)
+    command(bin_target, "stack.edit", operation="USE_BIN",
             generation=7, target="DEEP_SKY", recommendedBin=2)
     print("[PASS] Host crop and bin proposals are echoed unchanged, without starting the stack")
 
@@ -165,10 +199,11 @@ def recommendations(host, page, work, command):
 def range_planner(host, page, work, command):
     click(page, ("Live stacking", "实时叠加"))
     details = page.wait_for_target(("Quality and dropped-frame details", "质量与丢帧详情"),
-                                   timeout=10, scroll_into_view=True)
+                                   exact=True, timeout=10, scroll_into_view=True)
     page.click(details.x, details.y)
     planner = page.wait_for_target(("Stacking range", "叠加范围"), exact=True, timeout=10, scroll_into_view=True)
     page.click(planner.x, planner.y)
+    close_roi = page.wait_for_target(("Close", "关闭"), exact=True)
     page.wait_for_target(("960×720",), timeout=8)
     click(page, ("1:1",))
     page.wait_for_target(("512×512",), timeout=8)
@@ -178,11 +213,16 @@ def range_planner(host, page, work, command):
     moved = wait_until(lambda: next((c for c in commands() if c.get("centerX", 640) < 500), None),
                        timeout=5, description="Host re-planned the off-centre click")
     assert moved["aspect"] == "SQUARE" and moved["layoutRevision"] == 23, moved
-    click(page, ("Why this limit?", "为什么有限制？"))
+    why = reveal_dialog_control(page, close_roi, ("Why this limit?", "为什么有限制？"))
+    page.click(why.x, why.y)
     page.wait_for_target(("128 MiB",), timeout=5)
+    reveal_dialog_control(page, close_roi, ("128 MiB",), exact=False)
     page.screenshot(work / "range.png")
     assert all(c["operation"] == "ROI_PLAN" for c in commands()), commands()
-    click(page, ("Use this range", "使用此范围"))
+    apply = reveal_dialog_control(
+        page, close_roi, ("Use this range", "使用此范围"), direction=-1
+    )
+    page.click(apply.x, apply.y)
     page.wait_for_target(("Capture range applied.", "采集范围已应用。"), timeout=8)
     applied, = [c for c in commands() if c["operation"] != "ROI_PLAN"]
     assert applied["operation"] == "ROI_APPLY"

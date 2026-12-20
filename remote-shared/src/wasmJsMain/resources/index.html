@@ -225,6 +225,13 @@
           );
           entry.wrapper.style.opacity = visible ? "1" : "0";
           entry.wrapper.style.pointerEvents = visible ? "auto" : "none";
+          if (visible) {
+            entry.wrapper.removeAttribute("aria-hidden");
+            entry.wrapper.inert = false;
+          } else {
+            entry.wrapper.setAttribute("aria-hidden", "true");
+            entry.wrapper.inert = true;
+          }
         },
 
         call(method, args) {

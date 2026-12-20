@@ -114,7 +114,8 @@ import com.indigo.mobileobservatory.astro.StarMapFovOverlay
 import com.indigo.mobileobservatory.astro.StarMapMosaicConfig
 import com.indigo.mobileobservatory.astro.StarMapMosaicPlanner
 import com.indigo.mobileobservatory.astro.StarMapOpticsPrefs
-import com.indigo.mobileobservatory.astro.SensorAngleCalibration
+import com.indigo.mobileobservatory.astro.SensorAngleConfiguration
+import com.indigo.mobileobservatory.astro.SensorAnglePreferenceKeys
 import com.indigo.mobileobservatory.sequence.SequenceEditorMode
 import com.indigo.mobileobservatory.sequence.SequenceMosaicPanel
 import com.indigo.mobileobservatory.sequence.SequenceMosaicPlan
@@ -473,9 +474,9 @@ fun StarMapScreen(
     var phoneFollowHasSample by remember { mutableStateOf(false) }
     var sensorAngleCalibration by remember {
         mutableStateOf(
-            SensorAngleCalibration(
-                offsetDeg = prefs.getFloat(SensorAngleCalibration.OFFSET_PREF, 0f).toDouble(),
-                reversed = prefs.getBoolean(SensorAngleCalibration.REVERSED_PREF, false)
+            SensorAngleConfiguration(
+                offsetDeg = prefs.getFloat(SensorAnglePreferenceKeys.OFFSET, 0f).toDouble(),
+                reversed = prefs.getBoolean(SensorAnglePreferenceKeys.REVERSED, false)
             )
         )
     }
@@ -1090,16 +1091,18 @@ fun StarMapScreen(
         interaction = interaction.selectTarget()
     }
 
-    fun adjustImportAngle(delta: Double) {
-        val current = importAngleText.toDoubleOrNull() ?: 0.0
-        importAngleText = positionAngleText(current + delta)
-    }
+    val adjustImportAngle = rememberSensorAngleAdjuster(
+        hostClient = null,
+        sessionKey = Unit,
+        currentText = importAngleText,
+        onTextChange = { importAngleText = it }
+    )
 
-    fun updateSensorAngleCalibration(next: SensorAngleCalibration) {
+    fun updateSensorAngleCalibration(next: SensorAngleConfiguration) {
         sensorAngleCalibration = next
         prefs.edit()
-            .putFloat(SensorAngleCalibration.OFFSET_PREF, next.offsetDeg.toFloat())
-            .putBoolean(SensorAngleCalibration.REVERSED_PREF, next.reversed)
+            .putFloat(SensorAnglePreferenceKeys.OFFSET, next.offsetDeg.toFloat())
+            .putBoolean(SensorAnglePreferenceKeys.REVERSED, next.reversed)
             .apply()
     }
 
@@ -1696,9 +1699,62 @@ fun StarMapScreen(
             )
         }
     }
+    val precisionProgressVisible = precisionGotoProgress.isActive ||
+        precisionGotoProgress.phase == PrecisionGotoPhase.SUCCEEDED ||
+        precisionGotoProgress.phase == PrecisionGotoPhase.CANCELLED ||
+        precisionGotoProgress.phase == PrecisionGotoPhase.FAILED
+    val precisionProgressText = if (precisionProgressVisible) {
+        buildString {
+            append(precisionGotoProgress.message)
+            precisionGotoProgress.errorArcmin?.takeIf {
+                precisionGotoProgress.phase == PrecisionGotoPhase.CORRECTING ||
+                    precisionGotoProgress.phase == PrecisionGotoPhase.SYNCING
+            }?.let {
+                append(" · ")
+                append(context.getString(R.string.precision_goto_error_arcmin, it))
+            }
+        }
+    } else null
+    val sensorAngleInput = sensorAngleUiInput(
+        hasSelectedTarget = selectedTargetCard != null,
+        skyPositionAngleText = importAngleText,
+        configuration = sensorAngleCalibration,
+        rotatorConnected = rotatorConnected,
+        rotatorAngleDegrees = rotatorMechanicalAngleDeg,
+        solvedSkyPositionAngleDeg = lastSolvedPositionAngleDeg
+    )
+    val sensorAngleResult = rememberSensorAngleUiResult(
+        hostClient = null,
+        sessionKey = Unit,
+        input = sensorAngleInput
+    )
+    val sensorAngleComputation = sensorAngleResult.computation
+    val sensorAngle = if (selectedTargetCard != null) {
+        val solved = lastSolvedPositionAngleDeg
+        StarMapPageSensorAngle(
+            text = importAngleText,
+            previewActive = showFovOverlay && activeComputation?.mode == FovInstrumentMode.SENSOR,
+            solvedAngleText = sensorAngleComputation?.normalizedSolvedSkyPositionAngleDeg
+                ?.let(::formatSensorAngleText),
+            angleErrorDeg = if (solved != null) sensorAngleComputation?.angularErrorDeg else null,
+            rotatorConnected = rotatorConnected,
+            rotatorMechanicalAngleDeg = rotatorMechanicalAngleDeg,
+            targetMechanicalAngleDeg = if (rotatorConnected) {
+                sensorAngleComputation?.targetMechanicalAngleDeg
+            } else null,
+            calibrationOffsetDeg = sensorAngleCalibration.offsetDeg,
+            calibrationReversed = sensorAngleCalibration.reversed,
+            canCalibrateRotator = solved != null && sensorAngleComputation?.calibratedOffsetDeg != null,
+            canMoveRotator = rotatorConnected && sensorAngleComputation?.targetMechanicalAngleDeg != null,
+            canAddMosaicToSequence = showSequenceActions,
+            angularControlsEnabled = sensorAngleComputation != null,
+            hostUnavailable = sensorAngleResult.unavailable
+        )
+    } else null
     Column(Modifier.fillMaxSize()) {
         StarMapPage(
             modifier = Modifier.weight(1f).fillMaxWidth(),
+            sensorAngle = sensorAngle,
             mapContent = { mapModifier, _ -> mapContent(mapModifier) },
             selection = StarMapPageSelection(
                 target = selectedTarget?.let { target ->
@@ -1736,10 +1792,12 @@ fun StarMapScreen(
                 supportsGoto = mountConnected && mountPointingCapabilities.goto,
                 supportsSync = mountConnected && mountPointingCapabilities.sync,
                 canManualMove = mountConnected && mountPointingCapabilities.manualMove,
+                canSetSlewRate = mountConnected && mountPointingCapabilities.manualMove,
                 canHome = canHome,
                 homeEnabled = canHome,
                 moveEnabled = moveEnabled,
                 slewRate = mountSlewRate,
+                precisionProgressText = precisionProgressText,
                 followAvailable = currentFollowSource.showCurrent && resolvedObserverSite != null,
                 followMount = followMount,
                 followPhone = followPhone,
@@ -1910,199 +1968,34 @@ fun StarMapScreen(
                     hipsCache.clearCache()
                     refreshHipsCacheLabel()
                 },
+                onSensorAngleChange = { importAngleText = it },
+                onSensorAngleAdjust = adjustImportAngle,
+                onUseSolvedSensorAngle = {
+                    sensorAngleComputation?.normalizedSolvedSkyPositionAngleDeg?.let {
+                        importAngleText = formatSensorAngleText(it)
+                    }
+                },
+                onRotatorReversedChange = { reversed ->
+                    updateSensorAngleCalibration(sensorAngleCalibration.copy(reversed = reversed))
+                },
+                onCalibrateRotator = {
+                    val calibrated = sensorAngleComputation?.calibratedOffsetDeg
+                    if (calibrated != null && lastSolvedPositionAngleDeg != null) {
+                        updateSensorAngleCalibration(
+                            sensorAngleCalibration.copy(offsetDeg = calibrated)
+                        )
+                    }
+                },
+                onMoveRotatorToComposition = {
+                    sensorAngleComputation?.targetMechanicalAngleDeg?.let { onMoveRotator(it) }
+                },
+                onAddMosaicToSequence = if (showSequenceActions && selectedTargetCard != null) ({
+                    overlaysVisible = true
+                    sequenceImportPlan = sequenceMosaicPlan(requireNotNull(selectedTargetCard))
+                }) else null,
+                onPrecisionDetails = onPrecisionDetails,
                 onGlobalStopDetails = onPrecisionDetails.takeIf { precisionGotoProgress.isActive }
             ),
-            targetDetailsContent = {
-                selectedTarget?.let { target ->
-                    Text(
-                        stringResource(R.string.sequence_sensor_angle),
-                        style = MaterialTheme.typography.labelMedium
-                    )
-                    Text(
-                        stringResource(
-                            if (showFovOverlay && activeComputation?.mode == FovInstrumentMode.SENSOR) {
-                                R.string.sequence_sensor_angle_preview_active
-                            } else {
-                                R.string.sequence_sensor_angle_preview_hint
-                            }
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        OutlinedTextField(
-                            value = importAngleText,
-                            onValueChange = { importAngleText = it },
-                            suffix = { Text("°") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            modifier = Modifier.weight(1f)
-                        )
-                        OutlinedButton(
-                            onClick = { adjustImportAngle(-1.0) },
-                            contentPadding = PaddingValues(horizontal = 8.dp),
-                            modifier = Modifier.defaultMinSize(minWidth = 0.dp)
-                        ) { Text("−1°") }
-                        OutlinedButton(
-                            onClick = { adjustImportAngle(1.0) },
-                            contentPadding = PaddingValues(horizontal = 8.dp),
-                            modifier = Modifier.defaultMinSize(minWidth = 0.dp)
-                        ) { Text("+1°") }
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        listOf(0, 90, 180, 270).forEach { angle ->
-                            TextButton(
-                                onClick = { importAngleText = angle.toString() },
-                                contentPadding = PaddingValues(horizontal = 2.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .defaultMinSize(minWidth = 0.dp)
-                            ) { Text("$angle°", maxLines = 1) }
-                        }
-                    }
-                    lastSolvedPositionAngleDeg?.let { solvedAngle ->
-                        val plannedAngle = normalizePositionAngle(
-                            importAngleText.toDoubleOrNull() ?: 0.0
-                        )
-                        val error = SensorAngleCalibration.angularError(plannedAngle, solvedAngle)
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                stringResource(
-                                    R.string.fov_solved_sensor_angle,
-                                    positionAngleText(solvedAngle)
-                                ),
-                                style = MaterialTheme.typography.bodySmall,
-                                modifier = Modifier.weight(1f)
-                            )
-                            TextButton(onClick = {
-                                importAngleText = positionAngleText(solvedAngle)
-                            }) {
-                                Text(stringResource(R.string.fov_use_solved_angle))
-                            }
-                        }
-                        if (rotatorConnected && error > 1.0) {
-                            Text(
-                                stringResource(R.string.fov_sensor_angle_error, error),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.error
-                            )
-                        }
-                    }
-                    if (rotatorConnected) {
-                        val plannedAngle = normalizePositionAngle(
-                            importAngleText.toDoubleOrNull() ?: 0.0
-                        )
-                        val targetMechanical = sensorAngleCalibration.mechanicalAngle(plannedAngle)
-                        Text(
-                            stringResource(
-                                R.string.fov_rotator_angle_summary,
-                                rotatorMechanicalAngleDeg,
-                                targetMechanical,
-                                sensorAngleCalibration.offsetDeg
-                            ),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            FilterChip(
-                                selected = sensorAngleCalibration.reversed,
-                                onClick = {
-                                    updateSensorAngleCalibration(
-                                        sensorAngleCalibration.copy(
-                                            reversed = !sensorAngleCalibration.reversed
-                                        )
-                                    )
-                                },
-                                label = { Text(stringResource(R.string.fov_rotator_reverse_mapping)) }
-                            )
-                            TextButton(
-                                enabled = lastSolvedPositionAngleDeg != null,
-                                onClick = {
-                                    val solved = lastSolvedPositionAngleDeg ?: return@TextButton
-                                    updateSensorAngleCalibration(
-                                        sensorAngleCalibration.calibrated(
-                                            solved,
-                                            rotatorMechanicalAngleDeg
-                                        )
-                                    )
-                                }
-                            ) {
-                                Text(stringResource(R.string.fov_calibrate_rotator_angle))
-                            }
-                        }
-                        OutlinedButton(
-                            onClick = { onMoveRotator(targetMechanical) },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(stringResource(R.string.fov_rotate_to_composition))
-                        }
-                    }
-                    if (showSequenceActions) {
-                        OutlinedButton(
-                            onClick = {
-                                overlaysVisible = true
-                                sequenceImportPlan = sequenceMosaicPlan(target)
-                            },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                stringResource(R.string.sequence_add_from_star_map),
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-            },
-            targetProgressContent = {
-                if (precisionGotoProgress.isActive ||
-                    precisionGotoProgress.phase == PrecisionGotoPhase.SUCCEEDED ||
-                    precisionGotoProgress.phase == PrecisionGotoPhase.CANCELLED ||
-                    precisionGotoProgress.phase == PrecisionGotoPhase.FAILED
-                ) {
-                    Text(
-                        buildString {
-                            append(precisionGotoProgress.message)
-                            // Completed/check-pointing messages already include the measured error.
-                            precisionGotoProgress.errorArcmin?.takeIf {
-                                precisionGotoProgress.phase == PrecisionGotoPhase.CORRECTING ||
-                                    precisionGotoProgress.phase == PrecisionGotoPhase.SYNCING
-                            }?.let {
-                                append(" · ")
-                                append(
-                                    context.getString(
-                                        R.string.precision_goto_error_arcmin,
-                                        it
-                                    )
-                                )
-                            }
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        maxLines = 2
-                    )
-                    TextButton(onClick = onPrecisionDetails) {
-                        Text(stringResource(R.string.solve_view_capture))
-                    }
-                }
-            },
             targetFooterContent = {
                 Text(
                     stringResource(R.string.star_map_visual_sync_hint),

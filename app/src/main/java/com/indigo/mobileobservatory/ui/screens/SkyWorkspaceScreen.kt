@@ -114,6 +114,7 @@ internal fun SkyWorkspaceScreen(viewModel: CameraViewModel, selectedTarget: Star
     })
     var siteDialog by rememberSaveable { mutableStateOf(false) }
     val pageForeground = rememberPageForeground()
+    val mountConnected = mountConnectionState is com.indigo.mobileobservatory.mount.MountConnectionState.Connected
     LaunchedEffect(pageForeground) {
         // Existing permission may refresh the shared location; opening the map never prompts for it.
         if (pageForeground && PhoneSiteProvider.hasPermission(context) && savedSite?.origin != "manual") {
@@ -309,7 +310,27 @@ internal fun SkyWorkspaceScreen(viewModel: CameraViewModel, selectedTarget: Star
             }
         }
     }
-    if (siteDialog && pageForeground) ObserverSiteDialog(observerSite, onDismiss = { siteDialog = false })
+    if (siteDialog && pageForeground) {
+        ObserverSiteDialog(
+            initial = observerSite,
+            onDismiss = { siteDialog = false },
+            mountSite = mountSite,
+            showMountControls = true,
+            canReadMountSite = mountConnected && mountCapabilities.readSite && !mountBusy,
+            canWriteMountSite = mountConnected && mountCapabilities.writeSite && !mountBusy,
+            mountBusy = mountBusy,
+            onReadMountSite = {
+                if (mountConnected && mountCapabilities.readSite && !mountBusy) {
+                    viewModel.readMountSite()
+                }
+            },
+            onWriteMountSite = { site ->
+                if (mountConnected && mountCapabilities.writeSite && !mountBusy) {
+                    viewModel.syncPhoneSiteToMount(site.latitudeDeg, site.longitudeDeg)
+                }
+            }
+        )
+    }
     androidx.activity.compose.BackHandler(enabled = pageForeground && siteDialog) { siteDialog = false }
 }
 

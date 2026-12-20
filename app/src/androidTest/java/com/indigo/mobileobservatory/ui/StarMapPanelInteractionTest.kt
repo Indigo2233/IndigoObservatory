@@ -464,6 +464,11 @@ class StarMapPanelInteractionTest {
             }
         }
         waitForEngine()
+        val web = compose.runOnIdle { StarMapWebViewProbe(compose.activity.window.decorView) }
+        // Keep this UI-gating test independent of emulator sensor cadence. A stale
+        // phone sample intentionally pauses browsing follow and reports Off; that
+        // behavior is covered by scripts/tests/star-map-interaction.test.cjs.
+        web.evaluate("window.MercStarMap.setPhoneOrientation = function () { return false; }; true;")
         compose.onNodeWithContentDescription(context.getString(R.string.star_map_observing_panel)).performClick()
         compose.onNodeWithTag("sky-phone-follow").assertTextEquals(context.getString(R.string.sky_phone_follow))
         val available = (context.getSystemService(android.content.Context.SENSOR_SERVICE) as android.hardware.SensorManager)

@@ -23,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.indigo.mobileobservatory.remote.shared.resources.*
+import com.indigo.mobileobservatory.ui.components.formatDecimal
 import com.indigo.mobileobservatory.ui.model.ObservatoryVirtualObservationActions
 import com.indigo.mobileobservatory.ui.model.ObservatoryVirtualObservationUi
 import org.jetbrains.compose.resources.stringResource
@@ -80,8 +81,8 @@ fun CaptureVirtualObservationMenu(
         Text(
             stringResource(
                 Res.string.capture_virtual_errors,
-                virtual.eastDeg * 60.0,
-                virtual.upDeg * 60.0
+                formatDecimal(virtual.eastDeg * 60.0, 1),
+                formatDecimal(virtual.upDeg * 60.0, 1)
             ),
             style = MaterialTheme.typography.labelSmall
         )

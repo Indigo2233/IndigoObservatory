@@ -14,6 +14,7 @@ internal sealed interface HostStarMapFovResult {
 internal object HostStarMapFovEndpoint {
     const val PATH = StarMapHostFovRpc.PATH
     const val MAX_REQUEST_CHARS = 8_192
+    private const val SENSOR_ANGLE_OPERATION = "sensorAngle"
 
     fun compute(inputJson: String): HostStarMapFovResult {
         if (inputJson.length > MAX_REQUEST_CHARS) {
@@ -23,7 +24,18 @@ internal object HostStarMapFovEndpoint {
             return HostStarMapFovResult.Invalid("invalid star map geometry request")
         }
         return try {
-            val value = callObservatoryDomain("optics.computeFov", input) as? JSONObject
+            val operation = if (input.has("operation")) {
+                input.opt("operation") as? String
+                    ?: return HostStarMapFovResult.Invalid("invalid star map operation")
+            } else {
+                null
+            }
+            val domainOperation = when (operation) {
+                null -> "optics.computeFov"
+                SENSOR_ANGLE_OPERATION -> "optics.computeSensorAngle"
+                else -> return HostStarMapFovResult.Invalid("unsupported star map operation")
+            }
+            val value = callObservatoryDomain(domainOperation, input) as? JSONObject
                 ?: return HostStarMapFovResult.Unavailable("star map geometry response is invalid")
             HostStarMapFovResult.Ok(
                 JSONObject()

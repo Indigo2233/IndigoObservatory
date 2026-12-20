@@ -10,6 +10,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
@@ -21,7 +22,11 @@ import org.jetbrains.compose.resources.stringResource
 
 @Composable
 fun Lp750Credit(modifier: Modifier = Modifier) {
-    val uriHandler = LocalUriHandler.current
+    Lp750Credit(modifier = modifier, uriHandler = LocalUriHandler.current)
+}
+
+@Composable
+fun Lp750Credit(modifier: Modifier = Modifier, uriHandler: UriHandler) {
     val profileUrl = stringResource(Res.string.lp750_author_url)
     Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(

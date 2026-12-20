@@ -1,35 +1,146 @@
 package com.indigo.mobileobservatory.ui
 
 import java.io.File
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Guards the capture workspace against returning to two independent page layouts. */
+/** Guards the unified capture page against returning to per-platform page implementations. */
 class CapturePageSharingTest {
     private fun read(path: String): String = File(path).readText()
 
     @Test
-    fun nativeAndRemoteCapturePagesUseTheSharedPageBodyAndPreviewChrome() {
+    fun nativeAndRemoteAdaptersCallOneSharedCapturePage() {
         val native = read("src/main/java/com/indigo/mobileobservatory/ui/screens/CameraScreen.kt")
-        val shared = read("../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/ObservatoryCaptureScreen.kt")
-        val page = read("../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/ObservatoryCapturePage.kt")
+        val remote = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/ObservatoryCaptureScreen.kt"
+        )
+        val page = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/ObservatoryCapturePage.kt"
+        )
+        val platform = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/CapturePagePlatform.kt"
+        )
+        val nativePreview = read(
+            "src/main/java/com/indigo/mobileobservatory/ui/screens/AndroidCapturePageAdapter.kt"
+        )
+
         assertTrue(native.contains("ObservatoryCapturePage("))
-        assertTrue(shared.contains("ObservatoryCapturePage("))
-        assertTrue(page.contains("CapturePreviewLayout("))
-        assertTrue(page.contains("Res.string.observatory_sim_camera_badge"))
-        assertTrue(native.contains("CameraPreviewTools("))
-        assertTrue(native.contains("CaptureVirtualObservationMenu("))
-        val focusAdapter = read("src/main/java/com/indigo/mobileobservatory/ui/components/FocusAssistOverlay.kt")
-        assertTrue(focusAdapter.contains("SharedFocusAssistOverlay("))
-        assertTrue(!focusAdapter.contains("private fun FocusSelectionBar("))
-        val nativeBar = read("src/main/java/com/indigo/mobileobservatory/ui/screens/VirtualObservationControls.kt")
-        assertTrue(nativeBar.contains("SharedVirtualObservationBar("))
-        assertTrue(!nativeBar.contains("private fun VirtualObservationControls("))
-        assertTrue(shared.contains("SharedVirtualObservationBar("))
-        val nativeActions = read("src/main/java/com/indigo/mobileobservatory/ui/screens/AndroidObservatorySession.kt")
-        assertTrue(nativeActions.contains("override fun virtualObservation()"))
-        assertTrue(nativeActions.contains("override fun recommendSolarRoi("))
-        val sharedActions = read("src/main/java/com/indigo/mobileobservatory/ui/screens/AndroidCapturePreviewSharing.kt")
-        assertTrue(!sharedActions.contains("class AndroidVirtualObservationActions"))
+        assertTrue(remote.contains("ObservatoryCapturePage("))
+        assertTrue(remote.lines().size < 100)
+        assertTrue(platform.contains("data class CapturePagePlatform("))
+        assertFalse(page.contains("isWeb"))
+        assertFalse(page.contains("LocalContext"))
+
+        // The shared page owns the full native business body.
+        listOf(
+            "CapturePreviewLayout(",
+            "PortraitCaptureControls(",
+            "CaptureControlPanelHost(",
+            "ControlPanel(",
+            "CameraPreviewTools(",
+            "RecordBar(",
+            "CameraOverlayPanel(",
+            "CaptureMountPad(",
+            "SharedFocusAssistOverlay(",
+            "SharedVirtualObservationBar(",
+            "CaptureVirtualObservationMenu(",
+            "PlanetTrackingDialog(",
+            "LocalPreviewFocusMeter.current",
+            "PreviewFocusAssistSession(",
+            "focusSession.measure(",
+            "recommendSolarRoi",
+            "captureRoiSessionKey(",
+            "currentRoiSessionKey",
+            "onOpenSolarReconstruction"
+        ).forEach { marker ->
+            assertTrue("shared capture page missing $marker", page.contains(marker))
+        }
+
+        // Adapters keep only session/frame bindings; no duplicate control bars or menus.
+        listOf(
+            "RecordBar(",
+            "ControlPanel(",
+            "PortraitCaptureControls(",
+            "CameraPreviewTools(",
+            "CaptureMountPad(",
+            "CameraOverlayPanel(",
+            "CaptureVirtualObservationMenu(",
+            "SharedVirtualObservationBar(",
+            "PlanetTrackingDialog(",
+            "PreviewFocusAssistSession(",
+            "findSolarRoi("
+        ).forEach { duplicate ->
+            assertFalse("native adapter still owns $duplicate", native.contains(duplicate))
+            assertFalse("remote adapter still owns $duplicate", remote.contains(duplicate))
+        }
+        assertTrue(nativePreview.contains("LivePreview("))
+        assertTrue(remote.contains("RemoteCaptureImage("))
+    }
+
+    @Test
+    fun nativeAndRemoteCaptureActionsWirePlanetTrackingControls() {
+        val native = read(
+            "src/main/java/com/indigo/mobileobservatory/ui/screens/AndroidObservatorySession.kt"
+        )
+        val remote = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/remote/shared/RemoteObservatoryActions.kt"
+        )
+        listOf(native, remote).forEach { actions ->
+            assertTrue(actions.contains("override fun configurePlanetTracking("))
+            assertTrue(actions.contains("override fun armPlanetTracking("))
+        }
+        assertTrue(native.contains("viewModel.configurePlanetTracking(parsed, fraction, intervalMs)"))
+        assertTrue(native.contains("viewModel.armPlanetTracking()"))
+        assertTrue(remote.contains("RemoteCommands.configurePlanetTracking("))
+        assertTrue(remote.contains("RemoteCommands.armPlanetTracking()"))
+    }
+
+    @Test
+    fun captureMountPadStaysMountedForSafeReadOnlyDisabling() {
+        val page = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/ObservatoryCapturePage.kt"
+        )
+        assertTrue(page.contains("internal fun captureMountPadAvailable(state: ObservatorySessionUi)"))
+        assertTrue(page.contains("val padAvailable = captureMountPadAvailable(state)"))
+        assertTrue(page.contains("internal fun captureMountRateChangeAvailable(state: ObservatorySessionUi)"))
+        assertTrue(page.contains("captureMountPadAvailable(state) && state.mount.canSetSlewRate"))
+        assertTrue(page.contains("onRateChange = if (captureMountRateChangeAvailable(state))"))
+        assertTrue(page.contains("actions.mount.setSlewRate(rate.name)"))
+        assertFalse(page.contains("onRateChange = { actions.mount.setSlewRate(it.name) }"))
+        assertTrue(page.contains("onMoveStart = { actions.mount.startManualMove(it.name) }"))
+        assertTrue(page.contains("onMoveStop = { actions.mount.stopManualMove(it.name) }"))
+
+        val nativeMount = read(
+            "src/main/java/com/indigo/mobileobservatory/ui/screens/MountControlScreen.kt"
+        )
+        val remoteSession = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/remote/shared/RemoteObservatorySession.kt"
+        )
+        assertTrue(
+            nativeMount.contains(
+                "canSetSlewRate = writable && capabilities.manualMove && supports(\"mount.rate\")"
+            )
+        )
+        assertTrue(
+            remoteSession.contains(
+                "canSetSlewRate = writable && details.manualMove && snapshot.supports(\"mount.rate\")"
+            )
+        )
+    }
+
+    @Test
+    fun roiDraftAndRecommendationStayBoundToTheCurrentSession() {
+        val page = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/ObservatoryCapturePage.kt"
+        )
+        assertTrue(page.contains("internal data class CaptureRoiSessionKey("))
+        assertTrue(page.contains("val roiSessionKey = captureRoiSessionKey(state)"))
+        assertTrue(page.contains("val effectiveDraft = if (draftSessionKey == roiSessionKey) draft"))
+        assertTrue(page.contains("val requestId = ++solarRequestId"))
+        assertTrue(page.contains("solarJob?.cancel()"))
+        assertTrue(page.contains("currentRoiSessionKey != sessionKey"))
+        assertTrue(page.contains("solarRequestId != requestId"))
+        assertTrue(page.contains("currentRoiSessionKey.canControl"))
     }
 }

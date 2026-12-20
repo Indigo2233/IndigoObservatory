@@ -2,6 +2,7 @@ package com.indigo.mobileobservatory.ui
 
 import android.app.Application
 import android.graphics.Bitmap
+import android.os.LocaleList
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -96,7 +97,14 @@ class StackingCalibrationUiTest {
         val config = Configuration(app.resources.configuration).apply { setLocale(Locale.SIMPLIFIED_CHINESE) }
         val localized = compose.activity
         val previous = Configuration(localized.resources.configuration)
-        instrumentation.runOnMainSync { localized.resources.updateConfiguration(config, localized.resources.displayMetrics) }
+        val previousLocale = Locale.getDefault()
+        val previousLocales = LocaleList.getDefault()
+        // Compose resources resolve Locale.current from the process LocaleList.
+        instrumentation.runOnMainSync {
+            Locale.setDefault(Locale.SIMPLIFIED_CHINESE)
+            LocaleList.setDefault(LocaleList(Locale.SIMPLIFIED_CHINESE))
+            localized.resources.updateConfiguration(config, localized.resources.displayMetrics)
+        }
         val bitmap = Bitmap.createBitmap(200,80,Bitmap.Config.ARGB_8888).apply { eraseColor(0xff182033.toInt()) }
         try {
         compose.setContent {
@@ -116,7 +124,13 @@ class StackingCalibrationUiTest {
         compose.onNode(hasText(localized.getString(R.string.cancel)) and hasAnyAncestor(hasTestTag("stack-sample-loupe-card"))).performClick()
         compose.onNodeWithTag("stack-sample-loupe").assertDoesNotExist()
         compose.onNodeWithText(localized.getString(R.string.stack_dbe_count,0)).assertExists()
-        } finally { instrumentation.runOnMainSync { localized.resources.updateConfiguration(previous, localized.resources.displayMetrics) } }
+        } finally {
+            instrumentation.runOnMainSync {
+                localized.resources.updateConfiguration(previous, localized.resources.displayMetrics)
+                Locale.setDefault(previousLocale)
+                LocaleList.setDefault(previousLocales)
+            }
+        }
     }
 
     @Test fun refiningOntoAnExistingSampleDisablesAddUntilMovedAway() {
@@ -200,8 +214,10 @@ class StackingCalibrationUiTest {
             }
             compose.setContent { MobileObservatoryTheme { StackingScreen(vm, StackMode.PLANETARY, {}, {}) } }
             compose.onNodeWithText(app.getString(R.string.stack_pick_lights)).performScrollTo().performClick()
-            compose.waitUntil(10_000) { compose.onAllNodesWithText(light.name).fetchSemanticsNodes().isNotEmpty() }
-            compose.onNodeWithText(light.name).performClick()
+            val dialogFiles = hasScrollToIndexAction() and hasAnyAncestor(isDialog())
+            compose.waitUntil(10_000) { compose.onAllNodes(dialogFiles).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNode(dialogFiles).performScrollToNode(hasText(light.name))
+            compose.onNodeWithText(light.name).assertIsDisplayed().performClick()
             compose.onNodeWithText(app.getString(R.string.stack_load_fits_files, 1)).performClick()
             compose.waitUntil(10_000) { vm.stacking.task.value.phase == StackTaskPhase.READY && !vm.stacking.hasPlanetaryWork() }
             compose.onNodeWithTag("stack-deep-sky-start").performScrollTo().assertIsEnabled()
@@ -209,7 +225,6 @@ class StackingCalibrationUiTest {
             compose.onNodeWithTag("calibration-select-DARK").performScrollTo().performClick()
             compose.onNodeWithText(app.getString(R.string.stack_cal_local_fits)).performClick()
             compose.onNodeWithText(app.getString(R.string.stack_fits_files)).performClick()
-            val dialogFiles = hasScrollToIndexAction() and hasAnyAncestor(isDialog())
             compose.waitUntil(10_000) { compose.onAllNodes(dialogFiles).fetchSemanticsNodes().isNotEmpty() }
             compose.onNode(dialogFiles).performScrollToNode(hasText(dark.name))
             compose.onNodeWithText(dark.name).assertIsDisplayed().performClick()

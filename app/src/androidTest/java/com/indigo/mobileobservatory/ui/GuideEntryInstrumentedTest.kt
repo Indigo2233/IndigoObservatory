@@ -3,6 +3,8 @@ package com.indigo.mobileobservatory.ui
 import android.app.Application
 import android.content.Context
 import android.content.res.Configuration
+import android.os.LocaleList
+import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.requiredSize
@@ -131,44 +133,67 @@ class GuideEntryInstrumentedTest {
     }
 
     @Test fun narrowPortraitKeepsEveryChineseToolbarLabelWholeAtNormalAndDoubleFontSize() {
+        val previousLocale = Locale.getDefault()
+        val previousLocales = LocaleList.getDefault()
         val configuration = Configuration(compose.activity.resources.configuration).apply {
             setLocale(Locale.SIMPLIFIED_CHINESE)
         }
         val context = compose.activity.createConfigurationContext(configuration)
         val fontScale = mutableFloatStateOf(1f)
-        compose.setContent {
-            CompositionLocalProvider(
-                LocalContext provides context,
-                LocalConfiguration provides configuration,
-                LocalDensity provides Density(LocalDensity.current.density, fontScale.floatValue)
-            ) {
-                MobileObservatoryTheme {
-                    Box(Modifier.requiredSize(320.dp, 640.dp)) { GuideScreen(vm, onBack = {}) }
+        Locale.setDefault(Locale.SIMPLIFIED_CHINESE)
+        LocaleList.setDefault(LocaleList.forLanguageTags("zh-CN"))
+        try {
+            compose.setContent {
+                val resultRegistryOwner = checkNotNull(LocalActivityResultRegistryOwner.current) {
+                    "Guide test requires the activity result registry owner"
+                }
+                CompositionLocalProvider(
+                    LocalActivityResultRegistryOwner provides resultRegistryOwner,
+                    LocalContext provides context,
+                    LocalConfiguration provides configuration,
+                    LocalDensity provides Density(LocalDensity.current.density, fontScale.floatValue)
+                ) {
+                    MobileObservatoryTheme {
+                        Box(Modifier.requiredSize(320.dp, 640.dp)) { GuideScreen(vm, onBack = {}) }
+                    }
                 }
             }
-        }
-        val toolbar = hasTestTag("guide-toolbar")
-        val labels = listOf(R.string.gw_devices, R.string.gw_start_exposure, R.string.gw_auto_select,
-            R.string.gw_start_guiding, R.string.settings)
-        for (scale in listOf(1f, 2f)) {
-            compose.runOnIdle { fontScale.floatValue = scale }
-            val toolbarBounds = compose.onNode(toolbar).getUnclippedBoundsInRoot()
-            for (id in labels) {
-                val text = context.getString(id)
-                val label = compose.onNode(hasText(text) and hasAnyAncestor(toolbar), useUnmergedTree = true)
-                label.assertIsDisplayed()
-                val layouts = mutableListOf<TextLayoutResult>()
-                label.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
-                val layout = layouts.single()
-                assertEquals("$text at font scale $scale", 1, layout.lineCount)
-                assertFalse("$text overflows at font scale $scale", layout.hasVisualOverflow)
-                assertFalse("$text is ellipsized at font scale $scale", layout.isLineEllipsized(0))
-                val bounds = label.getUnclippedBoundsInRoot()
-                assertTrue("$text must fit inside the toolbar", bounds.left >= toolbarBounds.left &&
-                    bounds.top >= toolbarBounds.top && bounds.right <= toolbarBounds.right &&
-                    bounds.bottom <= toolbarBounds.bottom)
-                assertButtonInkVisible(label, layout, "$text at font scale $scale")
+            val toolbar = hasTestTag("guide-toolbar")
+            val labels = listOf(R.string.gw_devices, R.string.gw_start_exposure, R.string.gw_auto_select,
+                R.string.gw_start_guiding, R.string.settings)
+            for (scale in listOf(1f, 2f)) {
+                compose.runOnIdle { fontScale.floatValue = scale }
+                val toolbarBounds = compose.onNode(toolbar).getUnclippedBoundsInRoot()
+                for (id in labels) {
+                    val text = context.getString(id)
+                    val label = compose.onNode(hasText(text) and hasAnyAncestor(toolbar), useUnmergedTree = true)
+                    label.assertIsDisplayed()
+                    val layouts = mutableListOf<TextLayoutResult>()
+                    label.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+                    val layout = layouts.single()
+                    assertEquals("$text at font scale $scale", 1, layout.lineCount)
+                    assertFalse("$text overflows at font scale $scale", layout.hasVisualOverflow)
+                    assertFalse("$text is ellipsized at font scale $scale", layout.isLineEllipsized(0))
+                    val buttonBounds = compose.onNode(
+                        hasText(text) and hasClickAction() and hasAnyAncestor(toolbar)
+                    ).getUnclippedBoundsInRoot()
+                    assertTrue("$text button must fit inside the toolbar",
+                        buttonBounds.left >= toolbarBounds.left && buttonBounds.top >= toolbarBounds.top &&
+                            buttonBounds.right <= toolbarBounds.right &&
+                            buttonBounds.bottom <= toolbarBounds.bottom)
+                    val bounds = label.getUnclippedBoundsInRoot()
+                    assertTrue("$text must fit inside its button", bounds.left >= buttonBounds.left &&
+                        bounds.top >= buttonBounds.top && bounds.right <= buttonBounds.right &&
+                        bounds.bottom <= buttonBounds.bottom)
+                    assertTrue("$text must fit inside the toolbar", bounds.left >= toolbarBounds.left &&
+                        bounds.top >= toolbarBounds.top && bounds.right <= toolbarBounds.right &&
+                        bounds.bottom <= toolbarBounds.bottom)
+                    assertButtonInkVisible(label, layout, "$text at font scale $scale")
+                }
             }
+        } finally {
+            Locale.setDefault(previousLocale)
+            LocaleList.setDefault(previousLocales)
         }
     }
 

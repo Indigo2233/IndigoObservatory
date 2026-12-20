@@ -1,12 +1,7 @@
 package com.indigo.mobileobservatory.ui.screens
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.listSaver
@@ -49,10 +44,16 @@ import com.indigo.mobileobservatory.sequence.SequenceDraftOpen
 import com.indigo.mobileobservatory.sequence.SequenceRuntime
 import com.indigo.mobileobservatory.stacking.StackMode
 import com.indigo.mobileobservatory.ui.components.*
+import com.indigo.mobileobservatory.ui.model.ObservatoryNavigationActions
 import com.indigo.mobileobservatory.ui.navigation.ObservatoryDestination
 import com.indigo.mobileobservatory.ui.navigation.ObservatoryNavigation
+import com.indigo.mobileobservatory.ui.navigation.ObservatoryNavigationCommands
 import com.indigo.mobileobservatory.ui.navigation.ObservatoryPage
+import com.indigo.mobileobservatory.ui.navigation.ObservatoryPageBindings
+import com.indigo.mobileobservatory.ui.navigation.ObservatoryResolvedRoute
 import com.indigo.mobileobservatory.ui.navigation.ObservatoryWorkspace
+import com.indigo.mobileobservatory.ui.navigation.ObservatoryWorkspaceBackHandler
+import com.indigo.mobileobservatory.ui.navigation.ObservatoryWorkspaceRouteHost
 import com.indigo.mobileobservatory.ui.viewmodel.CameraViewModel
 import com.indigo.mobileobservatory.ui.viewmodel.UpdateViewModel
 import java.io.File
@@ -112,6 +113,8 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
     var quickDevice by rememberSaveable { mutableStateOf<String?>(null) }
     var playerFile by rememberSaveable { mutableStateOf<String?>(null) }
     var playerCategory by rememberSaveable { mutableStateOf(MediaCategory.RECENT) }
+    var playerEditFile by rememberSaveable { mutableStateOf<String?>(null) }
+    var playerStartInEdit by rememberSaveable { mutableStateOf(false) }
     var stackMode by rememberSaveable { mutableStateOf(StackMode.LIVE) }
     var pendingOpen by rememberSaveable { mutableStateOf<List<String>?>(null) }
     val savedScreens = rememberSaveableStateHolder()
@@ -265,10 +268,59 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
     val select: (ObservatoryWorkspace) -> Unit = { workspace ->
         if (workspace != navigation.workspace) settingsExits.request("workspace-${workspace.name}") { selectNow(workspace) }
     }
+    val visitWorkspaceRootState = rememberUpdatedState<(ObservatoryWorkspace) -> Unit> { target ->
+        if (target == ObservatoryWorkspace.CAPTURE) visitCamera()
+        else {
+            val apply = {
+                focus.clearFocus()
+                navigation = navigation.visitRoot(target)
+                viewModel.stacking.leave()
+            }
+            if (target != navigation.workspace) {
+                settingsExits.request("workspace-${target.name}", apply)
+            } else {
+                apply()
+            }
+        }
+    }
+    val openRouteState = rememberUpdatedState<(ObservatoryDestination, String?, String?) -> Unit> {
+            destination, argument, category ->
+        if (destination == ObservatoryDestination.PLAYER) {
+            playerFile = argument
+            playerCategory = category?.let { runCatching { MediaCategory.valueOf(it) }.getOrNull() }
+                ?: MediaCategory.RECENT
+            playerEditFile = null
+            playerStartInEdit = false
+        }
+        requestOpen(destination, argument, category)
+    }
+    val selectRouteState = rememberUpdatedState<(ObservatoryWorkspace) -> Unit> { select(it) }
+    val closeRouteState = rememberUpdatedState<() -> Unit> { back() }
+    val routeActions: ObservatoryNavigationActions = remember {
+        object : ObservatoryNavigationCommands() {
+            override fun openRoute(destination: ObservatoryDestination, argument: String?, category: String?) {
+                openRouteState.value(destination, argument, category)
+            }
+
+            override fun selectWorkspaceRoute(workspace: ObservatoryWorkspace) {
+                selectRouteState.value(workspace)
+            }
+
+            override fun visitWorkspaceRootRoute(workspace: ObservatoryWorkspace) {
+                visitWorkspaceRootState.value(workspace)
+            }
+
+            override fun closePageRoute() {
+                closeRouteState.value()
+            }
+        }
+    }
     LaunchedEffect(mediaNavigationRequest?.id) {
         mediaNavigationRequest?.let { request ->
             playerFile = request.filePath
             playerCategory = MediaCategory.RECENT
+            playerEditFile = null
+            playerStartInEdit = false
             if (request.filePath == null && navigation.current == null) select(ObservatoryWorkspace.MEDIA)
             else open(ObservatoryDestination.PLAYER)
             onMediaNavigationConsumed(request.id)
@@ -278,6 +330,7 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
     LaunchedEffect(playerRequested) {
         if (playerRequested) {
             playerFile = null; playerCategory = MediaCategory.RECENT
+            playerEditFile = null; playerStartInEdit = false
             open(ObservatoryDestination.PLAYER)
             viewModel.closePlayer()
         }
@@ -305,7 +358,7 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
     val useWebMap = BuildConfig.STELLARIUM_ENABLED && !nativeMapRequested
     val showRoot = navigation.current == null || navigation.current == ObservatoryDestination.SOLVED_FRAMING
     // Registered before child handlers: inner cards, modes, editors and drawers win first.
-    BackHandler(enabled = navigation.canGoBack) { back() }
+    ObservatoryWorkspaceBackHandler(navigation) { back() }
     val updateViewModel: UpdateViewModel = viewModel()
     val updateState by updateViewModel.state.collectAsStateWithPageLifecycle()
     UpdateAvailableDialog(updateState, updateViewModel::downloadAndInstall,
@@ -368,7 +421,7 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
                                 if (page == null) navigation.current == null else page == navigation.pages.lastOrNull())
                             ObservatoryPageHost(visible, irisPage) {
                                 savedScreens.SaveableStateProvider(screenKey) {
-                                    ObservatoryContent(viewModel, solarScanViewModel, pageNavigation, portrait, target,
+                                    ObservatoryContent(viewModel, solarScanViewModel, pageNavigation, routeActions, portrait, target,
                                         if (page?.destination == ObservatoryDestination.STACK) page.argument?.let(StackMode::valueOf) ?: stackMode else stackMode,
                                         if (page?.destination == ObservatoryDestination.PLAYER) page.argument else null,
                                         if (page?.destination == ObservatoryDestination.PLAYER) page.category?.let(MediaCategory::valueOf) ?: MediaCategory.RECENT else MediaCategory.RECENT,
@@ -396,7 +449,27 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
                                             prior.filter { old -> navigation.allPages.none { it.id == old.id } }
                                                 .forEach { savedScreens.removeState("page-${it.id}") }
                                         },
-                                        onPlayer = { file, category -> playerFile = file?.absolutePath; playerCategory = category; open(ObservatoryDestination.PLAYER) },
+                                        onPlayer = { file, category ->
+                                            playerFile = file?.absolutePath
+                                            playerCategory = category
+                                            playerEditFile = null
+                                            playerStartInEdit = false
+                                            open(ObservatoryDestination.PLAYER)
+                                        },
+                                        onEditPlayer = { file, category ->
+                                            playerFile = file.absolutePath
+                                            playerCategory = category
+                                            playerEditFile = file.absolutePath
+                                            playerStartInEdit = true
+                                            open(ObservatoryDestination.PLAYER)
+                                        },
+                                        startInEdit = playerStartInEdit &&
+                                            page?.destination == ObservatoryDestination.PLAYER &&
+                                            page.argument == playerEditFile,
+                                        onStartInEditConsumed = {
+                                            playerStartInEdit = false
+                                            playerEditFile = null
+                                        },
                                         onDeviceControl = { key -> quickDevice = key })
                                 }
                             }
@@ -549,7 +622,8 @@ private fun irisSequenceOpener(runtime: SequenceRuntime, stillEnabled: () -> Boo
 private fun ObservatoryContent(
     vm: CameraViewModel,
     solarScanViewModel: com.indigo.mobileobservatory.ui.viewmodel.SolarScanViewModel,
-    navigation: ObservatoryNavigation, portrait: Boolean, target: StarMapTarget?, stackMode: StackMode,
+    navigation: ObservatoryNavigation, routeActions: ObservatoryNavigationActions,
+    portrait: Boolean, target: StarMapTarget?, stackMode: StackMode,
     playerFile: String?, playerCategory: MediaCategory, redNightMode: Boolean,
     open: (ObservatoryDestination) -> Unit, back: () -> Unit, select: (ObservatoryWorkspace) -> Unit,
     chooseTarget: (StarMapTarget) -> Unit, pushTo: (StarMapTarget) -> Unit, openStack: (StackMode) -> Unit,
@@ -563,7 +637,10 @@ private fun ObservatoryContent(
     solvedFraming: SolvedFrameFraming?,
     onViewFraming: (SolvedFrameFraming) -> Unit,
     onPlayer: (File?, MediaCategory) -> Unit,
-    onDeviceControl: (String) -> Unit
+    onDeviceControl: (String) -> Unit,
+    onEditPlayer: ((File, MediaCategory) -> Unit)? = null,
+    startInEdit: Boolean = false,
+    onStartInEditConsumed: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val pointingPreferences = remember(context) { context.getSharedPreferences("mobile_observatory", android.content.Context.MODE_PRIVATE) }
@@ -613,133 +690,143 @@ private fun ObservatoryContent(
             observation.stamp.utcMidpointMs, observation.stamp.utcMidpointMs, observation.uncertaintyDeg,
             true, observationId = observation.id, positionAngleDeg = pa)
     } }
-    when (navigation.current) {
-        ObservatoryDestination.SETTINGS -> SettingsScreen(vm, back)
-        ObservatoryDestination.PREPARATION -> ObservingPreparationScreen(open, back)
-        ObservatoryDestination.POINTING_SETUP -> CalibrationWizardScreen(viewModel = vm, onBack = back,
-            opticsConfiguration = opticsConfiguration,
-            remountRelationId = navigation.pages.last().argument, remountCameraId = navigation.pages.last().category,
-            initialSource = if (navigation.pages.last().argument == null && preferredPointingSource == FieldGuideSource.AUXILIARY)
-                PointingCameraSource.AUXILIARY else PointingCameraSource.PHONE,
-            onPlateSolve = { open(ObservatoryDestination.PLATE_SOLVE) }, onDeviceControl = onDeviceControl,
-            onGuide = { open(ObservatoryDestination.GUIDE) })
-        ObservatoryDestination.AUXILIARY_CALIBRATION -> CalibrationWizardScreen(viewModel = vm, onBack = back,
-            opticsConfiguration = opticsConfiguration, initialSource = PointingCameraSource.AUXILIARY,
-            onPlateSolve = { open(ObservatoryDestination.PLATE_SOLVE) }, onDeviceControl = onDeviceControl,
-            onGuide = { open(ObservatoryDestination.GUIDE) })
-        ObservatoryDestination.PLATE_SOLVE -> {
-            val remotePlateState by vm.remoteClient.state.collectAsStateWithPageLifecycle()
-            val page = navigation.pages.lastOrNull()
-            val remoteCategory = page?.category
-            val useRemotePlateSolve = remotePlateState.isRemoteActive &&
-                "plate.solve" in remotePlateState.capabilities &&
-                (remoteCategory == "current-frame" ||
-                    remoteCategory?.startsWith("remote-file:") == true ||
-                    page?.argument?.startsWith("f-") == true ||
-                    page?.argument == null)
-            if (useRemotePlateSolve) {
-                val source = when {
-                    remoteCategory == "current-frame" -> RemotePlateSolveSource.CurrentFrame
-                    remoteCategory?.startsWith("remote-file:") == true && page?.argument != null ->
-                        RemotePlateSolveSource.HostFile(
-                            page.argument!!,
-                            remoteCategory.removePrefix("remote-file:").ifBlank { page.argument!! }
-                        )
-                    page?.argument?.startsWith("f-") == true ->
-                        RemotePlateSolveSource.HostFile(page.argument!!, page.argument!!)
-                    else -> null
+    val routeBindings = object : ObservatoryPageBindings {
+        @Composable
+        override fun workspace(route: ObservatoryResolvedRoute) {
+            when (route.workspace) {
+                ObservatoryWorkspace.CAPTURE -> CaptureWorkspaceScreen(vm, portrait,
+                    onPlateSolve = { routeActions.openPlateSolve() },
+                    onFindWithScope = { routeActions.openFindWithScope() },
+                    onTargets = { routeActions.openTargetLibrary() },
+                    onSequence = { routeActions.openSequence() },
+                    onSolarScan = { openSolar(SolarTab.HARDWARE) },
+                    onSolarReconstruction = { openSolar(SolarTab.RECONSTRUCT) },
+                    onCurrentFrameSolve = onCurrentFrameSolve)
+                ObservatoryWorkspace.STAR_MAP -> SkyWorkspaceScreen(vm, target, redNightMode, useWebMap, setWebMap,
+                    onTargets = { routeActions.openTargetLibrary() },
+                    onPreparation = { routeActions.openPreparation() }, onPushTo = pushTo,
+                    onOpenPushTo = { routeActions.openPushTo() },
+                    onTargetSelected = chooseTarget, onBack = back, pointingSources = pointingSources,
+                    solvedFraming = solvedFraming,
+                    onReturnToCameraPreview = { select(ObservatoryWorkspace.CAPTURE) },
+                    opticalPathIds = mapOf(com.indigo.mobileobservatory.astro.OpticsTrainId.PRIMARY to "primary",
+                        com.indigo.mobileobservatory.astro.OpticsTrainId.SECONDARY to "secondary"),
+                    onOpticalPathInvalidated = { train, reason ->
+                        vm.pointingRepository.invalidateOpticalPath(train.prefValue(), reason.name)
+                    })
+                ObservatoryWorkspace.MEDIA -> AndroidMediaWorkspace(
+                    viewModel = vm,
+                    solarScanViewModel = solarScanViewModel,
+                    onOpenFile = { file, category -> onPlayer(file, category) },
+                    onEditFile = { file, category ->
+                        if (onEditPlayer != null) onEditPlayer(file, category)
+                        else onPlayer(file, category)
+                    },
+                    onPostStackFile = mediaStackAction(vm) { open(ObservatoryDestination.STACK) },
+                    onPlateSolveFile = { file -> openPlateSolve(file.absolutePath, null) },
+                    onOpenCamera = visitCamera,
+                    onBack = back
+                )
+                ObservatoryWorkspace.EQUIPMENT -> AndroidEquipmentWorkspace(
+                    viewModel = vm,
+                    solarScanViewModel = solarScanViewModel,
+                    navigation = routeActions
+                )
+                ObservatoryWorkspace.TOOLS -> BoxWithConstraints(Modifier.fillMaxSize()) {
+                    ToolsScreen(
+                        onOpenPlateSolve = { routeActions.openPlateSolve() },
+                        onOpenPolarAlignment = { routeActions.openPolarSolve() },
+                        onOpenGuide = { routeActions.openGuide() },
+                        onOpenPlayer = { onPlayer(null, MediaCategory.RECENT) },
+                        showSequenceEntry = SequenceFeature.ENABLED,
+                        onOpenSequence = { routeActions.openSequence() },
+                        onOpenStacking = { openStack(StackMode.PLANETARY) },
+                        onOpenLiveStacking = { openStack(StackMode.LIVE) },
+                        onOpenSolarScan = { routeActions.openSolarScan() },
+                        wideLayout = maxWidth >= 600.dp
+                    )
                 }
-                RemotePlateSolveScreen(
-                    remoteClient = vm.remoteClient,
-                    remoteState = remotePlateState,
-                    initialSource = source,
-                    autoSolve = remoteCategory == "current-frame",
-                    mountCoordinates = coordinates,
-                    cameraInfo = cameraInfo,
-                    cameraFrameHints = cameraFrameHints,
-                    onSolved = vm::recordPlateSolveResult,
-                    onViewFraming = onViewFraming,
-                    onBack = back
-                )
+            }
+        }
+
+        @Composable
+        override fun settings(route: ObservatoryResolvedRoute, onBack: () -> Unit) {
+            SettingsScreen(vm, onBack)
+        }
+
+        @Composable
+        override fun targets(route: ObservatoryResolvedRoute, onBack: () -> Unit) {
+            TargetLibraryScreen(onBack = onBack,
+                captureTargetName = if (route.navigation.workspace == ObservatoryWorkspace.CAPTURE)
+                    vm.captureSelection.collectAsStateWithPageLifecycle().value.targetName else null,
+                onGuideTo = { obj -> pushTo(StarMapTarget("${obj.id} · ${obj.name}", obj.raHours, obj.decDeg, "J2000")) },
+                onSelectTarget = { obj ->
+                    chooseTarget(StarMapTarget("${obj.id} · ${obj.name}", obj.raHours, obj.decDeg, "J2000"))
+                    onBack()
+                },
+                onSelectSolarSystemTarget = if (route.navigation.workspace == ObservatoryWorkspace.CAPTURE) { name ->
+                    // Capture presets identify the subject only; pointing requires an observed sky position.
+                    vm.setTargetName(name)
+                    onBack()
+                } else null,
+                onAddToSequence = { obj -> vm.addSequenceSkyTarget("${obj.id} · ${obj.name}", obj.raHours, obj.decDeg) },
+                showSequenceActions = SequenceFeature.ENABLED)
+        }
+
+        @Composable
+        override fun player(route: ObservatoryResolvedRoute, onBack: () -> Unit) {
+            PlayerScreen(vm.getRecordingsDir(), vm.getCapturesDir(), coordinates,
+                onStackFile = mediaStackAction(vm) { open(ObservatoryDestination.STACK) },
+                onSolarScanFile = { file -> solarScanViewModel.selectSource(file); openSolar(SolarTab.RECONSTRUCT) },
+                initialFile = playerFile?.let(::File), initialCategory = playerCategory,
+                excludeFile = vm.getActiveRecordingFile(), onBack = onBack,
+                onFramesEdited = vm.stacking::refreshEditedSource,
+                isRecordingFile = { it.absoluteFile == vm.getActiveRecordingFile()?.absoluteFile },
+                remoteClient = vm.remoteClient,
+                onRemotePlateSolve = { entry ->
+                    openPlateSolve(entry.id, "remote-file:${entry.name}")
+                },
+                startInEdit = startInEdit,
+                onStartInEditConsumed = onStartInEditConsumed
+            )
+        }
+
+        @Composable
+        override fun preparation(route: ObservatoryResolvedRoute, onBack: () -> Unit) {
+            NativePreparationRoute(vm, solarScanViewModel, routeActions, onBack)
+        }
+
+        @Composable
+        override fun pointingCalibration(route: ObservatoryResolvedRoute, onBack: () -> Unit) {
+            if (route.page?.destination == ObservatoryDestination.AUXILIARY_CALIBRATION) {
+                CalibrationWizardScreen(viewModel = vm, onBack = onBack,
+                    opticsConfiguration = opticsConfiguration, initialSource = PointingCameraSource.AUXILIARY,
+                    onPlateSolve = { open(ObservatoryDestination.PLATE_SOLVE) }, onDeviceControl = onDeviceControl,
+                    onGuide = { open(ObservatoryDestination.GUIDE) })
             } else {
-                PlateSolveScreen(
-                    initialFile = page?.argument?.let(::File),
-                    autoSolve = remoteCategory == "current-frame",
-                    mountCoordinates = coordinates,
-                    cameraInfo = cameraInfo,
-                    cameraFrameHints = cameraFrameHints,
-                    onSolved = vm::recordPlateSolveResult,
-                    recordingsDir = vm.getRecordingsDir(),
-                    capturesDir = vm.getCapturesDir(),
-                    excludeFile = vm.getActiveRecordingFile(),
-                    onViewFraming = onViewFraming,
-                    onBack = back
-                )
+                val page = route.page
+                CalibrationWizardScreen(viewModel = vm, onBack = onBack,
+                    opticsConfiguration = opticsConfiguration,
+                    remountRelationId = page?.argument, remountCameraId = page?.category,
+                    initialSource = if (page?.argument == null && preferredPointingSource == FieldGuideSource.AUXILIARY)
+                        PointingCameraSource.AUXILIARY else PointingCameraSource.PHONE,
+                    onPlateSolve = { open(ObservatoryDestination.PLATE_SOLVE) }, onDeviceControl = onDeviceControl,
+                    onGuide = { open(ObservatoryDestination.GUIDE) })
             }
         }
-        ObservatoryDestination.POLAR_ALIGNMENT -> {
-            val remoteClientState by vm.remoteClient.state.collectAsStateWithPageLifecycle()
-            val remotePolarSolve: (suspend (RemotePolarSolveRequest) ->
-                com.indigo.mobileobservatory.polar.RemotePolarSolveOutcome)? =
-                if (remoteClientState.isRemoteActive && "polar.solve" in remoteClientState.capabilities) {
-                    { request -> vm.remoteClient.captureAndSolvePolarSample(request) }
-                } else null
-            val virtual by vm.virtualObservation.collectAsStateWithHostLifecycle()
-            val site by vm.mountSite.collectAsStateWithHostLifecycle()
-            val busy by vm.mountBusy.collectAsStateWithHostLifecycle()
-            val moveStatus by vm.mountMoveStatus.collectAsStateWithHostLifecycle()
-            val stopSignal by vm.mountStopSignal.collectAsStateWithHostLifecycle()
-            val polarCoordinates by vm.mountCoordinates.collectAsStateWithHostLifecycle()
-            val polarConnection by vm.connectionState.collectAsStateWithHostLifecycle()
-            val polarRoi by vm.roi.collectAsStateWithHostLifecycle()
-            val polarBinning by vm.binning.collectAsStateWithHostLifecycle()
-            val exposureMin by vm.cameraExposureMinUs.collectAsStateWithHostLifecycle()
-            val exposureMax by vm.cameraExposureMaxUs.collectAsStateWithHostLifecycle()
-            val capturePreview by vm.capturePreviewFrame.collectAsStateWithPageLifecycle()
-            val preview = capturePreview?.bitmap
-            val exposure by vm.exposureUs.collectAsStateWithHostLifecycle()
-            val polarCameraInfo = (polarConnection as? ConnectionState.Connected)?.info
-            val polarFrameHints = remember(polarConnection, polarRoi, polarBinning, roiSensorScale) {
-                PlateSolveOptics.cameraHints(polarCameraInfo, polarRoi, roiSensorScale, polarBinning)
-            }
-            key(virtual) { PolarAlignmentScreen(mountCoordinates = polarCoordinates, mountSite = site, mountBusy = busy,
-                mountMoveStatus = moveStatus, mountStopSignal = stopSignal, cameraInfo = polarCameraInfo,
-                cameraFrameHints = polarFrameHints,
-                cameraConnected = polarConnection is ConnectionState.Connected, cameraPreviewBitmap = preview,
-                cameraExposureUs = exposure, cameraExposureMinUs = exposureMin,
-                cameraExposureMaxUs = exposureMax,
-                cameraPreviewSettings = vm.cameraPreviewSettings(),
-                solver = virtual, simulation = virtual != null,
-                remoteSolve = remotePolarSolve,
-                onReadMountSite = vm::readMountSite, onSyncPhoneSiteToMount = vm::syncPhoneSiteToMount,
-                onMoveMountRaBy = vm::moveMountRaBy, onStopMountRaMove = vm::stopMountRaMove,
-                onEnsureMountTracking = vm::ensureMountTracking,
-                onCaptureFits = { requested -> vm.captureTempFitsForPlateSolve(requested) }, onBack = back) }
-        }
-        ObservatoryDestination.GUIDE -> GuideScreen(vm, back)
-        ObservatoryDestination.TARGETS -> TargetLibraryScreen(onBack = back,
-            captureTargetName = if (navigation.workspace == ObservatoryWorkspace.CAPTURE)
-                vm.captureSelection.collectAsStateWithPageLifecycle().value.targetName else null,
-            onGuideTo = { obj -> pushTo(StarMapTarget("${obj.id} · ${obj.name}", obj.raHours, obj.decDeg, "J2000")) },
-            onSelectTarget = { obj -> chooseTarget(StarMapTarget("${obj.id} · ${obj.name}", obj.raHours, obj.decDeg, "J2000")); back() },
-            onSelectSolarSystemTarget = if (navigation.workspace == ObservatoryWorkspace.CAPTURE) { name ->
-                // Capture presets identify the subject only; pointing requires an observed sky position.
-                vm.setTargetName(name)
-                back()
-            } else null,
-            onAddToSequence = { obj -> vm.addSequenceSkyTarget("${obj.id} · ${obj.name}", obj.raHours, obj.decDeg) },
-            showSequenceActions = SequenceFeature.ENABLED)
-        ObservatoryDestination.PUSH_TO, ObservatoryDestination.PUSH_TO_AUXILIARY -> {
+
+        @Composable
+        override fun pushTo(route: ObservatoryResolvedRoute, onBack: () -> Unit) {
             // Freeze the chosen object's identity. The guide resolves moving bodies at observation time.
             var taskTarget by rememberSaveable(stateSaver = TargetSaver) { mutableStateOf(frozenTaskTarget(target)) }
             // Checking a bright star borrows the guide. The observing target and active tasks keep their identity.
             var checkStar by rememberSaveable(stateSaver = TargetSaver) { mutableStateOf<StarMapTarget?>(null) }
-            val guideBack: () -> Unit = { if (checkStar != null) checkStar = null else back() }
+            val guideBack: () -> Unit = { if (checkStar != null) checkStar = null else onBack() }
             val checkWithStar: ((com.indigo.mobileobservatory.catalog.CatalogObject) -> Unit)? =
                 if (checkStar != null || taskTarget == null) null else { star ->
                     checkStar = StarMapTarget(star.name, star.raHours, star.decDeg, "J2000")
                 }
-            val legacyAuxiliary = navigation.current == ObservatoryDestination.PUSH_TO_AUXILIARY
+            val legacyAuxiliary = route.page?.destination == ObservatoryDestination.PUSH_TO_AUXILIARY
             val available = rememberFieldGuideAvailability(vm, opticsConfiguration,
                 vm.primaryReferenceCameraId().takeIf { connection is ConnectionState.Connected },
                 vm.auxiliaryReferenceCameraId().takeIf { guideConnection is ConnectionState.Connected })
@@ -813,120 +900,178 @@ private fun ObservatoryContent(
                         onTargetChanged = changeTarget, onCheckStar = checkWithStar, returnTargetName = returnTargetName)
                     FieldGuideSource.PHONE -> PushToScreen(onBack = guideBack, pointingRepository = vm.pointingRepository,
                         onRemountCheck = openRemountCheck,
-                        calibrationPageOpen = navigation.allPages.any { it.destination == ObservatoryDestination.POINTING_SETUP ||
-                            it.destination == ObservatoryDestination.AUXILIARY_CALIBRATION },
-                        opticsConfiguration = opticsConfiguration, onCalibration = { open(ObservatoryDestination.POINTING_SETUP) },
+                        calibrationPageOpen = route.navigation.allPages.any {
+                            it.destination == ObservatoryDestination.POINTING_SETUP ||
+                                it.destination == ObservatoryDestination.AUXILIARY_CALIBRATION
+                        },
+                        opticsConfiguration = opticsConfiguration,
+                        onCalibration = { open(ObservatoryDestination.POINTING_SETUP) },
                         sourceOptions = options, initialTargetName = chosen?.name, initialSolarBody = chosen?.solarBody,
                         targetRaHours = chosen?.raHours ?: 0.0, targetDecDeg = chosen?.decDegrees ?: 0.0,
                         onTargetChanged = changeTarget, onCheckStar = checkWithStar, returnTargetName = returnTargetName)
                 }
             }
         }
-        ObservatoryDestination.PHONE_DEBUG -> PhoneCameraDebugScreen(back)
-        ObservatoryDestination.SEQUENCE -> if (SequenceFeature.ENABLED) SequenceScreen(vm, redNightMode,
-            onOpenGuiding = { open(ObservatoryDestination.GUIDE) }, onOpenAccessories = { select(ObservatoryWorkspace.EQUIPMENT) })
-        ObservatoryDestination.STACK -> StackingScreen(vm, stackMode, onBack = back,
-            onCamera = visitCamera,
-            onOpenResult = { onPlayer(it, MediaCategory.STACK_RESULTS) })
-        ObservatoryDestination.PLAYER -> PlayerScreen(vm.getRecordingsDir(), vm.getCapturesDir(), coordinates,
-            onStackFile = mediaStackAction(vm) { open(ObservatoryDestination.STACK) },
-            onSolarScanFile = { file -> solarScanViewModel.selectSource(file); openSolar(SolarTab.RECONSTRUCT) },
-            initialFile = playerFile?.let(::File), initialCategory = playerCategory,
-            excludeFile = vm.getActiveRecordingFile(), onBack = back,
-            onFramesEdited = vm.stacking::refreshEditedSource,
-            isRecordingFile = { it.absoluteFile == vm.getActiveRecordingFile()?.absoluteFile },
-            remoteClient = vm.remoteClient,
-            onRemotePlateSolve = { entry ->
-                openPlateSolve(entry.id, "remote-file:${entry.name}")
-            })
-        ObservatoryDestination.SOLAR_SCAN -> {
-            SolarScanScreen(
-                viewModel = solarScanViewModel,
-                camera = vm,
-                onBack = back,
-                onOpenResult = { file ->
-                    onPlayer(file, MediaCategory.RECENT)
-                },
-                busySource = vm.getActiveRecordingFile(),
-                selectedTab = SolarTab.entries.firstOrNull { it.name == navigation.pages.lastOrNull()?.category },
-                onTabSelected = onSolarTabSelected
-            )
-        }
-        ObservatoryDestination.SOLVED_FRAMING, ObservatoryDestination.WORKSPACE_ROOT -> Unit // Reuse the composed root.
-        null -> when (navigation.workspace) {
-            ObservatoryWorkspace.CAPTURE -> CaptureWorkspaceScreen(vm, portrait,
-                onPlateSolve = { open(ObservatoryDestination.PLATE_SOLVE) },
-                onFindWithScope = { open(ObservatoryDestination.PUSH_TO) },
-                onTargets = { open(ObservatoryDestination.TARGETS) },
-                onSequence = { open(ObservatoryDestination.SEQUENCE) },
-                onSolarScan = { openSolar(SolarTab.HARDWARE) },
-                onSolarReconstruction = { openSolar(SolarTab.RECONSTRUCT) },
-                onCurrentFrameSolve = onCurrentFrameSolve)
-            ObservatoryWorkspace.STAR_MAP -> SkyWorkspaceScreen(vm, target, redNightMode, useWebMap, setWebMap,
-                onTargets = { open(ObservatoryDestination.TARGETS) },
-                onPreparation = { open(ObservatoryDestination.PREPARATION) }, onPushTo = pushTo,
-                onOpenPushTo = { open(ObservatoryDestination.PUSH_TO) },
-                onTargetSelected = chooseTarget, onBack = back, pointingSources = pointingSources,
-                solvedFraming = solvedFraming,
-                onReturnToCameraPreview = { select(ObservatoryWorkspace.CAPTURE) },
-                opticalPathIds = mapOf(com.indigo.mobileobservatory.astro.OpticsTrainId.PRIMARY to "primary",
-                    com.indigo.mobileobservatory.astro.OpticsTrainId.SECONDARY to "secondary"),
-                onOpticalPathInvalidated = { train, reason -> vm.pointingRepository.invalidateOpticalPath(train.prefValue(), reason.name) })
-            ObservatoryWorkspace.MEDIA -> AndroidMediaWorkspace(
-                viewModel = vm,
-                solarScanViewModel = solarScanViewModel,
-                onOpenFile = { file, category -> onPlayer(file, category) },
-                onPostStackFile = mediaStackAction(vm) { open(ObservatoryDestination.STACK) },
-                onPlateSolveFile = { file -> openPlateSolve(file.absolutePath, null) },
-                onOpenCamera = visitCamera,
-                onBack = back
-            )
-            ObservatoryWorkspace.EQUIPMENT -> AndroidEquipmentWorkspace(
-                viewModel = vm,
-                solarScanViewModel = solarScanViewModel,
-                onOpenCamera = visitCamera,
-                onOpenOptics = { open(ObservatoryDestination.POINTING_SETUP) },
-                onOpenGuide = { open(ObservatoryDestination.GUIDE) },
-                onOpenStarMap = { select(ObservatoryWorkspace.STAR_MAP) },
-                onBack = back
-            )
-            ObservatoryWorkspace.TOOLS -> BoxWithConstraints(Modifier.fillMaxSize()) {
-                ToolsScreen(
-                    onOpenPlateSolve = { open(ObservatoryDestination.PLATE_SOLVE) },
-                    onOpenPolarAlignment = { open(ObservatoryDestination.POLAR_ALIGNMENT) },
-                    onOpenGuide = { open(ObservatoryDestination.GUIDE) },
-                    onOpenPlayer = { onPlayer(null, MediaCategory.RECENT) },
-                    showSequenceEntry = SequenceFeature.ENABLED,
-                    onOpenSequence = { open(ObservatoryDestination.SEQUENCE) },
-                    onOpenStacking = { openStack(StackMode.PLANETARY) },
-                    onOpenLiveStacking = { openStack(StackMode.LIVE) },
-                    onOpenSolarScan = { open(ObservatoryDestination.SOLAR_SCAN) },
-                    wideLayout = maxWidth >= 600.dp
+
+        @Composable
+        override fun plateSolve(route: ObservatoryResolvedRoute, onBack: () -> Unit) {
+            val remotePlateState by vm.remoteClient.state.collectAsStateWithPageLifecycle()
+            val page = route.page
+            val remoteCategory = page?.category
+            val useRemotePlateSolve = remotePlateState.isRemoteActive &&
+                "plate.solve" in remotePlateState.capabilities &&
+                (remoteCategory == "current-frame" ||
+                    remoteCategory?.startsWith("remote-file:") == true ||
+                    page?.argument?.startsWith("f-") == true ||
+                    page?.argument == null)
+            if (useRemotePlateSolve) {
+                val source = when {
+                    remoteCategory == "current-frame" -> RemotePlateSolveSource.CurrentFrame
+                    remoteCategory?.startsWith("remote-file:") == true && page?.argument != null ->
+                        RemotePlateSolveSource.HostFile(
+                            page.argument!!,
+                            remoteCategory.removePrefix("remote-file:").ifBlank { page.argument!! }
+                        )
+                    page?.argument?.startsWith("f-") == true ->
+                        RemotePlateSolveSource.HostFile(page.argument!!, page.argument!!)
+                    else -> null
+                }
+                RemotePlateSolveScreen(
+                    remoteClient = vm.remoteClient,
+                    remoteState = remotePlateState,
+                    initialSource = source,
+                    autoSolve = remoteCategory == "current-frame",
+                    mountCoordinates = coordinates,
+                    cameraInfo = cameraInfo,
+                    cameraFrameHints = cameraFrameHints,
+                    onSolved = vm::recordPlateSolveResult,
+                    onViewFraming = onViewFraming,
+                    onBack = onBack
+                )
+            } else {
+                PlateSolveScreen(
+                    initialFile = page?.argument?.let(::File),
+                    autoSolve = remoteCategory == "current-frame",
+                    mountCoordinates = coordinates,
+                    cameraInfo = cameraInfo,
+                    cameraFrameHints = cameraFrameHints,
+                    onSolved = vm::recordPlateSolveResult,
+                    recordingsDir = vm.getRecordingsDir(),
+                    capturesDir = vm.getCapturesDir(),
+                    excludeFile = vm.getActiveRecordingFile(),
+                    onViewFraming = onViewFraming,
+                    onBack = onBack
                 )
             }
         }
-    }
-}
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun ObservingPreparationScreen(open: (ObservatoryDestination) -> Unit, onBack: () -> Unit) {
-    Scaffold(topBar = { TopAppBar(title = { Text(stringResource(R.string.wf_preparation)) },
-        navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, stringResource(R.string.back)) } }) }) { padding ->
-        Column(Modifier.padding(padding).padding(16.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Button(onClick = { open(ObservatoryDestination.PUSH_TO) }, modifier = Modifier.fillMaxWidth()) {
-                Text(stringResource(R.string.sse_find_with_scope))
+        @Composable
+        override fun solvedFraming(route: ObservatoryResolvedRoute, onBack: () -> Unit) = Unit
+
+        @Composable
+        override fun polarAlignment(route: ObservatoryResolvedRoute, onBack: () -> Unit) {
+            val remoteClientState by vm.remoteClient.state.collectAsStateWithPageLifecycle()
+            val remotePolarSolve: (suspend (RemotePolarSolveRequest) ->
+                com.indigo.mobileobservatory.polar.RemotePolarSolveOutcome)? =
+                if (remoteClientState.isRemoteActive && "polar.solve" in remoteClientState.capabilities) {
+                    { request -> vm.remoteClient.captureAndSolvePolarSample(request) }
+                } else null
+            val virtual by vm.virtualObservation.collectAsStateWithHostLifecycle()
+            val site by vm.mountSite.collectAsStateWithHostLifecycle()
+            val busy by vm.mountBusy.collectAsStateWithHostLifecycle()
+            val moveStatus by vm.mountMoveStatus.collectAsStateWithHostLifecycle()
+            val stopSignal by vm.mountStopSignal.collectAsStateWithHostLifecycle()
+            val polarCoordinates by vm.mountCoordinates.collectAsStateWithHostLifecycle()
+            val polarConnection by vm.connectionState.collectAsStateWithHostLifecycle()
+            val polarRoi by vm.roi.collectAsStateWithHostLifecycle()
+            val polarBinning by vm.binning.collectAsStateWithHostLifecycle()
+            val exposureMin by vm.cameraExposureMinUs.collectAsStateWithHostLifecycle()
+            val exposureMax by vm.cameraExposureMaxUs.collectAsStateWithHostLifecycle()
+            val capturePreview by vm.capturePreviewFrame.collectAsStateWithPageLifecycle()
+            val preview = capturePreview?.bitmap
+            val exposure by vm.exposureUs.collectAsStateWithHostLifecycle()
+            val polarCameraInfo = (polarConnection as? ConnectionState.Connected)?.info
+            val polarFrameHints = remember(polarConnection, polarRoi, polarBinning, roiSensorScale) {
+                PlateSolveOptics.cameraHints(polarCameraInfo, polarRoi, roiSensorScale, polarBinning)
             }
-            OutlinedButton(onClick = { open(ObservatoryDestination.PLATE_SOLVE) }, modifier = Modifier.fillMaxWidth()) {
-                Text(stringResource(R.string.solve_and_offline_database))
-            }
-            OutlinedButton(onClick = { open(ObservatoryDestination.POLAR_ALIGNMENT) }, modifier = Modifier.fillMaxWidth()) {
-                Text(stringResource(R.string.polar_alignment))
-            }
-            OutlinedButton(onClick = { open(ObservatoryDestination.POINTING_SETUP) }, modifier = Modifier.fillMaxWidth()) {
-                Text(stringResource(R.string.wf_pointing_setup))
+            key(virtual) {
+                PolarAlignmentScreen(mountCoordinates = polarCoordinates, mountSite = site, mountBusy = busy,
+                    mountMoveStatus = moveStatus, mountStopSignal = stopSignal, cameraInfo = polarCameraInfo,
+                    cameraFrameHints = polarFrameHints,
+                    cameraConnected = polarConnection is ConnectionState.Connected, cameraPreviewBitmap = preview,
+                    cameraExposureUs = exposure, cameraExposureMinUs = exposureMin,
+                    cameraExposureMaxUs = exposureMax,
+                    cameraPreviewSettings = vm.cameraPreviewSettings(),
+                    solver = virtual, simulation = virtual != null,
+                    remoteSolve = remotePolarSolve,
+                    onReadMountSite = vm::readMountSite, onSyncPhoneSiteToMount = vm::syncPhoneSiteToMount,
+                    onMoveMountRaBy = vm::moveMountRaBy, onStopMountRaMove = vm::stopMountRaMove,
+                    onEnsureMountTracking = vm::ensureMountTracking,
+                    onCaptureFits = { requested -> vm.captureTempFitsForPlateSolve(requested) }, onBack = onBack)
             }
         }
+
+        @Composable
+        override fun guide(route: ObservatoryResolvedRoute, onBack: () -> Unit) {
+            GuideScreen(vm, onBack)
+        }
+
+        @Composable
+        override fun solarScan(route: ObservatoryResolvedRoute, onBack: () -> Unit) {
+            SolarScanScreen(
+                viewModel = solarScanViewModel,
+                camera = vm,
+                onBack = onBack,
+                onOpenResult = { file -> onPlayer(file, MediaCategory.RECENT) },
+                busySource = vm.getActiveRecordingFile(),
+                selectedTab = SolarTab.entries.firstOrNull { it.name == route.page?.category },
+                onTabSelected = onSolarTabSelected
+            )
+        }
+
+        @Composable
+        override fun sequence(route: ObservatoryResolvedRoute, onBack: () -> Unit) {
+            when (route.page?.destination) {
+                ObservatoryDestination.SEQUENCE -> if (SequenceFeature.ENABLED) SequenceScreen(vm, redNightMode,
+                    onOpenGuiding = { open(ObservatoryDestination.GUIDE) },
+                    onOpenAccessories = { select(ObservatoryWorkspace.EQUIPMENT) })
+                else -> Unit
+            }
+        }
+
+        @Composable
+        override fun stack(route: ObservatoryResolvedRoute, onBack: () -> Unit) {
+            StackingScreen(vm, stackMode, onBack = onBack,
+                onCamera = visitCamera,
+                onOpenResult = { onPlayer(it, MediaCategory.STACK_RESULTS) })
+        }
+
+        @Composable
+        override fun phoneDebug(route: ObservatoryResolvedRoute, onBack: () -> Unit) {
+            PhoneCameraDebugScreen(onBack)
+        }
+    }
+    ObservatoryWorkspaceRouteHost(navigation, back, routeBindings)
+}
+
+@Composable
+private fun NativePreparationRoute(
+    viewModel: CameraViewModel,
+    solarScanViewModel: com.indigo.mobileobservatory.ui.viewmodel.SolarScanViewModel,
+    navigation: ObservatoryNavigationActions,
+    onBack: () -> Unit
+) {
+    val session = rememberAndroidObservatorySession(
+        viewModel = viewModel,
+        solarViewModel = solarScanViewModel,
+        navigation = navigation
+    )
+    ObservatoryScrollablePage {
+        ObservatorySubpageHeader(
+            title = stringResource(R.string.wf_preparation),
+            onBack = onBack
+        )
+        ObservatoryPreparationScreen(state = session.state, actions = session.actions)
     }
 }
 

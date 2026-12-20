@@ -19,7 +19,7 @@
     <string name="fov_mosaic_order_rows">逐行</string>
     <string name="fov_mosaic_order_snake">蛇形</string>
     <string name="fov_mosaic_overlap">重叠率</string>
-    <string name="fov_mosaic_panel_count">共 %1$d 个面板</string>
+    <string name="fov_mosaic_panel_count">共 %1$s 个面板</string>
     <string name="fov_mosaic_rotation">位置角</string>
     <string name="fov_mosaic_rows">行数</string>
     <string name="fov_mosaic_show_numbers">显示面板编号</string>
@@ -32,10 +32,10 @@
     <string name="fov_named_telescope">望远镜</string>
     <string name="fov_sensor">相机 / 传感器</string>
     <string name="fov_simulator_title">视场模拟</string>
-    <string name="fov_summary_eyepiece">圆视场 %1$.2f° · %2$.0f×</string>
-    <string name="fov_summary_eyepiece_only">圆视场 %1$.2f°</string>
+    <string name="fov_summary_eyepiece">圆视场 %1$s° · %2$s×</string>
+    <string name="fov_summary_eyepiece_only">圆视场 %1$s°</string>
     <string name="fov_summary_incomplete">请选择完整的望远镜与目镜/传感器</string>
-    <string name="fov_summary_sensor">矩形视场 %1$.3f° × %2$.3f°</string>
+    <string name="fov_summary_sensor">矩形视场 %1$s° × %2$s°</string>
     <string name="fov_telescope">望远镜</string>
     <string name="sensor_height_px">高度（px）</string>
     <string name="sensor_pixel_size_um">像元尺寸（µm）</string>
@@ -43,6 +43,6 @@
     <string name="wf_optics_confirmed">配置已确认</string>
     <string name="wf_optics_use_setup">使用这套配置</string>
     <string name="star_parity_imagery_unavailable">此设备不支持在线影像。</string>
-    <string name="star_parity_fov_host_pending">正在由 Host 计算视场…</string>
-    <string name="star_parity_fov_host_unavailable">视场计算需要有效的 Host 控制权</string>
+    <string name="star_parity_fov_host_pending">正在由主机计算视场…</string>
+    <string name="star_parity_fov_host_unavailable">视场计算需要有效的主机控制权</string>
 </resources>

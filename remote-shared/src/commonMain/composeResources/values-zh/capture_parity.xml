@@ -23,6 +23,9 @@
     <string name="capture_focus_window">最近 %1$d 次采样</string>
     <string name="capture_focus_unavailable">此客户端不支持对焦辅助</string>
     <string name="capture_focus_auto_exposure">关闭自动曝光以获得稳定读数</string>
+    <string name="capture_camera_searching">正在搜索相机…</string>
+    <string name="capture_camera_retry">重试</string>
+    <string name="capture_countdown_format">%1$s 秒</string>
     <string name="capture_solar_roi_ready">谱线区域 %1$d × %2$d</string>
     <string name="capture_solar_roi_adjust">调整区域</string>
     <string name="capture_solar_roi_found_busy">等待拍摄结束</string>
@@ -38,7 +41,7 @@
     <string name="capture_virtual_start_failed">模拟启动失败</string>
     <string name="capture_virtual_stop">退出模拟</string>
     <string name="capture_virtual_start">启动模拟</string>
-    <string name="capture_virtual_errors">设定极轴偏差：方位 %1$.1f′ · 高度 %2$.1f′</string>
+    <string name="capture_virtual_errors">设定极轴偏差：方位 %1$s′ · 高度 %2$s′</string>
     <string name="capture_virtual_preset_large">设为 1° 极轴偏差</string>
     <string name="capture_virtual_preset_small">恢复约 6′ 极轴偏差</string>
     <string name="capture_virtual_east">向东</string>

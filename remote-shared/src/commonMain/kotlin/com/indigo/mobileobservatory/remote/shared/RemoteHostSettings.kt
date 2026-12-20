@@ -16,6 +16,86 @@ import com.indigo.mobileobservatory.ui.components.ObservatoryMetric
 import com.indigo.mobileobservatory.ui.components.ObservatorySubpageHeader
 import org.jetbrains.compose.resources.stringResource
 
+/** Shared Host status model for the local host settings and every remote client. */
+data class RemoteHostSummaryUi(
+    val phaseText: String,
+    val clients: Int,
+    val networkText: String,
+    val addresses: List<String> = emptyList(),
+    val batteryPercent: Int? = null,
+    val externalPower: Boolean = false,
+    val thermalStatus: Int = 0
+)
+
+@Composable
+fun SharedRemoteHostStatusCard(
+    summary: RemoteHostSummaryUi,
+    modifier: Modifier = Modifier,
+    actions: (@Composable () -> Unit)? = null
+) {
+    ObservatoryCard(
+        modifier = modifier,
+        title = stringResource(Res.string.observatory_settings_host_state)
+    ) {
+        ObservatoryItemLine(
+            stringResource(Res.string.observatory_settings_host_state),
+            summary.phaseText
+        )
+        ObservatoryItemLine(
+            stringResource(Res.string.observatory_settings_clients),
+            summary.clients.toString()
+        )
+        ObservatoryItemLine(
+            stringResource(Res.string.observatory_settings_network),
+            summary.networkText
+        )
+        if (summary.addresses.isNotEmpty()) {
+            ObservatoryItemLine(
+                stringResource(Res.string.observatory_settings_address),
+                summary.addresses.joinToString(" / ")
+            )
+        }
+        if (actions != null) actions()
+    }
+}
+
+@Composable
+fun SharedRemoteHostPowerCard(
+    summary: RemoteHostSummaryUi,
+    modifier: Modifier = Modifier
+) {
+    ObservatoryCard(
+        modifier = modifier,
+        title = stringResource(Res.string.observatory_settings_power)
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
+            ObservatoryMetric(
+                label = stringResource(Res.string.observatory_settings_battery),
+                value = summary.batteryPercent?.let { "$it%" } ?: "--",
+                modifier = Modifier.weight(1f)
+            )
+            ObservatoryMetric(
+                label = stringResource(Res.string.observatory_settings_external_power),
+                value = if (summary.externalPower) {
+                    stringResource(Res.string.observatory_equipment_device_connected)
+                } else {
+                    stringResource(Res.string.observatory_equipment_device_disconnected)
+                },
+                modifier = Modifier.weight(1f)
+            )
+            ObservatoryMetric(
+                label = stringResource(Res.string.observatory_settings_thermal),
+                value = when (summary.thermalStatus) {
+                    0, 1 -> stringResource(Res.string.observatory_settings_thermal_normal)
+                    2 -> stringResource(Res.string.observatory_settings_thermal_warm)
+                    else -> stringResource(Res.string.observatory_settings_thermal_hot)
+                },
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}
+
 @Composable
 fun RemoteHostSettingsPanel(
     state: RemoteUiState,
@@ -26,6 +106,24 @@ fun RemoteHostSettingsPanel(
     modifier: Modifier = Modifier
 ) {
     val control = session.control
+    val summary = RemoteHostSummaryUi(
+        phaseText = if (state.phase == RemoteConnectionPhase.RECONNECTING) {
+            stringResource(Res.string.observatory_settings_reconnecting)
+        } else {
+            stringResource(Res.string.observatory_settings_online)
+        },
+        clients = snapshot.host.clients,
+        networkText = if (snapshot.host.useHotspot) {
+            stringResource(Res.string.observatory_settings_hotspot) +
+                (snapshot.host.hotspotSsid?.let { " · $it" } ?: "")
+        } else {
+            stringResource(Res.string.observatory_settings_lan)
+        },
+        addresses = snapshot.host.addresses,
+        batteryPercent = snapshot.power.batteryPercent,
+        externalPower = snapshot.power.externalPower,
+        thermalStatus = snapshot.power.thermalStatus
+    )
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -34,34 +132,7 @@ fun RemoteHostSettingsPanel(
             title = stringResource(Res.string.observatory_settings_host),
             onBack = onBack
         )
-        ObservatoryCard(title = stringResource(Res.string.observatory_settings_host_state)) {
-            ObservatoryItemLine(
-                stringResource(Res.string.observatory_settings_host_state),
-                if (state.phase == RemoteConnectionPhase.RECONNECTING) {
-                    stringResource(Res.string.observatory_settings_reconnecting)
-                } else {
-                    stringResource(Res.string.observatory_settings_online)
-                }
-            )
-            ObservatoryItemLine(
-                stringResource(Res.string.observatory_settings_clients),
-                snapshot.host.clients.toString()
-            )
-            ObservatoryItemLine(
-                stringResource(Res.string.observatory_settings_network),
-                if (snapshot.host.useHotspot) {
-                    stringResource(Res.string.observatory_settings_hotspot) +
-                        (snapshot.host.hotspotSsid?.let { " · $it" } ?: "")
-                } else {
-                    stringResource(Res.string.observatory_settings_lan)
-                }
-            )
-            if (snapshot.host.addresses.isNotEmpty()) {
-                ObservatoryItemLine(
-                    stringResource(Res.string.observatory_settings_address),
-                    snapshot.host.addresses.joinToString(" / ")
-                )
-            }
+        SharedRemoteHostStatusCard(summary, actions = {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 ObservatoryActionButton(
                     text = stringResource(Res.string.observatory_settings_refresh),
@@ -74,34 +145,8 @@ fun RemoteHostSettingsPanel(
                     modifier = Modifier.weight(1f)
                 )
             }
-        }
-        ObservatoryCard(title = stringResource(Res.string.observatory_settings_power)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
-                ObservatoryMetric(
-                    label = stringResource(Res.string.observatory_settings_battery),
-                    value = snapshot.power.batteryPercent?.let { "$it%" } ?: "--",
-                    modifier = Modifier.weight(1f)
-                )
-                ObservatoryMetric(
-                    label = stringResource(Res.string.observatory_settings_external_power),
-                    value = if (snapshot.power.externalPower) {
-                        stringResource(Res.string.observatory_equipment_device_connected)
-                    } else {
-                        stringResource(Res.string.observatory_equipment_device_disconnected)
-                    },
-                    modifier = Modifier.weight(1f)
-                )
-                ObservatoryMetric(
-                    label = stringResource(Res.string.observatory_settings_thermal),
-                    value = when (snapshot.power.thermalStatus) {
-                        0, 1 -> stringResource(Res.string.observatory_settings_thermal_normal)
-                        2 -> stringResource(Res.string.observatory_settings_thermal_warm)
-                        else -> stringResource(Res.string.observatory_settings_thermal_hot)
-                    },
-                    modifier = Modifier.weight(1f)
-                )
-            }
-        }
+        })
+        SharedRemoteHostPowerCard(summary)
         ObservatoryCard(title = stringResource(Res.string.observatory_settings_control)) {
             ObservatoryItemLine(
                 stringResource(Res.string.observatory_settings_control),

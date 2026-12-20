@@ -36,6 +36,7 @@ fn dispatch(operation: &str, input: &Value) -> Result<Value, String> {
         "astro.trueAltitude" => astro::true_altitude(input),
         "astro.trueAltitudeFromConstants" => astro::true_altitude_from_constants(input),
         "optics.computeFov" => optics::compute_fov(input),
+        "optics.computeSensorAngle" => optics::compute_sensor_angle(input),
         "polar.determineAxis" => polar::determine_axis(input),
         "polar.errorFor" => polar::error_for(input),
         "polar.resultForResidual" => polar::result_for_residual(input),

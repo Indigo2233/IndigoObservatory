@@ -34,6 +34,24 @@ data class ObservatoryNavigation(
         copy(workspace = workspace, pages = suspendedPages[workspace].orEmpty(),
             suspendedPages = (suspendedPages + (this.workspace to pages)) - workspace)
 
+    /** Selects a workspace through the shared return rule for solved framing. */
+    fun selectWorkspace(workspace: ObservatoryWorkspace): ObservatoryNavigation =
+        if (workspace == ObservatoryWorkspace.CAPTURE && current == ObservatoryDestination.SOLVED_FRAMING)
+            returnFromSolvedFramingToPreview()
+        else select(workspace)
+
+    fun toggleSettings(): ObservatoryNavigation =
+        if (current == ObservatoryDestination.SETTINGS) back() else open(ObservatoryDestination.SETTINGS)
+
+    /** Saved-state key shared by retained native pages and remote page holders. */
+    fun stateKey(): String =
+        if (current == null) "workspace-${workspace.name}" else "page-${pages.last().id}"
+
+    fun pageIdsRemovedFrom(previous: ObservatoryNavigation): List<Int> {
+        val retained = allPages.mapTo(HashSet()) { it.id }
+        return previous.allPages.map { it.id }.filterNot { it in retained }
+    }
+
     /** Show the requested root without removing a task already open in that workspace. */
     fun visitRoot(destination: ObservatoryWorkspace): ObservatoryNavigation {
         if (destination == workspace && current == null) return this

@@ -37,6 +37,7 @@ import com.indigo.mobileobservatory.remote.shared.resources.observatory_solve_ne
 import com.indigo.mobileobservatory.remote.shared.resources.observatory_solve_sensor_custom
 import com.indigo.mobileobservatory.remote.shared.resources.observatory_solve_sensor_pixel_size_um
 import com.indigo.mobileobservatory.remote.shared.resources.observatory_solve_sensor_pixel_summary
+import com.indigo.mobileobservatory.ui.components.formatDecimal
 import org.jetbrains.compose.resources.stringResource
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -90,8 +91,13 @@ fun SolveOpticsFields(
         else focalField(if (compact) Modifier.fillMaxWidth() else Modifier.widthIn(max = 320.dp).fillMaxWidth())
         if (automaticSensor != null) {
             Text(
-                stringResource(Res.string.observatory_solve_automatic_sensor_summary, automaticSensor.name,
-                    automaticSensor.pixelSizeUm, automaticSensor.widthPx, automaticSensor.heightPx),
+                stringResource(
+                    Res.string.observatory_solve_automatic_sensor_summary,
+                    automaticSensor.name,
+                    formatDecimal(automaticSensor.pixelSizeUm, 2),
+                    automaticSensor.widthPx.toString(),
+                    automaticSensor.heightPx.toString()
+                ),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.outline,
                 modifier = Modifier.testTag("solve-automatic-sensor")
@@ -134,9 +140,9 @@ fun SolveOpticsFields(
                 Text(
                     stringResource(
                         Res.string.observatory_solve_sensor_pixel_summary,
-                        selected.pixelSizeUm,
-                        selected.widthPx,
-                        selected.heightPx
+                        formatDecimal(selected.pixelSizeUm, 2),
+                        selected.widthPx.toString(),
+                        selected.heightPx.toString()
                     ),
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.outline
@@ -145,7 +151,10 @@ fun SolveOpticsFields(
         }
         if (computedFovHeightDeg != null) {
             Text(
-                stringResource(Res.string.observatory_solve_computed_field_height_deg, computedFovHeightDeg),
+                stringResource(
+                    Res.string.observatory_solve_computed_field_height_deg,
+                    formatDecimal(computedFovHeightDeg, 3)
+                ),
                 fontSize = 12.sp,
                 color = MaterialTheme.colorScheme.outline,
                 modifier = Modifier.testTag("solve-fov")

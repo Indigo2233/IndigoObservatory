@@ -3,7 +3,6 @@
 package com.indigo.mobileobservatory.ui.screens
 
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
@@ -11,11 +10,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -52,7 +49,6 @@ import com.indigo.mobileobservatory.ui.components.ObservatoryTextField
 import com.indigo.mobileobservatory.ui.components.ObservatoryToggleRow
 import com.indigo.mobileobservatory.ui.components.formatDecimal
 import com.indigo.mobileobservatory.ui.model.ObservatoryActions
-import com.indigo.mobileobservatory.ui.model.ObservatoryDeviceCandidate
 import com.indigo.mobileobservatory.ui.model.ObservatoryEquipmentDevice
 import com.indigo.mobileobservatory.ui.model.ObservatoryFilterWheelUi
 import com.indigo.mobileobservatory.ui.model.ObservatorySessionUi
@@ -71,7 +67,9 @@ fun ObservatoryEquipmentScreen(
     deviceSettingsExitBridge: ObservatoryEquipmentSettingsExitBridge? = null,
     onDeviceSettingsExitRequest: (() -> Unit)? = null,
     initialDeviceKey: String? = null,
-    onInitialDeviceKeyConsumed: () -> Unit = {}
+    onInitialDeviceKeyConsumed: () -> Unit = {},
+    onDeviceSettingsVisibleChanged: (Boolean) -> Unit = {},
+    cameraExtras: (@Composable () -> Unit)? = null
 ) {
     var selectedKey by rememberSaveable { mutableStateOf<String?>(null) }
     var settingsKey by rememberSaveable { mutableStateOf<String?>(null) }
@@ -83,8 +81,12 @@ fun ObservatoryEquipmentScreen(
         }
     }
     val openSettingsKey = settingsKey?.takeIf { settingsHost != null }
+    val deviceSettingsVisible = openSettingsKey != null
     LaunchedEffect(settingsHost) {
         if (settingsHost == null) settingsKey = null
+    }
+    LaunchedEffect(deviceSettingsVisible) {
+        onDeviceSettingsVisibleChanged(deviceSettingsVisible)
     }
     if (openSettingsKey != null && settingsHost != null) {
         ObservatoryEquipmentSettingsPage(
@@ -127,6 +129,7 @@ fun ObservatoryEquipmentScreen(
                 state = state,
                 actions = actions,
                 onBack = { selectedKey = null },
+                cameraExtras = cameraExtras,
                 onOpenDeviceSettings = when {
                     settingsHost != null -> {
                         if (settingsHost.isAvailable(key)) {
@@ -246,7 +249,8 @@ private fun EquipmentDetail(
     state: ObservatorySessionUi,
     actions: ObservatoryActions,
     onBack: () -> Unit,
-    onOpenDeviceSettings: (() -> Unit)?
+    onOpenDeviceSettings: (() -> Unit)?,
+    cameraExtras: (@Composable () -> Unit)? = null
 ) {
     val device = state.equipment.devices.firstOrNull { it.key == deviceKey }
     Row(
@@ -267,7 +271,13 @@ private fun EquipmentDetail(
         )
     }
     when (deviceKey) {
-        "main_camera" -> MainCameraEquipment(state, actions, device)
+        "main_camera" -> {
+            MainCameraEquipment(state, actions, device)
+            if (state.camera.coolingSupported || state.camera.coolerOn || state.camera.sensorTempC != null) {
+                CameraCoolingEquipment(state, actions)
+            }
+            if (cameraExtras != null) cameraExtras()
+        }
         "guide_camera" -> GuideCameraEquipment(state, actions, device)
         "mount" -> MountControlScreen(mount = state.mount, actions = actions.mount)
         "cooler" -> CameraCoolingEquipment(state, actions)

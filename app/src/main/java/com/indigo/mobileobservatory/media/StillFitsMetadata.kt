@@ -336,7 +336,7 @@ object StillFitsMetadata {
         return destFitsFile
     }
 
-    /** Fast cached one-line exposure & diagnostic summary for `MediaFileBrowser` list rows. */
+    /** Fast cached one-line exposure & diagnostic summary for shared media list rows. */
     fun quickRowSummary(file: File): String? {
         if (!file.isFile) return null
         val ext = file.extension.lowercase()

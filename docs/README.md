@@ -12,6 +12,9 @@
 |---|---|
 | [`INTERACTION_GUIDELINES.md`](INTERACTION_GUIDELINES.md) | 全应用交互规范 |
 | [`BUSINESS_UI_DESIGN_PRINCIPLES.md`](BUSINESS_UI_DESIGN_PRINCIPLES.md) | Android 本机、Android 远程与 Web 远程共用业务界面的设计原则 |
+| [`REMOTE_OBSERVATORY.md`](REMOTE_OBSERVATORY.md) | 远程观测入口、HTTP 接口、控制权、计算边界与现场验收范围 |
+| [`remote-client/README.md`](remote-client/README.md) | 三端共享业务界面、目标库与媒体入口、平台限制和验证索引 |
+| [`REMOTE_OBSERVATORY_ROADMAP.md`](REMOTE_OBSERVATORY_ROADMAP.md) | 远程观测产品场景、阶段目标与现场验收方法 |
 | [`OBSERVING_WORKFLOW_DESIGN.md`](OBSERVING_WORKFLOW_DESIGN.md) | 观测流程、导航与校准任务设计 |
 | [`DESIGN_NOTES.md`](DESIGN_NOTES.md) | 已确定的交互、协议和科学边界 |
 | [`PHONE_PLATE_SOLVE_PLAN.md`](PHONE_PLATE_SOLVE_PLAN.md) | 手机、主镜、辅助相机和架台的指向与校准契约 |

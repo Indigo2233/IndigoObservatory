@@ -1,38 +1,33 @@
 package com.indigo.mobileobservatory.ui.screens
 
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Layers
-import androidx.compose.material.icons.filled.Fullscreen
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
-import com.indigo.mobileobservatory.stacking.LiveStackPhase
-import com.indigo.mobileobservatory.stacking.StackTarget
-import com.indigo.mobileobservatory.ui.components.RecordLimitSelector
-import androidx.compose.ui.Alignment
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.unit.dp
 import com.indigo.mobileobservatory.remote.shared.resources.*
-import com.indigo.mobileobservatory.ui.components.NoticeTone
-import com.indigo.mobileobservatory.ui.components.ObservatoryNotice
+import com.indigo.mobileobservatory.stacking.CalibrationType
+import com.indigo.mobileobservatory.stacking.DemosaicAlgorithm
+import com.indigo.mobileobservatory.stacking.LiveStackEdit
+import com.indigo.mobileobservatory.stacking.LiveStackPhase
+import com.indigo.mobileobservatory.stacking.ProcessingPreset
+import com.indigo.mobileobservatory.stacking.StackOperation
+import com.indigo.mobileobservatory.stacking.StackTarget
+import com.indigo.mobileobservatory.stacking.StackMode
+import com.indigo.mobileobservatory.ui.components.RecordLimit
 import com.indigo.mobileobservatory.ui.model.ObservatoryActions
+import com.indigo.mobileobservatory.ui.model.ObservatoryMediaCategory
 import com.indigo.mobileobservatory.ui.model.ObservatorySessionUi
-import org.jetbrains.compose.resources.stringResource
 
+/**
+ * Shared remote live-stack entry. It maps the Host snapshot and commands into the same
+ * [SharedStackWorkflowScreen] used by the Android local page, so layout, confirmation,
+ * preview state, processing and export are not duplicated.
+ */
 @Composable
 fun ObservatoryStackScreen(
     state: ObservatorySessionUi,
@@ -48,12 +43,12 @@ fun ObservatoryStackScreen(
 ) {
     val stack = state.stack
     val canControl = state.canControl && state.capabilities.liveStack
-    val phase = LiveStackPhase.entries.firstOrNull { it.name.equals(stack.phase, true) } ?: LiveStackPhase.EMPTY
-    val target = StackTarget.entries.firstOrNull { it.name.equals(stack.target, true) } ?: StackTarget.DEEP_SKY
+    val phase = LiveStackPhase.entries.firstOrNull { it.name.equals(stack.phase, true) }
+        ?: LiveStackPhase.EMPTY
+    val target = StackTarget.entries.firstOrNull { it.name.equals(stack.target, true) }
+        ?: StackTarget.DEEP_SKY
+    val workbench = stack.workbench?.takeIf { canControl }
     val canSwitch = canControl && !stack.targetLocked
-    var pendingTarget by remember(target, state.mount.controlEpoch, stack.generation, canControl) {
-        mutableStateOf<StackTarget?>(null)
-    }
     var previewChoice by remember(state.mount.sessionId, target, stack.generation) {
         mutableStateOf<Boolean?>(null)
     }
@@ -62,158 +57,206 @@ fun ObservatoryStackScreen(
         onSelectPreview(showStack)
         onDispose { onSelectPreview(null) }
     }
-    pendingTarget?.let { choice ->
-        StackTargetChangeDialog(choice, canSwitch, onCancel = { pendingTarget = null }) {
-            pendingTarget = null
-            actions.tasks.setLiveStackTarget(choice.name, resetConfirmed = true)
-        }
+    val readinessCode = when {
+        !canControl -> null
+        workbench?.readiness != null -> workbench.readiness
+        !state.camera.connected -> "camera_disconnected"
+        state.camera.previewPaused -> "capture_paused"
+        state.camera.autoExposureMode != "OFF" -> "disable_auto_exposure"
+        stack.targetLocked -> "settings_busy"
+        else -> null
     }
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        if (!state.canControl) {
-            ObservatoryNotice(
-                title = stringResource(Res.string.observatory_read_only),
-                body = state.control.reason ?: stringResource(Res.string.observatory_read_only),
-                tone = NoticeTone.WARNING
-            )
-        }
-        StackTargetTabs(target, enabled = canSwitch) { choice ->
-            if (choice != target) {
-                if (phase != LiveStackPhase.EMPTY || stack.hasResult) pendingTarget = choice
-                else actions.tasks.setLiveStackTarget(choice.name)
-            }
-        }
-        StackPreview(preview, previewSlot, onFullscreen)
-
-        val camera = state.camera
-        val workbench = stack.workbench?.takeIf { canControl }
-        if (workbench != null) key(state.mount.controlEpoch, state.mount.sessionId, target, stack.generation) {
-            LiveCalibrationEntry(state, workbench, target, phase, actions)
-        }
-        val readiness = when {
-            !canControl -> null
-            workbench?.readiness != null -> stackMessage(workbench.readiness)
-            !camera.connected -> stringResource(Res.string.stack_reason_camera)
-            camera.previewPaused -> stringResource(Res.string.stack_capture_paused)
-            camera.autoExposureMode != "OFF" -> stringResource(Res.string.stack_reason_ae)
-            stack.targetLocked -> stringResource(Res.string.stack_reason_busy)
-            else -> null
-        }
-        val atCaptureLimit = phase == LiveStackPhase.PAUSED && stack.reason == "capture_limit_reached"
-        key(state.mount.controlEpoch, state.mount.sessionId) {
-            LiveStackControls(
-                phase = phase,
-                generation = stack.generation,
-                accepted = stack.accepted.toLong(),
-                exposureSeconds = stack.exposureSeconds,
-                recordedFrames = camera.recording.frameCount.takeIf { camera.recording.active },
-                atCaptureLimit = atCaptureLimit,
-                readiness = readiness,
-                showStack = showStack,
-                enabled = canControl,
-                calibrationBusy = stack.targetLocked,
-                hasResult = stack.hasResult,
-                onStart = actions.tasks::startLiveStack,
-                onPause = actions.tasks::pauseLiveStack,
-                onReset = actions.tasks::resetLiveStack,
-                onToggleDisplay = { previewChoice = !showStack },
-                limitActions = {
-                    if (canControl) {
-                        RecordLimitSelector(
-                            camera.recording.limit, actions.capture::setRecordLimit,
-                            stack.accepted, stack.exposureSeconds, limitPaused = false,
-                            onContinueWithoutLimit = actions.capture::continueAfterRecordLimit
-                        ) { open ->
-                            OutlinedButton(onClick = open) { Text(stringResource(Res.string.stack_change_limit)) }
-                        }
-                        Button(onClick = actions.capture::continueAfterRecordLimit) {
-                            Text(stringResource(Res.string.capture_limit_continue))
-                        }
-                    }
-                }
-            ) {
-                Text(stringResource(if (target == StackTarget.PLANETARY) Res.string.stack_live_planetary_intro
-                    else Res.string.stack_eaa_intro), style = MaterialTheme.typography.bodySmall)
-                if (canControl) {
-                    TextButton(onClick = actions.navigation::openCapture) {
-                        Text(stringResource(Res.string.stack_camera_settings))
-                    }
-                }
-                if (workbench != null) LiveStackSettings(state, workbench, actions, target, phase)
-                LiveStackStats(
-                    target, stack.received.toLong(), stack.accepted.toLong(), stack.rejected.toLong(),
-                    stack.dropped.toLong(), stack.exposureSeconds, stack.stars, stack.rmsPixels, stack.rotationDegrees
-                )
-                if (!atCaptureLimit) stack.reason?.takeIf(String::isNotBlank)?.let {
-                    Text(stackMessage(it), color = MaterialTheme.colorScheme.tertiary)
-                }
-                if (phase == LiveStackPhase.RESET_REQUIRED && stack.reason != "REFERENCE_RESTART_REQUIRED") {
-                    Text(stringResource(Res.string.stack_reset_required))
-                }
-                advancedSlot?.invoke()
-            }
-        }
-        if (workbench != null) key(state.mount.controlEpoch, state.mount.sessionId, target, stack.generation) {
-            LiveStackResults(state, workbench, target, actions, accumulatedPreview) { previewChoice = true }
-        }
-        postStackSlot?.invoke()
-    }
-}
-
-@Composable
-private fun StackPreview(
-    preview: @Composable () -> ImageBitmap?,
-    previewSlot: (@Composable (Modifier, ImageBitmap?) -> Unit)?,
-    onFullscreen: ((ImageBitmap) -> Unit)?
-) {
     val previewImage = preview()
-    val previewModifier = Modifier
-        .fillMaxWidth()
-        .aspectRatio(16f / 9f)
-        .clip(RoundedCornerShape(12.dp))
-    if (previewSlot != null) {
-        previewSlot(previewModifier, previewImage)
-    } else {
-        Box(
-            modifier = previewModifier
-                .background(Color.Black)
-                .testTag("stack-preview")
-        ) {
-            if (previewImage != null) {
-                Image(
-                    bitmap = previewImage,
-                    contentDescription = stringResource(Res.string.observatory_stack_preview),
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize()
-                )
-                if (onFullscreen != null) {
-                    IconButton(onClick = { onFullscreen(previewImage) },
-                        modifier = Modifier.align(Alignment.TopEnd).testTag("stack-fullscreen-open")) {
-                        Icon(Icons.Default.Fullscreen, stringResource(Res.string.observatory_capture_fullscreen),
-                            tint = Color.White)
-                    }
-                }
-            } else {
-                Column(
-                    modifier = Modifier.align(Alignment.Center),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Icon(
-                        Icons.Default.Layers,
-                        contentDescription = null,
-                        tint = Color.White.copy(alpha = 0.55f),
-                        modifier = Modifier.size(34.dp)
-                    )
-                    Text(
-                        stringResource(Res.string.observatory_stack_preview),
-                        color = Color.White.copy(alpha = 0.75f),
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                }
-            }
-        }
+    val calibration = workbench?.calibration
+    val live = StackLiveUi(
+        phase = phase,
+        generation = stack.generation,
+        received = stack.received.toLong(),
+        accepted = stack.accepted.toLong(),
+        rejected = stack.rejected.toLong(),
+        dropped = stack.dropped.toLong(),
+        exposureSeconds = stack.exposureSeconds,
+        stars = stack.stars,
+        rmsPixels = stack.rmsPixels,
+        rotationDegrees = stack.rotationDegrees,
+        processingMs = workbench?.processingMs?.toDouble() ?: 0.0,
+        javaPeakBytes = workbench?.javaPeakBytes ?: 0L,
+        nativePeakBytes = workbench?.nativePeakBytes ?: 0L,
+        reason = stack.reason.orEmpty(),
+        hasResult = stack.hasResult,
+        isBayer = workbench?.isBayer == true,
+        readinessCode = readinessCode,
+        recommendedBin = workbench?.recommendedBin,
+        recommendedRoi = workbench?.recommendedRoi,
+        diagnostic = null,
+        calibration = StackCalibrationUi(
+            selected = calibration?.selectedIds?.keys.orEmpty(),
+            busy = calibration?.busy == true,
+            locked = calibration?.locked == true
+        ),
+        offlineLocked = workbench?.offlineLocked == true,
+        showStack = showStack,
+        recordingFrames = state.camera.recording.frameCount
+            .takeIf { state.camera.recording.active },
+        atCaptureLimit = phase == LiveStackPhase.PAUSED && stack.reason == "capture_limit_reached",
+        recordLimit = state.camera.recording.limit,
+        processing = workbench?.processing,
+        algorithm = workbench?.algorithm ?: DemosaicAlgorithm.DDFAPD,
+        backgroundWarning = workbench?.backgroundWarning.orEmpty(),
+        exporting = workbench?.exporting == true,
+        exported = workbench?.exported == true,
+        taskMessage = workbench?.taskMessage.orEmpty(),
+        planner = workbench?.planner,
+        supportsPlanner = workbench?.supportsPlanner == true,
+        supportsProcessing = workbench?.supportsPlanner == true || workbench?.processing != null,
+        recordingActive = state.camera.recording.active,
+        showOfflineWorkspaceAction = false
+    )
+    val task = StackTaskUi(
+        phase = when {
+            workbench?.exporting == true -> StackTaskPhaseUi.EXPORTING
+            workbench?.busy == true -> StackTaskPhaseUi.PROCESSING
+            else -> StackTaskPhaseUi.EMPTY
+        },
+        busy = workbench?.busy == true,
+        completed = 0L,
+        total = 0L,
+        message = workbench?.taskMessage.orEmpty(),
+        exportedFiles = if (workbench?.exported == true) listOf("") else emptyList()
+    )
+    val openResults: () -> Unit = {
+        actions.media.selectCategory(ObservatoryMediaCategory.STACK_RESULTS)
+        actions.navigation.openMedia()
     }
+    fun edit(
+        operation: StackOperation,
+        algorithm: DemosaicAlgorithm? = null,
+        preset: ProcessingPreset? = null,
+        recipe: com.indigo.mobileobservatory.stacking.StackProcessingParameters? = null,
+        recommendedBin: Int? = null,
+        recommendedRoi: com.indigo.mobileobservatory.camera.Roi? = null,
+        choice: com.indigo.mobileobservatory.stacking.StackRoiChoice? = null,
+        layoutRevision: Long? = null
+    ) {
+        actions.tasks.editLiveStack(
+            LiveStackEdit(
+                operation = operation,
+                generation = stack.generation,
+                target = target,
+                algorithm = algorithm,
+                preset = preset,
+                recipe = recipe,
+                recommendedBin = recommendedBin,
+                recommendedRoi = recommendedRoi,
+                choice = choice,
+                layoutRevision = layoutRevision
+            )
+        )
+    }
+    val pageActions = StackPageActions(
+        onBack = actions.navigation::closePage,
+        onOpenCamera = actions.navigation::openCapture,
+        onExport = { edit(StackOperation.EXPORT) },
+        onCancelTask = {
+            edit(if (workbench?.exporting == true) StackOperation.CANCEL_EXPORT
+            else StackOperation.CANCEL_RENDER)
+        },
+        onCancelRendering = { edit(StackOperation.CANCEL_RENDER) },
+        targetNeedsConfirm = {
+            phase != LiveStackPhase.EMPTY || stack.hasResult
+        },
+        onSetTarget = { choice, resetConfirmed ->
+            actions.tasks.setLiveStackTarget(choice.name, resetConfirmed = resetConfirmed)
+        },
+        onToggleDisplay = { previewChoice = !showStack },
+        onSetDisplay = { previewChoice = it },
+        onOpenFullscreen = { image -> onFullscreen?.invoke(image) },
+        onStartLive = actions.tasks::startLiveStack,
+        onPauseLive = actions.tasks::pauseLiveStack,
+        onResetLive = actions.tasks::resetLiveStack,
+        onUseRecommendedBin = { bin -> edit(StackOperation.USE_BIN, recommendedBin = bin) },
+        onUseRecommendedRoi = { roi -> edit(StackOperation.USE_ROI, recommendedRoi = roi) },
+        onDisableAutoExposure = { actions.capture.setAutoExposureMode("OFF") },
+        onResumeCapture = { actions.capture.setPreviewPaused(false) },
+        onContinueAfterCaptureLimit = actions.capture::continueAfterRecordLimit,
+        onSetRecordLimit = actions.capture::setRecordLimit,
+        planLiveRoi = { choice ->
+            val planner = workbench?.planner
+            if (planner == null) null else {
+                actions.tasks.planStackRoi(
+                    LiveStackEdit(
+                        StackOperation.ROI_PLAN, stack.generation, target,
+                        choice = choice, layoutRevision = planner.revision
+                    )
+                )
+            }
+        },
+        changeLiveRoiBin = { bin ->
+            val planner = workbench?.planner
+            if (planner == null) false else {
+                actions.tasks.changeStackRoi(
+                    LiveStackEdit(
+                        StackOperation.ROI_BIN, stack.generation, target,
+                        recommendedBin = bin, layoutRevision = planner.revision
+                    )
+                )
+            }
+        },
+        applyLiveRoi = { roi, choice ->
+            val planner = workbench?.planner
+            if (planner == null) false else {
+                actions.tasks.changeStackRoi(
+                    LiveStackEdit(
+                        StackOperation.ROI_APPLY, stack.generation, target,
+                        recommendedRoi = roi, choice = choice, layoutRevision = planner.revision
+                    )
+                )
+            }
+        },
+        onProcessing = { recipe -> edit(StackOperation.RECIPE, recipe = recipe) },
+        onPreset = { preset -> edit(StackOperation.PRESET, preset = preset) },
+        onAutoStretch = { edit(StackOperation.AUTO_STRETCH) },
+        onResetProcessing = { edit(StackOperation.RESET_PROCESSING) },
+        onDemosaic = { algorithm, _ -> edit(StackOperation.DEMOSAIC, algorithm = algorithm) },
+        onOpenResult = { openResults() },
+        onOpenResultsLibrary = openResults,
+        onStopMount = actions.mount::stopMountMotion,
+        onStopRecording = actions.capture::stopRecording
+    )
+    val calibrationSlot: (@Composable (onDismiss: () -> Unit) -> Unit)? =
+        if (workbench != null && canControl) {
+            { onDismiss ->
+                LiveCalibrationDialog(state, workbench, target, phase, actions, onDismiss)
+            }
+        } else null
+    val bottomSlot: (@Composable () -> Unit)? =
+        if (advancedSlot != null || postStackSlot != null) {
+            {
+                advancedSlot?.invoke()
+                postStackSlot?.invoke()
+            }
+        } else null
+    SharedStackWorkflowScreen(
+        ui = StackPageUi(
+            mode = StackMode.LIVE,
+            target = target,
+            canControl = canControl,
+            controlReason = state.control.reason,
+            targetSelectable = canSwitch,
+            live = live,
+            offline = null,
+            task = task,
+            preview = previewImage,
+            accumulatedPreview = accumulatedPreview(),
+            backgroundMasks = workbench?.processing?.background?.targetMasks.orEmpty(),
+            rendering = workbench?.rendering == true,
+            fullscreenEnabled = onFullscreen != null
+        ),
+        actions = pageActions,
+        modifier = modifier,
+        showChrome = false,
+        fillHeight = false,
+        calibrationPanel = calibrationSlot,
+        bottomSlot = bottomSlot
+    )
 }

@@ -447,7 +447,7 @@ internal actual fun ObservatoryStellariumMapHost(
                 }
             }
     ) {
-        if (!engineReady || engineFailed) {
+        if (visible && (!engineReady || engineFailed)) {
             Box(
                 modifier = Modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center

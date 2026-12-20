@@ -12,6 +12,21 @@ from test_observing_tools import click, run
 from test_mount_manual_move import _assert_no_browser_errors, wait_until
 
 
+def reveal_dialog_control(page, close_button, labels, *, exact=False, timeout=10.0):
+    """Scroll the centered options dialog until a control is visible and clickable."""
+    top_limit = close_button.top + close_button.height + 8.0
+    bottom_limit = page.viewport[1] - close_button.top
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        page.ensure_accessibility()
+        hit = page.find_target(labels, exact=exact)
+        if hit is not None and hit.top >= top_limit and hit.top + hit.height <= bottom_limit:
+            return hit
+        page.scroll(page.viewport[0] / 2.0, page.viewport[1] / 2.0, 180.0)
+        time.sleep(.18)
+    raise TimeoutError(f"Timed out after {timeout:.1f}s scrolling options to {list(labels)}")
+
+
 class SolarHost(UploadHost):
     def _make_handler(self):
         host = self
@@ -65,12 +80,18 @@ def reconstruct(host, page, work, command):
     click(page, ("Solar line scan", "太阳线扫"))
     click(page, ("Reconstruct this SER", "重建这段 SER"))
     page.wait_for_target(("trial.ser",))
+    submit = page.wait_for_target(("Reconstruct and save", "重建并保存"))
+    click(page, ("Output and correction", "产物与校正"))
+    close_options = page.wait_for_target(("Close", "关闭"), exact=True)
     correction = ("Scan corrections", "扫描校正")
-    page.wait_for_target(correction, scroll_into_view=True)
-    click(page, correction, exact=False)
-    page.wait_for_target(("Vertical bands", "竖条带"), scroll_into_view=True)
+    correction_target = reveal_dialog_control(page, close_options, correction, exact=True)
+    page.click(correction_target.x, correction_target.y)
+    bands = reveal_dialog_control(page, close_options, ("Vertical bands", "竖条带"), exact=True)
+    assert bands.width < 300 and bands.height < 120, bands
     page.screenshot(work / "solar-corrections.png")
-    command(("Reconstruct and save", "重建并保存"), "solar.reconstruct", fileId="f-abcdef012345")
+    page.click(close_options.x, close_options.y)
+    time.sleep(.4)
+    command(submit, "solar.reconstruct", fileId="f-abcdef012345")
     request = host.state.snapshot_commands()[-1].payload
     assert set(request["settings"]["products"]) == {"DISPLAY_PNG", "LINEAR_FITS"}
     assert "physicalSourcePath" not in request["settings"]["flat"]

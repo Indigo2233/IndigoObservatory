@@ -1,8 +1,10 @@
 package com.indigo.mobileobservatory.remote.shared
 
 import com.indigo.mobileobservatory.astro.FovComputation
+import com.indigo.mobileobservatory.astro.SensorAngleComputation
 import com.indigo.mobileobservatory.astro.StarMapHostFovRpc
 import com.indigo.mobileobservatory.astro.parseStarMapFovResponse
+import com.indigo.mobileobservatory.astro.parseStarMapSensorAngleResponse
 import com.indigo.mobileobservatory.ui.components.PreviewFocusSelection
 import com.indigo.mobileobservatory.ui.components.PreviewFocusReading
 import com.indigo.mobileobservatory.ui.components.PreviewFocusIssue
@@ -132,6 +134,20 @@ class RemoteApi(
         val body = response.bodyAsText()
         checkResponse(response, body)
         return parseStarMapFovResponse(body)
+    }
+
+    suspend fun computeSensorAngle(
+        requestJson: String,
+        controlCredential: String?
+    ): SensorAngleComputation? {
+        val response = httpClient.post("$rootUrl${StarMapHostFovRpc.PATH}") {
+            applySessionHeaders(controlCredential)
+            contentType(ContentType.Application.Json)
+            setBody(requestJson)
+        }
+        val body = response.bodyAsText()
+        checkResponse(response, body)
+        return parseStarMapSensorAngleResponse(body)
     }
 
     suspend fun listFiles(

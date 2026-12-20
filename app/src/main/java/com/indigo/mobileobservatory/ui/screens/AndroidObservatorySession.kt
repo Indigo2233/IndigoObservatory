@@ -14,6 +14,7 @@ import com.indigo.mobileobservatory.camera.PixelFormat
 import com.indigo.mobileobservatory.camera.ReadoutMode
 import com.indigo.mobileobservatory.guide.GuideAlgorithm
 import com.indigo.mobileobservatory.mount.MountDirection
+import com.indigo.mobileobservatory.planet.PlanetTrackingMode
 import com.indigo.mobileobservatory.sequence.SequencePhase
 import com.indigo.mobileobservatory.sequence.SimpleExposureRow
 import com.indigo.mobileobservatory.sequence.SequenceTemplateKind
@@ -853,6 +854,12 @@ internal fun rememberAndroidCaptureActions(
     val scope = rememberCoroutineScope()
     return remember(viewModel, navigation, scope) {
         object : ObservatoryCaptureActions {
+            override fun configurePlanetTracking(mode: String, fraction: Double, intervalMs: Int) {
+                val parsed = runCatching { PlanetTrackingMode.valueOf(mode) }.getOrNull()
+                    ?: return
+                viewModel.configurePlanetTracking(parsed, fraction, intervalMs)
+            }
+            override fun armPlanetTracking() = viewModel.armPlanetTracking()
             override fun setExposure(us: Float) = viewModel.setExposure(us)
             override fun setGain(value: Float) = viewModel.setGain(value)
             override fun setOffset(value: Float) = viewModel.setOffset(value)
@@ -914,7 +921,14 @@ internal fun rememberAndroidCaptureActions(
             override fun openPreparation() = navigation.openPreparation()
             override fun openPlateSolve() = navigation.openPlateSolve()
             override fun openSolarScan() = navigation.openSolarScan()
-            override fun solarRoiAvailable(): Boolean? = null
+            override fun solarRoiAvailable(): Boolean? {
+                if (viewModel.remoteSessionActive.value) return null
+                val active = viewModel.cameraManager.activeCamera ?: return false
+                return viewModel.supportsHostRoi.value &&
+                    active.recordsLiveViewAsScience &&
+                    active !is com.indigo.mobileobservatory.camera.SimulatedCamera &&
+                    active !is com.indigo.mobileobservatory.simulation.VirtualCamera
+            }
             override fun recommendSolarRoi(onResult: (ObservatorySolarRoiUi?, String?) -> Unit) {
                 scope.launch {
                     val result = runCatching { viewModel.recommendSolarRoi() }
@@ -958,7 +972,7 @@ internal fun rememberGuideActions(viewModel: CameraViewModel) = remember(viewMod
             viewModel.connectGuideCameraBySn(serialNumber)
         override fun disconnectGuideCamera() = viewModel.disconnectGuideCamera()
         override fun scanGuideCamera() = viewModel.scanGuideCameras()
-        override fun startGuiding() = viewModel.setGuideRunning(true)
+        override fun startGuiding() = viewModel.startGuiding()
         override fun stopGuiding() = viewModel.setGuideRunning(false)
         override fun startCalibration() = viewModel.startGuideCalibration()
         override fun clearHistory() = viewModel.clearGuideHistory()

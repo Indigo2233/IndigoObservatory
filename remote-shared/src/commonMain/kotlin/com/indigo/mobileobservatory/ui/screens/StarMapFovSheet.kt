@@ -609,7 +609,7 @@ private fun MosaicFramingControls(
         )
     }
     Text(
-        stringResource(Res.string.fov_mosaic_panel_count, config.panelCount),
+        stringResource(Res.string.fov_mosaic_panel_count, config.panelCount.toString()),
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant
     )
@@ -830,15 +830,19 @@ private fun LiveFovSummary(
             val fov = computation.circleDeg!!
             val mag = computation.magnification
             if (mag != null) {
-                stringResource(Res.string.fov_summary_eyepiece, fov, mag)
+                stringResource(
+                    Res.string.fov_summary_eyepiece,
+                    formatDecimal(fov, 2),
+                    formatDecimal(mag, 0)
+                )
             } else {
-                stringResource(Res.string.fov_summary_eyepiece_only, fov)
+                stringResource(Res.string.fov_summary_eyepiece_only, formatDecimal(fov, 2))
             }
         }
         else -> stringResource(
             Res.string.fov_summary_sensor,
-            computation.rectWidthDeg!!,
-            computation.rectHeightDeg!!
+            formatDecimal(computation.rectWidthDeg!!, 3),
+            formatDecimal(computation.rectHeightDeg!!, 3)
         )
     }
     Text(

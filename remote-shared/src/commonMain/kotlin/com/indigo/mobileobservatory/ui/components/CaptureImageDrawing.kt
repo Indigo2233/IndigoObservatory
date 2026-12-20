@@ -101,7 +101,7 @@ fun RemoteCaptureImage(
     actualPixels: Boolean,
     reset: Int,
     showCenterMarker: Boolean,
-    roi: Roi,
+    roi: Roi?,
     source: Roi,
     focusWindow: Roi? = null,
     modifier: Modifier = Modifier

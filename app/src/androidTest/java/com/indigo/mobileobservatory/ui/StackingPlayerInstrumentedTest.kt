@@ -18,12 +18,16 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.printToString
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -72,7 +76,9 @@ class StackingPlayerInstrumentedTest {
         showPlayer { selected.set(it) }
         compose.waitUntil(10_000) { compose.onAllNodesWithText(source.name).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText(source.name).assertIsDisplayed()
-        compose.onNodeWithContentDescription(context.getString(R.string.stack_process_file)).performClick()
+        compose.onNodeWithTag("media-file-menu-${source.name}").performClick()
+        compose.onNodeWithText(context.getString(R.string.media_stack_action)).assertIsDisplayed()
+        compose.onNodeWithTag("media-stack-${source.name}").performClick()
         compose.waitUntil(10_000) { selected.get() != null }
         assertEquals(source.canonicalPath, selected.get()!!.canonicalPath)
         assertTrue(source.isFile)
@@ -80,7 +86,8 @@ class StackingPlayerInstrumentedTest {
     }
 
     @Test fun playbackStackActionPausesAndReturnsToUsablePlayer() {
-        val source = recording(900)
+        val frameCount = 900
+        val source = recording(frameCount)
         val selected = AtomicReference<File?>()
         val openAtCallback = AtomicInteger(-1)
         val returned = AtomicInteger()
@@ -119,12 +126,22 @@ class StackingPlayerInstrumentedTest {
         compose.waitUntil(15_000) {
             compose.onAllNodes(hasContentDescription(framePrefix, substring = true)).fetchSemanticsNodes().isNotEmpty()
         }
-        if (compose.onAllNodes(hasContentDescription(context.getString(R.string.play))).fetchSemanticsNodes().isNotEmpty()) {
-            compose.onNodeWithContentDescription(context.getString(R.string.play)).performClick()
+        val play = context.getString(R.string.play)
+        val pause = context.getString(R.string.pause)
+        if (compose.onAllNodes(hasContentDescription(play)).fetchSemanticsNodes().isNotEmpty()) {
+            compose.onNodeWithContentDescription(play)
+                .performScrollTo()
+                .assertIsDisplayed()
+                .performClick()
         }
-        compose.onNodeWithContentDescription(context.getString(R.string.pause)).assertIsDisplayed()
+        compose.waitUntil(10_000) {
+            compose.onAllNodes(hasContentDescription(pause)).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithContentDescription(pause)
+            .performScrollTo()
+            .assertIsDisplayed()
         assertTrue("The video was actually open before navigation", descriptorsFor(source) > 0)
-        compose.onNodeWithContentDescription(context.getString(R.string.stack_planetary)).assertIsDisplayed().performClick()
+        compose.onNodeWithTag("media-detail-post-stack").assertIsDisplayed().performClick()
         compose.waitUntil(15_000) { selected.get() != null }
         assertEquals(source.canonicalPath, selected.get()!!.canonicalPath)
         assertTrue("A covered player's reader is retained for return", openAtCallback.get() > 0)
@@ -140,9 +157,84 @@ class StackingPlayerInstrumentedTest {
             return Regex("\\d+").find(description)!!.value.toInt()
         }
         val pausedFrame = displayedFrame()
-        compose.onNodeWithContentDescription(context.getString(R.string.play)).performClick()
-        compose.onNodeWithContentDescription(context.getString(R.string.pause)).assertIsDisplayed()
-        compose.waitUntil(10_000) { displayedFrame() > pausedFrame }
+        compose.onNodeWithContentDescription(play)
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performClick()
+        compose.waitUntil(10_000) {
+            compose.onAllNodes(hasContentDescription(pause)).fetchSemanticsNodes().size == 1
+        }
+        val resumedPlaybackFailure = runCatching {
+            compose.onNodeWithContentDescription(pause)
+                .performScrollTo()
+                .assertIsDisplayed()
+        }.exceptionOrNull()
+        if (resumedPlaybackFailure != null) {
+            val pauseNodes = compose.onAllNodes(hasContentDescription(pause)).fetchSemanticsNodes()
+            val unmergedPauseNodes = compose.onAllNodes(
+                hasContentDescription(pause),
+                useUnmergedTree = true
+            ).fetchSemanticsNodes()
+            val playNodes = compose.onAllNodes(hasContentDescription(play)).fetchSemanticsNodes()
+            val pauseDisplayed = runCatching {
+                compose.onNodeWithContentDescription(pause).isDisplayed()
+            }.getOrElse { "check-failed: ${it.message}" }
+            val currentFrame = runCatching { displayedFrame() }.getOrElse { "unavailable: ${it.message}" }
+            val pauseBounds = pauseNodes.joinToString("; ") { node ->
+                "boundsInRoot=${node.boundsInRoot} boundsInWindow=${node.boundsInWindow} config=${node.config}"
+            }
+            val unmergedPauseBounds = unmergedPauseNodes.joinToString("; ") { node ->
+                "boundsInRoot=${node.boundsInRoot} boundsInWindow=${node.boundsInWindow}"
+            }
+            val tree = runCatching {
+                compose.onRoot(useUnmergedTree = true).printToString()
+            }.getOrElse { "unavailable: ${it.message}" }
+            throw AssertionError(
+                "SER playback did not remain active after returning from stacking. " +
+                    "pausedFrame=$pausedFrame currentFrame=$currentFrame " +
+                    "playCount=${playNodes.size} pauseCount=${pauseNodes.size} " +
+                    "unmergedPauseCount=${unmergedPauseNodes.size} pauseDisplayed=$pauseDisplayed " +
+                    "pauseBounds=[$pauseBounds] unmergedPauseBounds=[$unmergedPauseBounds]\n" +
+                    "Semantics tree after stacking return:\n$tree",
+                resumedPlaybackFailure
+            )
+        }
+        var firstResumedFrame = -1
+        val frameProgressFailure = runCatching {
+            if (pausedFrame >= frameCount - 1) {
+                compose.waitUntil(10_000) { displayedFrame() < pausedFrame }
+                firstResumedFrame = displayedFrame()
+                compose.waitUntil(10_000) { displayedFrame() > firstResumedFrame }
+            } else {
+                compose.waitUntil(10_000) {
+                    val frame = displayedFrame()
+                    if (frame > pausedFrame) firstResumedFrame = frame
+                    frame > pausedFrame
+                }
+            }
+        }.exceptionOrNull()
+        if (frameProgressFailure != null) {
+            val currentFrame = runCatching { displayedFrame() }.getOrElse { "unavailable: ${it.message}" }
+            val pauseNodes = compose.onAllNodes(hasContentDescription(pause)).fetchSemanticsNodes()
+            val playNodes = compose.onAllNodes(hasContentDescription(play)).fetchSemanticsNodes()
+            val pauseDisplayed = runCatching {
+                pauseNodes.singleOrNull() != null &&
+                    compose.onNodeWithContentDescription(pause).isDisplayed()
+            }.getOrElse { "check-failed: ${it.message}" }
+            val tree = runCatching {
+                compose.onRoot(useUnmergedTree = true).printToString()
+            }.getOrElse { "unavailable: ${it.message}" }
+            throw AssertionError(
+                "SER frames did not advance after resuming playback from stacking. " +
+                    "pausedFrame=$pausedFrame firstResumedFrame=$firstResumedFrame " +
+                    "currentFrame=$currentFrame pauseCount=${pauseNodes.size} playCount=${playNodes.size} " +
+                    "pauseDisplayed=$pauseDisplayed\nSemantics tree while waiting for resume:\n$tree",
+                frameProgressFailure
+            )
+        }
+        compose.onNodeWithContentDescription(pause)
+            .performScrollTo()
+            .assertIsDisplayed()
         compose.onNodeWithContentDescription(context.getString(R.string.back)).performClick()
         compose.waitUntil(10_000) {
             compose.onAllNodesWithTag("media-file-menu-${source.name}").fetchSemanticsNodes().isNotEmpty()
@@ -168,7 +260,7 @@ class StackingPlayerInstrumentedTest {
         })
         StackFitsWriter.write(file, source, mapOf("source" to "precision-proof.ser", "frameCount" to "23", "calibrated" to "false"))
         showPlayer {}
-        compose.onNodeWithText(context.getString(R.string.media_category_fits)).performScrollTo().performClick()
+        compose.onNodeWithTag("media-category-PHOTOS").performScrollTo().performClick()
         compose.waitUntil(10_000) { compose.onAllNodesWithText(file.name).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText(file.name).performClick()
         android.util.Log.i("StackFitsUiTest", "opened file")
@@ -209,7 +301,7 @@ class StackingPlayerInstrumentedTest {
         showPlayer(uriHandler = object : UriHandler {
             override fun openUri(uri: String) { openedUrl.set(uri) }
         }) {}
-        compose.onNodeWithText(context.getString(R.string.media_category_fits)).performScrollTo().performClick()
+        compose.onNodeWithTag("media-category-PHOTOS").performScrollTo().performClick()
         compose.waitUntil(10_000) { compose.onAllNodesWithText(file.name).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText(file.name).performClick()
         compose.onNodeWithText("LP700").assertIsNotSelected()

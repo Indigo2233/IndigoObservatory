@@ -2,16 +2,6 @@ package com.indigo.mobileobservatory.sequence
 
 import kotlin.math.abs
 
-fun SimpleSequenceDraft.effectiveTargets(): List<SimpleSequenceTarget> =
-    targets.ifEmpty {
-        listOf(SimpleSequenceTarget(title, raHours, decDegrees, positionAngleDeg))
-    }
-
-fun SimpleSequenceDraft.plannedFrames(): Int {
-    val framesPerTarget = rows.filter { it.enabled }.sumOf { it.count.coerceAtLeast(0) }
-    return framesPerTarget * effectiveTargets().count { it.enabled }
-}
-
 /** A time or sky condition without an iteration limit has no fixed frame count. */
 fun NinaNode.plannedFrames(): Int? {
     fun count(node: NinaNode): Long? {
