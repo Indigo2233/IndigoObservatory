@@ -8,6 +8,10 @@ import com.indigo.mobileobservatory.astro.ObserverSite
 import com.indigo.mobileobservatory.catalog.AssetDeepSkyCatalog
 import com.indigo.mobileobservatory.catalog.CatalogObject
 import com.indigo.mobileobservatory.catalog.DeepSkyCatalog
+import com.indigo.mobileobservatory.catalog.VisibilityRanker
+import com.indigo.mobileobservatory.horizon.HorizonDomainBridge
+import com.indigo.mobileobservatory.horizon.HorizonProfile
+import com.indigo.mobileobservatory.horizon.HorizonProfileRepository
 import com.indigo.mobileobservatory.pointing.PhoneSiteProvider
 import com.indigo.mobileobservatory.sequence.SequenceFeature
 import com.indigo.mobileobservatory.sequence.SimpleExposureRow
@@ -30,10 +34,12 @@ import org.json.JSONObject
 import java.io.IOException
 import java.time.Clock
 import java.time.DateTimeException
+import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 
 /** An offer shown in the conversation. Only a user's tap reaches the host navigator. */
 internal sealed interface IrisAction {
@@ -66,7 +72,8 @@ internal data class IrisDraft(
     val count: Int,
     val exposureSeconds: Double,
     val raHours: Double,
-    val decDeg: Double
+    val decDeg: Double,
+    val respectSiteHorizon: Boolean = false
 ) {
     init {
         require(targetId.isNotBlank() && targetId.length <= 128) { "Invalid catalog identifier." }
@@ -79,13 +86,15 @@ internal data class IrisDraft(
 
     fun simpleDraft() = SimpleSequenceDraft(
         title = targetId, raHours = raHours, decDegrees = decDeg,
-        rows = listOf(SimpleExposureRow(null, exposureSeconds, -1, -1, count))
+        rows = listOf(SimpleExposureRow(null, exposureSeconds, -1, -1, count)),
+        respectSiteHorizon = respectSiteHorizon
     )
 
     fun sequence() = simpleDraft().toNinaSequence()
 
     fun summary(): JSONObject = JSONObject().put("target", targetId).put("count", count)
         .put("exposure_seconds", exposureSeconds).put("total_seconds", totalSeconds)
+        .put("respect_site_horizon", respectSiteHorizon)
 }
 
 internal interface IrisDraftStore {
@@ -110,6 +119,7 @@ internal enum class IrisFeature(val title: Int, val guide: Int, vararg val paren
     SOLAR_SCAN(R.string.solar_scan, R.string.iris_guide_solar_scan, R.string.cockpit_tab_tools),
     GUIDING(R.string.guiding, R.string.iris_guide_guiding, R.string.cockpit_tab_tools),
     POLAR_ALIGNMENT(R.string.polar_alignment, R.string.iris_guide_polar_alignment, R.string.star_map, R.string.wf_star_map_preparation),
+    HORIZON_PROFILE(R.string.horizon_profiles_title, R.string.horizon_empty_hint, R.string.cockpit_tab_tools),
     SEQUENCE(R.string.tab_sequence, R.string.iris_guide_sequence, R.string.cockpit_tab_tools);
 
     fun labels(string: (Int) -> String): List<String> = parents.map(string) + string(title)
@@ -123,12 +133,17 @@ internal class IrisTools internal constructor(
     private val string: (Int) -> String,
     private val clock: Clock,
     private val sequencerEnabled: Boolean,
+    private val activeHorizonProvider: () -> HorizonProfile? = { null },
     private val readState: (suspend (IrisStateScope) -> String)? = null
 ) {
-    constructor(context: Context, readState: (suspend (IrisStateScope) -> String)? = null,
-                site: () -> ObserverSite? = { PhoneSiteProvider.savedSite(context)?.site }) : this(
+    constructor(
+        context: Context,
+        readState: (suspend (IrisStateScope) -> String)? = null,
+        activeHorizonProvider: () -> HorizonProfile? = { HorizonProfileRepository.shared(context).activeProfile() },
+        site: () -> ObserverSite? = { PhoneSiteProvider.savedSite(context)?.site }
+    ) : this(
         AssetDeepSkyCatalog(context.applicationContext), IrisDraftLibrary(context.applicationContext), site,
-        context::getString, Clock.systemDefaultZone(), SequenceFeature.ENABLED, readState
+        context::getString, Clock.systemDefaultZone(), SequenceFeature.ENABLED, activeHorizonProvider, readState
     )
 
     private companion object { val draftMutex = Mutex() }
@@ -165,14 +180,20 @@ internal class IrisTools internal constructor(
                 "feature" to field("string", "App feature").put("enum", JSONArray(features.map { it.name })),
                 required = listOf("feature")
             )),
-            IrisTool("recommend_targets", "Suggest three visual deep-sky/stellar targets for manual push-to. Local catalog computes visibility using the saved site when available; never guess weather or visibility.", schema(
+            IrisTool("recommend_targets", "Suggest three visual deep-sky/stellar targets for manual push-to. Local catalog computes visibility using the saved site and active site horizon profile when available; never guess weather or visibility.", schema(
                 "local_time" to field("string", "Optional phone local time: HH:mm today, or YYYY-MM-DDTHH:mm. Omit for now.")
+            )),
+            IrisTool("check_horizon_window", "Inspect the active site horizon obstruction summary (quadrant heights, clearest direction) and optionally compute a specific catalog target's unobstructed sky windows tonight.", schema(
+                "target" to field("string", "Optional exact deep-sky catalog ID or alias, e.g. M42."),
+                "local_time" to field("string", "Optional phone local start time: HH:mm today, or YYYY-MM-DDTHH:mm. Omit for now."),
+                "duration_hours" to field("number", "Optional lookahead window in hours (1 to 24, default 12).").put("minimum", 1).put("maximum", 24)
             )),
             IrisTool("read_draft", "Read this conversation's latest sequence draft. An empty conversation has no draft.", schema()),
             IrisTool("write_draft", "Save or update this conversation's single-target light-frame sequence in the app's library. First supply target, count and exposure_seconds. On edits omit unchanged fields. Does not start capture.", schema(
                 "target" to field("string", "Exact deep-sky catalog ID or recognized alias, e.g. M31."),
                 "count" to field("integer", "Number of light frames.").put("minimum", 1),
-                "exposure_seconds" to field("number", "Seconds per light frame.").put("exclusiveMinimum", 0.0).put("maximum", 3600)
+                "exposure_seconds" to field("number", "Seconds per light frame.").put("exclusiveMinimum", 0.0).put("maximum", 3600),
+                "respect_site_horizon" to field("boolean", "Stop target when below the active site horizon. Defaults to true when an active horizon profile is set.")
             ))
         )
     }
@@ -200,13 +221,17 @@ internal class IrisTools internal constructor(
                     args.allowOnly("local_time")
                     recommend(args.optionalString("local_time"))
                 }
+                "check_horizon_window" -> {
+                    args.allowOnly("target", "local_time", "duration_hours")
+                    checkHorizonWindow(args)
+                }
                 "read_draft" -> {
                     args.allowOnly()
                     IrisToolResult(JSONObject().put("draft", previousDraft?.summary() ?: JSONObject.NULL)
                         .withEditorInfo())
                 }
                 "write_draft" -> {
-                    args.allowOnly("target", "count", "exposure_seconds")
+                    args.allowOnly("target", "count", "exposure_seconds", "respect_site_horizon")
                     draftMutex.withLock { writeDraft(args, topicId, previousDraft, onDraftSaved) }
                 }
                 else -> errorResult("Unknown tool.")
@@ -245,6 +270,7 @@ internal class IrisTools internal constructor(
             IrisFeature.SOLAR_SCAN -> IrisAction.OpenFeature(ObservatoryDestination.SOLAR_SCAN, title)
             IrisFeature.GUIDING -> IrisAction.OpenFeature(ObservatoryDestination.GUIDE, title)
             IrisFeature.POLAR_ALIGNMENT -> IrisAction.OpenFeature(ObservatoryDestination.POLAR_ALIGNMENT, title)
+            IrisFeature.HORIZON_PROFILE -> IrisAction.OpenFeature(ObservatoryDestination.HORIZON_PROFILE, title)
             IrisFeature.SEQUENCE -> IrisAction.OpenFeature(ObservatoryDestination.SEQUENCE, title)
         }
     }
@@ -264,34 +290,171 @@ internal class IrisTools internal constructor(
 
     private fun pushAction(target: CatalogObject) = IrisAction.PushTarget(target, string(R.string.push_to_title) + " · " + target.id)
 
-    private fun recommend(localTime: String?): IrisToolResult {
-        val instant = try {
-            when {
-                localTime == null -> clock.instant()
-                localTime.length == 5 -> LocalDate.now(clock).atTime(LocalTime.parse(localTime)).atZone(clock.zone).toInstant()
-                else -> LocalDateTime.parse(localTime).atZone(clock.zone).toInstant()
-            }
-        } catch (_: DateTimeException) {
-            return errorResult("Expected local HH:mm or YYYY-MM-DDTHH:mm.")
+    private fun parseRequestedInstant(localTime: String?): Instant? = try {
+        when {
+            localTime == null -> clock.instant()
+            localTime.length == 5 -> LocalDate.now(clock).atTime(LocalTime.parse(localTime)).atZone(clock.zone).toInstant()
+            else -> LocalDateTime.parse(localTime).atZone(clock.zone).toInstant()
         }
+    } catch (_: DateTimeException) {
+        null
+    }
+
+    private fun recommend(localTime: String?): IrisToolResult {
+        val instant = parseRequestedInstant(localTime)
+            ?: return errorResult("Expected local HH:mm or YYYY-MM-DDTHH:mm.")
         val location = site()
-        val targets = catalog.suggest(location, instant, 3)
+        val activeHorizon = activeHorizonProvider()?.takeIf { it.points.isNotEmpty() }
+        val targets = catalog.suggest(location, instant, 3, horizonProfile = activeHorizon)
+        val horizonById = if (location != null && activeHorizon != null && targets.isNotEmpty()) {
+            HorizonDomainBridge.rankTargets(
+                site = location,
+                epochMillis = instant.toEpochMilli(),
+                points = activeHorizon.points,
+                targets = targets.map { Triple(it.id, it.raHours * 15.0, it.decDeg) },
+                magnitudes = targets.associate { it.id to it.magnitude },
+                minAltitudeDeg = VisibilityRanker.MIN_ALTITUDE_DEG,
+                limit = targets.size,
+                includeAll = true
+            ).associateBy { it.id }
+        } else {
+            emptyMap()
+        }
         val rows = JSONArray()
         val actions = targets.map { target ->
             val row = JSONObject().put("id", target.id).put("name", target.name).put("type", target.type)
             target.magnitude?.let { row.put("magnitude", it) }
             if (location != null) {
-                val horizontal = CoordinateTransform.j2000ToTopocentric(
-                    EquatorialCoordinates(target.raHours * 15.0, target.decDeg), instant, location, null
-                )
-                row.put("altitude_degrees", horizontal.altitudeDeg.roundToInt())
+                val horizonInfo = horizonById[target.id]
+                if (horizonInfo != null) {
+                    row.put("altitude_degrees", horizonInfo.altitudeDeg.roundToInt())
+                    row.put("azimuth_degrees", horizonInfo.azimuthDeg.roundToInt())
+                    row.put("horizon_altitude_degrees", horizonInfo.horizonAltitudeDeg.roundToInt())
+                    row.put("clearance_degrees", horizonInfo.clearanceDeg.roundToInt())
+                    horizonInfo.nextWindowStartMillis?.let {
+                        row.put("clear_window_start_utc", Instant.ofEpochMilli(it).toString())
+                    }
+                    horizonInfo.nextWindowEndMillis?.let {
+                        row.put("clear_window_end_utc", Instant.ofEpochMilli(it).toString())
+                    }
+                    row.put("total_visible_minutes", horizonInfo.totalVisibleMinutes)
+                } else {
+                    val horizontal = CoordinateTransform.j2000ToTopocentric(
+                        EquatorialCoordinates(target.raHours * 15.0, target.decDeg), instant, location, null
+                    )
+                    row.put("altitude_degrees", horizontal.altitudeDeg.roundToInt())
+                }
             }
             rows.put(row)
             pushAction(target)
         }
-        val output = JSONObject().put("basis", if (location == null) "general_picks_no_location" else "above_15_degrees_at_requested_time")
-            .put("local_time", instant.atZone(clock.zone).toLocalDateTime().withNano(0).toString()).put("targets", rows)
+        val basis = when {
+            location == null -> "general_picks_no_location"
+            activeHorizon != null -> "above_site_horizon_at_requested_time"
+            else -> "above_15_degrees_at_requested_time"
+        }
+        val output = JSONObject()
+            .put("basis", basis)
+            .put("local_time", instant.atZone(clock.zone).toLocalDateTime().withNano(0).toString())
+            .put("targets", rows)
+        if (activeHorizon != null) {
+            output.put("horizon_profile_name", activeHorizon.name)
+        }
         return IrisToolResult(output, actions)
+    }
+
+    private fun checkHorizonWindow(args: JSONObject): IrisToolResult {
+        val requestedTarget = args.optionalString("target")
+        val instant = parseRequestedInstant(args.optionalString("local_time"))
+            ?: return errorResult("Expected local HH:mm or YYYY-MM-DDTHH:mm.")
+        val durationHours = args.optionalNumber("duration_hours") ?: 12.0
+        require(durationHours in 1.0..24.0) { "Duration hours must be between 1 and 24." }
+        val durationMinutes = (durationHours * 60.0).roundToLong()
+
+        val profile = activeHorizonProvider()?.takeIf { it.points.isNotEmpty() }
+            ?: return IrisToolResult(
+                JSONObject()
+                    .put("has_active_horizon", false)
+                    .put("note", "No active site horizon profile is configured."),
+                listOf(featureAction(IrisFeature.HORIZON_PROFILE))
+            )
+
+        val summary = HorizonDomainBridge.summarizeProfile(profile.points)
+        val quadrants = listOf(
+            "north" to summary.quadrants.northDeg,
+            "east" to summary.quadrants.eastDeg,
+            "south" to summary.quadrants.southDeg,
+            "west" to summary.quadrants.westDeg
+        )
+        val clearestDirection = quadrants.minByOrNull { it.second }?.first ?: "north"
+        val summaryJson = JSONObject()
+            .put("min_altitude_degrees", summary.minAltitudeDeg)
+            .put("max_altitude_degrees", summary.maxAltitudeDeg)
+            .put("mean_altitude_degrees", summary.meanAltitudeDeg)
+            .put("sky_clear_fraction", summary.skyClearFraction)
+            .put("max_obstruction_azimuth_degrees", summary.maxObstructionAzimuthDeg)
+            .put("clearest_direction", clearestDirection)
+            .put(
+                "quadrants",
+                JSONObject()
+                    .put("north_degrees", summary.quadrants.northDeg)
+                    .put("east_degrees", summary.quadrants.eastDeg)
+                    .put("south_degrees", summary.quadrants.southDeg)
+                    .put("west_degrees", summary.quadrants.westDeg)
+            )
+
+        val output = JSONObject()
+            .put("has_active_horizon", true)
+            .put("horizon_profile_name", profile.name)
+            .put("north_calibrated", profile.northCalibrated)
+            .put("local_time", instant.atZone(clock.zone).toLocalDateTime().withNano(0).toString())
+            .put("summary", summaryJson)
+
+        if (requestedTarget == null) {
+            return IrisToolResult(output, listOf(featureAction(IrisFeature.HORIZON_PROFILE)))
+        }
+
+        val target = catalog.findById(requestedTarget)
+            ?: return errorResult("Unknown catalog target. Ask for a catalog ID.")
+        val location = site()
+            ?: return errorResult("No observing site is saved. Set a location first.")
+        val visibility = HorizonDomainBridge.targetVisibility(
+            raDeg = target.raHours * 15.0,
+            decDeg = target.decDeg,
+            site = location,
+            startEpochMillis = instant.toEpochMilli(),
+            points = profile.points,
+            durationMinutes = durationMinutes,
+            minAltitudeDeg = VisibilityRanker.MIN_ALTITUDE_DEG
+        )
+        val windowsArray = JSONArray()
+        visibility.windows.forEach { window ->
+            windowsArray.put(
+                JSONObject()
+                    .put("clear_window_start_utc", Instant.ofEpochMilli(window.startEpochMillis).toString())
+                    .put("clear_window_end_utc", Instant.ofEpochMilli(window.endEpochMillis).toString())
+                    .put("duration_minutes", window.durationMinutes)
+                    .put("start_azimuth_degrees", window.startAzimuthDeg.roundToInt())
+                    .put("end_azimuth_degrees", window.endAzimuthDeg.roundToInt())
+                    .put("peak_altitude_degrees", window.peakAltitudeDeg.roundToInt())
+            )
+        }
+        val targetJson = JSONObject()
+            .put("id", target.id)
+            .put("name", target.name)
+            .put("altitude_degrees", visibility.currentAltitudeDeg.roundToInt())
+            .put("azimuth_degrees", visibility.currentAzimuthDeg.roundToInt())
+            .put("horizon_altitude_degrees", visibility.currentHorizonDeg.roundToInt())
+            .put("clearance_degrees", visibility.currentClearanceDeg.roundToInt())
+            .put("is_visible_now", visibility.isVisibleNow)
+            .put("is_obstructed_now", visibility.isObstructedNow)
+            .put("peak_altitude_degrees", visibility.peakAltitudeDeg.roundToInt())
+            .put("peak_utc", Instant.ofEpochMilli(visibility.peakEpochMillis).toString())
+            .put("peak_clearance_degrees", visibility.peakClearanceDeg.roundToInt())
+            .put("total_visible_minutes", visibility.totalVisibleMinutes)
+            .put("windows", windowsArray)
+        output.put("target_visibility", targetJson)
+        return IrisToolResult(output, listOf(pushAction(target)))
     }
 
     private suspend fun writeDraft(
@@ -300,7 +463,8 @@ internal class IrisTools internal constructor(
         val requested = args.optionalString("target")
         val number = args.optionalNumber("count")
         val seconds = args.optionalNumber("exposure_seconds")
-        require(requested != null || number != null || seconds != null) { "Specify a field to change." }
+        val respectHorizonArg = args.optionalBoolean("respect_site_horizon")
+        require(requested != null || number != null || seconds != null || respectHorizonArg != null) { "Specify a field to change." }
         val target = requested?.let { catalog.findById(it) ?: return errorResult("Unknown catalog target. Ask for a catalog ID.") }
         val id = target?.id ?: previous?.targetId ?: return errorResult("Specify a target.")
         if (number != null) require(number >= 1 && number <= Int.MAX_VALUE && number == number.toInt().toDouble()) {
@@ -308,8 +472,16 @@ internal class IrisTools internal constructor(
         }
         val count = number?.toInt() ?: previous?.count ?: return errorResult("Specify the frame count.")
         val exposure = seconds ?: previous?.exposureSeconds ?: return errorResult("Specify the exposure time.")
-        val updated = IrisDraft(id, count, exposure, target?.raHours ?: checkNotNull(previous).raHours,
-            target?.decDeg ?: checkNotNull(previous).decDeg)
+        val hasActiveHorizon = activeHorizonProvider()?.points?.isNotEmpty() == true
+        val respectSiteHorizon = respectHorizonArg ?: previous?.respectSiteHorizon ?: hasActiveHorizon
+        val updated = IrisDraft(
+            id,
+            count,
+            exposure,
+            target?.raHours ?: checkNotNull(previous).raHours,
+            target?.decDeg ?: checkNotNull(previous).decDeg,
+            respectSiteHorizon = respectSiteHorizon
+        )
         // This is an offline structure check. Actual equipment readiness belongs to the native sequencer.
         val issues = validateSequence(updated.sequence(), SequenceHardwareSnapshot(cameraConnected = true))
         if (issues.isNotEmpty()) return errorResult(issues.first().messageEn)
@@ -336,6 +508,13 @@ internal class IrisTools internal constructor(
         if (isNull(key)) return null
         val value = (opt(key) as? Number)?.toDouble()
         require(value != null && value.isFinite()) { "Expected a finite number for $key." }
+        return value
+    }
+
+    private fun JSONObject.optionalBoolean(key: String): Boolean? {
+        if (isNull(key)) return null
+        val value = opt(key) as? Boolean
+        require(value != null) { "Expected a boolean for $key." }
         return value
     }
 

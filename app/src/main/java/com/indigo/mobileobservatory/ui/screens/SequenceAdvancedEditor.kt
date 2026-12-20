@@ -3,10 +3,14 @@ package com.indigo.mobileobservatory.ui.screens
 import android.content.res.Configuration
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import com.indigo.mobileobservatory.horizon.HorizonProfileRepository
 import com.indigo.mobileobservatory.sequence.SequenceRuntime
 import com.indigo.mobileobservatory.sequence.SequenceSkyTarget
 import com.indigo.mobileobservatory.sequence.catalog.SequenceHardwareSnapshot
@@ -37,6 +41,15 @@ fun SequenceAdvancedEditor(
     val locked by runtime.locked.collectAsStateWithPageLifecycle()
     val runState by runtime.state.collectAsStateWithPageLifecycle()
     val remoteCatalog by runtime.templateCatalog.collectAsStateWithPageLifecycle()
+    val context = LocalContext.current
+    val activeHorizon by remember(context) { HorizonProfileRepository.shared(context) }.activeProfile.collectAsState()
+    val chartWindow = remember(latitudeDeg, longitudeDeg, generation) {
+        if (latitudeDeg != null && longitudeDeg != null) {
+            tonightWindow(Instant.now(), latitudeDeg, longitudeDeg)
+        } else {
+            null
+        }
+    }
     SharedSequenceAdvancedEditor(
         runtime = AdvancedEditorActions(
             onEdit = runtime::editSequence,
@@ -59,9 +72,17 @@ fun SequenceAdvancedEditor(
         savedTargetNames = remoteCatalog?.savedTargets ?: runtime.savedTargetNames(),
         hardware = hardware, chartColor = chartColor, skyTarget = skyTarget,
         altitudeCurve = { ra, dec ->
-            if (latitudeDeg != null && longitudeDeg != null) {
-                val window = tonightWindow(Instant.now(), latitudeDeg, longitudeDeg)
-                targetAltitudeCurve(ra, dec, latitudeDeg, longitudeDeg, window.first, window.second).map { it.altitudeDeg }
+            if (latitudeDeg != null && longitudeDeg != null && chartWindow != null) {
+                targetAltitudeCurve(ra, dec, latitudeDeg, longitudeDeg, chartWindow.first, chartWindow.second).map { it.altitudeDeg }
+            } else emptyList()
+        },
+        horizonCurve = { ra, dec ->
+            val profile = activeHorizon
+            if (profile != null && latitudeDeg != null && longitudeDeg != null && chartWindow != null) {
+                targetAltitudeCurve(
+                    ra, dec, latitudeDeg, longitudeDeg, chartWindow.first, chartWindow.second,
+                    horizonProfile = profile
+                ).mapNotNull { it.horizonAltitudeDeg }
             } else emptyList()
         },
         pointingRaHours = pointingRaHours, pointingDecDeg = pointingDecDeg,

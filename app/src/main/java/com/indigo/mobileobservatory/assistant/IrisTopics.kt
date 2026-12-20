@@ -343,8 +343,9 @@ private fun decodeDraftCard(data: JSONObject): IrisDraft? {
     val exposure = (data.opt("exposure_seconds") as? Number)?.toDouble() ?: return null
     val ra = (data.opt("ra_hours") as? Number)?.toDouble() ?: return null
     val dec = (data.opt("dec_degrees") as? Number)?.toDouble() ?: return null
+    val respectSiteHorizon = data.optBoolean("respect_site_horizon", false)
     return try {
-        IrisDraft(target, count.toInt(), exposure, ra, dec)
+        IrisDraft(target, count.toInt(), exposure, ra, dec, respectSiteHorizon)
     } catch (_: IllegalArgumentException) {
         null
     }

@@ -81,6 +81,7 @@ sealed interface RemoteCommand {
         val endStopTracking: Boolean = false,
         val endGoHome: Boolean = false,
         val endCloseCover: Boolean = false,
+        val respectSiteHorizon: Boolean = false,
         val targets: List<RemoteSequenceTargetSpec> = emptyList(),
         val fullDraft: Boolean = false,
         val expectedRevision: Int? = null
@@ -556,6 +557,7 @@ internal object RemoteCommandCodec {
                 endStopTracking = root.optBoolean("endStopTracking", false),
                 endGoHome = root.optBoolean("endGoHome", false),
                 endCloseCover = root.optBoolean("endCloseCover", false),
+                respectSiteHorizon = root.optBoolean("respectSiteHorizon", false),
                 targets = parseSequenceTargets(root.optJSONArray("targets")),
                 fullDraft = root.optBoolean("fullDraft", false),
                 expectedRevision = root.requireOptionalInt("expectedRevision", 1, Int.MAX_VALUE)
@@ -1300,6 +1302,7 @@ internal object RemoteCommandCodec {
             .put("endStopTracking", command.endStopTracking)
             .put("endGoHome", command.endGoHome)
             .put("endCloseCover", command.endCloseCover)
+            .put("respectSiteHorizon", command.respectSiteHorizon)
             .put("targets", org.json.JSONArray(command.targets.map { target ->
                 JSONObject()
                     .put("name", target.name)

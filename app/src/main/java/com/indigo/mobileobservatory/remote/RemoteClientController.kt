@@ -2591,6 +2591,7 @@ internal class RemoteClientHttpSession private constructor(
                     endStopTracking = sequence?.optBoolean("endStopTracking", false) ?: false,
                     endGoHome = sequence?.optBoolean("endGoHome", false) ?: false,
                     endCloseCover = sequence?.optBoolean("endCloseCover", false) ?: false,
+                    respectSiteHorizon = sequence?.optBoolean("respectSiteHorizon", false) ?: false,
                     targets = sequenceTargets,
                     templates = sequence?.optJSONArray("templates").strings(),
                     setTemplates = sequence?.optJSONArray("setTemplates").strings(),

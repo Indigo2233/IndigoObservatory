@@ -18,6 +18,24 @@ body {
     touch-action: none;
 }
 
+#horizon-fill-canvas,
+#horizon-line-canvas {
+    display: block;
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+}
+
+#horizon-fill-canvas {
+    opacity: 0.56;
+}
+
+#horizon-line-canvas {
+    opacity: 0.92;
+}
+
 #engine-status,
 #mount-position {
     position: fixed;
@@ -140,6 +158,8 @@ body {
 }
 
 html.night-vision #stel-canvas,
+html.night-vision #horizon-fill-canvas,
+html.night-vision #horizon-line-canvas,
 html.night-vision #fov-current,
 html.night-vision #fov-target {
     filter: grayscale(1) sepia(1) hue-rotate(-50deg) saturate(5) brightness(0.62);

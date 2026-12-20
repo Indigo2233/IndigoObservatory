@@ -130,10 +130,10 @@ impl Mat3 {
 }
 
 #[derive(Clone, Copy)]
-struct Site {
-    latitude_deg: f64,
-    longitude_deg: f64,
-    elevation_meters: f64,
+pub(crate) struct Site {
+    pub(crate) latitude_deg: f64,
+    pub(crate) longitude_deg: f64,
+    pub(crate) elevation_meters: f64,
 }
 
 #[derive(Clone, Copy)]
@@ -458,13 +458,13 @@ fn true_altitude_deg(observed_altitude_deg: f64, constants: RefractionConstants)
 }
 
 #[derive(Clone, Copy)]
-struct ReductionContext {
+pub(crate) struct ReductionContext {
     matrix: Mat3,
     local_apparent_sidereal_time: f64,
     velocity_over_c: Vec3,
 }
 
-fn reduction_context(epoch_millis: i64, site: Site) -> ReductionContext {
+pub(crate) fn reduction_context(epoch_millis: i64, site: Site) -> ReductionContext {
     let t = centuries_tt(epoch_millis);
     let (delta_psi, delta_epsilon) = nutation(t);
     let matrix = bias_precession_nutation_matrix(t);
@@ -523,7 +523,7 @@ fn coordinates(input: &Value) -> Result<(f64, f64), String> {
     ))
 }
 
-fn observed_position(
+pub(crate) fn observed_position(
     ra_deg: f64,
     dec_deg: f64,
     site: Site,

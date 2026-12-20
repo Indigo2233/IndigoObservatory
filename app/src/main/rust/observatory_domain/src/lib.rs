@@ -3,6 +3,7 @@
 mod astro;
 mod blind_solver;
 mod gemini;
+mod horizon;
 mod mount_protocol;
 mod oasis;
 mod polar;
@@ -86,6 +87,18 @@ fn dispatch(operation: &str, input: &Value) -> Result<Value, String> {
         "skyWatcher.isLowSpeedContinuous" => skywatcher::is_low_speed_continuous(input),
         "skyWatcher.needsInitialize" => skywatcher::needs_initialize(input),
         "sequence.evaluate" => sequence::dispatch(input),
+        "horizon.parseHrz" => horizon::parse_hrz(input),
+        "horizon.formatHrz" => horizon::format_hrz(input),
+        "horizon.sampleProfile" => horizon::sample_profile(input),
+        "horizon.summarizeProfile" => horizon::summarize_profile(input),
+        "horizon.imuAttitude" => horizon::imu_attitude(input),
+        "horizon.matchLoopClosure" => horizon::match_loop_closure(input),
+        "horizon.finalizeScan" => horizon::finalize_scan(input),
+        "horizon.calibrateNorth" => horizon::calibrate_north(input),
+        "horizon.targetVisibility" => horizon::target_visibility(input),
+        "horizon.rankTargets" => horizon::rank_targets(input),
+        "horizon.projectTouchSamples" => horizon::project_touch_samples(input),
+        "horizon.applyEditSegment" => horizon::apply_edit_segment(input),
         _ => Err(format!("unknown observatory domain operation: {operation}")),
     }
 }
@@ -177,6 +190,85 @@ pub extern "system" fn Java_com_indigo_mobileobservatory_domain_ObservatoryDomai
         Ok(json!({"ok": true, "value": extraction}).to_string())
     }))
     .unwrap_or_else(|_| Err("star extraction panicked".to_string()));
+    let output = match result {
+        Ok(value) => value,
+        Err(error) => json!({"ok": false, "error": error}).to_string(),
+    };
+    match env.new_string(output) {
+        Ok(value) => value.into_raw(),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_indigo_mobileobservatory_domain_ObservatoryDomainNative_extractHorizonRidge(
+    env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    luma: JByteArray<'_>,
+    blue_chroma: JByteArray<'_>,
+    width: jni::sys::jint,
+    height: jni::sys::jint,
+    pitch_deg: jni::sys::jdouble,
+    roll_deg: jni::sys::jdouble,
+    relative_azimuth_deg: jni::sys::jdouble,
+    hfov_deg: jni::sys::jdouble,
+    vfov_deg: jni::sys::jdouble,
+) -> jni::sys::jstring {
+    let result = catch_unwind(AssertUnwindSafe(|| -> Result<String, String> {
+        if luma.is_null() {
+            return Err("luma buffer is null".to_string());
+        }
+        let width = usize::try_from(width).map_err(|_| "invalid ridge width".to_string())?;
+        let height = usize::try_from(height).map_err(|_| "invalid ridge height".to_string())?;
+        let expected = width
+            .checked_mul(height)
+            .ok_or_else(|| "ridge dimensions overflow".to_string())?;
+        let luma_len = usize::try_from(
+            env.get_array_length(&luma)
+                .map_err(|error| error.to_string())?,
+        )
+        .map_err(|_| "invalid luma buffer".to_string())?;
+        if luma_len < expected {
+            return Err("truncated luma buffer".to_string());
+        }
+        let mut luma_raw = vec![0_i8; expected];
+        env.get_byte_array_region(&luma, 0, &mut luma_raw)
+            .map_err(|error| error.to_string())?;
+        let luma_u8: Vec<u8> = luma_raw.into_iter().map(|b| b as u8).collect();
+
+        let blue_u8 = if blue_chroma.is_null() {
+            None
+        } else {
+            let cb_len = usize::try_from(
+                env.get_array_length(&blue_chroma)
+                    .map_err(|error| error.to_string())?,
+            )
+            .map_err(|_| "invalid blue chroma buffer".to_string())?;
+            if cb_len < expected {
+                return Err("truncated blue chroma buffer".to_string());
+            }
+            let mut cb_raw = vec![0_i8; expected];
+            env.get_byte_array_region(&blue_chroma, 0, &mut cb_raw)
+                .map_err(|error| error.to_string())?;
+            Some(cb_raw.into_iter().map(|b| b as u8).collect::<Vec<u8>>())
+        };
+
+        let extracted = horizon::extract_horizon_ridge(
+            &luma_u8,
+            blue_u8.as_deref(),
+            horizon::RidgeExtractionInput {
+                width,
+                height,
+                pitch_deg,
+                roll_deg,
+                relative_azimuth_deg,
+                hfov_deg,
+                vfov_deg,
+            },
+        )?;
+        Ok(json!({"ok": true, "value": extracted}).to_string())
+    }))
+    .unwrap_or_else(|_| Err("horizon ridge extraction panicked".to_string()));
     let output = match result {
         Ok(value) => value,
         Err(error) => json!({"ok": false, "error": error}).to_string(),

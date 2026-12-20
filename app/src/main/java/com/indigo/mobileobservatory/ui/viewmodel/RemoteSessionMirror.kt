@@ -822,6 +822,7 @@ internal fun remoteSimpleSequenceDraft(remote: RemoteClientState): SimpleSequenc
         endStopTracking = sequence.endStopTracking,
         endGoHome = sequence.endGoHome,
         endCloseCover = sequence.endCloseCover,
+        respectSiteHorizon = sequence.respectSiteHorizon,
         targets = sequence.targets.map { target ->
             SimpleSequenceTarget(
                 name = target.name,

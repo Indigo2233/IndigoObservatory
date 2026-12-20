@@ -21,6 +21,7 @@ import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.WbSunny
+import androidx.compose.material.icons.outlined.Landscape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -42,6 +43,8 @@ import com.indigo.mobileobservatory.remote.shared.resources.observatory_tool_pla
 import com.indigo.mobileobservatory.remote.shared.resources.observatory_tool_polar_alignment
 import com.indigo.mobileobservatory.remote.shared.resources.observatory_tool_post_stack
 import com.indigo.mobileobservatory.remote.shared.resources.observatory_tool_sequence
+import com.indigo.mobileobservatory.remote.shared.resources.observatory_tool_horizon_profile
+import com.indigo.mobileobservatory.remote.shared.resources.observatory_tool_horizon_profile_hint
 import com.indigo.mobileobservatory.remote.shared.resources.observatory_tool_solar_scan
 import com.indigo.mobileobservatory.remote.shared.resources.observatory_tool_solar_scan_hint
 import com.indigo.mobileobservatory.remote.shared.resources.observatory_tool_unavailable
@@ -59,6 +62,7 @@ fun ObservatoryToolsScreen(
     onOpenStacking: () -> Unit = {},
     onOpenLiveStacking: () -> Unit = {},
     onOpenSolarScan: () -> Unit = {},
+    onOpenHorizonProfile: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     wideLayout: Boolean = false,
     showTitle: Boolean = true,
@@ -69,6 +73,7 @@ fun ObservatoryToolsScreen(
     guideStatus: String? = null,
     playerStatus: String? = null,
     sequenceStatus: String? = null,
+    horizonStatus: String? = null,
 ) {
     Column(
         modifier = modifier
@@ -120,6 +125,21 @@ fun ObservatoryToolsScreen(
                     icon = Icons.Default.WbSunny,
                     enabled = "solar_scan" !in unavailableKeys,
                     onClick = onOpenSolarScan
+                )
+            )
+            val horizonEnabled = onOpenHorizonProfile != null && "horizon_profile" !in unavailableKeys
+            add(
+                ToolEntry(
+                    key = "horizon_profile",
+                    title = stringResource(Res.string.observatory_tool_horizon_profile),
+                    detail = horizonStatus ?: if (horizonEnabled) {
+                        stringResource(Res.string.observatory_tool_horizon_profile_hint)
+                    } else {
+                        null
+                    },
+                    icon = Icons.Outlined.Landscape,
+                    enabled = horizonEnabled,
+                    onClick = { onOpenHorizonProfile?.invoke() }
                 )
             )
             add(

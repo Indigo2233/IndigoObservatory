@@ -36,6 +36,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
@@ -104,6 +105,7 @@ internal data class SequenceTreeActions(
     val selectedId: String?,
     val issues: Map<String, List<String>>,
     val altitudeCurve: (Double, Double) -> List<Double>,
+    val horizonCurve: (Double, Double) -> List<Double> = { _, _ -> emptyList() },
     val readAltitude: ((Double, Double, (List<Double>) -> Unit) -> Unit)? = null,
     val chartColor: Color,
     val skyTarget: SequenceSkyTarget? = null,
@@ -355,7 +357,15 @@ private fun TargetBlock(target: NinaNode, depth: Int, actions: SequenceTreeActio
                         ) { Text(stringResource(Res.string.sequence_tree_altitude)) }
                     }
                     val curve = if (read != null) samples else actions.altitudeCurve(ra, dec)
-                    if (curve.isNotEmpty()) SequenceSparkline(curve, actions.chartColor, Modifier.fillMaxWidth().height(96.dp))
+                    val horizon = if (read == null) actions.horizonCurve(ra, dec) else emptyList()
+                    if (curve.isNotEmpty()) {
+                        SequenceSparkline(
+                            values = curve,
+                            color = actions.chartColor,
+                            modifier = Modifier.fillMaxWidth().height(96.dp),
+                            horizonSamples = if (horizon.size == curve.size) horizon else emptyList()
+                        )
+                    }
                 }
                 SequenceLoopSections(id, target, actions)
                 Text("≡ ${stringResource(Res.string.sequence_instructions)}", style = MaterialTheme.typography.labelLarge)
@@ -906,16 +916,55 @@ internal fun Modifier.asDropRow(parentId: String?, field: String, index: Int, la
 }
 
 @Composable
-internal fun SequenceSparkline(values: List<Double>, color: Color, modifier: Modifier) {
+internal fun SequenceSparkline(
+    values: List<Double>,
+    color: Color,
+    modifier: Modifier,
+    horizonSamples: List<Double> = emptyList()
+) {
     Canvas(modifier) {
         if (values.size < 2) return@Canvas
-        val min = values.min()
-        val max = values.max()
+        val hasHorizon = horizonSamples.size == values.size
+        val min = if (hasHorizon) {
+            minOf(values.min(), horizonSamples.min(), 0.0)
+        } else {
+            values.min()
+        }
+        val max = if (hasHorizon) {
+            maxOf(values.max(), horizonSamples.max(), 10.0)
+        } else {
+            values.max()
+        }
         val span = (max - min).takeIf { it > 1e-6 } ?: 1.0
+        val denom = (values.size - 1).coerceAtLeast(1)
+        fun yFor(value: Double): Float =
+            (size.height - ((value - min) / span).toFloat() * size.height).coerceIn(0f, size.height)
+
+        if (hasHorizon) {
+            val fillPath = Path()
+            val ridgePath = Path()
+            horizonSamples.forEachIndexed { index, altitude ->
+                val x = size.width * index / denom
+                val y = yFor(altitude)
+                if (index == 0) {
+                    fillPath.moveTo(x, size.height)
+                    fillPath.lineTo(x, y)
+                    ridgePath.moveTo(x, y)
+                } else {
+                    fillPath.lineTo(x, y)
+                    ridgePath.lineTo(x, y)
+                }
+            }
+            fillPath.lineTo(size.width, size.height)
+            fillPath.close()
+            drawPath(fillPath, Color(0xFF1B3454).copy(alpha = 0.44f))
+            drawPath(ridgePath, Color(0xFF67D2FF).copy(alpha = 0.90f), style = Stroke(width = 2f))
+        }
+
         val path = Path()
         values.forEachIndexed { index, value ->
-            val x = size.width * index / (values.size - 1).coerceAtLeast(1)
-            val y = size.height - ((value - min) / span).toFloat() * size.height
+            val x = size.width * index / denom
+            val y = yFor(value)
             if (index == 0) path.moveTo(x, y) else path.lineTo(x, y)
         }
         drawPath(path, color, style = Stroke(width = 3f))

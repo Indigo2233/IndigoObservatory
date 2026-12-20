@@ -991,7 +991,8 @@ class SequenceRuntime(
                 val seconds = (expressionNumber(instruction, "Time") ?: 60.0).coerceAtLeast(0.0)
                 kotlinx.coroutines.delay((seconds * 1000.0).toLong())
             }
-            "WaitForAltitude", "WaitUntilAboveHorizon" -> waitForAltitude(altitudeOffset(instruction), target)
+            "WaitForAltitude" -> waitForAltitude(altitudeOffset(instruction), target)
+            "WaitUntilAboveHorizon" -> waitUntilAboveHorizon(instruction, target)
             "WaitForSunAltitude" -> waitUntilCompared(
                 { world.sunAltitudeDeg() },
                 altitudeOffset(instruction),
@@ -1248,12 +1249,42 @@ class SequenceRuntime(
     private suspend fun waitForAltitude(offset: Double, target: Pair<Double, Double>?) {
         val deadline = world.nowMillis() + 12 * 60 * 60_000L
         while (world.nowMillis() < deadline) {
+            currentCoroutineContext().ensureActive()
             val altitude = world.altitudeDeg(target)
             if (altitude == null) throw DeviceUnavailable("target altitude")
             if (altitude >= offset) return
             kotlinx.coroutines.delay(1_000)
         }
         throw IllegalStateException("altitude")
+    }
+
+    private suspend fun waitUntilAboveHorizon(instruction: NinaNode, target: Pair<Double, Double>?) {
+        val condition = NinaNode(
+            id = instruction.id,
+            type = "NINA.Sequencer.Conditions.AboveHorizonCondition",
+            fields = instruction.fields
+        )
+        val deadline = world.nowMillis() + 12 * 60 * 60_000L
+        while (world.nowMillis() < deadline) {
+            currentCoroutineContext().ensureActive()
+            val altitude = world.altitudeDeg(target)
+            val azimuth = world.resolveAzimuthDeg(target)
+            val horizon = azimuth?.let { world.horizonAltitudeDeg(it) } ?: 0.0
+            val decision = SequenceRustPolicy.limitAllows(
+                condition = condition,
+                signals = SequenceSignals(
+                    nowMillis = world.nowMillis(),
+                    altitudeDeg = altitude,
+                    azimuthDeg = azimuth,
+                    horizonAltitudeDeg = horizon
+                ),
+                startedAtMillis = 0L
+            )
+            if (decision.unavailable != null) throw DeviceUnavailable("target altitude")
+            if (decision.allows) return
+            kotlinx.coroutines.delay(1_000)
+        }
+        throw IllegalStateException("horizon")
     }
 
     private fun ensureDocument(): NinaNode {
@@ -1270,7 +1301,9 @@ class SequenceRuntime(
 
     private fun instructionCoordinates(node: NinaNode, dso: NinaNode?): Pair<Double, Double>? {
         val inherited = (node.fields["Inherited"] as? NinaValue.Bool)?.value == true
+        val data = (node.fields["Data"] as? NinaValue.Obj)?.node
         val coordinates = (node.fields["Coordinates"] as? NinaValue.Obj)?.node
+            ?: (data?.fields?.get("Coordinates") as? NinaValue.Obj)?.node
         val target = when {
             inherited -> validatedDsoCoordinates(dso)
             coordinates != null -> coordinateRaHours(coordinates)?.let { ra -> coordinateDecDegrees(coordinates)?.let { ra to it } }

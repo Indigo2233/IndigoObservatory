@@ -128,6 +128,21 @@ class StarMapAssetsRegressionTest {
         assertTrue(css.contains(".fov-panel-number"))
     }
 
+    @Test
+    fun customHorizonOverlayProjectsObservedAltAzProfile() {
+        val html = read("index.html")
+        val css = read("styles.css")
+        val js = read("app.js")
+        assertTrue(html.contains("id=\"horizon-fill-canvas\""))
+        assertTrue(html.contains("id=\"horizon-line-canvas\""))
+        assertTrue(css.contains("#horizon-fill-canvas"))
+        assertTrue(css.contains("#horizon-line-canvas"))
+        assertTrue(css.contains("html.night-vision #horizon-fill-canvas"))
+        assertTrue(js.contains("setHorizonProfile:"))
+        assertTrue(js.contains("\"OBSERVED\""))
+        assertTrue(js.contains("\"VIEW\""))
+    }
+
     private fun read(name: String): String {
         val candidates = listOf(
             File("src/stellarium/assets/stellarium/$name"),

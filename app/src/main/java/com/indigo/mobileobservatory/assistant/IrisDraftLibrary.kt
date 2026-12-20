@@ -40,8 +40,14 @@ internal class IrisDraftLibrary(context: Context) : IrisDraftStore {
     private fun recover(record: JSONObject) {
         if (record.optInt("version") == 2 && !record.optBoolean("pending")) return
         val draft = try {
-            IrisDraft(record.getString("target"), record.getInt("count"), record.getDouble("exposure_seconds"),
-                record.getDouble("ra_hours"), record.getDouble("dec_degrees"))
+            IrisDraft(
+                record.getString("target"),
+                record.getInt("count"),
+                record.getDouble("exposure_seconds"),
+                record.getDouble("ra_hours"),
+                record.getDouble("dec_degrees"),
+                record.optBoolean("respect_site_horizon", false)
+            )
         } catch (bad: JSONException) {
             throw IOException("Incomplete sequence draft", bad)
         } catch (bad: IllegalArgumentException) {
@@ -80,7 +86,8 @@ internal class IrisDraftLibrary(context: Context) : IrisDraftStore {
         val sameRecord = record.optInt("version") == 2 && !record.optBoolean("pending") &&
             (record.opt("topicId") as? String) == topicId && record.optString("target") == draft.targetId &&
             record.optInt("count") == draft.count && record.optDouble("exposure_seconds") == draft.exposureSeconds &&
-            record.optDouble("ra_hours") == draft.raHours && record.optDouble("dec_degrees") == draft.decDeg
+            record.optDouble("ra_hours") == draft.raHours && record.optDouble("dec_degrees") == draft.decDeg &&
+            record.optBoolean("respect_site_horizon", false) == draft.respectSiteHorizon
         if (alreadySaved && sameRecord && previous?.optString("signature") == signature) return
         val entry = JSONObject().put("name", destination.nameWithoutExtension)
         if (updateOwned) entry.put("signature", actual)
@@ -88,6 +95,7 @@ internal class IrisDraftLibrary(context: Context) : IrisDraftStore {
         record.put("version", 2).put("topicId", topicId).put("target", draft.targetId)
             .put("count", draft.count).put("exposure_seconds", draft.exposureSeconds)
             .put("ra_hours", draft.raHours).put("dec_degrees", draft.decDeg)
+            .put("respect_site_horizon", draft.respectSiteHorizon)
         if (!alreadySaved) {
             record.put("pending", true)
             writeIndex(record)

@@ -315,6 +315,7 @@ fun SimpleEditor(
         )
     }
     val finish = listOfNotNull(
+        Res.string.sequence_respect_site_horizon.takeIf { draft.respectSiteHorizon },
         Res.string.sequence_altitude_end.takeIf { draft.altitudeEndDeg != null },
         Res.string.sequence_end_guide.takeIf { draft.endStopGuide },
         Res.string.sequence_end_warm.takeIf { draft.endWarm },
@@ -323,6 +324,11 @@ fun SimpleEditor(
         Res.string.sequence_end_cover.takeIf { draft.endCloseCover }
     ).map { stringResource(it) }.joinToString(" · ")
     SequenceDisclosure(stringResource(Res.string.seq_finish), finish) {
+        ToggleLine(
+            stringResource(Res.string.sequence_respect_site_horizon),
+            draft.respectSiteHorizon,
+            enabled
+        ) { onChange(draft.copy(respectSiteHorizon = it)) }
         OptionalDecimalInputField(
             value = draft.altitudeEndDeg,
             onValueChange = { onChange(draft.copy(altitudeEndDeg = it)) },

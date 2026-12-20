@@ -44,6 +44,8 @@ internal expect fun ObservatoryStellariumMapHost(
     skyStyle: ObservatorySkyStyle = ObservatorySkyStyle(),
     atmosphereVisible: Boolean = false,
     landscapeVisible: Boolean = false,
+    horizonProfileJson: String? = null,
+    showHorizonProfile: Boolean = true,
     timeEpochMillis: Long? = null,
     followMount: Boolean = false,
     mountFocusRequest: Int = 0,

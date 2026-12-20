@@ -93,6 +93,7 @@ pub(crate) fn dispatch(input: &Value) -> Result<Value, String> {
         "compareOrdered" => compare_ordered(input),
         "altitudeComparator" => altitude_comparator_operation(input),
         "altitudeOffset" => altitude_offset_operation(input),
+        "aboveHorizonOffset" => above_horizon_offset_operation(input),
         "insertedInstructions" => inserted_instructions_operation(input),
         "triggerRunner" => trigger_runner(input),
         "triggerPlan" => trigger_plan(input),
@@ -173,6 +174,10 @@ fn compare_ordered(input: &Value) -> Result<Value, String> {
 
 fn altitude_offset_operation(input: &Value) -> Result<Value, String> {
     Ok(json!(altitude_offset(required_node(input)?)))
+}
+
+fn above_horizon_offset_operation(input: &Value) -> Result<Value, String> {
+    Ok(json!(above_horizon_offset(required_node(input)?)))
 }
 
 fn altitude_comparator_operation(input: &Value) -> Result<Value, String> {
@@ -455,7 +460,7 @@ fn limit_decision(
 ) -> Result<LimitDecision, String> {
     let class_name = required_class_name(condition)?;
     Ok(match class_name {
-        "AltitudeCondition" | "AboveHorizonCondition" => {
+        "AltitudeCondition" => {
             let Some(altitude) = signal_number(signals, "altitudeDeg") else {
                 return Ok(LimitDecision {
                     allows: false,
@@ -466,6 +471,34 @@ fn limit_decision(
                 });
             };
             if signal_bool(signals, "altitudeRising") == Some(true) {
+                LimitDecision {
+                    allows: true,
+                    unavailable: None,
+                }
+            } else {
+                LimitDecision {
+                    allows: altitude >= altitude_offset(condition),
+                    unavailable: None,
+                }
+            }
+        }
+        "AboveHorizonCondition" => {
+            let Some(altitude) = signal_number(signals, "altitudeDeg") else {
+                return Ok(LimitDecision {
+                    allows: false,
+                    unavailable: Some(
+                        "Target altitude unavailable. Set the observing site and target coordinates."
+                            .to_string(),
+                    ),
+                });
+            };
+            if let Some(horizon_altitude) = signal_number(signals, "horizonAltitudeDeg") {
+                let threshold = horizon_altitude + above_horizon_offset(condition);
+                LimitDecision {
+                    allows: altitude >= threshold,
+                    unavailable: None,
+                }
+            } else if signal_bool(signals, "altitudeRising") == Some(true) {
                 LimitDecision {
                     allows: true,
                     unavailable: None,
@@ -761,6 +794,15 @@ fn altitude_offset(node: &Value) -> f64 {
                 .and_then(|value| number_field(value, "Offset"))
         })
         .unwrap_or(30.0)
+}
+
+fn above_horizon_offset(node: &Value) -> f64 {
+    number_field(node, "AltitudeOffset")
+        .or_else(|| {
+            node.get("Data")
+                .and_then(|value| number_field(value, "Offset"))
+        })
+        .unwrap_or(0.0)
 }
 
 fn required_node(input: &Value) -> Result<&Value, String> {
@@ -1380,5 +1422,141 @@ mod tests {
         .as_f64()
         .expect("number");
         assert!((separation - 6.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn above_horizon_condition_blocks_rising_target_behind_eastern_building() {
+        let condition = node("Conditions.AboveHorizonCondition", json!({}));
+        let result = dispatch(&json!({
+            "action": "limitAllows",
+            "node": condition,
+            "signals": {
+                "altitudeDeg": 24.0,
+                "azimuthDeg": 92.0,
+                "horizonAltitudeDeg": 32.0,
+                "altitudeRising": true,
+            },
+            "startedAtMillis": 0,
+        }))
+        .expect("rising target blocked by building");
+        assert_eq!(result["allows"], false);
+        assert_eq!(result["unavailable"], Value::Null);
+    }
+
+    #[test]
+    fn above_horizon_condition_allows_rising_target_clearing_eastern_building_with_offset() {
+        let condition_offset = node(
+            "Conditions.AboveHorizonCondition",
+            json!({"AltitudeOffset": 3.0}),
+        );
+        let blocked = dispatch(&json!({
+            "action": "limitAllows",
+            "node": condition_offset,
+            "signals": {
+                "altitudeDeg": 34.5,
+                "azimuthDeg": 92.0,
+                "horizonAltitudeDeg": 32.0,
+                "altitudeRising": true,
+            },
+            "startedAtMillis": 0,
+        }))
+        .expect("below building plus offset");
+        assert_eq!(blocked["allows"], false);
+
+        let data_offset = node(
+            "Conditions.AboveHorizonCondition",
+            json!({"Data": {"Offset": 3.0}}),
+        );
+        let cleared = dispatch(&json!({
+            "action": "limitAllows",
+            "node": data_offset,
+            "signals": {
+                "altitudeDeg": 35.0,
+                "azimuthDeg": 92.0,
+                "horizonAltitudeDeg": 32.0,
+                "altitudeRising": true,
+            },
+            "startedAtMillis": 0,
+        }))
+        .expect("clears building plus offset");
+        assert_eq!(cleared["allows"], true);
+    }
+
+    #[test]
+    fn above_horizon_condition_blocks_setting_target_behind_western_tree() {
+        let condition = node("Conditions.AboveHorizonCondition", json!({}));
+        let blocked = dispatch(&json!({
+            "action": "limitAllows",
+            "node": condition,
+            "signals": {
+                "altitudeDeg": 21.5,
+                "azimuthDeg": 268.0,
+                "horizonAltitudeDeg": 24.0,
+                "altitudeRising": false,
+            },
+            "startedAtMillis": 0,
+        }))
+        .expect("setting target behind western tree");
+        assert_eq!(blocked["allows"], false);
+
+        let clear = dispatch(&json!({
+            "action": "limitAllows",
+            "node": node("Conditions.AboveHorizonCondition", json!({})),
+            "signals": {
+                "altitudeDeg": 24.0,
+                "azimuthDeg": 268.0,
+                "horizonAltitudeDeg": 24.0,
+                "altitudeRising": false,
+            },
+            "startedAtMillis": 0,
+        }))
+        .expect("setting target on tree edge");
+        assert_eq!(clear["allows"], true);
+    }
+
+    #[test]
+    fn above_horizon_condition_falls_back_without_horizon_signal_and_altitude_condition_unchanged()
+    {
+        let above_horizon = node("Conditions.AboveHorizonCondition", json!({}));
+        let rising_legacy = dispatch(&json!({
+            "action": "limitAllows",
+            "node": above_horizon,
+            "signals": {
+                "altitudeDeg": 18.0,
+                "altitudeRising": true,
+            },
+            "startedAtMillis": 0,
+        }))
+        .expect("legacy rising fallback");
+        assert_eq!(rising_legacy["allows"], true);
+
+        let setting_legacy = dispatch(&json!({
+            "action": "limitAllows",
+            "node": node("Conditions.AboveHorizonCondition", json!({})),
+            "signals": {
+                "altitudeDeg": 25.0,
+                "altitudeRising": false,
+            },
+            "startedAtMillis": 0,
+        }))
+        .expect("legacy setting fallback uses default 30 deg");
+        assert_eq!(setting_legacy["allows"], false);
+
+        let altitude_cond = node(
+            "Conditions.AltitudeCondition",
+            json!({"AltitudeOffset": 20.0}),
+        );
+        let altitude_rising_with_horizon = dispatch(&json!({
+            "action": "limitAllows",
+            "node": altitude_cond,
+            "signals": {
+                "altitudeDeg": 15.0,
+                "horizonAltitudeDeg": 40.0,
+                "altitudeRising": true,
+            },
+            "startedAtMillis": 0,
+        }))
+        .expect("AltitudeCondition ignores horizonAltitudeDeg");
+        assert_eq!(altitude_rising_with_horizon["allows"], true);
     }
 }
