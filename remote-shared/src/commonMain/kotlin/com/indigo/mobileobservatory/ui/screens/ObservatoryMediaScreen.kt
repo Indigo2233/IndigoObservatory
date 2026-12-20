@@ -534,7 +534,7 @@ private fun mediaKindIcon(kind: String) = when (kind.uppercase()) {
     else -> Icons.Default.Description
 }
 
-private fun formatMediaSize(bytes: Long): String = when {
+internal fun formatMediaSize(bytes: Long): String = when {
     bytes >= 1_073_741_824L -> "${formatOneDecimal(bytes / 1_073_741_824.0)} GB"
     bytes >= 1_048_576L -> "${formatOneDecimal(bytes / 1_048_576.0)} MB"
     bytes >= 1024L -> "${formatOneDecimal(bytes / 1024.0)} KB"
@@ -546,4 +546,3 @@ private fun formatOneDecimal(value: Double): String {
     val text = rounded.toString()
     return if (text.contains('.')) text else "$text.0"
 }
-

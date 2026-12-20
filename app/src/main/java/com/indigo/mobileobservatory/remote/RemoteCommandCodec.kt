@@ -1,5 +1,6 @@
 package com.indigo.mobileobservatory.remote
 
+import com.indigo.mobileobservatory.remote.shared.toCommandJson
 import com.indigo.mobileobservatory.camera.PixelFormat
 import com.indigo.mobileobservatory.camera.ReadoutMode
 import com.indigo.mobileobservatory.accessories.power.DewHeaterMode
@@ -9,6 +10,7 @@ import com.indigo.mobileobservatory.mount.MountSlewRate
 import com.indigo.mobileobservatory.mount.MountTrackingRate
 import com.indigo.mobileobservatory.solar.SolarReconstructionSettingsCodec
 import com.indigo.mobileobservatory.stacking.CalibrationType
+import org.json.JSONArray
 import org.json.JSONObject
 
 sealed interface RemoteCommand {
@@ -79,13 +81,21 @@ sealed interface RemoteCommand {
         val endStopTracking: Boolean = false,
         val endGoHome: Boolean = false,
         val endCloseCover: Boolean = false,
+        val respectSiteHorizon: Boolean = false,
         val targets: List<RemoteSequenceTargetSpec> = emptyList(),
-        val fullDraft: Boolean = false
+        val fullDraft: Boolean = false,
+        val expectedRevision: Int? = null
     ) : RemoteCommand
-    data class StartSequence(val confirmRestart: Boolean = false) : RemoteCommand
-    data class SetSequenceDocument(val json: String) : RemoteCommand
-    data class SaveSequenceTemplate(val kind: String, val name: String, val json: String) : RemoteCommand
-    data class LoadSequenceTemplate(val kind: String, val name: String) : RemoteCommand
+    data class StartSequence(val confirmRestart: Boolean = false, val expectedRevision: Int? = null) : RemoteCommand
+    data object ReadSequencePointing : RemoteCommand
+    data class ReadSequenceAltitude(val raHours: Double, val decDegrees: Double) : RemoteCommand
+    data class ReadSequenceDocument(val expectedRevision: Int) : RemoteCommand
+    data class SetSequenceMode(val mode: String, val expectedRevision: Int) : RemoteCommand
+    data class SetSequenceDocument(val json: String, val expectedRevision: Int? = null) : RemoteCommand
+    data class SaveSequenceTemplate(
+        val kind: String, val name: String, val json: String, val expectedRevision: Int? = null
+    ) : RemoteCommand
+    data class LoadSequenceTemplate(val kind: String, val name: String, val applyRevision: Int? = null) : RemoteCommand
     data object PauseSequence : RemoteCommand
     data object ResumeSequence : RemoteCommand
     data object StopSequence : RemoteCommand
@@ -93,11 +103,13 @@ sealed interface RemoteCommand {
     data object SkipSequenceToEnd : RemoteCommand
     data object StartLiveStack : RemoteCommand
     data object PauseLiveStack : RemoteCommand
+    data class EditLiveStack(val edit: com.indigo.mobileobservatory.stacking.LiveStackEdit) : RemoteCommand
     data class SetLiveStackTarget(val target: String, val resetConfirmed: Boolean) : RemoteCommand
     data class SetGuideExposureRunning(val enabled: Boolean) : RemoteCommand
     data object StartGuiding : RemoteCommand
     data class SetGuideRunning(val enabled: Boolean) : RemoteCommand
     data object StartGuideCalibration : RemoteCommand
+    data object ClearGuideHistory : RemoteCommand
     data object ClearGuideCalibration : RemoteCommand
     data object AutoSelectGuideStar : RemoteCommand
     data class SelectGuideStar(val x: Float, val y: Float) : RemoteCommand
@@ -171,6 +183,7 @@ sealed interface RemoteCommand {
         val settingsJson: String,
         val flatFileId: String? = null
     ) : RemoteCommand
+    data class SolarHistory(val operation: String, val ids: List<String>) : RemoteCommand
     data object SolarCancel : RemoteCommand
     data object SolarCancelHardware : RemoteCommand
     data object ScanGuideCameras : RemoteCommand
@@ -222,6 +235,24 @@ sealed interface RemoteCommand {
         val focalLengthMm: Float? = null,
         val preferFullFrame: Boolean = false,
         val restoreQhySettings: Boolean = false
+    ) : RemoteCommand
+    // Only a fresh, explicit measurement may drive the RA axis. A positive reference
+    // identifies a previous determination and can only request a stationary adjustment.
+    data class PolarWorkflow(
+        val reference: Int, val continuous: Boolean, val toleranceArcMin: Double,
+        val exposureUs: Float, val focalLengthMm: Float, val pixelSizeUm: Float,
+        val measure: PolarMeasurement?
+    ) : RemoteCommand {
+        init { require((reference == 0) == (measure != null)) }
+    }
+    data class PolarMeasurement(
+        val latitudeDeg: Double, val longitudeDeg: Double,
+        val distanceDeg: Double, val east: Boolean, val rateDegPerSec: Double
+    )
+    data class CancelPolar(val sequence: Int) : RemoteCommand
+    data class CalculatePolarAxis(
+        val first: Int, val second: Int, val third: Int,
+        val latitudeDeg: Double, val longitudeDeg: Double
     ) : RemoteCommand
     data class CapturePolarSolve(
         val exposureUs: Float? = null,
@@ -526,21 +557,41 @@ internal object RemoteCommandCodec {
                 endStopTracking = root.optBoolean("endStopTracking", false),
                 endGoHome = root.optBoolean("endGoHome", false),
                 endCloseCover = root.optBoolean("endCloseCover", false),
+                respectSiteHorizon = root.optBoolean("respectSiteHorizon", false),
                 targets = parseSequenceTargets(root.optJSONArray("targets")),
-                fullDraft = root.optBoolean("fullDraft", false)
+                fullDraft = root.optBoolean("fullDraft", false),
+                expectedRevision = root.requireOptionalInt("expectedRevision", 1, Int.MAX_VALUE)
             )
-            "sequence.start" -> RemoteCommand.StartSequence(root.optBoolean("confirmRestart", false))
+            "sequence.start" -> RemoteCommand.StartSequence(
+                root.optBoolean("confirmRestart", false), root.requireOptionalInt("expectedRevision", 1, Int.MAX_VALUE)
+            )
+            "sequence.pointing.get" -> RemoteCommand.ReadSequencePointing
+            "sequence.altitude.get" -> RemoteCommand.ReadSequenceAltitude(
+                root.requireDouble("raHours", 0.0, 24.0), root.requireDouble("decDegrees", -90.0, 90.0)
+            )
+            "sequence.document.get" -> RemoteCommand.ReadSequenceDocument(
+                root.requireInt("expectedRevision", 1, Int.MAX_VALUE)
+            )
+            "sequence.mode.set" -> RemoteCommand.SetSequenceMode(
+                root.requireString("mode", 1, 16).also {
+                    if (it !in setOf("simple", "advanced", "import")) throw RemoteCommandException("invalid sequence mode")
+                },
+                root.requireInt("expectedRevision", 1, Int.MAX_VALUE)
+            )
             "sequence.document.set" -> RemoteCommand.SetSequenceDocument(
-                json = root.requireString("json", 1, 400_000)
+                json = root.requireString("json", 1, 400_000),
+                expectedRevision = root.requireOptionalInt("expectedRevision", 1, Int.MAX_VALUE)
             )
             "sequence.template.save" -> RemoteCommand.SaveSequenceTemplate(
                 kind = parseSequenceTemplateKind(root.requireString("kind", 1, 16)),
                 name = parseSequenceTemplateName(root.requireString("name", 1, 160)),
-                json = root.requireString("json", 1, 400_000)
+                json = root.requireString("json", 1, 400_000),
+                expectedRevision = root.requireOptionalInt("expectedRevision", 1, Int.MAX_VALUE)
             )
             "sequence.template.load" -> RemoteCommand.LoadSequenceTemplate(
                 kind = parseSequenceTemplateKind(root.requireString("kind", 1, 16)),
-                name = parseSequenceTemplateName(root.requireString("name", 1, 160))
+                name = parseSequenceTemplateName(root.requireString("name", 1, 160)),
+                applyRevision = root.requireOptionalInt("applyRevision", 1, Int.MAX_VALUE)
             )
             "sequence.pause" -> RemoteCommand.PauseSequence
             "sequence.resume" -> RemoteCommand.ResumeSequence
@@ -549,6 +600,9 @@ internal object RemoteCommandCodec {
             "sequence.skipToEnd" -> RemoteCommand.SkipSequenceToEnd
             "stack.start" -> RemoteCommand.StartLiveStack
             "stack.pause" -> RemoteCommand.PauseLiveStack
+            "stack.edit" -> RemoteCommand.EditLiveStack(runCatching {
+                com.indigo.mobileobservatory.remote.shared.parseLiveStackEdit(root.toString())
+            }.getOrElse { throw RemoteCommandException("invalid live stack edit") })
             "stack.target.set" -> {
                 val target = root.requireString("target", 1, 24).uppercase()
                 if (target !in STACK_TARGETS) throw RemoteCommandException("unsupported stack target")
@@ -559,6 +613,7 @@ internal object RemoteCommandCodec {
             "guide.start" -> RemoteCommand.StartGuiding
             "guide.running.set" -> RemoteCommand.SetGuideRunning(root.requireBoolean("enabled"))
             "guide.calibration.start" -> RemoteCommand.StartGuideCalibration
+            "guide.history.clear" -> RemoteCommand.ClearGuideHistory
             "guide.calibration.clear" -> RemoteCommand.ClearGuideCalibration
             "guide.star.autoSelect" -> RemoteCommand.AutoSelectGuideStar
             "guide.star.select" -> RemoteCommand.SelectGuideStar(
@@ -777,6 +832,23 @@ internal object RemoteCommandCodec {
                     flatFileId = root.requireOptionalFileId("flatFileId")
                 )
             }
+            "solar.history" -> {
+                val operation = root.requireString("operation")
+                if (operation !in setOf("LIST", "DETAIL", "TRASH", "RESTORE", "DELETE")) {
+                    throw RemoteCommandException("invalid solar history operation")
+                }
+                val values = root.optJSONArray("ids") ?: throw RemoteCommandException("missing solar history ids")
+                if (values.length() > 1024 || (operation == "LIST") != (values.length() == 0)) {
+                    throw RemoteCommandException("invalid solar history selection")
+                }
+                val ids = List(values.length()) { i ->
+                    (values.opt(i) as? String)?.takeIf { id ->
+                        id.length in 1..128 && id.all { it.isLetterOrDigit() || it == '-' || it == '_' }
+                    } ?: throw RemoteCommandException("invalid solar history id")
+                }
+                if (ids.distinct().size != ids.size) throw RemoteCommandException("duplicate solar history id")
+                RemoteCommand.SolarHistory(operation, ids)
+            }
             "solar.cancel" -> RemoteCommand.SolarCancel
             "solar.cancelHardware" -> RemoteCommand.SolarCancelHardware
             "guide.camera.scan" -> RemoteCommand.ScanGuideCameras
@@ -878,6 +950,32 @@ internal object RemoteCommandCodec {
                 preferFullFrame = root.optBoolean("preferFullFrame", false),
                 restoreQhySettings = root.optBoolean("restoreQhySettings", false)
             )
+            "polar.cancel" -> RemoteCommand.CancelPolar(root.requireInt("sequence", 1, Int.MAX_VALUE))
+            "polar.workflow" -> {
+                val reference = root.requireInt("reference", 0, Int.MAX_VALUE)
+                RemoteCommand.PolarWorkflow(
+                    reference, root.requireBoolean("continuous"), root.requireDouble("toleranceArcMin", 0.0, 600.0),
+                    root.requireFloat("exposureUs", 1f, 86_400_000_000f),
+                    root.requireFloat("focalLengthMm", 0.1f, 1_000_000f),
+                    root.requireFloat("pixelSizeUm", 0.01f, 1_000f),
+                    if (reference != 0) null else RemoteCommand.PolarMeasurement(
+                        root.requireDouble("latitudeDeg", -90.0, 90.0),
+                        root.requireDouble("longitudeDeg", -180.0, 180.0),
+                        root.requireDouble("distanceDeg", 1.0, 90.0),
+                        root.requireBoolean("east"), root.requireDouble("rateDegPerSec", 0.1, 20.0)
+                    )
+                )
+            }
+            "polar.axis" -> RemoteCommand.CalculatePolarAxis(
+                root.requireInt("first", 1, Int.MAX_VALUE),
+                root.requireInt("second", 1, Int.MAX_VALUE),
+                root.requireInt("third", 1, Int.MAX_VALUE),
+                root.requireDouble("latitudeDeg", -90.0, 90.0),
+                root.requireDouble("longitudeDeg", -180.0, 180.0)
+            ).also {
+                if (it.first >= it.second || it.second >= it.third)
+                    throw RemoteCommandException("Expected three distinct captures in order")
+            }
             "polar.captureSolve" -> RemoteCommand.CapturePolarSolve(
                 exposureUs = root.requireOptionalFloat("exposureUs", 1f, 86_400_000_000f),
                 focalLengthMm = root.requireFloat("focalLengthMm", 0.1f, 1_000_000f),
@@ -1204,6 +1302,7 @@ internal object RemoteCommandCodec {
             .put("endStopTracking", command.endStopTracking)
             .put("endGoHome", command.endGoHome)
             .put("endCloseCover", command.endCloseCover)
+            .put("respectSiteHorizon", command.respectSiteHorizon)
             .put("targets", org.json.JSONArray(command.targets.map { target ->
                 JSONObject()
                     .put("name", target.name)
@@ -1224,21 +1323,38 @@ internal object RemoteCommandCodec {
                     .put("mosaicCenterDecDeg", target.mosaicCenterDecDeg ?: JSONObject.NULL)
             }))
             .put("fullDraft", command.fullDraft)
+            .putOpt("expectedRevision", command.expectedRevision)
         is RemoteCommand.StartSequence -> JSONObject()
             .put("type", "sequence.start")
             .put("confirmRestart", command.confirmRestart)
+            .putOpt("expectedRevision", command.expectedRevision)
+        RemoteCommand.ReadSequencePointing -> JSONObject().put("type", "sequence.pointing.get")
+        is RemoteCommand.ReadSequenceAltitude -> JSONObject()
+            .put("type", "sequence.altitude.get")
+            .put("raHours", command.raHours)
+            .put("decDegrees", command.decDegrees)
+        is RemoteCommand.ReadSequenceDocument -> JSONObject()
+            .put("type", "sequence.document.get")
+            .put("expectedRevision", command.expectedRevision)
+        is RemoteCommand.SetSequenceMode -> JSONObject()
+            .put("type", "sequence.mode.set")
+            .put("mode", command.mode)
+            .put("expectedRevision", command.expectedRevision)
         is RemoteCommand.SetSequenceDocument -> JSONObject()
             .put("type", "sequence.document.set")
             .put("json", command.json)
+            .putOpt("expectedRevision", command.expectedRevision)
         is RemoteCommand.SaveSequenceTemplate -> JSONObject()
             .put("type", "sequence.template.save")
             .put("kind", command.kind)
             .put("name", command.name)
             .put("json", command.json)
+            .putOpt("expectedRevision", command.expectedRevision)
         is RemoteCommand.LoadSequenceTemplate -> JSONObject()
             .put("type", "sequence.template.load")
             .put("kind", command.kind)
             .put("name", command.name)
+            .putOpt("applyRevision", command.applyRevision)
         RemoteCommand.PauseSequence -> JSONObject()
             .put("type", "sequence.pause")
         RemoteCommand.ResumeSequence -> JSONObject()
@@ -1253,6 +1369,7 @@ internal object RemoteCommandCodec {
             .put("type", "stack.start")
         RemoteCommand.PauseLiveStack -> JSONObject()
             .put("type", "stack.pause")
+        is RemoteCommand.EditLiveStack -> JSONObject(command.edit.toCommandJson().toString())
         is RemoteCommand.SetLiveStackTarget -> JSONObject()
             .put("type", "stack.target.set")
             .put("target", command.target)
@@ -1267,6 +1384,7 @@ internal object RemoteCommandCodec {
             .put("enabled", command.enabled)
         RemoteCommand.StartGuideCalibration -> JSONObject()
             .put("type", "guide.calibration.start")
+        RemoteCommand.ClearGuideHistory -> JSONObject().put("type", "guide.history.clear")
         RemoteCommand.ClearGuideCalibration -> JSONObject()
             .put("type", "guide.calibration.clear")
         RemoteCommand.AutoSelectGuideStar -> JSONObject()
@@ -1497,6 +1615,10 @@ internal object RemoteCommandCodec {
             .apply {
                 command.flatFileId?.let { put("flatFileId", it) }
             }
+        is RemoteCommand.SolarHistory -> JSONObject()
+            .put("type", "solar.history")
+            .put("operation", command.operation)
+            .put("ids", JSONArray(command.ids))
         RemoteCommand.SolarCancel -> JSONObject()
             .put("type", "solar.cancel")
         RemoteCommand.SolarCancelHardware -> JSONObject()
@@ -1590,6 +1712,21 @@ internal object RemoteCommandCodec {
             .put("focalLengthMm", command.focalLengthMm?.toDouble() ?: JSONObject.NULL)
             .put("preferFullFrame", command.preferFullFrame)
             .put("restoreQhySettings", command.restoreQhySettings)
+        is RemoteCommand.CancelPolar -> JSONObject().put("type", "polar.cancel").put("sequence", command.sequence)
+        is RemoteCommand.PolarWorkflow -> JSONObject().put("type", "polar.workflow")
+            .put("reference", command.reference).put("continuous", command.continuous)
+            .put("toleranceArcMin", command.toleranceArcMin).put("exposureUs", command.exposureUs.toDouble())
+            .put("focalLengthMm", command.focalLengthMm.toDouble()).put("pixelSizeUm", command.pixelSizeUm.toDouble())
+            .apply {
+                command.measure?.let {
+                    put("latitudeDeg", it.latitudeDeg).put("longitudeDeg", it.longitudeDeg)
+                    put("distanceDeg", it.distanceDeg).put("east", it.east).put("rateDegPerSec", it.rateDegPerSec)
+                }
+            }
+        is RemoteCommand.CalculatePolarAxis -> JSONObject()
+            .put("type", "polar.axis")
+            .put("first", command.first).put("second", command.second).put("third", command.third)
+            .put("latitudeDeg", command.latitudeDeg).put("longitudeDeg", command.longitudeDeg)
         is RemoteCommand.CapturePolarSolve -> JSONObject()
             .put("type", "polar.captureSolve")
             .put("exposureUs", command.exposureUs?.toDouble() ?: JSONObject.NULL)

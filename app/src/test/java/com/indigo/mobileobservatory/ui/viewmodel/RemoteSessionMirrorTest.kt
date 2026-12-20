@@ -527,6 +527,22 @@ class RemoteSessionMirrorTest {
     }
 
     @Test
+    fun remoteMountKeepsDeviceErrorsAndUsesHostStopPresentation() {
+        val state = connectedState(mount = RemoteMountTelemetry(
+            state = "error", connectionMessage = "USB disconnected",
+            motion = "GOTO", showsGlobalStop = false
+        ))
+        assertEquals("USB disconnected", (remoteMountConnectionState(state) as MountConnectionState.Error).message)
+        assertFalse(remoteMountMotionState(state).showsGlobalStop)
+        assertTrue(remoteMountMotionState(state.copy(mount = state.mount.copy(showsGlobalStop = true))).showsGlobalStop)
+        val moving = remoteMountMotionState(state.copy(mount = state.mount.copy(
+            motion = "manual", manualDirection = "north", showsGlobalStop = true
+        )))
+        assertEquals("NORTH", moving.manualDirection?.name)
+        assertFalse(moving.showsGlobalStop)
+    }
+
+    @Test
     fun mountFocuserSequenceAndStackMapIntoNativeState() {
         val state = connectedState(
             mount = RemoteMountTelemetry(

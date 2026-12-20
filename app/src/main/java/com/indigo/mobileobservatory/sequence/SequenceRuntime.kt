@@ -79,13 +79,6 @@ internal object SavedSequences {
     fun directory(filesDir: File) = File(filesDir, "sequences")
 }
 
-data class SequenceSkyTarget(
-    val name: String,
-    val raHours: Double,
-    val decDeg: Double,
-    val positionAngleDeg: Double = 0.0
-)
-
 data class SequenceMosaicPanel(
     val number: Int,
     val row: Int,

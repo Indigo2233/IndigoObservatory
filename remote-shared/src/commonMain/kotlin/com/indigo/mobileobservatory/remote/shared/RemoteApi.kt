@@ -29,6 +29,19 @@ internal fun io.ktor.client.HttpClientConfig<*>.configureRemoteClientBase() {
     }
 }
 
+// Both browser downloads and preview requests must stay on the paired host and file.
+internal fun validateDownloadTicketUrl(rootUrl: String, fileId: String, url: String): String {
+    fun isToken(value: String) = value.isNotEmpty() && value.all {
+        it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '-' || it == '_'
+    }
+    val path = url.removePrefix(rootUrl)
+    val prefix = "/api/v1/files/$fileId?ticket="
+    if (!isToken(fileId) || !path.startsWith(prefix) || !isToken(path.removePrefix(prefix))) {
+        throw RemoteProtocolException("主机返回了无效的下载地址")
+    }
+    return "$rootUrl$path"
+}
+
 class RemoteApi(
     private val httpClient: HttpClient,
     val baseUrl: String,
@@ -39,8 +52,12 @@ class RemoteApi(
 ) {
     private val rootUrl: String = baseUrl.trimEnd('/')
 
-    suspend fun fetchState(controlCredential: String? = null): RemoteSnapshot {
-        val response = get("/api/v1/state", controlCredential)
+    suspend fun fetchState(
+        controlCredential: String? = null,
+        panel: RemoteCameraPanel? = null
+    ): RemoteSnapshot {
+        val query = if (panel != null && controlCredential != null) "?cameraPanel=${panel.name.lowercase()}" else ""
+        val response = get("/api/v1/state$query", controlCredential)
         val body = response.bodyAsText()
         checkResponse(response, body)
         return parseStateResponse(body)
@@ -116,11 +133,7 @@ class RemoteApi(
         }.getOrNull() ?: throw RemoteProtocolException("主机返回了无效的下载授权")
         val url = root.str("url")?.takeIf(String::isNotBlank)
             ?: throw RemoteProtocolException("主机未返回下载地址")
-        return when {
-            url.startsWith("http://") || url.startsWith("https://") -> url
-            url.startsWith("/") -> "$rootUrl$url"
-            else -> "$rootUrl/$url"
-        }
+        return validateDownloadTicketUrl(rootUrl, fileId, url)
     }
 
     suspend fun fetchFileBytes(
@@ -128,13 +141,7 @@ class RemoteApi(
         controlCredential: String? = null
     ): ByteArray {
         val ticketUrl = requestDownloadTicket(fileId, controlCredential)
-        val response = if (ticketUrl.startsWith(rootUrl)) {
-            get(ticketUrl.removePrefix(rootUrl), controlCredential)
-        } else {
-            httpClient.get(ticketUrl) {
-                applySessionHeaders(controlCredential)
-            }
-        }
+        val response = get(ticketUrl.removePrefix(rootUrl))
         if (response.status.value == 200) return response.readRawBytes()
         val body = response.bodyAsText()
         checkResponse(response, body)

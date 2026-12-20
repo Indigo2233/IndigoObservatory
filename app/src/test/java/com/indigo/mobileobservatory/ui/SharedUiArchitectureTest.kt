@@ -130,8 +130,17 @@ class SharedUiArchitectureTest {
         assertTrue(nativeEquipment.contains("ObservatoryEquipmentScreen("))
         assertTrue(nativeMedia.contains("ObservatoryMediaScreen("))
         assertTrue(sharedCapture.contains("RecordBar("))
-        assertTrue(sharedCapture.contains("ExposureSlider("))
-        assertTrue(sharedCapture.contains("GainControl("))
+        val panel = read("../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/components/ControlPanel.kt")
+        val cameraScreen = read("src/main/java/com/indigo/mobileobservatory/ui/screens/CameraScreen.kt")
+        assertTrue(sharedCapture.contains("ControlPanel("))
+        assertTrue(cameraScreen.contains("ControlPanel("))
+        assertTrue(sharedCapture.contains("CaptureControlPanelHost("))
+        assertTrue(panel.contains("ExposureSlider("))
+        assertTrue(panel.contains("GainControl("))
+        assertTrue(panel.contains("actions.setBinning(n)"))
+        assertTrue(panel.contains("onClick = onApplyRoi"))
+        assertTrue(sharedCapture.contains("actions.capture.setRoi("))
+        assertTrue(sharedCapture.contains("onRoiChange = { draft = it }"))
         assertTrue(sharedRecordBar.contains("Res.string.observatory_record_capture_desc"))
         assertTrue(sharedCaptureLayout.contains("fun CapturePreviewLayout("))
         assertTrue(sharedCaptureLayout.contains("fun PortraitCaptureControls("))
@@ -172,6 +181,45 @@ class SharedUiArchitectureTest {
             )
         )
         assertTrue(nativeAdapter.contains("rememberAndroidObservatorySession("))
+    }
+
+    @Test
+    fun mountDetailsAreOnePageWithNativePermissionAndLifecycleBindings() {
+        val shared = "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui"
+        val native = "src/main/java/com/indigo/mobileobservatory/ui/screens"
+        val android = read("$native/MountControlScreen.kt")
+        val bindings = read("$native/AndroidMountActions.kt")
+        val session = read("$native/AndroidObservatorySession.kt")
+        val equipment = read("$shared/screens/ObservatoryEquipmentScreen.kt")
+        val details = read("$shared/screens/SharedMountControlScreen.kt")
+        val settings = read("$shared/screens/MountConnectionSettings.kt")
+        val manual = read("$shared/screens/MountManualControlCard.kt")
+        val controls = read("$shared/components/ObservatoryMountControls.kt")
+
+        assertTrue(android.contains("rememberAndroidMount(viewModel)"))
+        assertTrue(session.contains("rememberAndroidMount(viewModel)"))
+        assertTrue(android.contains("mount = binding.state"))
+        assertTrue(android.contains("actions = binding.actions"))
+        assertTrue(equipment.contains("MountControlScreen(mount = state.mount, actions = actions.mount)"))
+        assertTrue(details.contains("fun MountControlScreen("))
+        listOf("MountDeviceCard(", "MountConnectionSettings(", "MountSiteTimeDialog(", "MountManualControlCard(").forEach {
+            assertTrue(details.contains(it))
+            assertFalse(android.contains(it))
+        }
+        listOf("ObservatoryMountStatusCard(", "ObservatoryMountPad(", "DirectionHoldButton(").forEach {
+            assertFalse((equipment + controls + details + manual).contains(it))
+        }
+        listOf("import android.", "CameraViewModel", "PhoneSiteProvider", "rememberLauncherForActivityResult").forEach {
+            assertFalse((details + settings + manual).contains(it))
+        }
+        assertTrue(bindings.contains("PhoneSiteProvider.currentSite("))
+        assertTrue(bindings.contains("BluetoothPermissionPolicy.requiredPermissions("))
+        assertTrue(bindings.contains("Lifecycle.Event.ON_STOP -> actions.stopManualMove()"))
+        assertTrue(manual.contains("MountSlewRate.entries"))
+        assertTrue(manual.contains("TrackingRateChip("))
+        assertTrue(manual.contains(".pointerInput(hold, direction)"))
+        assertTrue(manual.contains("rememberUpdatedState(actions)"))
+        assertTrue(manual.contains("onDispose { hold.end() }"))
     }
 
     @Test

@@ -20,11 +20,12 @@ import org.jetbrains.compose.resources.stringResource
 fun RemoteHostSettingsPanel(
     state: RemoteUiState,
     snapshot: RemoteSnapshot,
+    session: com.indigo.mobileobservatory.ui.model.ObservatorySessionUi,
     controller: RemoteWorkspaceController,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val control = state.toObservatorySessionUi().control
+    val control = session.control
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -104,7 +105,7 @@ fun RemoteHostSettingsPanel(
         ObservatoryCard(title = stringResource(Res.string.observatory_settings_control)) {
             ObservatoryItemLine(
                 stringResource(Res.string.observatory_settings_control),
-                state.toObservatorySessionUi().controlSummary
+                session.controlSummary
             )
             if (state.role == RemoteWorkspaceRole.CONTROL) {
                 when {

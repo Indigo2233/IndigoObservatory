@@ -1,271 +1,257 @@
 package com.indigo.mobileobservatory.ui.screens
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.foundation.gestures.transformable
+import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import com.indigo.mobileobservatory.solar.SolarReconstructionSettings
+import com.indigo.mobileobservatory.solar.SolarRunUi
+import com.indigo.mobileobservatory.ui.model.ObservatoryMediaUi
+import com.indigo.mobileobservatory.ui.model.ObservatorySolarScanUi
+import com.indigo.mobileobservatory.ui.model.ObservatoryTaskActions
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
+import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
+import com.indigo.mobileobservatory.mount.MountSlewRate
 import com.indigo.mobileobservatory.remote.shared.resources.*
-import com.indigo.mobileobservatory.ui.components.NoticeTone
-import com.indigo.mobileobservatory.ui.components.ObservatoryActionButton
-import com.indigo.mobileobservatory.ui.components.ObservatoryButtonTone
-import com.indigo.mobileobservatory.ui.components.ObservatoryCard
-import com.indigo.mobileobservatory.ui.components.ObservatoryChoiceRow
-import com.indigo.mobileobservatory.ui.components.ObservatoryHoldButton
-import com.indigo.mobileobservatory.ui.components.ObservatoryItemLine
-import com.indigo.mobileobservatory.ui.components.ObservatoryNotice
-import com.indigo.mobileobservatory.ui.components.ObservatoryNumberField
-import com.indigo.mobileobservatory.ui.components.ObservatoryProgressBar
-import com.indigo.mobileobservatory.ui.components.ObservatorySectionHeader
-import com.indigo.mobileobservatory.ui.components.formatDecimal
+import com.indigo.mobileobservatory.ui.components.*
 import com.indigo.mobileobservatory.ui.model.ObservatoryActions
 import com.indigo.mobileobservatory.ui.model.ObservatorySessionUi
 import org.jetbrains.compose.resources.stringResource
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeoutOrNull
 
 @Composable
 fun ObservatorySolarScanScreen(
     state: ObservatorySessionUi,
     actions: ObservatoryActions,
     modifier: Modifier = Modifier,
-    reconstructionSlot: (@Composable () -> Unit)? = null
+    hasPreview: Boolean = state.preview != null,
+    onSelectPreview: (Boolean?) -> Unit = {},
+    preview: @Composable () -> ImageBitmap? = { state.preview }
 ) {
     val solar = state.solarScan
+    val camera = state.camera
+    val mount = state.mount
+    val tasks = actions.tasks
     val canScan = state.canControl && state.capabilities.solarScan
-    val manual = solar.manualTrialPreparing || solar.manualTrialRecording
-    var repeatText by remember { mutableStateOf("2") }
-    val repeatCount = repeatText.toIntOrNull()?.takeIf { it in 2..200 }
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        if (!state.canControl) {
+    val rate = MountSlewRate.entries.firstOrNull { it.name == mount.slewRate } ?: MountSlewRate.RATE_MAX
+    if (!canScan) {
+        Column(modifier.fillMaxSize()) {
+            ObservatorySubpageHeader(
+                title = stringResource(Res.string.observatory_tool_solar_scan),
+                onBack = actions.navigation::closePage, modifier = Modifier.padding(horizontal = 12.dp)
+            )
             ObservatoryNotice(
                 title = stringResource(Res.string.observatory_read_only),
                 body = state.control.reason ?: stringResource(Res.string.observatory_read_only),
                 tone = NoticeTone.WARNING
             )
         }
-        ObservatoryCard(
-            title = stringResource(Res.string.observatory_tool_solar_scan),
-            subtitle = solar.phase
-        ) {
-            ObservatorySectionHeader(stringResource(Res.string.observatory_solar_status))
-            ObservatoryItemLine(
-                stringResource(Res.string.observatory_solar_status),
-                solar.phase + (solar.message?.takeIf(String::isNotBlank)?.let { " · $it" } ?: ""),
-                valueColor = if (solar.busy) MaterialTheme.colorScheme.tertiary
-                else MaterialTheme.colorScheme.onSurface
-            )
-            if (solar.totalLegs > 0) {
-                ObservatorySectionHeader(stringResource(Res.string.observatory_solar_progress))
-                ObservatoryProgressBar(
-                    solar.progress.toFloat(),
-                    Modifier.fillMaxWidth(),
-                    tone = ObservatoryButtonTone.WARNING
-                )
-                ObservatoryItemLine(
-                    stringResource(Res.string.observatory_solar_leg),
-                    "${solar.currentLeg} / ${solar.totalLegs} · ${solar.completedLegs}"
-                )
-            }
-            solar.currentDirection?.takeIf(String::isNotBlank)?.let {
-                ObservatoryItemLine(stringResource(Res.string.observatory_solar_manual_move), it)
-            }
-            if (solar.weakFrames > 0) {
-                ObservatoryItemLine(
-                    stringResource(Res.string.observatory_solar_weak_frames),
-                    solar.weakFrames.toString()
-                )
-            }
-            ObservatorySectionHeader(stringResource(Res.string.observatory_solar_slit_mode))
-            ObservatoryChoiceRow(
-                options = listOf(
-                    "AUTO" to stringResource(Res.string.observatory_solar_mode_auto),
-                    "MONITOR" to stringResource(Res.string.observatory_solar_mode_monitor),
-                    "OFF" to stringResource(Res.string.observatory_solar_mode_off)
-                ),
-                selected = solar.slitMode,
-                onSelect = actions.tasks::solarSetSlitMode,
-                enabled = canScan
-            )
-        }
-
-        ObservatoryCard(title = stringResource(Res.string.observatory_tool_solar_scan)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                ObservatoryActionButton(
-                    text = stringResource(Res.string.observatory_solar_trial_west),
-                    onClick = { actions.tasks.solarStartTrial("WEST") },
-                    enabled = canScan,
-                    modifier = Modifier.weight(1f)
-                )
-                ObservatoryActionButton(
-                    text = stringResource(Res.string.observatory_solar_trial_east),
-                    onClick = { actions.tasks.solarStartTrial("EAST") },
-                    enabled = canScan,
-                    modifier = Modifier.weight(1f)
-                )
-                ObservatoryActionButton(
-                    text = stringResource(Res.string.observatory_solar_center),
-                    onClick = actions.tasks::solarCenter,
-                    enabled = canScan,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                ObservatoryActionButton(
-                    text = stringResource(Res.string.observatory_solar_prepare_manual),
-                    onClick = actions.tasks::solarPrepareManualTrial,
-                    enabled = canScan,
-                    modifier = Modifier.weight(1f)
-                )
-                ObservatoryActionButton(
-                    text = stringResource(Res.string.observatory_solar_record_manual),
-                    onClick = actions.tasks::solarStartManualRecording,
-                    enabled = canScan && solar.manualTrialPreparing,
-                    tone = ObservatoryButtonTone.PRIMARY,
-                    modifier = Modifier.weight(1f)
-                )
-                ObservatoryActionButton(
-                    text = stringResource(Res.string.observatory_solar_finish_manual),
-                    onClick = actions.tasks::solarFinishManualTrial,
-                    enabled = canScan && solar.manualTrialRecording,
-                    tone = ObservatoryButtonTone.GOOD,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-            if (manual) {
-                ObservatorySectionHeader(stringResource(Res.string.observatory_solar_manual_move))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    ObservatoryHoldButton(
-                        label = stringResource(Res.string.observatory_mount_direction_west),
-                        enabled = canScan && !solar.busy,
-                        onStart = { actions.tasks.solarStartManualMove("WEST") },
-                        onStop = actions.tasks::solarStopManualMove,
-                        modifier = Modifier.testTag("solar-manual-west")
-                    )
-                    Text("  ", style = MaterialTheme.typography.bodySmall)
-                    ObservatoryHoldButton(
-                        label = stringResource(Res.string.observatory_mount_direction_east),
-                        enabled = canScan && !solar.busy,
-                        onStart = { actions.tasks.solarStartManualMove("EAST") },
-                        onStop = actions.tasks::solarStopManualMove,
-                        modifier = Modifier.testTag("solar-manual-east")
-                    )
-                }
-                Text(
-                    solar.manualDirection?.let {
-                        stringResource(Res.string.observatory_solar_manual_moving, it)
-                    } ?: stringResource(Res.string.observatory_mount_manual_hint),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (solar.manualDirection != null) MaterialTheme.colorScheme.primary
-                    else MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                ObservatoryActionButton(
-                    text = stringResource(Res.string.observatory_solar_leave_manual),
-                    onClick = actions.tasks::solarLeaveManualPreparation,
-                    enabled = canScan,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            } else {
-                ObservatorySectionHeader(stringResource(Res.string.observatory_solar_manual_move))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    ObservatoryHoldButton(
-                        label = stringResource(Res.string.observatory_mount_direction_west),
-                        enabled = canScan && !solar.busy,
-                        onStart = { actions.tasks.solarStartManualMove("WEST") },
-                        onStop = actions.tasks::solarStopManualMove,
-                        modifier = Modifier.testTag("solar-test-west")
-                    )
-                    Text("  ", style = MaterialTheme.typography.bodySmall)
-                    ObservatoryHoldButton(
-                        label = stringResource(Res.string.observatory_mount_direction_east),
-                        enabled = canScan && !solar.busy,
-                        onStart = { actions.tasks.solarStartManualMove("EAST") },
-                        onStop = actions.tasks::solarStopManualMove,
-                        modifier = Modifier.testTag("solar-test-east")
-                    )
-                }
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                ObservatoryNumberField(
-                    label = stringResource(Res.string.observatory_solar_reciprocating_count),
-                    value = repeatText,
-                    onValueChange = { repeatText = it.filter(Char::isDigit).take(3) },
-                    enabled = canScan,
-                    modifier = Modifier.weight(1f)
-                )
-                ObservatoryActionButton(
-                    text = stringResource(Res.string.observatory_solar_start_reciprocating),
-                    onClick = { repeatCount?.let(actions.tasks::solarStartReciprocating) },
-                    enabled = canScan && repeatCount != null,
-                    tone = ObservatoryButtonTone.PRIMARY,
-                    modifier = Modifier.weight(1.4f)
-                )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                ObservatoryActionButton(
-                    text = stringResource(Res.string.observatory_solar_cancel_task),
-                    onClick = actions.tasks::solarCancel,
-                    enabled = canScan,
-                    tone = ObservatoryButtonTone.DANGER,
-                    modifier = Modifier.weight(1f)
-                )
-                ObservatoryActionButton(
-                    text = stringResource(Res.string.observatory_solar_cancel_hardware),
-                    onClick = actions.tasks::solarCancelHardware,
-                    enabled = canScan,
-                    tone = ObservatoryButtonTone.DANGER,
-                    modifier = Modifier.weight(1f)
-                )
+        return
+    }
+    // All private IDs and modal state expire with the control grant.
+    key(mount.sessionId, mount.controlEpoch) {
+        val tabs = SolarTab.entries.filter { it != SolarTab.HISTORY || solar.supportsHistory }
+        var selected by remember { mutableStateOf(SolarTab.HARDWARE) }
+        var demo by remember { mutableStateOf<SolarDemoPhase?>(null) }
+        var sourceId by remember { mutableStateOf<String?>(null) }
+        var sourceName by remember { mutableStateOf<String?>(null) }
+        var settings by remember { mutableStateOf(SolarReconstructionSettings()) }
+        var recordingPage by remember { mutableStateOf(ObservatoryMediaUi()) }
+        var reload by remember { mutableIntStateOf(0) }
+        val tabStates = rememberSaveableStateHolder()
+        val locked = solar.hardwareActive || solar.manualTrialPreparing
+        val tab = if (locked || selected !in tabs) SolarTab.HARDWARE else selected
+        LaunchedEffect(locked) {
+            if (locked) {
+                selected = SolarTab.HARDWARE
+                demo = null
             }
         }
-
-        if (reconstructionSlot != null) {
-            reconstructionSlot()
-        } else {
-            ObservatoryCard(title = stringResource(Res.string.observatory_solar_reconstruction)) {
-                if (state.capabilities.postStack) {
-                    ObservatoryActionButton(
-                        text = stringResource(Res.string.observatory_solar_open_media),
-                        onClick = actions.navigation::openMedia,
-                        modifier = Modifier.fillMaxWidth()
+        val leave: () -> Unit = when {
+            solar.hardwareActive -> tasks::solarCancelHardware
+            solar.manualTrialPreparing -> tasks::solarLeaveManualPreparation
+            demo != null -> ({ demo = if (demo == SolarDemoPhase.READY) null else SolarDemoPhase.READY })
+            else -> actions.navigation::closePage
+        }
+        Column(modifier.fillMaxSize()) {
+            ObservatorySubpageHeader(
+                title = stringResource(Res.string.observatory_tool_solar_scan), onBack = leave,
+                modifier = Modifier.padding(horizontal = 12.dp),
+                action = if (tab == SolarTab.HISTORY) ({
+                    IconButton(onClick = { reload++ }, enabled = !solar.historyUpdating) {
+                        Icon(Icons.Default.Refresh, stringResource(Res.string.solar_scan_refresh))
+                    }
+                }) else null
+            )
+            SharedSolarTabs(tab, tabs, locked) {
+                if (it != SolarTab.HARDWARE) demo = null
+                selected = it
+            }
+            tabStates.SaveableStateProvider(tab.name) {
+                when (tab) {
+                    SolarTab.RECONSTRUCT -> SharedRemoteSolarReconstruction(
+                        busy = solar.busy, hardwareActive = solar.hardwareActive, phase = solar.phase,
+                        progress = solar.progress.toFloat(), message = solar.message, products = solar.lastProducts,
+                        isController = canScan, supportsReconstruct = solar.supportsReconstruct,
+                        settings = settings, updateReconstruction = { settings = it(settings) },
+                        selectedSourceId = sourceId, selectedSourceName = sourceName,
+                        onSelectSource = { id, name -> sourceId = id; sourceName = name },
+                        filePage = recordingPage,
+                        refreshFiles = {
+                            recordingPage = ObservatoryMediaUi(loading = true)
+                            recordingPage = tasks.solarRecordings()
+                        },
+                        onCancel = tasks::solarCancel, onReconstruct = tasks::solarReconstruct,
+                        downloadingFileId = state.media.transfer?.itemId, startDownload = tasks::solarDownload
                     )
-                } else {
-                    Text(
-                        stringResource(Res.string.observatory_solar_reconstruction_hint),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    ObservatoryActionButton(
-                        text = stringResource(Res.string.observatory_solar_open_media),
-                        onClick = actions.navigation::openMedia,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    SolarTab.HISTORY -> RemoteSolarHistoryTab(solar, tasks, reload)
+                    SolarTab.HARDWARE -> if (demo != null && !locked) {
+                        SharedSolarDemo(demo ?: SolarDemoPhase.READY, { demo = it }, { demo = null }, true)
+                    } else {
+                        DisposableEffect(Unit) {
+                            // Slit monitoring always uses the live camera, even if the host is displaying a stack.
+                            onSelectPreview(false)
+                            onDispose {
+                                tasks.solarStopManualMove()
+                                onSelectPreview(null)
+                            }
+                        }
+                        SharedSolarHardwareTab(
+                            state = solar,
+                            actions = SolarHardwareActions(
+                                onSetTracking = { actions.mount.setTrackingRate("SOLAR") },
+                                onRateChange = { actions.mount.setSlewRate(it.name) },
+                                onCancel = tasks::solarCancel,
+                                onFinishTrial = tasks::solarFinishTrial,
+                                onStartManual = tasks::solarStartManualRecording,
+                                onFinishManual = tasks::solarFinishManualTrial,
+                                onSlitMode = { tasks.solarSetSlitMode(it.name) },
+                                onTrial = { tasks.solarStartTrial(it.name) },
+                                onPrepareManual = tasks::solarPrepareManualTrial,
+                                onTest = { tasks.solarTestMountMotion(it.name) },
+                                onCenter = tasks::solarCenter,
+                                onRepeat = tasks::solarStartReciprocating,
+                                onLeavePreparation = tasks::solarLeaveManualPreparation,
+                                onToggleDemo = { demo = SolarDemoPhase.READY },
+                                onHistory = if (solar.supportsHistory) ({ selected = SolarTab.HISTORY }) else null,
+                                onReconstruct = solar.lastManualTrialFileId?.takeIf { solar.supportsReconstruct }?.let { id ->
+                                    {
+                                        sourceId = id
+                                        sourceName = solar.lastManualTrialName ?: "solar-trial.ser"
+                                        selected = SolarTab.RECONSTRUCT
+                                    }
+                                }
+                            ),
+                            cameraConnected = camera.connected,
+                            paused = camera.previewPaused,
+                            hasPreview = hasPreview,
+                            recording = camera.recording.active,
+                            finalizing = camera.recording.finalizing,
+                            mountAvailable = mount.canWrite && mount.canManualMove && solar.details.canSolarSweep,
+                            trackingRate = mount.selectedTrackingRate,
+                            rate = rate,
+                            mountBusy = mount.busy,
+                            motionActive = mount.moving || solar.manualDirection != null || mount.precisionGotoActive,
+                            stopping = mount.motion.equals("STOPPING", ignoreCase = true),
+                            canSync = mount.canSync,
+                            canSetTracking = mount.canTrack,
+                            canSetSlewRate = mount.canSetSlewRate,
+                            foreground = true, // CaptureMountPad also observes browser blur, pagehide and offline.
+                            preview = { reset -> SolarRemotePreview(preview(), reset) },
+                            positionMount = { _, raOnly, padModifier ->
+                                CaptureMountPad(
+                                    rate = rate,
+                                    enabled = mount.canHoldManualMove,
+                                    canStart = mount.canStartManualMove && solar.manualDirection == null,
+                                    onMoveStart = { tasks.solarStartManualMove(it.name) },
+                                    onMoveStop = { tasks.solarStopManualMove() },
+                                    onRateChange = null,
+                                    modifier = padModifier,
+                                    raOnly = raOnly
+                                )
+                            }
+                        )
+                    }
                 }
             }
         }
     }
 }
 
+@Composable
+private fun RemoteSolarHistoryTab(solar: ObservatorySolarScanUi, tasks: ObservatoryTaskActions, reload: Int) {
+    // Keep the selected list and its scroll position when the Host commits a change.
+    var active by remember { mutableStateOf<List<SolarRunUi>?>(null) }
+    var trash by remember { mutableStateOf<List<SolarRunUi>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
+    LaunchedEffect(solar.historyRevision, reload) {
+        loading = true
+        val result = CompletableDeferred<Pair<List<SolarRunUi>, List<SolarRunUi>>>()
+        tasks.solarHistory(emptyList()) { runs, deleted -> result.complete(runs to deleted) }
+        // If a network or authorization error is reported, allow a retry from the header.
+        withTimeoutOrNull(15_000) { result.await() }?.let { (runs, deleted) ->
+            active = runs
+            trash = deleted
+        }
+        loading = false
+    }
+    val current = active
+    if (current == null) {
+        if (loading) Text(stringResource(Res.string.media_loading), Modifier.padding(16.dp))
+        return
+    }
+    SharedSolarHistoryTab(
+        activeRuns = current, trashedRuns = trash, busy = solar.busy,
+        historyUpdating = solar.historyUpdating || loading, historyMessage = solar.historyMessage,
+        onUpdate = tasks::solarUpdateHistory,
+        resultsDialog = { group, dismiss, onTrash ->
+            val ids = group.map { it.id }
+            var details by remember(ids, reload) { mutableStateOf<List<SolarRunUi>?>(null) }
+            LaunchedEffect(ids, reload) {
+                val loaded = CompletableDeferred<List<SolarRunUi>>()
+                tasks.solarHistory(ids) { results, _ -> loaded.complete(results) }
+                details = withTimeoutOrNull(15_000) { loaded.await() }
+                if (details.isNullOrEmpty()) dismiss()
+            }
+            details?.let { records ->
+                SharedSolarResultsDialog(records, dismiss, onTrash) {
+                    dismiss()
+                    tasks.solarDownload(it)
+                }
+            }
+        }
+    )
+}
+
+@Composable
+private fun SolarRemotePreview(frame: ImageBitmap?, reset: Int) {
+    if (frame == null) return
+    var scale by remember(reset, frame.width, frame.height) { mutableFloatStateOf(1f) }
+    var offset by remember(reset, frame.width, frame.height) { mutableStateOf(Offset.Zero) }
+    val transform = rememberTransformableState { zoom, pan, _ ->
+        scale = (scale * zoom).coerceIn(1f, 10f)
+        offset = if (scale == 1f) Offset.Zero else offset + pan
+    }
+    Image(
+        bitmap = frame, contentDescription = stringResource(Res.string.observatory_capture_preview),
+        contentScale = ContentScale.Fit,
+        modifier = Modifier.fillMaxSize().transformable(transform, canPan = { scale > 1f }).graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+            translationX = offset.x
+            translationY = offset.y
+        }
+    )
+}

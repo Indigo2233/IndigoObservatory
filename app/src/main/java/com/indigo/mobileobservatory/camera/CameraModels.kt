@@ -101,8 +101,6 @@ data class FrameData(
     override fun hashCode() = frameId.hashCode()
 }
 
-data class Roi(val x: Int, val y: Int, val width: Int, val height: Int)
-
 data class CropInfo(val offsetX: Int, val offsetY: Int, val sdkWidth: Int, val sdkHeight: Int)
 
 interface FrameCallback {

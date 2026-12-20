@@ -14,6 +14,7 @@ import com.indigo.mobileobservatory.camera.*
 import com.indigo.mobileobservatory.stacking.PixelTraits
 import com.indigo.mobileobservatory.ui.viewmodel.CameraViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.*
 import org.junit.After
 import org.junit.Assert.*
@@ -41,6 +42,7 @@ class PointingReferencePreflightInstrumentedTest {
         }
         override val exposureRange = FloatRange(1000f, 30_000_000f, 1_000_000f)
         override val gainRange = FloatRange(0f, 100f, 0f)
+        override var recordsLiveViewAsScience = true
         override val currentExposureUs = 1_000_000f
         override val currentGain = 0f
         override val currentPixelFormat = if (bayer) PixelFormat.BAYER_RG8 else PixelFormat.MONO16
@@ -125,6 +127,10 @@ class PointingReferencePreflightInstrumentedTest {
         vm.setGuideExposureRunning(true)
         withTimeout(5_000) { while (!vm.guideExposing.value) delay(20) }
         val busy = app.getString(R.string.capture_camera_in_use_by_guider)
+        vm.setAutoExposureMode(AutoExposureMode.CONTINUOUS)
+        withTimeout(5_000) { vm.statusMessage.first { it == busy } }
+        assertEquals(AutoExposureMode.OFF, vm.autoExposureMode.value)
+        assertEquals(busy, vm.statusMessage.value)
         vm.setGain(30f)
         assertEquals(busy, vm.statusMessage.value)
         vm.toggleLongExposure()
@@ -155,6 +161,26 @@ class PointingReferencePreflightInstrumentedTest {
         assertEquals(0, second.stops)
     }
 
+    @Test fun liveViewAndAutomaticExposureKeepTheCallbackUntilAcquisitionActuallyRestarts(): Unit = runBlocking {
+        val epoch = vm.javaClass.getDeclaredField("previewEpoch").apply { isAccessible = true }.get(vm) as CameraPreviewEpoch
+        val run = epoch.nextRun()
+        camera.recordsLiveViewAsScience = false
+        vm.setGain(30f)
+        withTimeout(5_000) { camera.gainWrite.await() }
+        assertTrue(epoch.isCurrent(run))
+        assertEquals(0, camera.stops)
+        assertEquals(0, camera.starts)
+        camera.recordsLiveViewAsScience = true
+        vm.setAutoExposureMode(AutoExposureMode.CONTINUOUS)
+        // The public state is combined with the remote mirror on a different dispatcher.
+        withTimeout(5_000) { vm.autoExposureMode.first { it == AutoExposureMode.CONTINUOUS } }
+        assertEquals(AutoExposureMode.CONTINUOUS, vm.autoExposureMode.value)
+        assertTrue(epoch.isCurrent(run))
+        vm.setAutoExposureMode(AutoExposureMode.OFF)
+        withTimeout(5_000) { camera.firstStart.await() }
+        assertFalse(epoch.isCurrent(run))
+    }
+
     @Test fun primarySdkWriteReservesOnlyItsPhysicalCameraUntilRestart(): Unit = runBlocking {
         val guide = FakeCamera()
         attachGuide(guide)
@@ -164,7 +190,9 @@ class PointingReferencePreflightInstrumentedTest {
         try {
             withTimeout(5_000) { camera.gainWrite.await() }
             vm.setGuideExposureRunning(true)
-            assertEquals(app.getString(R.string.wfa_capture_busy), vm.guideStatus.value)
+            val busy = app.getString(R.string.wfa_capture_busy)
+            withTimeout(5_000) { vm.guideStatus.first { it == busy } }
+            assertEquals(busy, vm.guideStatus.value)
             assertFalse(vm.guideExposureRequested.value)
             val second = FakeCamera(serial = "independent-guider")
             attachGuide(second)

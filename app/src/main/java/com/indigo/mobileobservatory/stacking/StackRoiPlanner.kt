@@ -5,11 +5,6 @@ import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.roundToInt
 
-enum class StackRoiAspect { SENSOR, SQUARE, FOUR_THREE, SIXTEEN_NINE }
-
-enum class StackRoiApplyPhase { IDLE, APPLYING, APPLIED, FAILED }
-data class StackRoiApplyState(val phase: StackRoiApplyPhase = StackRoiApplyPhase.IDLE, val reason: String = "")
-
 /** Native camera ROI coordinates, after hardware binning and before software binning. */
 data class StackRoiContext(
     val key: StackSessionKey,
@@ -67,4 +62,18 @@ object StackRoiPlanner {
         }
         return result
     }
+}
+
+/** The native context owns budget checks and SDK alignment for both displays. */
+internal fun StackRoiContext.panel(revision: Long, application: StackRoiApplyState) = StackRoiPanelUi(
+    revision, sensorWidth, sensorHeight, key.roi, key.hardwareBin, key.softwareBin,
+    blockedReason, application
+)
+
+internal fun StackRoiContext.plan(choice: StackRoiChoice): StackRoiPlan {
+    val maximum = StackRoiPlanner.maximum(this, choice.aspect, choice.centerX, choice.centerY)
+    return StackRoiPlan(
+        issue(), maximum, estimatedBytes(), budgetBytes, estimatedTotalBytes(), systemBudgetBytes,
+        maximum?.let { estimatedBytes(it) }
+    )
 }

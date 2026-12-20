@@ -238,11 +238,12 @@ fun RecordLimitSelector(
     liveExposureSeconds: Double?,
     limitPaused: Boolean,
     onContinueWithoutLimit: () -> Unit,
+    enabled: Boolean = true,
     anchor: (@Composable (open: () -> Unit) -> Unit)? = null
 ) {
-    var expanded by remember { mutableStateOf(false) }
-    var customFrames by remember { mutableStateOf(false) }
-    var customDuration by remember { mutableStateOf(false) }
+    var expanded by remember(enabled) { mutableStateOf(false) }
+    var customFrames by remember(enabled) { mutableStateOf(false) }
+    var customDuration by remember(enabled) { mutableStateOf(false) }
 
     if (customFrames) CustomFrameLimitDialog(
         initial = limit,
@@ -261,6 +262,7 @@ fun RecordLimitSelector(
             label = stringResource(Res.string.observatory_record_limit_label), icon = Icons.Default.Timer,
             value = limit.displayText(),
             onClick = { expanded = true },
+            enabled = enabled,
             modifier = Modifier.testTag("record-limit")
         )
         
@@ -359,7 +361,7 @@ fun RecordLimitSelector(
 private fun FrameTypeSelector(
     frameType: CalibrationType?, enabled: Boolean, onFrameType: (CalibrationType?) -> Unit, modifier: Modifier
 ) {
-    var expanded by remember { mutableStateOf(false) }
+    var expanded by remember(enabled) { mutableStateOf(false) }
     Box(modifier) {
         CaptureSetting(
             label = stringResource(Res.string.observatory_record_capture_frame_type_label), icon = Icons.Default.Layers,
@@ -517,17 +519,19 @@ fun RecordBar(
     liveFrameCount: Int? = null,
     liveExposureSeconds: Double? = null,
     limitPaused: Boolean = false,
+    canControl: Boolean = true,
     onContinueWithoutLimit: () -> Unit = {}
 ) {
     val actions: @Composable () -> Unit = {
         OutlinedIconButton(
             onClick = onCapture,
+            enabled = canControl,
             modifier = Modifier.size(48.dp).testTag("record-capture")
         ) {
             Icon(Icons.Default.Camera, stringResource(Res.string.observatory_record_capture_desc), Modifier.size(22.dp))
         }
         OutlinedIconButton(onClick = if (isRecording) onStopRecord else onStartRecord,
-            enabled = !isFinalizing, modifier = Modifier.size(48.dp).testTag("record-toggle")) {
+            enabled = canControl && !isFinalizing, modifier = Modifier.size(48.dp).testTag("record-toggle")) {
             if (isFinalizing) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
             else Icon(if (isRecording) Icons.Default.Stop else Icons.Default.FiberManualRecord,
                 stringResource(if (isRecording) Res.string.observatory_record_stop_recording else Res.string.observatory_record_start_recording),
@@ -559,23 +563,23 @@ fun RecordBar(
             else if (isRecording) Text(stringResource(Res.string.observatory_record_recording_status, formatRecordDuration(durationMs), frameCount,
                 formatRecordBytes(bytesWritten)), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.error)
             else CaptureSettingsLayout(Modifier.fillMaxWidth(), limitValue = recordLimit.displayText(), portrait = portrait, subjectControls = {
-                FrameTypeSelector(selection.calibration, selectionEditable, onFrameType, Modifier.weight(1f))
+                FrameTypeSelector(selection.calibration, canControl && selectionEditable, onFrameType, Modifier.weight(1f))
                 CaptureSetting(
                     label = stringResource(Res.string.observatory_record_target), icon = Icons.Default.StarOutline,
                     value = selection.targetName?.let { captureTargetDisplayName(it) } ?: stringResource(Res.string.observatory_record_select),
-                    onClick = onChooseTarget, enabled = selectionEditable, opensLibrary = true,
+                    onClick = onChooseTarget, enabled = canControl && selectionEditable, opensLibrary = true,
                     modifier = Modifier.weight(SUBJECT_WEIGHT).testTag("record-target-selector")
                 )
             }, outputControls = {
                 CaptureFormatSelector(stringResource(Res.string.observatory_record_capture_photo_label), listOf("JPG", "FITS"),
                     captureFormatLabel, onSelectCaptureFormat, Modifier.weight(1f),
-                    Icons.Default.Camera, stringResource(Res.string.observatory_record_capture_still_format))
+                    Icons.Default.Camera, stringResource(Res.string.observatory_record_capture_still_format), canControl)
                 CaptureFormatSelector(stringResource(Res.string.observatory_record_capture_video_label), listOf("SER", "PSER", "MP4", "FITS"),
                     recordFormatLabel, onSelectRecordFormat, Modifier.weight(1f),
-                    Icons.Default.Videocam, stringResource(Res.string.observatory_record_capture_motion_format))
+                    Icons.Default.Videocam, stringResource(Res.string.observatory_record_capture_motion_format), canControl)
             }, limitControl = {
                 RecordLimitSelector(recordLimit, onSelectRecordLimit, liveFrameCount, liveExposureSeconds,
-                    limitPaused, onContinueWithoutLimit)
+                    limitPaused, onContinueWithoutLimit, enabled = canControl)
             })
             }
             Row(Modifier.fillMaxWidth().padding(vertical = if (portrait) 4.dp else 0.dp),
@@ -592,11 +596,11 @@ fun RecordBar(
 @Composable
 private fun CaptureFormatSelector(
     label: String, formats: List<String>, selected: String, onSelect: (String) -> Unit,
-    modifier: Modifier, icon: ImageVector, iconLabel: String
+    modifier: Modifier, icon: ImageVector, iconLabel: String, enabled: Boolean
 ) {
-    var open by remember { mutableStateOf(false) }
+    var open by remember(enabled) { mutableStateOf(false) }
     Box(modifier) {
-        CaptureSetting(label, selected, { open = true }, Modifier.fillMaxWidth(), icon, iconLabel)
+        CaptureSetting(label, selected, { open = true }, Modifier.fillMaxWidth(), icon, iconLabel, enabled = enabled)
         DropdownMenu(open, onDismissRequest = { open = false }) {
             ObservatoryPopupBackHandler(enabled = open) { open = false }
             formats.forEach { format ->

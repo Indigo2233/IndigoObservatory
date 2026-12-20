@@ -643,55 +643,15 @@ internal fun RemotePlateSolveScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text(
-                stringResource(R.string.remote_plate_solve_host_note),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Surface(shape = MaterialTheme.shapes.medium, tonalElevation = 1.dp) {
-                Column(
-                    Modifier.fillMaxWidth().padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        stringResource(R.string.remote_plate_solve_source),
-                        style = MaterialTheme.typography.titleSmall
-                    )
-                    Row(
-                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        FilterChip(
-                            selected = sourceKind == "current",
-                            onClick = {
-                                sourceKind = "current"
-                                error = null
-                                result = null
-                            },
-                            enabled = !solving,
-                            label = { Text(stringResource(R.string.remote_plate_solve_current_host)) }
-                        )
-                        OutlinedButton(
-                            onClick = { showFilePicker = true },
-                            enabled = !solving
-                        ) {
-                            Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(stringResource(R.string.remote_plate_solve_choose_host))
-                        }
-                    }
-                    Text(
-                        if (sourceKind == "current") {
-                            stringResource(R.string.remote_plate_solve_current_host)
-                        } else {
-                            hostFileName?.takeIf(String::isNotBlank)
-                                ?: stringResource(R.string.remote_plate_solve_choose_host)
-                        },
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 12.sp
-                    )
+            HostSolveSource(
+                current = sourceKind == "current", fileName = hostFileName, enabled = !solving,
+                onChoose = { showFilePicker = true }, onCurrent = {
+                    sourceKind = "current"
+                    error = null
+                    result = null
+                    framing = null
                 }
-            }
+            )
             Surface(shape = MaterialTheme.shapes.medium, tonalElevation = 1.dp) {
                 Column(
                     Modifier.fillMaxWidth().padding(12.dp),
@@ -712,41 +672,11 @@ internal fun RemotePlateSolveScreen(
                         enabled = !solving,
                         automaticSensor = connectedSensor
                     )
-                    if (mountCoordinates != null) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    stringResource(R.string.mount_hint),
-                                    fontSize = 12.sp,
-                                    color = MaterialTheme.colorScheme.outline
-                                )
-                                Text(
-                                    "${mountCoordinates.formatRa()}  ${mountCoordinates.formatDec()}",
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 12.sp
-                                )
-                            }
-                            Switch(
-                                checked = useMountHint,
-                                onCheckedChange = { useMountHint = it },
-                                enabled = !solving
-                            )
-                        }
-                    }
-                    Button(
-                        onClick = ::solveNow,
-                        enabled = canSolve,
-                        modifier = Modifier.fillMaxWidth().testTag("remote-plate-solve")
-                    ) {
-                        Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(stringResource(if (solving) R.string.solving else R.string.solve))
-                    }
-                    if (solving) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    HostSolveAction(
+                        coordinates = mountCoordinates?.let { "${it.formatRa()}  ${it.formatDec()}" },
+                        useMountHint = useMountHint, onMountHint = { useMountHint = it },
+                        solving = solving, enabled = canSolve, onSolve = ::solveNow
+                    )
                     if (!isController) {
                         Text(
                             stringResource(R.string.remote_client_view_only),
@@ -776,46 +706,17 @@ internal fun RemotePlateSolveScreen(
         }
     }
     if (showFilePicker) {
-        AlertDialog(
-            onDismissRequest = { showFilePicker = false },
-            title = { Text(stringResource(R.string.plate_image_library)) },
-            text = {
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 360.dp)
-                        .verticalScroll(rememberScrollState())
-                ) {
-                    when {
-                        fileList.loading && solvableFiles.isEmpty() ->
-                            Text(stringResource(R.string.media_loading))
-                        fileList.error != null && solvableFiles.isEmpty() ->
-                            Text(fileList.error.orEmpty())
-                        solvableFiles.isEmpty() ->
-                            Text(stringResource(R.string.remote_plate_solve_no_images))
-                        else -> solvableFiles.forEach { entry ->
-                            TextButton(
-                                onClick = {
-                                    sourceKind = "file"
-                                    hostFileId = entry.id
-                                    hostFileName = entry.name
-                                    showFilePicker = false
-                                    error = null
-                                    result = null
-                                    framing = null
-                                },
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(entry.name, maxLines = 2)
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showFilePicker = false }) {
-                    Text(stringResource(R.string.close))
-                }
+        HostSolvePicker(
+            names = solvableFiles.map { it.name }, loading = fileList.loading, error = fileList.error,
+            onClose = { showFilePicker = false }, onPick = { index ->
+                val entry = solvableFiles[index]
+                sourceKind = "file"
+                hostFileId = entry.id
+                hostFileName = entry.name
+                showFilePicker = false
+                error = null
+                result = null
+                framing = null
             }
         )
     }
@@ -921,16 +822,7 @@ private fun ResultCard(
                 }
                 ResultLine("Rotation", "${fmt(result.rotationDeg)} deg")
                 result.wcsHeaderPath?.let { ResultLine("WCS", it) }
-                onOpenStarMap?.let { open ->
-                    Button(
-                        onClick = open,
-                        modifier = Modifier.fillMaxWidth().testTag("plate-solve-view-framing")
-                    ) {
-                        Icon(Icons.Default.Star, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text(stringResource(R.string.solved_framing_view))
-                    }
-                }
+                onOpenStarMap?.let { SolvedFrameAction(it) }
             }
             TextButton(onClick = onToggleLog, enabled = result.log.isNotBlank()) {
                 Text(stringResource(if (showLog) R.string.hide_log else R.string.show_log))

@@ -31,6 +31,13 @@ import com.indigo.mobileobservatory.ui.screens.CameraScreen
 import com.indigo.mobileobservatory.ui.theme.MobileObservatoryTheme
 import com.indigo.mobileobservatory.ui.viewmodel.CameraViewModel
 import org.junit.After
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Rule
@@ -254,6 +261,28 @@ class CaptureMountWorkspaceInstrumentedTest {
         if (compose.onAllNodes(phoneSource).fetchSemanticsNodes().isNotEmpty()) compose.onNode(phoneSource).performClick()
         compose.waitUntil(5_000) { compose.onAllNodesWithTag("push-task-target").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithTag("push-task-target").assertIsDisplayed().assertTextContains("M 42 ·", substring = true)
+    }
+
+    @Test fun polarRaMovementCompletesAndCancellationReleasesOnlyItsOwner() {
+        connect()
+        runBlocking {
+            withTimeout(25_000) {
+                val start = vm.mountCoordinates.first { it != null }!!.raDeg
+                withContext(Dispatchers.Main) { vm.movePolarRaBy(3.0, true, 3.0) }
+                val end = vm.mountCoordinates.first { it != null && it.raDeg != start }!!.raDeg
+                assertTrue(com.indigo.mobileobservatory.mount.PrecisionGotoMath.raDistanceDeg(start, end) >= 2.0)
+                val moving = launch(Dispatchers.Main) { vm.movePolarRaBy(30.0, false, 1.0) }
+                val active = vm.mountMotionState.first { it.type == MountMotionType.RA_MOVE }
+                assertTrue(active.showsGlobalStop)
+                assertNotNull(active.ownerToken)
+                moving.cancelAndJoin()
+                vm.mountMotionState.first { !it.isActive }
+                vm.mountBusy.first { !it }
+                // A subsequent owner must be able to start and finish normally.
+                withContext(Dispatchers.Main) { vm.movePolarRaBy(2.0, true, 2.0) }
+                vm.mountMotionState.first { !it.isActive }
+            }
+        }
     }
 
     @Test fun virtualPlanetCorrectionUsesTheMainCameraAndKeepsRecording() {

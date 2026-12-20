@@ -52,6 +52,7 @@ internal expect fun ObservatoryStellariumMapHost(
     cutouts: List<ObservatoryMapCutout> = emptyList(),
     visible: Boolean,
     focusRequest: Int,
+    exposure: com.indigo.mobileobservatory.ui.model.ObservatoryExposureFrame? = null,
     onSelection: (ObservatorySkySelection) -> Unit,
     modifier: Modifier = Modifier
 )

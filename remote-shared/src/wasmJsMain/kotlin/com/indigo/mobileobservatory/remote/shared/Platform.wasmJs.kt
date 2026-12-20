@@ -55,13 +55,21 @@ actual suspend fun saveRemoteFileToDevice(
     return "已开始下载 $fileName"
 }
 
-actual fun observeRemoteForeground(onChange: (Boolean) -> Unit): RemoteForegroundObservation {
+actual fun observeRemoteForeground(
+    onChange: (Boolean) -> Unit,
+    onMotionInterrupted: () -> Unit
+): RemoteForegroundObservation {
     val listener: (Event) -> Unit = { onChange(jsDocumentVisible()) }
+    // Losing focus (e.g. to an iframe) ends a physical hold without changing tab visibility.
+    val interrupt: (Event) -> Unit = { onMotionInterrupted() }
+    val interrupts = listOf("blur", "offline", "pagehide", "pointercancel", "touchcancel")
+    interrupts.forEach { window.addEventListener(it, interrupt) }
     document.addEventListener("visibilitychange", listener)
     onChange(jsDocumentVisible())
     return object : RemoteForegroundObservation {
         override fun dispose() {
             document.removeEventListener("visibilitychange", listener)
+            interrupts.forEach { window.removeEventListener(it, interrupt) }
         }
     }
 }

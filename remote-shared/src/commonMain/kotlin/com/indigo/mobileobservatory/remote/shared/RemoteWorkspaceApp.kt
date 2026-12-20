@@ -20,7 +20,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -34,6 +33,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.indigo.mobileobservatory.remote.shared.resources.*
+import com.indigo.mobileobservatory.ui.components.CameraCoolingChart
+import com.indigo.mobileobservatory.ui.components.HistogramChart
 import com.indigo.mobileobservatory.ui.components.NoticeTone
 import com.indigo.mobileobservatory.ui.components.ObservatoryActionButton
 import com.indigo.mobileobservatory.ui.components.ObservatoryBottomBar
@@ -114,18 +115,24 @@ fun SharedRemoteWorkspace(
     redNightMode: Boolean = false
 ) {
     DisposableEffect(controller) {
-        val observation = observeRemoteForeground(controller::setForeground)
+        val observation = observeRemoteForeground(controller::setForeground, controller::releaseHeldMotion)
         onDispose { observation.dispose() }
     }
     var effectiveRedNight by remember(redNightMode) { mutableStateOf(redNightMode) }
     MobileObservatoryTheme(redNightMode = effectiveRedNight) {
-        RemoteWorkspaceContent(
-            controller = controller,
-            showConnectionControls = showConnectionControls,
-            onClose = onClose,
-            redNightMode = effectiveRedNight,
-            onToggleRedNight = { effectiveRedNight = it }
-        )
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            color = MaterialTheme.colorScheme.background,
+            contentColor = MaterialTheme.colorScheme.onBackground
+        ) {
+            RemoteWorkspaceContent(
+                controller = controller,
+                showConnectionControls = showConnectionControls,
+                onClose = onClose,
+                redNightMode = effectiveRedNight,
+                onToggleRedNight = { effectiveRedNight = it }
+            )
+        }
     }
 }
 
@@ -137,18 +144,23 @@ private fun RemoteWorkspaceContent(
     redNightMode: Boolean,
     onToggleRedNight: (Boolean) -> Unit
 ) {
-    val state by controller.state.collectAsState()
-    val session = state.toObservatorySessionUi(includePreviews = false)
-    val previewBitmap = state.preview?.bitmap
-    val guidePreviewBitmap = state.guidePreview?.bitmap
+    val state by controller.state.collectWorkspaceInput()
+    val session = remember(state) { state.toObservatorySessionUi(includePreviews = false) }
+    val authority = state.snapshot?.control?.epoch
     var workspaceName by rememberSaveable { mutableStateOf(ObservatoryWorkspace.CAPTURE.name) }
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var toolName by rememberSaveable { mutableStateOf<String?>(null) }
     var overlayName by rememberSaveable { mutableStateOf<String?>(null) }
-    var plateSolveFileId by rememberSaveable { mutableStateOf<String?>(null) }
+    var toolOrigin by rememberSaveable { mutableStateOf<String?>(null) }
+    var exposure by remember(state.connectedAtMs, authority, state.isController) {
+        mutableStateOf<com.indigo.mobileobservatory.ui.model.ObservatoryExposureFrame?>(null)
+    }
+    var plateFile by remember(state.connectedAtMs, authority, state.isController) {
+        mutableStateOf<Pair<String, String>?>(null)
+    }
     var equipmentDeviceKey by rememberSaveable { mutableStateOf<String?>(null) }
-    var selectedMediaItem by remember { mutableStateOf<com.indigo.mobileobservatory.ui.model.ObservatoryMediaItem?>(null) }
-    var fullscreenPreview by remember { mutableStateOf<ImageBitmap?>(null) }
+    var selectedMediaItem by remember(state.connectedAtMs, authority, state.isController) { mutableStateOf<com.indigo.mobileobservatory.ui.model.ObservatoryMediaItem?>(null) }
+    var fullscreenPreview by remember(state.connectedAtMs, authority, state.isController) { mutableStateOf<ImageBitmap?>(null) }
     val workspace = ObservatoryWorkspace.entries.firstOrNull { it.name == workspaceName }
         ?: ObservatoryWorkspace.CAPTURE
     val tool = toolName?.let { name -> RemoteToolPage.entries.firstOrNull { it.name == name } }
@@ -161,7 +173,9 @@ private fun RemoteWorkspaceContent(
         overlayName = null
         selectedMediaItem = null
         fullscreenPreview = null
-        plateSolveFileId = null
+        toolOrigin = null
+        plateFile = null
+        exposure = null
         equipmentDeviceKey = null
     }
 
@@ -171,12 +185,17 @@ private fun RemoteWorkspaceContent(
     }
 
     fun openTool(page: RemoteToolPage) {
-        clearTransientPages()
+        // Keep the actual caller (including a media detail selection) until Back.
+        if (toolName == null) toolOrigin = workspaceName
+        showSettings = false
+        fullscreenPreview = null
+        plateFile = null
+        exposure = null
         workspaceName = ObservatoryWorkspace.TOOLS.name
         toolName = page.name
     }
 
-    val navigation = remember(controller) {
+    val navigation = remember(controller, state.connectedAtMs, authority, state.isController, workspace) {
         object : ObservatoryNavigationActions {
             override fun openStarMap() = selectWorkspace(ObservatoryWorkspace.STAR_MAP)
             override fun openCapture() = selectWorkspace(ObservatoryWorkspace.CAPTURE)
@@ -195,7 +214,7 @@ private fun RemoteWorkspaceContent(
             override fun openPlateSolve() = openTool(RemoteToolPage.PLATE_SOLVE)
             override fun openPlateSolveFile(fileId: String, name: String) {
                 openTool(RemoteToolPage.PLATE_SOLVE)
-                plateSolveFileId = fileId
+                plateFile = fileId to name
             }
             override fun openPolarSolve() = openTool(RemoteToolPage.POLAR_SOLVE)
             override fun openGuide() = openTool(RemoteToolPage.GUIDE)
@@ -210,9 +229,15 @@ private fun RemoteWorkspaceContent(
             override fun closePage() {
                 when {
                     fullscreenPreview != null -> fullscreenPreview = null
-                    selectedMediaItem != null -> selectedMediaItem = null
                     showSettings -> showSettings = false
-                    toolName != null -> toolName = null
+                    exposure != null -> exposure = null
+                    toolName != null -> {
+                        workspaceName = toolOrigin ?: ObservatoryWorkspace.TOOLS.name
+                        toolName = null
+                        toolOrigin = null
+                        plateFile = null
+                    }
+                    selectedMediaItem != null -> selectedMediaItem = null
                     overlayName != null -> overlayName = null
                     workspace != ObservatoryWorkspace.CAPTURE -> selectWorkspace(ObservatoryWorkspace.CAPTURE)
                 }
@@ -223,14 +248,6 @@ private fun RemoteWorkspaceContent(
     val actions = remember(controller, navigation) {
         remoteObservatoryActions(controller, navigation)
     }
-    LaunchedEffect(session.feedback?.id) {
-        val feedback = session.feedback ?: return@LaunchedEffect
-        delay(4_000)
-        if (controller.state.value.feedback?.atMs == feedback.id) {
-            controller.clearFeedback()
-        }
-    }
-
     ObservatoryPopupBackHandler(
         enabled = fullscreenPreview != null || selectedMediaItem != null ||
             showSettings || toolName != null || overlayName != null
@@ -256,9 +273,6 @@ private fun RemoteWorkspaceContent(
                 onOpenSettings = {
                     if (state.snapshot != null) {
                         showSettings = !showSettings
-                        toolName = null
-                        overlayName = null
-                        selectedMediaItem = null
                     }
                 },
                 onDeviceClick = { status ->
@@ -290,7 +304,7 @@ private fun RemoteWorkspaceContent(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
-                            state.message ?: stringResource(Res.string.observatory_connection_reconnecting),
+                            controller.state.collectRemote { it.message }.value ?: stringResource(Res.string.observatory_connection_reconnecting),
                             color = MaterialTheme.colorScheme.onTertiaryContainer,
                             style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.weight(1f)
@@ -328,19 +342,21 @@ private fun RemoteWorkspaceContent(
                                 RemoteHostSettingsPanel(
                                     state = state,
                                     snapshot = state.snapshot!!,
+                                    session = session,
                                     controller = controller,
                                     onBack = { showSettings = false }
                                 )
                             }
                             selectedMediaItem != null && workspace == ObservatoryWorkspace.MEDIA -> ScrollablePage {
+                                val preview by controller.state.collectRemote { it.mediaPreview }
                                 ObservatoryMediaDetailScreen(
-                                    state = session,
+                                    state = session.copy(mediaPreview = preview?.toMediaPreviewUi()),
                                     item = selectedMediaItem!!,
                                     actions = actions,
                                     onOpenFullscreen = { fullscreenPreview = it }
                                 )
                             }
-                            overlay != null -> ScrollablePage {
+                            overlay != null && tool == null -> ScrollablePage {
                                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                     ObservatorySubpageHeader(
                                         title = when (overlay) {
@@ -364,20 +380,43 @@ private fun RemoteWorkspaceContent(
                                     }
                                 }
                             }
+                            workspace == ObservatoryWorkspace.TOOLS && tool == RemoteToolPage.POLAR_SOLVE ->
+                                ObservatoryPolarSolveScreen(
+                                    state = session, actions = actions, onSelectPreview = controller::selectStackPreview,
+                                    preview = { controller.state.collectRemote { it.preview?.takeIf { frame -> frame.kind == "main" }?.bitmap }.value }
+                                )
+                            workspace == ObservatoryWorkspace.TOOLS && tool == RemoteToolPage.GUIDE ->
+                                ObservatoryGuideScreen(
+                                    state = session, actions = actions, portrait = portrait,
+                                    preview = { controller.state.collectRemote { it.guidePreview?.bitmap }.value },
+                                    visuals = {
+                                        controller.state.collectRemote {
+                                            if (it.canControl) it.snapshot?.guide?.visuals else null
+                                        }.value
+                                    }
+                                )
+                            workspace == ObservatoryWorkspace.TOOLS && tool == RemoteToolPage.SOLAR_SCAN ->
+                                ObservatorySolarScanScreen(
+                                    state = session, actions = actions,
+                                    hasPreview = controller.state.collectRemote { it.preview?.kind == "main" }.value,
+                                    onSelectPreview = controller::selectStackPreview,
+                                    preview = { controller.state.collectRemote { it.preview?.takeIf { frame -> frame.kind == "main" }?.bitmap }.value }
+                                )
                             workspace == ObservatoryWorkspace.TOOLS && tool != null -> ScrollablePage {
                                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                     ObservatorySubpageHeader(
                                         title = remoteToolTitle(tool),
-                                        onBack = { toolName = null }
+                                        onBack = navigation::closePage
                                     )
                                     RemoteToolPageContent(
                                         page = tool,
                                         state = session,
                                         actions = actions,
                                         portrait = portrait,
-                                        plateSolveFileId = plateSolveFileId,
-                                        previewBitmap = previewBitmap,
-                                        guidePreviewBitmap = guidePreviewBitmap
+                                        plateFile = plateFile,
+                                        onOpenFrame = { exposure = it },
+                                        onFullscreen = { fullscreenPreview = it },
+                                        controller = controller
                                     )
                                 }
                             }
@@ -387,13 +426,22 @@ private fun RemoteWorkspaceContent(
                                 actions = actions,
                                 portrait = portrait,
                                 wideLayout = wideLayout,
-                                previewBitmap = previewBitmap,
-                                guidePreviewBitmap = guidePreviewBitmap,
+                                controller = controller,
                                 initialEquipmentDevice = equipmentDeviceKey,
                                 onEquipmentDeviceHandled = { equipmentDeviceKey = null },
                                 onOpenFullscreen = { fullscreenPreview = it },
                                 onSelectTool = { openTool(it) }
                             )
+                        }
+                        // Keep the file, edited optics and scroll position alive underneath the map.
+                        if (!showSettings && tool == RemoteToolPage.PLATE_SOLVE && state.isController) {
+                            exposure?.let { frame ->
+                                Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+                                    ObservatorySubpageHeader(title = stringResource(Res.string.solved_framing_frame),
+                                        onBack = { exposure = null })
+                                    ObservatoryStarMapScreen(session, actions, Modifier.weight(1f), exposure = frame)
+                                }
+                            }
                         }
                     }
                     if (!rail && state.snapshot != null) {
@@ -408,21 +456,11 @@ private fun RemoteWorkspaceContent(
                 }
             }
         }
-        session.feedback?.let { feedback ->
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .padding(top = 56.dp, start = 12.dp, end = 12.dp)
-                    .zIndex(3f)
-            ) {
-                FeedbackStrip(
-                    ok = feedback.ok,
-                    message = feedback.message,
-                    onDismiss = actions.control::dismissFeedback
-                )
-            }
-        }
+        RemoteFeedbackOverlay(
+            controller,
+            Modifier.align(Alignment.TopCenter).fillMaxWidth()
+                .padding(top = 56.dp, start = 12.dp, end = 12.dp).zIndex(3f)
+        )
         fullscreenPreview?.let { image ->
             ObservatoryFullscreenImageViewer(
                 image = image,
@@ -456,8 +494,7 @@ private fun WorkspaceRoot(
     actions: ObservatoryActions,
     portrait: Boolean,
     wideLayout: Boolean,
-    previewBitmap: ImageBitmap?,
-    guidePreviewBitmap: ImageBitmap?,
+    controller: RemoteWorkspaceController,
     initialEquipmentDevice: String?,
     onEquipmentDeviceHandled: () -> Unit,
     onOpenFullscreen: (ImageBitmap) -> Unit,
@@ -477,7 +514,27 @@ private fun WorkspaceRoot(
                 state = state,
                 actions = actions,
                 portrait = portrait,
-                previewImage = previewBitmap,
+                previewImageSlot = { controller.state.collectRemote { it.preview?.bitmap }.value },
+                charts = { image, device ->
+                    val requested = when {
+                        image && device -> RemoteCameraPanel.BOTH
+                        image -> RemoteCameraPanel.IMAGE
+                        device -> RemoteCameraPanel.DEVICE
+                        else -> null
+                    }
+                    if (requested != null) CameraChartRequest(controller, requested)
+                },
+                histogramSlot = { canvas, overlay ->
+                    val histogram by controller.state.collectRemote { it.snapshot?.frames?.histogram }
+                    histogram?.let {
+                        val bins = remember(it.bins) { it.bins.toIntArray() }
+                        HistogramChart(bins, it.maxCount, it.blackPoint, it.whitePoint, canvas, overlay)
+                    }
+                },
+                coolingChartSlot = {
+                    val history by controller.state.collectRemote { it.snapshot?.frames?.coolingHistory.orEmpty() }
+                    CameraCoolingChart(history)
+                },
                 onOpenFullscreen = onOpenFullscreen,
                 modifier = Modifier.fillMaxSize()
             )
@@ -542,29 +599,33 @@ private fun RemoteToolPageContent(
     state: ObservatorySessionUi,
     actions: ObservatoryActions,
     portrait: Boolean,
-    plateSolveFileId: String?,
-    previewBitmap: ImageBitmap?,
-    guidePreviewBitmap: ImageBitmap?
+    plateFile: Pair<String, String>?,
+    onOpenFrame: (com.indigo.mobileobservatory.ui.model.ObservatoryExposureFrame) -> Unit,
+    onFullscreen: (ImageBitmap) -> Unit,
+    controller: RemoteWorkspaceController
 ) {
     when (page) {
         RemoteToolPage.SEQUENCE -> ObservatorySequenceScreen(state = state, actions = actions)
-        RemoteToolPage.GUIDE -> ObservatoryGuideScreen(
-            state = state,
-            actions = actions,
-            previewImage = guidePreviewBitmap
-        )
+        RemoteToolPage.GUIDE -> Unit // The guide workbench owns its viewport and back action.
         RemoteToolPage.STACK -> ObservatoryStackScreen(
             state = state,
             actions = actions,
-            previewImage = previewBitmap
+            onSelectPreview = controller::selectStackPreview,
+            onFullscreen = onFullscreen,
+            accumulatedPreview = {
+                controller.state.collectRemote { it.preview?.takeIf { frame -> frame.kind == "stack" }?.bitmap }.value
+            },
+            preview = { controller.state.collectRemote { it.preview?.bitmap }.value }
         )
         RemoteToolPage.PLATE_SOLVE -> ObservatoryPlateSolveScreen(
             state = state,
             actions = actions,
-            initialFileId = plateSolveFileId
+            initialFileId = plateFile?.first,
+            initialFileName = plateFile?.second,
+            onOpenFrame = onOpenFrame
         )
-        RemoteToolPage.POLAR_SOLVE -> ObservatoryPolarSolveScreen(state = state, actions = actions)
-        RemoteToolPage.SOLAR_SCAN -> ObservatorySolarScanScreen(state = state, actions = actions)
+        RemoteToolPage.POLAR_SOLVE -> Unit // Full-height workbench above
+        RemoteToolPage.SOLAR_SCAN -> Unit // Hardware preview and controls own their scroll state.
     }
 }
 
@@ -595,40 +656,53 @@ private fun ConnectionStrip(
         session.control.isController -> ObservatoryButtonTone.GOOD
         else -> ObservatoryButtonTone.WARNING
     }
-    Surface(color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+        contentColor = MaterialTheme.colorScheme.onSurface
+    ) {
         Column {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text("靛空台", style = MaterialTheme.typography.titleSmall)
-                ObservatoryStatusChip(session.controlSummary, tone = tone)
-                if (state.role == RemoteWorkspaceRole.CONTROL) {
-                    when {
-                        control.canRelease -> ObservatoryActionButton(
-                            text = stringResource(Res.string.observatory_settings_release),
-                            onClick = { controller.releaseControl() },
-                            enabled = !state.controlBusy,
-                            tone = ObservatoryButtonTone.WARNING,
-                            modifier = Modifier.width(112.dp)
-                        )
-                        control.canTakeover -> ObservatoryActionButton(
-                            text = stringResource(Res.string.observatory_settings_takeover),
-                            onClick = { controller.claimControl(takeover = true) },
-                            enabled = !state.controlBusy,
-                            tone = ObservatoryButtonTone.WARNING,
-                            modifier = Modifier.width(112.dp)
-                        )
-                        control.canClaim -> ObservatoryActionButton(
-                            text = stringResource(Res.string.observatory_settings_claim),
-                            onClick = { controller.claimControl(takeover = false) },
-                            enabled = !state.controlBusy,
-                            tone = ObservatoryButtonTone.PRIMARY,
-                            modifier = Modifier.width(112.dp)
+            // Keep emergency stop outside the horizontally scrollable connection controls.
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text("靛空台", style = MaterialTheme.typography.titleSmall)
+                    ObservatoryStatusChip(session.controlSummary, tone = tone)
+                    if (state.role == RemoteWorkspaceRole.CONTROL) {
+                        when {
+                            control.canRelease -> ObservatoryActionButton(
+                                text = stringResource(Res.string.observatory_settings_release),
+                                onClick = { controller.releaseControl() },
+                                enabled = !state.controlBusy,
+                                tone = ObservatoryButtonTone.WARNING,
+                                modifier = Modifier.width(112.dp)
+                            )
+                            control.canTakeover -> ObservatoryActionButton(
+                                text = stringResource(Res.string.observatory_settings_takeover),
+                                onClick = { controller.claimControl(takeover = true) },
+                                enabled = !state.controlBusy,
+                                tone = ObservatoryButtonTone.WARNING,
+                                modifier = Modifier.width(112.dp)
+                            )
+                            control.canClaim -> ObservatoryActionButton(
+                                text = stringResource(Res.string.observatory_settings_claim),
+                                onClick = { controller.claimControl(takeover = false) },
+                                enabled = !state.controlBusy,
+                                tone = ObservatoryButtonTone.PRIMARY,
+                                modifier = Modifier.width(112.dp)
+                            )
+                        }
+                    }
+                    if (onClose != null) {
+                        ObservatoryActionButton(
+                            text = stringResource(Res.string.observatory_back),
+                            onClick = onClose,
+                            modifier = Modifier.width(80.dp)
                         )
                     }
                 }
@@ -640,13 +714,6 @@ private fun ConnectionStrip(
                         modifier = Modifier.width(76.dp).testTag("global-stop")
                     )
                 }
-                if (onClose != null) {
-                    ObservatoryActionButton(
-                        text = stringResource(Res.string.observatory_back),
-                        onClick = onClose,
-                        modifier = Modifier.width(80.dp)
-                    )
-                }
             }
             Box(
                 Modifier
@@ -656,6 +723,17 @@ private fun ConnectionStrip(
             )
         }
     }
+}
+
+@Composable
+private fun RemoteFeedbackOverlay(controller: RemoteWorkspaceController, modifier: Modifier) {
+    val feedback by controller.state.collectRemote { it.feedback }
+    val current = feedback ?: return
+    LaunchedEffect(current) {
+        delay(4_000)
+        if (controller.state.value.feedback == current) controller.clearFeedback()
+    }
+    Box(modifier) { FeedbackStrip(current.ok, current.message, controller::clearFeedback) }
 }
 
 @Composable
@@ -710,7 +788,7 @@ private fun RemoteDisconnectedContent(
             }
         ) {
             Text(
-                state.message ?: stringResource(
+                controller.state.collectRemote { it.message }.value ?: stringResource(
                     when (state.phase) {
                         RemoteConnectionPhase.CONNECTING ->
                             Res.string.observatory_connection_connecting_hint
@@ -760,3 +838,11 @@ private fun RemoteDisconnectedContent(
     }
 }
 
+
+@Composable
+private fun CameraChartRequest(controller: RemoteWorkspaceController, panel: RemoteCameraPanel) {
+    DisposableEffect(controller, panel) {
+        controller.requestCameraPanel(panel)
+        onDispose { controller.requestCameraPanel(null) }
+    }
+}

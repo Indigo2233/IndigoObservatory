@@ -944,7 +944,7 @@ class SolarScanRepository(
                     analysis = leg.optJSONObject("analysis")?.let(::parseAnalysis),
                     slitReports = leg.optJSONArray("slitReports")?.let { reports ->
                         (0 until reports.length()).mapNotNull { i ->
-                            reports.optJSONObject(i)?.let(SolarSlitReport::fromJson)
+                            reports.optJSONObject(i)?.let { SolarSlitReport.fromJson(it) }
                         }
                     }.orEmpty(),
                     slitTracking = SolarSlitModeRecord.fromLeg(leg),

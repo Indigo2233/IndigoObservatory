@@ -1,66 +1,10 @@
 package com.indigo.mobileobservatory.sequence
 
 import kotlin.math.abs
-import kotlin.math.roundToLong
 
-data class SimpleExposureRow(
-    val filterName: String?,
-    val exposureSeconds: Double,
-    val gain: Int,
-    val offset: Int,
-    val count: Int,
-    val binX: Int = 1,
-    val binY: Int = 1,
-    val enabled: Boolean = true,
-    val imageType: String = "LIGHT"
-)
+fun SimpleSequenceDraft.Companion.fromNina(root: NinaNode): SimpleSequenceDraft? =
+    parseSimpleSequenceFromNina(root)
 
-data class SimpleSequenceTarget(
-    val name: String,
-    val raHours: Double,
-    val decDegrees: Double,
-    val positionAngleDeg: Double = 0.0,
-    val enabled: Boolean = true,
-    val panelNumber: Int? = null,
-    val panelRow: Int? = null,
-    val panelColumn: Int? = null,
-    val mosaicRows: Int? = null,
-    val mosaicColumns: Int? = null,
-    val overlapPercent: Int? = null,
-    val mosaicPlanName: String? = null,
-    val mosaicTraversal: String? = null,
-    val mosaicStartCorner: String? = null,
-    val mosaicCenterRaHours: Double? = null,
-    val mosaicCenterDecDeg: Double? = null
-)
-
-data class SimpleSequenceDraft(
-    val title: String,
-    val raHours: Double,
-    val decDegrees: Double,
-    val rows: List<SimpleExposureRow>,
-    val positionAngleDeg: Double = 0.0,
-    val coolToC: Double? = null,
-    val slewBefore: Boolean = false,
-    val centerBefore: Boolean = false,
-    val guideBefore: Boolean = false,
-    val autofocusBefore: Boolean = false,
-    val rotateBefore: Boolean = false,
-    val ditherEvery: Int? = null,
-    val ditherPixels: Double = 3.0,
-    val altitudeEndDeg: Double? = null,
-    val endStopGuide: Boolean = false,
-    val endWarm: Boolean = false,
-    val endStopTracking: Boolean = false,
-    val endGoHome: Boolean = false,
-    val endCloseCover: Boolean = false,
-    val targets: List<SimpleSequenceTarget> = emptyList(),
-    val respectSiteHorizon: Boolean = false
-) {
-    companion object {
-        fun fromNina(root: NinaNode): SimpleSequenceDraft? = parseSimpleSequenceFromNina(root)
-    }
-}
 fun SimpleSequenceDraft.effectiveTargets(): List<SimpleSequenceTarget> =
     targets.ifEmpty {
         listOf(SimpleSequenceTarget(title, raHours, decDegrees, positionAngleDeg))
@@ -369,7 +313,7 @@ private fun exposureLoop(ids: NinaIds, row: SimpleExposureRow): NinaNode {
     condition.fields["Parent"] = NinaValue.Ref(checkNotNull(loop.id))
     loop.fields["Conditions"] = itemCollection(ids, "NINA.Sequencer.Conditions.ISequenceCondition, NINA.Sequencer", listOf(condition))
     val steps = buildList {
-        if (!row.filterName.isNullOrBlank()) add(switchFilter(ids, row.filterName))
+        row.filterName?.takeIf { it.isNotBlank() }?.let { add(switchFilter(ids, it)) }
         add(takeExposure(ids, row))
     }
     attachChildren(loop, steps)
@@ -461,15 +405,6 @@ private fun node(ids: NinaIds, type: String, fields: LinkedHashMap<String, NinaV
 
 private fun observableCollectionType(elementType: String): String =
     "System.Collections.ObjectModel.ObservableCollection`1[[$elementType]], System.ObjectModel"
-
-internal fun splitSexagesimal(value: Double): Triple<Int, Int, Double> {
-    val totalTenths = (abs(value) * 36_000.0).roundToLong()
-    val whole = (totalTenths / 36_000L).toInt()
-    val remainder = totalTenths % 36_000L
-    val minutes = (remainder / 600L).toInt()
-    val seconds = (remainder % 600L) / 10.0
-    return Triple(whole, minutes, seconds)
-}
 
 private fun parseSimpleSequenceFromNina(root: NinaNode): SimpleSequenceDraft? {
     val areas = root.childItems()

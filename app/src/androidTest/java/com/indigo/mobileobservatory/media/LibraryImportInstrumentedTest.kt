@@ -17,6 +17,37 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class LibraryImportInstrumentedTest {
+    @Test fun remoteImportRechecksControlBeforePublishingAndCleansPartialFile() = runBlocking {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val image = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888)
+        val bytes = java.io.ByteArrayOutputStream().use { output ->
+            assertTrue(image.compress(Bitmap.CompressFormat.PNG, 100, output))
+            output.toByteArray()
+        }
+        image.recycle()
+        val token = "web-import-${UUID.randomUUID()}"
+        val directory = File(context.getExternalFilesDir("captures"), "JPG")
+        val before = directory.listFiles().orEmpty().filter { it.name.startsWith(".partial-import-") }.toSet()
+        val source = bytes.inputStream()
+        val attempt = runCatching {
+            ExternalMediaImporter.importStream(context, "$token.png", "image/png", bytes.size.toLong(), source) {
+                source.available() > 0
+            }
+        }
+        attempt.getOrNull()?.delete()
+        assertTrue(attempt.exceptionOrNull() is SecurityException)
+        assertEquals(0, source.available())
+        assertTrue(directory.listFiles().orEmpty().none {
+            it.name.startsWith(token) || it.name.startsWith(".partial-import-") && it !in before
+        })
+        val file = ExternalMediaImporter.importStream(context, "$token.png", "image/png", bytes.size.toLong(), bytes.inputStream()) { true }
+        try {
+            assertArrayEquals(bytes, file.readBytes())
+        } finally {
+            file.delete()
+        }
+    }
+
     @Test fun contentImportAppearsInTheSharedLibraryWithoutChangingTheOriginalOrStartingStacking() = runBlocking {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val app = instrumentation.targetContext.applicationContext as Application

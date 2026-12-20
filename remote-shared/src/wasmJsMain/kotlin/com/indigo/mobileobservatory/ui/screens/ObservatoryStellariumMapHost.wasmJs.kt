@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import com.indigo.mobileobservatory.remote.shared.resources.solved_framing_frame
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -15,6 +16,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -106,6 +108,15 @@ private external fun jsClearMount(): Boolean
 private external fun jsCenterOnRaDec(ra: Double, dec: Double, frame: String): Boolean
 
 @JsFun(
+    "(ra, dec, w, h, angle, label) => { const host = window.IndigoStellariumHost; " +
+        "if (!host) return; host.call('setFollowMount', [false]); " +
+        "host.call('centerOnRaDec', [ra, dec, 0, 'ICRF']); " +
+        "host.call('setFovDegrees', [Math.max(w,h)*1.5, 0]); " +
+        "host.call('setCurrentRectFovOverlay', [w,h,false,label,ra,dec,'ICRF',angle]); }"
+)
+private external fun jsShowExposure(ra: Double, dec: Double, w: Double, h: Double, angle: Double, label: String)
+
+@JsFun(
     "(visible) => window.IndigoStellariumHost && " +
         "window.IndigoStellariumHost.call('setLandscapeVisible', [visible])"
 )
@@ -161,6 +172,7 @@ internal actual fun ObservatoryStellariumMapHost(
     cutouts: List<ObservatoryMapCutout>,
     visible: Boolean,
     focusRequest: Int,
+    exposure: com.indigo.mobileobservatory.ui.model.ObservatoryExposureFrame?,
     onSelection: (ObservatorySkySelection) -> Unit,
     modifier: Modifier
 ) {
@@ -294,6 +306,18 @@ internal actual fun ObservatoryStellariumMapHost(
         }
     }
 
+    val exposureLabel = org.jetbrains.compose.resources.stringResource(
+        com.indigo.mobileobservatory.remote.shared.resources.Res.string.solved_framing_frame
+    )
+    LaunchedEffect(hostId, engineReady, exposure, mount.siteLatitudeDeg, mount.siteLongitudeDeg) {
+        if (!engineReady || exposure == null) return@LaunchedEffect
+        // Stellarium updates its observer transform on the next render. A lookAt
+        // in the same turn as setObserver can center on the previous site.
+        repeat(2) { withFrameNanos { } }
+        jsShowExposure(exposure.raHours, exposure.decDegrees, exposure.widthDeg, exposure.heightDeg,
+            exposure.positionAngleDeg, exposureLabel)
+    }
+
     LaunchedEffect(
         hostId,
         engineReady,
@@ -304,6 +328,7 @@ internal actual fun ObservatoryStellariumMapHost(
         focusRequest
     ) {
         if (!engineReady) return@LaunchedEffect
+        if (exposure != null && focusRequest == 0) return@LaunchedEffect
         val target = selectedTarget ?: return@LaunchedEffect
         if (target.raHours == 0.0 && target.decDegrees == 0.0) return@LaunchedEffect
         jsCenterOnRaDec(target.raHours, target.decDegrees, target.engineFrame())

@@ -1,8 +1,13 @@
 package com.indigo.mobileobservatory.remote.shared
 
+import com.indigo.mobileobservatory.solar.SolarHistoryAction
+import com.indigo.mobileobservatory.solar.SolarProductFileUi
+import com.indigo.mobileobservatory.solar.SolarReconstructionSettings
+import com.indigo.mobileobservatory.solar.SolarRunUi
 import com.indigo.mobileobservatory.ui.components.RecordLimit
 import com.indigo.mobileobservatory.ui.components.RecordLimitType
 import com.indigo.mobileobservatory.ui.model.ObservatoryActions
+import com.indigo.mobileobservatory.ui.model.PolarAxisReading
 import com.indigo.mobileobservatory.ui.model.ObservatoryCaptureActions
 import com.indigo.mobileobservatory.ui.model.ObservatoryControlActions
 import com.indigo.mobileobservatory.ui.model.ObservatoryDeviceCandidate
@@ -11,9 +16,12 @@ import com.indigo.mobileobservatory.ui.model.ObservatoryGuideActions
 import com.indigo.mobileobservatory.ui.model.ObservatoryMediaActions
 import com.indigo.mobileobservatory.ui.model.ObservatoryMediaCategory
 import com.indigo.mobileobservatory.ui.model.ObservatoryMediaItem
+import com.indigo.mobileobservatory.ui.model.MountEndpointEdit
 import com.indigo.mobileobservatory.ui.model.ObservatoryMountActions
+import com.indigo.mobileobservatory.ui.model.ObservatoryMountUi
 import com.indigo.mobileobservatory.ui.model.ObservatoryNavigationActions
 import com.indigo.mobileobservatory.ui.model.ObservatoryTaskActions
+import kotlinx.serialization.json.JsonObject
 
 fun remoteObservatoryActions(
     controller: RemoteWorkspaceController,
@@ -68,6 +76,23 @@ fun remoteObservatoryActions(
         }
         override fun setAwbMode(mode: String) {
             controller.sendCommand(RemoteCommands.setAwbMode(mode))
+        }
+        override fun configurePlanetTracking(mode: String, fraction: Double, intervalMs: Int) {
+            val current = controller.state.value
+            val live = current.snapshot ?: return
+            if (!current.canControl || !live.control.isController || !live.camera.connected || live.planet == null) return
+            if (live.recording.finalizing || (live.recording.active && mode != "OFF")) return
+            controller.sendCommand(RemoteCommands.configurePlanetTracking(mode, fraction, intervalMs))
+        }
+        override fun armPlanetTracking() {
+            val current = controller.state.value
+            val live = current.snapshot ?: return
+            val panel = live.planet ?: return
+            if (!current.canControl || !live.control.isController || !live.camera.connected ||
+                live.recording.active || live.recording.finalizing || !panel.mountAvailable ||
+                !panel.hasFreshMountTarget || panel.mode.name != "CONTINUOUS" ||
+                panel.phase.name !in setOf("ARM", "FAILED")) return
+            controller.sendCommand(RemoteCommands.armPlanetTracking())
         }
         override fun setCameraCfa(mode: String, resetLiveStack: Boolean) {
             controller.sendCommand(RemoteCommands.setCameraCfa(mode, resetLiveStack))
@@ -136,20 +161,86 @@ fun remoteObservatoryActions(
         override fun openSolarScan() = navigation.openSolarScan()
     }
     val mount = object : ObservatoryMountActions {
+        // Re-evaluate the live snapshot, not the composable's last rendered button state.
+        private fun current(): ObservatoryMountUi? {
+            val state = controller.state.value
+            return state.snapshot?.let { mapMount(it, state) }?.takeIf { it.authorized }
+        }
+
+        private fun changeMotion(command: JsonObject, supported: (ObservatoryMountUi) -> Boolean) {
+            val mount = current() ?: return
+            if (mount.canChangeMotion && supported(mount)) controller.sendCommand(command)
+        }
+
         override fun connectMount() {
-            controller.sendCommand(RemoteCommands.connectMount())
+            if (current()?.canConfigure == true) controller.sendCommand(RemoteCommands.connectMount())
+        }
+        override fun cancelMountConnection() {
+            if (current()?.canCancelConnection == true) controller.sendCommand(RemoteCommands.cancelMountConnection())
+        }
+        override fun setMountReadOnly(readOnly: Boolean) {
+            if (current()?.canToggleReadOnly != true) return
+            if (readOnly) controller.stopManualMove()
+            controller.sendCommand(RemoteCommands.setMountReadOnly(readOnly))
+        }
+        override fun setMountTransport(transport: String) {
+            submitSetup(buildList {
+                add(RemoteCommands.setMountTransport(transport))
+                when (transport) {
+                    "USB_SERIAL" -> add(RemoteCommands.scanMountUsb())
+                    "BLUETOOTH" -> add(RemoteCommands.scanMountBluetooth())
+                    "SYNSCAN_WIFI" -> add(RemoteCommands.setMountProtocol("SKYWATCHER"))
+                }
+            })
+        }
+        override fun setMountProtocol(protocol: String) {
+            submitSetup(listOf(RemoteCommands.setMountProtocol(protocol)))
+        }
+        override fun editMountEndpoint(edit: MountEndpointEdit) {
+            submitSetup(RemoteCommands.editMountEndpoint(edit), edit.transport)
+        }
+        private fun submitSetup(
+            commands: List<JsonObject>,
+            transport: String? = null
+        ) {
+            val session = controller.state.value
+            val epoch = session.snapshot?.control?.epoch ?: return
+            fun submit(index: Int) {
+                val command = commands.getOrNull(index) ?: return
+                val current = controller.state.value
+                val snapshot = current.snapshot ?: return
+                val ui = mapMount(snapshot, current)
+                if (!ui.canConfigure || current.connectedAtMs != session.connectedAtMs ||
+                    current.baseUrl != session.baseUrl || snapshot.control.epoch != epoch ||
+                    (transport != null && ui.setup?.transport != transport)
+                ) return
+                controller.sendCommand(command) { submit(index + 1) }
+            }
+            submit(0)
+        }
+        override fun setSkyWatcherMode(mode: String) {
+            submitSetup(listOf(RemoteCommands.setSkyWatcherMode(mode)), "SYNSCAN_WIFI")
+        }
+        override fun setMountUsbDevice(deviceId: Int) {
+            submitSetup(listOf(RemoteCommands.setMountUsbDevice(deviceId)), "USB_SERIAL")
+        }
+        override fun setMountBluetoothDevice(address: String) {
+            submitSetup(listOf(RemoteCommands.setMountBluetoothDevice(address)), "BLUETOOTH")
+        }
+        override fun scanMountBluetooth() {
+            submitSetup(listOf(RemoteCommands.scanMountBluetooth()), "BLUETOOTH")
         }
         override fun disconnectMount() {
-            controller.sendCommand(RemoteCommands.disconnectMount())
+            if (current()?.canDisconnect == true) controller.sendCommand(RemoteCommands.disconnectMount())
         }
         override fun scanMount() {
-            controller.sendCommand(RemoteCommands.readMountSite())
+            submitSetup(listOf(RemoteCommands.scanMountUsb()), "USB_SERIAL")
         }
         override fun goto(name: String, raHours: Double, decDegrees: Double, frame: String) {
-            controller.sendCommand(RemoteCommands.mountGoto(name, raHours, decDegrees, frame))
+            changeMotion(RemoteCommands.mountGoto(name, raHours, decDegrees, frame)) { it.canGoto }
         }
         override fun sync(name: String, raHours: Double, decDegrees: Double, frame: String) {
-            controller.sendCommand(RemoteCommands.mountSync(name, raHours, decDegrees, frame))
+            changeMotion(RemoteCommands.mountSync(name, raHours, decDegrees, frame)) { it.canSync }
         }
         override fun startPrecisionGoto(
             name: String,
@@ -158,49 +249,74 @@ fun remoteObservatoryActions(
             frame: String,
             toleranceArcmin: Double
         ) {
-            controller.sendCommand(
-                RemoteCommands.startPrecisionGoto(name, raHours, decDegrees, frame, toleranceArcmin)
-            )
+            changeMotion(RemoteCommands.startPrecisionGoto(name, raHours, decDegrees, frame, toleranceArcmin)) { it.canGoto }
         }
         override fun setTracking(enabled: Boolean) {
-            controller.sendCommand(RemoteCommands.setMountTracking(enabled))
+            changeMotion(RemoteCommands.setMountTracking(enabled)) { it.canTrack }
         }
         override fun setTrackingRate(rate: String) {
-            controller.sendCommand(RemoteCommands.setMountTrackingRate(rate))
+            changeMotion(RemoteCommands.setMountTrackingRate(rate)) { it.canTrack }
         }
         override fun setSlewRate(rate: String) {
-            controller.sendCommand(RemoteCommands.setMountSlewRate(rate))
+            changeMotion(RemoteCommands.setMountSlewRate(rate)) { it.canSetSlewRate }
         }
         override fun goHome() {
-            controller.sendCommand(RemoteCommands.mountHome())
+            changeMotion(RemoteCommands.mountHome()) { it.canHome }
+        }
+        override fun setHomeHere() {
+            changeMotion(RemoteCommands.setMountHome()) { it.canSetHome }
         }
         override fun stopMountMotion() {
             controller.stopManualMove()
-            controller.sendCommand(RemoteCommands.mountStop())
+            if (current()?.canStopMotion == true) controller.sendCommand(RemoteCommands.mountStop())
         }
         override fun startManualMove(direction: String) {
-            controller.startManualMove(direction)
+            if (current()?.canStartManualMove == true) controller.startManualMove(direction)
         }
         override fun stopManualMove() {
             controller.stopManualMove()
         }
+        override fun stopManualMove(direction: String) {
+            if (controller.state.value.manualDirection == direction) controller.stopManualMove()
+        }
         override fun readMountCoordinates() {
-            controller.sendCommand(RemoteCommands.readMountCoordinates())
+            val ui = current() ?: return
+            if (ui.canRead && ui.canReadCoordinates) controller.sendCommand(RemoteCommands.readMountCoordinates())
         }
         override fun readMountSite() {
-            controller.sendCommand(RemoteCommands.readMountSite())
+            val ui = current() ?: return
+            if (ui.canRead && ui.canReadSite) controller.sendCommand(RemoteCommands.readMountSite())
+        }
+        override fun setMountSite(latitudeDeg: Double, longitudeDeg: Double) {
+            if (current()?.canSubmitSite == true) controller.sendCommand(RemoteCommands.setMountSite(latitudeDeg, longitudeDeg))
         }
         override fun readMountTime() {
-            controller.sendCommand(RemoteCommands.readMountTime())
+            val ui = current() ?: return
+            if (ui.canRead && ui.canReadTime) controller.sendCommand(RemoteCommands.readMountTime())
         }
         override fun syncMountTime() {
-            controller.sendCommand(RemoteCommands.syncMountTime())
+            changeMotion(RemoteCommands.syncMountTime()) { it.canWriteTime }
         }
         override fun selectTarget(target: com.indigo.mobileobservatory.ui.model.ObservatoryTargetUi) {}
         override fun clearTarget() {}
         override fun setTargetQuery(query: String) {}
     }
     val guide = object : ObservatoryGuideActions {
+        override fun setNativeReadoutMode(id: String) {
+            controller.sendCommand(RemoteCommands.setGuideNativeReadoutMode(id))
+        }
+        override fun setGuideRateSidereal(value: Float) {
+            controller.sendCommand(RemoteCommands.setGuideRateSidereal(value))
+        }
+        override fun setBacklashEnabled(enabled: Boolean) {
+            controller.sendCommand(RemoteCommands.setGuideBacklash(enabled))
+        }
+        override fun setFocalLength(value: Float) {
+            controller.sendCommand(RemoteCommands.setGuideFocalLength(value))
+        }
+        override fun setFilterParameters(dec: Boolean, parameters: com.indigo.mobileobservatory.guide.GuideFilterParameters) {
+            controller.sendCommand(RemoteCommands.setGuideFilter(dec, parameters))
+        }
         override fun connectGuideCamera(serialNumber: String) {
             controller.sendCommand(RemoteCommands.connectGuideCamera(serialNumber))
         }
@@ -210,6 +326,9 @@ fun remoteObservatoryActions(
         override fun scanGuideCamera() {
             controller.sendCommand(RemoteCommands.guideCameraScan())
         }
+        override fun setExposureRunning(enabled: Boolean) {
+            controller.sendCommand(RemoteCommands.setGuideExposureRunning(enabled))
+        }
         override fun startGuiding() {
             controller.sendCommand(RemoteCommands.startGuiding())
         }
@@ -218,6 +337,9 @@ fun remoteObservatoryActions(
         }
         override fun startCalibration() {
             controller.sendCommand(RemoteCommands.startGuideCalibration())
+        }
+        override fun clearHistory() {
+            controller.sendCommand(RemoteCommands.clearGuideHistory())
         }
         override fun clearCalibration() {
             controller.sendCommand(RemoteCommands.clearGuideCalibration())
@@ -278,8 +400,8 @@ fun remoteObservatoryActions(
         }
     }
     val tasks = object : ObservatoryTaskActions {
-        override fun startSequence() {
-            controller.sendCommand(RemoteCommands.startSequence())
+        override fun startSequence(expectedRevision: Int?) {
+            controller.sendCommand(RemoteCommands.startSequence(expectedRevision = expectedRevision))
         }
         override fun pauseSequence() {
             controller.sendCommand(RemoteCommands.pauseSequence())
@@ -296,35 +418,45 @@ fun remoteObservatoryActions(
         override fun skipSequenceToEnd() {
             controller.sendCommand(RemoteCommands.skipSequenceToEnd())
         }
-        override fun configureSequence(
-            title: String,
-            raHours: Double,
-            decDegrees: Double,
-            exposureSeconds: Double,
-            gain: Int,
-            count: Int,
-            slewBefore: Boolean,
-            centerBefore: Boolean,
-            guideBefore: Boolean,
-            autofocusBefore: Boolean
-        ) {
-            controller.sendCommand(
-                RemoteCommands.configureSequence(
-                    title = title,
-                    raHours = raHours,
-                    decDegrees = decDegrees,
-                    exposureSeconds = exposureSeconds,
-                    gain = gain,
-                    count = count,
-                    slewBefore = slewBefore,
-                    centerBefore = centerBefore,
-                    guideBefore = guideBefore,
-                    autofocusBefore = autofocusBefore
-                )
-            )
+        override fun configureSequence(draft: com.indigo.mobileobservatory.sequence.SimpleSequenceDraft, expectedRevision: Int?) {
+            controller.sendCommand(encodeSimpleDraft(draft, expectedRevision))
         }
-        override fun loadSequenceTemplate(kind: String, name: String) {
-            controller.sendCommand(RemoteCommands.loadSequenceTemplate(kind, name))
+        override fun readSequencePointing(onRead: (Double, Double) -> Unit) {
+            controller.sendForResult(RemoteCommands.readSequencePointing()) { result ->
+                val ra = result?.dbl("raHours") ?: return@sendForResult
+                val dec = result.dbl("decDegrees") ?: return@sendForResult
+                if (ra in 0.0..24.0 && dec in -90.0..90.0) onRead(ra, dec)
+            }
+        }
+        override fun readSequenceAltitude(raHours: Double, decDegrees: Double, onRead: (List<Double>) -> Unit) {
+            controller.sendForResult(RemoteCommands.readSequenceAltitude(raHours, decDegrees)) { result ->
+                result?.arr("altitude")?.mapNotNull { it.toString().toDoubleOrNull()?.takeIf(Double::isFinite) }
+                    ?.let(onRead)
+            }
+        }
+        override fun readSequenceDocument(revision: Int, onRead: (String) -> Unit) {
+            controller.sendForResult(RemoteCommands.readSequenceDocument(revision)) { result ->
+                if (result?.integer("revision") == revision) result.str("json")?.let(onRead)
+            }
+        }
+        override fun setSequenceMode(mode: String, revision: Int) {
+            controller.sendCommand(RemoteCommands.setSequenceMode(mode, revision))
+        }
+        override fun writeSequenceDocument(json: String, revision: Int, onSaved: (Int) -> Unit) {
+            controller.sendForResult(RemoteCommands.writeSequenceDocument(json, revision)) {
+                it?.integer("revision")?.let(onSaved)
+            }
+        }
+        override fun saveSequenceTemplate(kind: String, name: String, json: String, revision: Int, onSaved: (Int) -> Unit) {
+            controller.sendForResult(RemoteCommands.saveSequenceTemplate(kind, name, json, revision)) {
+                it?.integer("revision")?.let(onSaved)
+            }
+        }
+        override fun readSequenceSnippet(kind: String, name: String, onRead: (String) -> Unit) {
+            controller.sendForResult(RemoteCommands.loadSequenceTemplate(kind, name)) { it?.str("json")?.let(onRead) }
+        }
+        override fun loadSequenceTemplate(kind: String, name: String, applyRevision: Int?) {
+            controller.sendCommand(RemoteCommands.loadSequenceTemplate(kind, name, applyRevision))
         }
         override fun openSequenceEditor() = navigation.openSequence()
         override fun startLiveStack() {
@@ -336,8 +468,15 @@ fun remoteObservatoryActions(
         override fun resetLiveStack() {
             controller.sendCommand(RemoteCommands.resetLiveStack())
         }
-        override fun setLiveStackTarget(target: String) {
-            controller.sendCommand(RemoteCommands.setLiveStackTarget(target))
+        override suspend fun changeStackRoi(edit: com.indigo.mobileobservatory.stacking.LiveStackEdit) =
+            controller.requestStackRoi(edit) != null
+        override suspend fun planStackRoi(edit: com.indigo.mobileobservatory.stacking.LiveStackEdit) =
+            controller.requestStackRoi(edit)?.roiPlan()
+        override fun editLiveStack(edit: com.indigo.mobileobservatory.stacking.LiveStackEdit) {
+            controller.sendCommand(edit.toCommandJson())
+        }
+        override fun setLiveStackTarget(target: String, resetConfirmed: Boolean) {
+            controller.sendCommand(RemoteCommands.setLiveStackTarget(target, resetConfirmed))
         }
         override fun openLiveStack() = navigation.openLiveStack()
         override fun openPostStack() = navigation.openPostStack()
@@ -347,12 +486,14 @@ fun remoteObservatoryActions(
             fovHeightDeg: Double?,
             fovWidthDeg: Double?,
             blindFallback: Boolean,
-            searchRadiusDeg: Double?
+            searchRadiusDeg: Double?,
+            useMountHint: Boolean
         ) {
             controller.sendCommand(
                 RemoteCommands.captureAndSolveCurrentFrame(
                     focalLengthMm = focalLengthMm,
                     pixelSizeUm = pixelSizeUm,
+                    useMountHint = useMountHint,
                     searchRadiusDeg = searchRadiusDeg ?: 30.0,
                     blindFallback = blindFallback
                 )
@@ -365,26 +506,38 @@ fun remoteObservatoryActions(
             fovHeightDeg: Double?,
             fovWidthDeg: Double?,
             blindFallback: Boolean,
-            searchRadiusDeg: Double?
+            searchRadiusDeg: Double?,
+            useMountHint: Boolean
         ) {
             controller.sendCommand(
                 RemoteCommands.plateSolveHostFile(
                     fileId = fileId,
                     focalLengthMm = focalLengthMm,
                     pixelSizeUm = pixelSizeUm,
+                    useMountHint = useMountHint,
                     searchRadiusDeg = searchRadiusDeg ?: 30.0,
                     blindFallback = blindFallback
                 )
             )
         }
-        override fun capturePolarSolve(focalLengthMm: Double, pixelSizeUm: Double) {
-            controller.sendCommand(
-                RemoteCommands.capturePolarSolve(
-                    focalLengthMm = focalLengthMm,
-                    pixelSizeUm = pixelSizeUm
-                )
-            )
+        override fun capturePolarSolve(
+            focalLengthMm: Double, pixelSizeUm: Double, exposureUs: Double?, onAccepted: (Long) -> Unit
+        ) {
+            controller.sendForResult(RemoteCommands.capturePolarSolve(focalLengthMm, pixelSizeUm, exposureUs)) {
+                it?.long("sequence")?.let(onAccepted)
+            }
         }
+
+        override fun calculatePolarAxis(
+            samples: List<Long>, latitude: Double, longitude: Double, onResult: (PolarAxisReading) -> Unit
+        ) {
+            controller.sendForResult(RemoteCommands.calculatePolarAxis(samples, latitude, longitude)) { data ->
+                data?.polarReading()?.let(onResult)
+            }
+        }
+        override fun startPolarWorkflow(request: com.indigo.mobileobservatory.ui.model.PolarWorkflowRequest) =
+            controller.startPolarWorkflow(RemoteCommands.polarWorkflow(request))
+        override fun stopPolarWorkflow(displayedSequence: Long?) = controller.stopPolarWorkflow(displayedSequence)
         override fun openPolarSolve() = navigation.openPolarSolve()
         override fun openPlateSolve() = navigation.openPlateSolve()
         override fun openGuide() = navigation.openGuide()
@@ -399,26 +552,54 @@ fun remoteObservatoryActions(
         override fun solarCenter() {
             controller.sendCommand(RemoteCommands.solarCenter())
         }
+        override fun solarReconstruct(sourceId: String, settings: SolarReconstructionSettings, flatId: String?) {
+            controller.sendCommand(RemoteCommands.solarReconstruct(sourceId, settings, flatId))
+        }
+        override suspend fun stackRecordings() = controller.serRecordings(includePser = true)
+        override suspend fun solarRecordings() = controller.serRecordings()
+        override fun solarDownload(file: SolarProductFileUi) {
+            controller.downloadFile(RemoteFileEntry(file.fileId, file.name, file.name, file.scope,
+                file.kind, file.size, file.modifiedMs))
+        }
+        override fun solarHistory(ids: List<String>, onLoaded: (List<SolarRunUi>, List<SolarRunUi>) -> Unit) {
+            val operation = if (ids.isEmpty()) "LIST" else "DETAIL"
+            controller.sendForResult(RemoteCommands.solarHistory(operation, ids)) { result ->
+                if (result != null) onLoaded(result.solarRuns("runs"), result.solarRuns("trash"))
+            }
+        }
+        override fun solarUpdateHistory(ids: List<String>, action: SolarHistoryAction) {
+            controller.sendCommand(RemoteCommands.solarHistory(action.name, ids))
+        }
         override fun solarCancel() {
+            controller.stopSolarManualMove()
             controller.sendCommand(RemoteCommands.solarCancel())
         }
         override fun solarCancelHardware() {
+            controller.stopSolarManualMove()
             controller.sendCommand(RemoteCommands.solarCancelHardware())
         }
         override fun solarPrepareManualTrial() {
             controller.sendCommand(RemoteCommands.solarPrepareManualTrial())
         }
         override fun solarLeaveManualPreparation() {
+            controller.stopSolarManualMove()
             controller.sendCommand(RemoteCommands.solarLeaveManualPreparation())
         }
         override fun solarStartManualRecording() {
             controller.sendCommand(RemoteCommands.solarStartManualRecording())
         }
         override fun solarFinishManualTrial() {
+            controller.stopSolarManualMove()
             controller.sendCommand(RemoteCommands.solarFinishManualTrial())
         }
-        override fun solarStartReciprocating(count: Int) {
-            controller.sendCommand(RemoteCommands.solarStartReciprocating(count))
+        override fun solarFinishTrial() {
+            controller.sendCommand(RemoteCommands.solarFinishTrial())
+        }
+        override fun solarTestMountMotion(direction: String) {
+            controller.sendCommand(RemoteCommands.solarTestMountMotion(direction))
+        }
+        override fun solarStartReciprocating(count: Int, deleteSerAfterReconstruction: Boolean) {
+            controller.sendCommand(RemoteCommands.solarStartReciprocating(count, deleteSerAfterReconstruction))
         }
         override fun solarStartManualMove(direction: String) {
             controller.startSolarManualMove(direction)
@@ -451,7 +632,7 @@ fun remoteObservatoryActions(
                 "guide_camera" -> candidate?.serialNumber?.let {
                     controller.sendCommand(RemoteCommands.connectGuideCamera(it))
                 }
-                "mount" -> controller.sendCommand(RemoteCommands.connectMount())
+                "mount" -> mount.connectMount()
                 "filter_wheel", "focuser", "cover", "rotator", "power_box" -> {
                     val usbId = candidate?.usbDeviceId ?: return
                     val destination = when (deviceKey) {
@@ -470,7 +651,7 @@ fun remoteObservatoryActions(
             when (deviceKey) {
                 "main_camera" -> controller.sendCommand(RemoteCommands.mainCameraDisconnect())
                 "guide_camera" -> controller.sendCommand(RemoteCommands.guideCameraDisconnect())
-                "mount" -> controller.sendCommand(RemoteCommands.disconnectMount())
+                "mount" -> mount.disconnectMount()
                 "filter_wheel" -> controller.sendCommand(RemoteCommands.disconnectAccessory("FILTER"))
                 "focuser" -> controller.sendCommand(RemoteCommands.disconnectAccessory("FOCUSER"))
                 "cover" -> controller.sendCommand(RemoteCommands.disconnectAccessory("COVER"))
@@ -561,6 +742,8 @@ fun remoteObservatoryActions(
         }
     }
     val media = object : ObservatoryMediaActions {
+        override fun importMedia() = controller.importMedia()
+        override fun cancelImport() = controller.cancelMediaImport()
         override fun load(category: ObservatoryMediaCategory, query: String) {
             controller.loadFiles(remoteScope(category), query)
         }
@@ -624,4 +807,3 @@ private fun remoteScope(category: ObservatoryMediaCategory): String = when (cate
 
 private fun RemoteWorkspaceController.findEntry(id: String): RemoteFileEntry? =
     state.value.files.files.firstOrNull { it.id == id }
-

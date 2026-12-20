@@ -150,18 +150,14 @@ fun StackingScreen(viewModel: CameraViewModel, mode: StackMode, onBack: () -> Un
         }
     }
     pendingTarget?.let { choice ->
-        AlertDialog(onDismissRequest = { pendingTarget = null },
-            title = { Text(stringResource(R.string.stack_change_target_title, stackTargetLabel(choice))) },
-            text = { Text(stringResource(R.string.stack_change_target_body)) },
-            confirmButton = { TextButton(enabled = targetSelectionEnabled, onClick = {
-                val changed = if (mode == StackMode.LIVE) {
-                    viewModel.setLiveStackTarget(choice, resetConfirmed = true)
-                } else {
-                    coordinator.setTarget(mode, choice, resetConfirmed = true)
-                }
-                if (changed) pendingTarget = null
-            }) { Text(stringResource(R.string.stack_change_target_confirm)) } },
-            dismissButton = { TextButton(onClick = { pendingTarget = null }) { Text(stringResource(R.string.cancel)) } })
+        StackTargetChangeDialog(choice, targetSelectionEnabled, onCancel = { pendingTarget = null }) {
+            val changed = if (mode == StackMode.LIVE) {
+                viewModel.setLiveStackTarget(choice, resetConfirmed = true)
+            } else {
+                coordinator.setTarget(mode, choice, resetConfirmed = true)
+            }
+            if (changed) pendingTarget = null
+        }
     }
     val documentPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) confirmDiscard { coordinator.importFiles(uris) }
@@ -313,7 +309,7 @@ fun StackingScreen(viewModel: CameraViewModel, mode: StackMode, onBack: () -> Un
                 selectedRegion?.let { r -> task.source?.let { s -> listOf(TargetMask(r.left.toDouble()/s.width,
                     r.top.toDouble()/s.height, r.right.toDouble()/s.width, r.bottom.toDouble()/s.height)) } }.orEmpty()
                 else parameters.background.targetMasks
-            StackImage(bitmap, masks, drawRoi, modifier,
+            SharedStackImage(bitmap?.asImageBitmap(), masks, drawRoi, modifier,
                 onOpenFullscreen = if (bitmap != null && !drawRoi) ({ fullscreenImage = true }) else null) { rectangle ->
                 task.source?.let { source ->
                     val x = (rectangle.left * source.width).toInt().coerceIn(0, source.width - 1)
@@ -382,15 +378,6 @@ internal fun mediaStackAction(vm: CameraViewModel, onOpened: () -> Unit): (File)
     }
 }
 
-@Composable
-private fun StackDiscardDialog(live: Boolean, enabled: Boolean, onCancel: () -> Unit, onConfirm: () -> Unit) {
-    AlertDialog(onDismissRequest = onCancel,
-        title = { Text(stringResource(if (live) R.string.stack_reset else R.string.stack_discard_title)) },
-        text = { Text(stringResource(if (live) R.string.stack_discard_live else R.string.stack_discard_offline)) },
-        confirmButton = { TextButton(onClick = onConfirm, enabled = enabled) { Text(stringResource(R.string.media_edit_discard)) } },
-        dismissButton = { TextButton(onClick = onCancel) { Text(stringResource(R.string.cancel)) } })
-}
-
 private val LiveStackState.atCaptureLimit get() = phase == LiveStackPhase.PAUSED &&
     reason == LiveStackSession.CAPTURE_LIMIT_REASON
 
@@ -409,9 +396,6 @@ private fun LiveLimitActions(vm: CameraViewModel, state: LiveStackState) {
 
 @Composable
 private fun LiveStackControls(vm: CameraViewModel, state: LiveStackState, showStack: Boolean, target: StackTarget, onCamera: () -> Unit) {
-    var confirmReset by remember(state.generation) { mutableStateOf(false) }
-    if (confirmReset) StackDiscardDialog(live = true, enabled = true,
-        onCancel = { confirmReset = false }, onConfirm = { confirmReset = false; vm.resetLiveStack() })
     var roiPlanner by rememberSaveable { mutableStateOf(false) }
     if (roiPlanner) com.indigo.mobileobservatory.ui.components.StackRoiDialog(vm) { roiPlanner = false }
     val c = vm.stacking
@@ -434,76 +418,24 @@ private fun LiveStackControls(vm: CameraViewModel, state: LiveStackState, showSt
     } }
     val recording by vm.isRecording.collectAsStateWithPageLifecycle()
     val recordedFrames by vm.recordingFrameCount.collectAsStateWithPageLifecycle()
-    var details by rememberSaveable { mutableStateOf(false) }
-    val blocked = readiness != null
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = if (state.phase == LiveStackPhase.EMPTY) stackLivePhase(state.phase)
-                        else stringResource(R.string.stack_eaa_summary, state.accepted, state.exposureSeconds),
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = when {
-                        state.atCaptureLimit -> stringResource(R.string.capture_limit_paused_hint)
-                        readiness != null -> stackMessage(readiness!!)
-                        state.phase == LiveStackPhase.RUNNING -> stackLivePhase(state.phase)
-                        else -> stringResource(R.string.stack_eaa_ready)
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (blocked && !state.atCaptureLimit) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                    maxLines = if (state.atCaptureLimit) Int.MAX_VALUE else 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            if (recording) Text(
-                stringResource(R.string.stack_recording_parallel, recordedFrames),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.primary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-        if (state.atCaptureLimit) LiveLimitActions(vm, state)
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            when (state.phase) {
-                LiveStackPhase.EMPTY -> Button(onClick = vm::startLiveStack, enabled = !blocked && !calibration.busy,
-                    modifier = Modifier.weight(1.35f), contentPadding = PaddingValues(horizontal = 12.dp)) {
-                    Icon(Icons.Default.PlayArrow, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp))
-                    Text(stringResource(R.string.stack_start), maxLines = 1)
-                }
-                LiveStackPhase.RUNNING -> Button(onClick = vm::pauseLiveStack,
-                    modifier = Modifier.weight(1.35f), contentPadding = PaddingValues(horizontal = 12.dp)) {
-                    Icon(Icons.Default.Pause, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp))
-                    Text(stringResource(R.string.stack_pause), maxLines = 1)
-                }
-                LiveStackPhase.PAUSED -> if (!state.atCaptureLimit) Button(onClick = vm::startLiveStack,
-                    modifier = Modifier.weight(1.35f), contentPadding = PaddingValues(horizontal = 12.dp)) {
-                    Icon(Icons.Default.PlayArrow, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp))
-                    Text(stringResource(R.string.stack_resume), maxLines = 1)
-                }
-                else -> Unit
-            }
-            FilterChip(selected = !showStack, onClick = { if (showStack) c.toggleLiveDisplay() },
-                label = { Text(stringResource(R.string.stack_single), maxLines = 1, overflow = TextOverflow.Ellipsis) })
-            FilterChip(selected = showStack, onClick = { if (!showStack) c.toggleLiveDisplay() },
-                label = { Text(stringResource(R.string.stack_accumulated), maxLines = 1, overflow = TextOverflow.Ellipsis) })
-            if (state.phase != LiveStackPhase.EMPTY) OutlinedButton(onClick = {
-                if (state.accepted > 0 || c.hasResult(StackMode.LIVE)) confirmReset = true else vm.resetLiveStack()
-            },
-                modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 10.dp)) {
-                Text(stringResource(R.string.stack_reset), maxLines = 1)
-            }
-        }
-        TextButton(onClick = { details = !details }, modifier = Modifier.align(Alignment.End)) {
-            Text(stringResource(R.string.stack_quality_details))
-            Icon(if (details) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null, Modifier.size(18.dp))
-        }
-    }
-    if (details) {
+    LiveStackControls(
+        phase = state.phase,
+        generation = state.generation,
+        accepted = state.accepted,
+        exposureSeconds = state.exposureSeconds,
+        recordedFrames = recordedFrames.takeIf { recording },
+        atCaptureLimit = state.atCaptureLimit,
+        readiness = readiness?.let { stackMessage(it) },
+        showStack = showStack,
+        enabled = true,
+        calibrationBusy = calibration.busy,
+        hasResult = c.hasResult(StackMode.LIVE),
+        onStart = vm::startLiveStack,
+        onPause = vm::pauseLiveStack,
+        onReset = vm::resetLiveStack,
+        onToggleDisplay = c::toggleLiveDisplay,
+        limitActions = { LiveLimitActions(vm, state) }
+    ) {
         // The surrounding control panel scrolls. A second vertical viewport here
         // can leave an enabled action below the outer clip after scrolling to it.
         Column(Modifier.fillMaxWidth(),
@@ -538,10 +470,8 @@ private fun LiveStackControls(vm: CameraViewModel, state: LiveStackState, showSt
                 Text(stackMessage("finish_offline_first"), color = MaterialTheme.colorScheme.tertiary)
                 TextButton(onClick = { c.open(StackMode.PLANETARY) }) { Text(stringResource(R.string.stack_offline_title)) }
             }
-            Text(if (target == StackTarget.DEEP_SKY) stringResource(R.string.stack_live_stats, state.received, state.accepted,
-                state.rejected, state.dropped, state.exposureSeconds, state.stars, state.rmsPixels, state.rotationDegrees)
-                else stringResource(R.string.stack_live_planetary_stats, state.received, state.accepted, state.rejected, state.dropped),
-                style = MaterialTheme.typography.bodyMedium)
+            LiveStackStats(target, state.received, state.accepted, state.rejected, state.dropped,
+                state.exposureSeconds, state.stars, state.rmsPixels, state.rotationDegrees)
             Text(stringResource(R.string.stack_perf, state.processingMs, state.javaPeakBytes / 1048576,
                 state.nativePeakBytes / 1048576), style = MaterialTheme.typography.bodySmall)
             if (state.reason.isNotEmpty() && !state.atCaptureLimit) Text(
@@ -833,50 +763,8 @@ private fun OfflineStackControls(c: StackingCoordinator, task: StackingTaskState
 @Composable
 private fun ProcessingControls(c: StackingCoordinator, p: StackProcessingParameters, onBackground: () -> Unit) {
     val task by c.task.collectAsStateWithPageLifecycle()
-    var advanced by rememberSaveable { mutableStateOf(false) }
-    Divider()
-    Text(stringResource(R.string.stack_compare), style = MaterialTheme.typography.titleMedium)
-    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        ProcessingPreset.values().forEach { preset -> FilterChip(selected = p.preset == preset,
-            onClick = { c.selectPreset(preset) }, label = { Text(stringResource(when (preset) {
-                ProcessingPreset.RAW -> R.string.stack_raw; ProcessingPreset.NATURAL -> R.string.stack_natural; ProcessingPreset.INTENSE -> R.string.stack_intense
-            })) }) }
-    }
-    OutlinedButton(onClick = c::autoStretch, enabled = !task.busy, modifier = Modifier.fillMaxWidth()) {
-        Text(stringResource(R.string.stack_auto_stretch))
-    }
-    Text(stringResource(R.string.stack_auto_stretch_hint), style = MaterialTheme.typography.bodySmall)
-    if (p.preset != ProcessingPreset.RAW && p.stretchEnabled)
-        StackSlider(R.string.stack_brightness, p.brightness, .05..8.0) { c.updateProcessing(p.copy(brightness = it)) }
-    if (p.preset != ProcessingPreset.RAW && p.whiteBalanceEnabled)
-        SwitchLine(R.string.stack_auto_wb, p.autoWhiteBalance) { c.updateProcessing(p.copy(autoWhiteBalance = it)) }
-    if (p.preset != ProcessingPreset.RAW) OutlinedButton(onClick = onBackground, modifier = Modifier.fillMaxWidth()) {
-        Text(stringResource(R.string.stack_bg_entry, backgroundModeLabel(p.background)))
-    }
-    Text(stringResource(R.string.stack_processing_reset_note), style = MaterialTheme.typography.bodySmall)
-    TextButton(onClick = { advanced = !advanced }) { Text(stringResource(if (advanced) R.string.stack_hide_advanced else R.string.stack_show_advanced)) }
-    if (advanced && p.preset != ProcessingPreset.RAW) {
-        SwitchLine(R.string.stack_stretch_enabled, p.stretchEnabled) { c.updateProcessing(p.copy(stretchEnabled = it)) }
-        if (p.stretchEnabled) {
-        StackSlider(R.string.stack_black, p.blackPoint, 0.0..min(.99, p.whitePoint - .001)) { c.updateProcessing(p.copy(blackPoint = it)) }
-        StackSlider(R.string.stack_white, p.whitePoint, max(.001, p.blackPoint + .001)..1.0) { c.updateProcessing(p.copy(whitePoint = it)) }
-        StackSlider(R.string.stack_midtone, p.midtone, .01.. .99) { c.updateProcessing(p.copy(midtone = it)) }
-        StackSlider(R.string.stack_curve, p.curve, 0.0..200.0) { c.updateProcessing(p.copy(curve = it)) }
-        StackSlider(R.string.stack_highlights, p.highlightCompression, 0.0..1.0) { c.updateProcessing(p.copy(highlightCompression = it)) }
-        }
-        SwitchLine(R.string.stack_contrast, p.localContrast > 0) { c.updateProcessing(p.copy(localContrast = if (it) .15 else 0.0)) }
-        if (p.localContrast > 0) StackSlider(R.string.stack_contrast, p.localContrast, 0.0..1.0) { c.updateProcessing(p.copy(localContrast = it)) }
-        SwitchLine(R.string.stack_sharpen, p.sharpening > 0) { c.updateProcessing(p.copy(sharpening = if (it) .5 else 0.0)) }
-        if (p.sharpening > 0) StackSlider(R.string.stack_sharpen, p.sharpening, 0.0..2.0) { c.updateProcessing(p.copy(sharpening = it)) }
-        SwitchLine(R.string.stack_wb_enabled, p.whiteBalanceEnabled) { c.updateProcessing(p.copy(whiteBalanceEnabled = it)) }
-        if (p.whiteBalanceEnabled) {
-        StackSlider(R.string.stack_red, p.redBalance, .25..4.0) { c.updateProcessing(p.copy(redBalance = it)) }
-        StackSlider(R.string.stack_blue, p.blueBalance, .25..4.0) { c.updateProcessing(p.copy(blueBalance = it)) }
-        }
-        SwitchLine(R.string.stack_saturation_enabled, p.saturationEnabled) { c.updateProcessing(p.copy(saturationEnabled = it)) }
-        if (p.saturationEnabled) StackSlider(R.string.stack_saturation, p.saturation, 0.0..2.0) { c.updateProcessing(p.copy(saturation = it)) }
-    }
-    OutlinedButton(onClick = c::resetProcessing, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.stack_reset_recipe)) }
+    SharedProcessingControls(p, task.busy, c::selectPreset, c::autoStretch, c::updateProcessing,
+        c::resetProcessing, onBackground)
 }
 
 @Composable
@@ -1041,18 +929,6 @@ internal fun AppRecordingPicker(vm: CameraViewModel, onDismiss: () -> Unit,
 }
 
 @Composable
-internal fun StackSlider(label: Int, value: Double, range: ClosedFloatingPointRange<Double>, change: (Double) -> Unit) {
-    Column {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(stringResource(label), style = MaterialTheme.typography.bodyMedium)
-            Text("%.3f".format(value), style = MaterialTheme.typography.bodyMedium)
-        }
-        Slider(value = value.toFloat().coerceIn(range.start.toFloat(), range.endInclusive.toFloat()),
-            onValueChange = { change(it.toDouble()) }, valueRange = range.start.toFloat()..range.endInclusive.toFloat())
-    }
-}
-
-@Composable
 private fun SwitchLine(label: Int, checked: Boolean, enabled: Boolean = true, change: (Boolean) -> Unit) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(stringResource(label), Modifier.weight(1f)); Switch(checked, change, enabled = enabled)
@@ -1080,84 +956,6 @@ private fun QualityHistogram(values: List<Long>) {
 }
 
 @Composable
-internal fun StackImage(bitmap: Bitmap?, masks: List<TargetMask>, selecting: Boolean, modifier: Modifier,
-    points: List<BackgroundSamplePoint> = emptyList(), sampleRadius: Double = .025,
-    candidatePoint: BackgroundSamplePoint? = null,
-    onPoint: ((BackgroundSamplePoint) -> Unit)? = null,
-    onOpenFullscreen: (() -> Unit)? = null, selected: (TargetMask) -> Unit) {
-    var dragStart by remember { mutableStateOf<Offset?>(null) }
-    var dragEnd by remember { mutableStateOf<Offset?>(null) }
-    val maskColor = MaterialTheme.colorScheme.tertiary
-    val candidateColor = MaterialTheme.colorScheme.primary
-    val latestPoint by rememberUpdatedState(onPoint)
-    val latestSelected by rememberUpdatedState(selected)
-    val latestOpenFullscreen by rememberUpdatedState(onOpenFullscreen)
-    Box(modifier.background(Color.Black), contentAlignment = Alignment.Center) {
-        if (bitmap == null) Text(stringResource(R.string.stack_empty), Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
-        else {
-            Image(bitmap.asImageBitmap(), stringResource(R.string.stack_accumulated),
-                Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
-            // The canvas owns the pointer gestures. A click on the picture opens the
-            // full-screen viewer, which offers the pinch zoom and the rotation.
-            Canvas(Modifier.fillMaxSize().testTag("stack-sample-surface").pointerInput(bitmap.width, bitmap.height, selecting, onPoint != null, onOpenFullscreen != null) {
-                fun normalized(point: Offset): Offset {
-                    val scale = min(size.width.toFloat() / bitmap.width, size.height.toFloat() / bitmap.height)
-                    val w = bitmap.width * scale; val h = bitmap.height * scale
-                    return Offset(((point.x - (size.width - w) / 2) / w).coerceIn(0f, 1f),
-                        ((point.y - (size.height - h) / 2) / h).coerceIn(0f, 1f))
-                }
-                if (selecting) detectDragGestures(onDragStart = { dragStart = normalized(it); dragEnd = dragStart },
-                    onDragCancel = { dragStart = null; dragEnd = null }, onDragEnd = {
-                        val a = dragStart; val b = dragEnd
-                        if (a != null && b != null && abs(a.x - b.x) > .005 && abs(a.y - b.y) > .005)
-                            latestSelected(TargetMask(min(a.x, b.x).toDouble(), min(a.y, b.y).toDouble(), max(a.x, b.x).toDouble(), max(a.y, b.y).toDouble()))
-                        dragStart = null; dragEnd = null
-                    }) { change, _ -> change.consume(); dragEnd = normalized(change.position) }
-                else detectTapGestures { position ->
-                    val scale = min(size.width.toFloat() / bitmap.width, size.height.toFloat() / bitmap.height)
-                    val w = bitmap.width * scale; val h = bitmap.height * scale
-                    val ox = (size.width - w) / 2; val oy = (size.height - h) / 2
-                    // Letterboxing is not a sample location.
-                    if (position.x !in ox..(ox+w) || position.y !in oy..(oy+h)) return@detectTapGestures
-                    val p = normalized(position)
-                    if (latestPoint != null) {
-                        latestPoint?.invoke(BackgroundSamplePoint(p.x.toDouble(), p.y.toDouble()))
-                    } else {
-                        latestOpenFullscreen?.invoke()
-                    }
-                }
-            }) {
-                val scale = min(size.width / bitmap.width, size.height / bitmap.height)
-                val w = bitmap.width * scale; val h = bitmap.height * scale
-                val ox = (size.width - w) / 2; val oy = (size.height - h) / 2
-                fun rectangle(mask: TargetMask) = drawRect(maskColor, Offset(ox + (mask.left * w).toFloat(), oy + (mask.top * h).toFloat()),
-                    Size(((mask.right - mask.left) * w).toFloat(), ((mask.bottom - mask.top) * h).toFloat()), style = Stroke(2.dp.toPx()))
-                masks.forEach { rectangle(it) }
-                points.forEach { point ->
-                    val center = Offset(ox + (point.x * w).toFloat(), oy + (point.y * h).toFloat())
-                    drawCircle(maskColor, (sampleRadius * min(w, h)).toFloat(), center, style = Stroke(2.dp.toPx()))
-                    drawCircle(maskColor, 2.dp.toPx(), center)
-                }
-                candidatePoint?.let { point ->
-                    val center = Offset(ox + (point.x * w).toFloat(), oy + (point.y * h).toFloat())
-                    drawCircle(candidateColor, (sampleRadius * min(w, h)).toFloat(), center, style = Stroke(2.dp.toPx()))
-                }
-                val a = dragStart; val b = dragEnd
-                if (a != null && b != null) rectangle(TargetMask(min(a.x, b.x).toDouble(), min(a.y, b.y).toDouble(), max(a.x, b.x).toDouble(), max(a.y, b.y).toDouble()))
-            }
-        }
-    }
-}
-
-@Composable
-private fun stackLivePhase(phase: LiveStackPhase) = stringResource(when (phase) {
-    LiveStackPhase.EMPTY -> R.string.stack_phase_empty; LiveStackPhase.RUNNING -> R.string.stack_phase_running
-    LiveStackPhase.PAUSING -> R.string.stack_phase_pausing; LiveStackPhase.PAUSED -> R.string.stack_phase_paused
-    LiveStackPhase.RESET_REQUIRED -> R.string.stack_phase_reset_required; LiveStackPhase.FAILED -> R.string.stack_phase_failed
-    LiveStackPhase.CLOSED -> R.string.stack_phase_closed
-})
-
-@Composable
 private fun stackTaskPhase(phase: StackTaskPhase) = stringResource(when (phase) {
     StackTaskPhase.EMPTY -> R.string.stack_phase_empty; StackTaskPhase.READING -> R.string.stack_phase_reading
     StackTaskPhase.READY -> R.string.stack_phase_ready
@@ -1168,87 +966,3 @@ private fun stackTaskPhase(phase: StackTaskPhase) = stringResource(when (phase) 
     StackTaskPhase.EXPORTING -> R.string.stack_phase_exporting; StackTaskPhase.COMPLETE -> R.string.stack_phase_complete
     StackTaskPhase.CANCELLED -> R.string.stack_phase_cancelled; StackTaskPhase.FAILED -> R.string.stack_phase_failed
 })
-
-@Composable
-internal fun stackMessage(code: String): String {
-    val resource = when (code.substringBefore(':')) {
-        "stack_export_busy" -> R.string.stack_export_busy
-        "REFERENCE_WARMUP" -> R.string.stack_planetary_reference_warmup
-        "REFERENCE_RESTART_REQUIRED" -> R.string.stack_planetary_reference_reset
-        "QUALITY_THRESHOLD" -> R.string.stack_planetary_quality_threshold
-        "stack_target_changed" -> R.string.stack_target_changed
-        "deep_sky_no_accepted_frames" -> R.string.stack_deep_sky_no_frames
-        "deep_sky_frame_count" -> R.string.stack_deep_sky_frame_limit
-        "stack_selecting_reference" -> R.string.stack_selecting_reference
-        "source_geometry_changed" -> R.string.stack_reason_source
-        "stack_fits_invalid" -> R.string.stack_fits_invalid
-        "stack_fits_empty" -> R.string.stack_fits_empty
-        "stack_fits_layout" -> R.string.stack_fits_layout
-        "stack_fits_float_scale" -> R.string.stack_fits_float_scale
-        "stack_fits_display_only" -> R.string.stack_fits_display_only
-        "stack_fits_only_import" -> R.string.stack_fits_only_import
-        "calibration_fits_raw" -> R.string.stack_cal_fits_raw
-        "calibration_fits_light" -> R.string.stack_cal_fits_light
-        "calibration_fits_single_master" -> R.string.stack_cal_fits_single_master
-        "calibration_invalid_source" -> R.string.stack_cal_fits_signal
-        "source_unreadable" -> R.string.stack_cal_unreadable
-        "calibration_fits_type" -> return stringResource(R.string.stack_cal_fits_wrong_type,
-            calibrationShortLabel(CalibrationType.valueOf(code.substringAfter(':'))))
-        "calibration_geometry_mismatch" -> R.string.stack_cal_fits_geometry
-        "calibration_settings_mismatch" -> if ("exposureUs" in code) R.string.stack_cal_dark_exposure else R.string.stack_cal_mismatch
-        "calibration_busy" -> R.string.stack_cal_working
-        "calibration_cancelled" -> R.string.stack_phase_cancelled
-        "calibration_reset_required" -> R.string.stack_cal_locked
-        "calibration_type_mismatch" -> R.string.stack_cal_mismatch
-        "calibration_clipped_flat", "calibration_invalid_flat_response" -> R.string.stack_cal_invalid_flat
-        "calibration_ser_required", "calibration_source_format" -> R.string.stack_cal_ser_required
-        "calibration_capture_changed" -> R.string.stack_cal_changed
-        "calibration_changed_analyze_again", "demosaic_changed_analyze_again" -> R.string.stack_reason_analyze
-        "demosaic_busy" -> R.string.stack_debayer_busy
-        "demosaic_changed" -> R.string.stack_debayer_changed
-        "cfa_rgb_not_raw" -> R.string.stack_cfa_rgb_not_raw
-        "cfa_unknown_header" -> R.string.stack_cfa_unknown
-        "calibration_selection_unavailable", "calibration_master_missing", "calibration_read_failed",
-        "calibration_corrupt_master", "calibration_truncated_master", "calibration_invalid_master" -> R.string.stack_cal_unavailable
-        "calibration_master_created" -> R.string.stack_cal_created
-        "calibration_master_in_use" -> R.string.stack_cal_in_use
-        "memory_budget", "input_budget", "MEMORY_BUDGET" -> R.string.stack_reason_memory
-        "FRAME_LIMIT" -> R.string.stack_frame_limit
-        "offline_memory_budget" -> R.string.stack_offline_memory
-        "processing_size", "PIXEL_BUDGET" -> R.string.stack_reason_processing_size
-        "calibration_dimensions" -> R.string.stack_reason_invalid_dimensions
-        "settings_changed", "GEOMETRY" -> R.string.stack_reason_settings
-        "camera_disconnected" -> R.string.stack_reason_disconnect
-        "TOO_FEW_STARS" -> R.string.stack_reason_stars
-        "TRAILING" -> R.string.stack_reason_trailing; "CLOUD" -> R.string.stack_reason_cloud
-        "REGISTRATION", "GLOBAL_MATCH" -> R.string.stack_reason_registration
-        "background_paused" -> R.string.stack_reason_background; "background_cancelled" -> R.string.stack_reason_background_cancel
-        "workspace_left" -> R.string.stack_reason_workspace_left
-        "connect_camera" -> R.string.stack_reason_camera; "disable_auto_exposure" -> R.string.stack_reason_ae
-        "preview_only_camera" -> R.string.stack_reason_preview; "software_exposure_unknown" -> R.string.stack_reason_software
-        "unknown_science_layout" -> R.string.stack_reason_layout
-        "bayer_hardware_bin" -> R.string.stack_reason_binning; "settings_busy", "filter_moving" -> R.string.stack_reason_busy
-        "wait_frame" -> R.string.stack_reason_wait; "reset_live_first" -> R.string.stack_reason_reset_live
-        "high_bit_science_required" -> R.string.stack_reason_high_bit_science
-        "capture_paused" -> R.string.stack_capture_paused
-        "recording_active" -> R.string.stack_recording_excluded
-        "auto_stretch_unavailable" -> R.string.stack_auto_stretch_unavailable
-        "finish_offline_first" -> R.string.stack_reason_reset_offline; "storage_full", "storage_unavailable" -> R.string.stack_reason_storage
-        "source_changed" -> R.string.stack_reason_source; "choose_source" -> R.string.stack_reason_choose
-        "analyze_first" -> R.string.stack_reason_analyze; "invalid_roi" -> R.string.stack_reason_roi
-        "invalid_selection" -> R.string.stack_reason_selection; "no_result" -> R.string.stack_reason_no_result
-        "export_success" -> R.string.stack_reason_export; "cancelled" -> R.string.stack_phase_cancelled
-        "LOW_SIGNAL" -> R.string.stack_quality_bad; "SATURATION" -> R.string.stack_quality_saturated
-        "OUT_OF_FRAME" -> R.string.stack_quality_out; "NOISE" -> R.string.stack_quality_noise
-        "LOCAL_MATCH" -> R.string.stack_quality_local; "FOLDED_WARP" -> R.string.stack_quality_fold
-        "EDGE_MISMATCH" -> R.string.stack_quality_edge
-        "INSUFFICIENT_UNMASKED_BACKGROUND" -> R.string.stack_bg_insufficient
-        "INVALID_BACKGROUND_POINTS", "DUPLICATE_BACKGROUND_POINTS" -> R.string.stack_dbe_invalid
-        "INSUFFICIENT_BACKGROUND_POINTS" -> R.string.stack_dbe_need_points
-        "EXTENDED_SIGNAL_OR_POOR_BACKGROUND_COVERAGE", "UNBALANCED_BACKGROUND_COVERAGE" -> R.string.stack_bg_extended
-        "SINGULAR_BACKGROUND_MODEL", "IRREGULAR_BACKGROUND_MODEL", "UNSAFE_MODEL_EXTRAPOLATION" -> R.string.stack_bg_unreliable
-        "CORRECTION_WOULD_CRUSH_SHADOWS" -> R.string.stack_bg_shadows
-        else -> null
-    }
-    return if (resource != null) stringResource(resource) else stringResource(R.string.stack_reject_detail, code)
-}

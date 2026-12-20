@@ -1530,17 +1530,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         )
         val remoteSession = RemoteSequenceSessionImpl(remoteClient, viewModelScope)
         viewModelScope.launch {
-            remoteMirror.isActive.collect { active ->
-                runtime.attachRemote(if (active) remoteSession else null)
-                if (active) {
-                    val remote = remoteMirror.latest()
-                    if (!runtime.running() && !runtime.locked.value &&
-                        (remote.sequence.rows.isNotEmpty() || remote.sequence.title != null)
-                    ) {
-                        runtime.setMode(SequenceEditorMode.Simple)
-                        runtime.updateDraft(remoteSimpleSequenceDraft(remote))
-                    }
+            var attached = false
+            remoteClient.state.collect { remote ->
+                val active = remote.isRemoteActive
+                if (active != attached) {
+                    attached = active
+                    runtime.attachRemote(if (active) remoteSession else null)
                 }
+                remoteSession.syncSnapshotIfNeeded(runtime, remote)
             }
         }
         runtime
@@ -1687,11 +1684,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             remoteMirror.latest().mount.capabilities?.writeTime == true
         } else mountModule.supportsTimeSync
     val mountConnectionMessage =
-        remoteMirror.override(mountModule.mountConnectionMessage) { remote ->
-            remote.host.message ?: remote.statusMessage.orEmpty()
-        }
+        remoteMirror.override(mountModule.mountConnectionMessage) { it.mount.connectionMessage }
     val mountMoveStatus =
-        remoteMirror.override(mountModule.mountMoveStatus) { it.mount.motionLabel }
+        remoteMirror.override(mountModule.mountMoveStatus) { it.mount.moveStatus.ifBlank { it.mount.motionLabel } }
     val mountSlewRate =
         remoteMirror.override(mountModule.mountSlewRate) { remoteMountSlewRate(it) }
     val mountTrackingEnabled =
@@ -2794,6 +2789,32 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         )
         return (j2000.raDeg / 15.0).mod(24.0) to j2000.decDeg
     }
+    internal val polarMountGeneration: Long get() = mountModule.connectionGeneration
+
+    internal fun requirePolarWorkflowAvailable(motorized: Boolean) {
+        // Read the Host directly. The UI mirror can still show the previous motion after
+        // its owner has finished, or the previous access mode during a handoff.
+        if (motorized) check(
+            mountModule.mountConnectionState.value == com.indigo.mobileobservatory.mount.MountConnectionState.Connected &&
+            mountModule.mountAccessMode.value == com.indigo.mobileobservatory.mount.MountAccessMode.READ_WRITE &&
+            mountModule.pointingCapabilities.value?.manualMove == true && mountModule.mountCoordinates.value != null
+        ) { app.getString(R.string.tppa_requires_mount) }
+        check(!mountModule.mountBusy.value && !mountModule.motionState.value.isActive &&
+            !remoteActive() && !_isRecording.value && !_recordingFinalizing.value &&
+            !guideOwnsCamera() && !_focusAssistEnabled.value &&
+            !planetTracking.enabled && solarRecordingCadence == null &&
+            !stacking.calibration.state.value.busy && !auxiliaryCaptureOwned.get() &&
+            stacking.live.state.value.phase in setOf(LiveStackPhase.EMPTY, LiveStackPhase.CLOSED) &&
+            !synchronized(guideOperationLock) { guideUsesPhysicalCamera(cameraManager.activeCamera) }) {
+            app.getString(R.string.sse_main_camera_busy)
+        }
+    }
+
+    internal suspend fun movePolarRaBy(distance: Double, east: Boolean, rate: Double) {
+        requirePolarWorkflowAvailable(motorized = true)
+        mountModule.movePolarRaBy(distance, east, rate)
+    }
+
     fun moveMountRaBy(distanceDeg: Double, east: Boolean, rateDegPerSec: Double) {
         if (remoteActive()) {
             if (!distanceDeg.isFinite() || !rateDegPerSec.isFinite() || distanceDeg <= 0.0 || rateDegPerSec <= 0.0) return
@@ -3625,6 +3646,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun clearGuideHistory() {
+        if (remoteActive()) {
+            remoteSubmit(RemoteCommand.ClearGuideHistory)
+            return
+        }
         _guideHistory.value = emptyList()
         _guideRaRmsPx.value = 0f
         _guideDecRmsPx.value = 0f
@@ -4249,9 +4274,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         guideAcquisition.withMotion(camera) { guideTasks.pulse(direction, durationMs) }
     }
 
-    private fun invalidatePreviewRun(keepPlanetFraming: Boolean = false) {
+    private fun invalidatePreviewRun(keepPlanetFraming: Boolean = false, retireCallback: Boolean = true) {
         synchronized(planetFrameLock) {
-            previewEpoch.invalidate()
+            if (retireCallback) previewEpoch.invalidate()
             planetTracking.reset(keepSoftwareTracking = keepPlanetFraming)
         }
         stopTrackedRecording()
@@ -4488,17 +4513,18 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     cam.currentExposureUs, cam.currentGain, runEpoch, softwareBin,
                     onDisk = cam.retainLargeExposuresOnDisk && interpretedFrame.data.size > QhyCamera.MAX_RETAINED_FRAME_BYTES,
                     qhy = cam as? QhyCamera)
-                if (cam.recordsLiveViewAsScience && autoExpFrameSkip++ % 10 == 0) {
-                    val aeMax = if (_longExposureEnabled.value) {
-                        ExposureLimits.absoluteMaxUs(cam)
-                    } else {
-                        ExposureLimits.uiMaxUs(cam, false)
-                    }
-                    autoExposureController.processFrame(processed, cam, exposureMaxUs = aeMax)
-                    if (autoExposureController.mode != AutoExposureMode.OFF) {
-                        _exposureUs.value = cam.currentExposureUs
-                        _gain.value = cam.currentGain
-                    }
+                if (cam.recordsLiveViewAsScience && autoExpFrameSkip++ % 10 == 0 &&
+                    autoExposureController.mode != AutoExposureMode.OFF &&
+                    reserveAutoExposure(cam, runEpoch)) {
+                    try {
+                        val aeMax = if (_longExposureEnabled.value) ExposureLimits.absoluteMaxUs(cam)
+                            else ExposureLimits.uiMaxUs(cam, false)
+                        autoExposureController.processFrame(processed, cam, exposureMaxUs = aeMax)
+                        if (autoExposureController.mode != AutoExposureMode.OFF) {
+                            _exposureUs.value = cam.currentExposureUs
+                            _gain.value = cam.currentGain
+                        }
+                    } finally { finishPrimaryWrite(cam) }
                 }
 
                 updateSoftwareStackingProgress(cam)
@@ -4956,8 +4982,16 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }.invokeOnCompletion { finishPrimaryWrite(cam) }
     }
 
-    private fun invalidateStackSettings(layoutChanged: Boolean = false, keepPlanetFraming: Boolean = false) {
-        invalidatePreviewRun(keepPlanetFraming)
+    // A DSLR keeps its Live View callback through control writes. Simulators and science
+    // cameras instead bind new frame geometry and provenance when acquisition restarts.
+    private fun restartsOnSettingsChange(cam: Camera) = cam.recordsLiveViewAsScience || isSimulationCamera(cam)
+
+    private fun invalidateStackSettings(
+        layoutChanged: Boolean = false,
+        keepPlanetFraming: Boolean = false,
+        retireCallback: Boolean = true
+    ) {
+        invalidatePreviewRun(keepPlanetFraming, retireCallback)
         reselectFocusTarget()
         stacking.live.invalidate("settings_changed")
         scienceProvenance.clear()
@@ -4983,7 +5017,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             return false
         }
         pendingCaptureChanges.incrementAndGet()
-        invalidateStackSettings(layoutChanged, keepPlanetFraming)
+        invalidateStackSettings(layoutChanged, keepPlanetFraming, retireCallback = restartsOnSettingsChange(cam))
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 applyCaptureSettingsAndRestart(cam, action)
@@ -5013,7 +5047,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             // DSLR/mirrorless Live View (!recordsLiveViewAsScience) is a framing preview, not
             // recorded science frames; stopping/restarting capture on every Exposure/ISO/LX edit
             // would send EndLiveView + StartLiveView and slam the DSLR reflex mirror up and down.
-            val restart = cam.isCapturing.value && cam.recordsLiveViewAsScience
+            // A simulated source uses this same epoch-bound frame callback for ROI and tracking.
+            // Its frames have no science provenance, but it still needs a fresh run after invalidation.
+            val restart = cam.isCapturing.value && restartsOnSettingsChange(cam)
             if (restart) {
                 invalidatePreviewRun(keepPlanetFraming = true)
                 cam.stopCapture()
@@ -5222,8 +5258,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (pendingCaptureChanges.get() == 0 && clamped == cam.currentExposureUs) {
             reservePrimaryWrite(cam)?.let { _statusMessage.value = it; return }
             try {
+                // A same-value readback starts no new acquisition. Keep the current frame callback valid.
                 _exposureUs.value = cam.currentExposureUs
-                invalidateStackSettings()
             } finally { finishPrimaryWrite(cam) }
             return
         }
@@ -5474,7 +5510,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             settings.readoutMode?.let { it != camera.currentReadoutMode } == true ||
             settings.nativeReadoutModeId?.let { it != (camera as? CameraNativeReadoutModeCapable)?.currentNativeReadoutModeId } == true ||
             (camera is QhyCamera && settings.includeOverscan != camera.includeOverscan)
-        invalidateStackSettings(layoutChanged = layoutChanged)
+        invalidateStackSettings(layoutChanged = layoutChanged, retireCallback = restartsOnSettingsChange(camera))
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 var applied = false
@@ -6420,6 +6456,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    // Recheck ownership on each adjustment. A guider can take the same sensor after AE was enabled.
+    private fun reserveAutoExposure(cam: Camera, runEpoch: Long): Boolean = synchronized(guideOperationLock) {
+        cameraManager.activeCamera === cam && previewEpoch.isCurrent(runEpoch) &&
+            primaryCaptureOwner.get() == null && frameSnapshots.currentState == null &&
+            pendingPrimaryWrites.none { isGuideCamera(cam, it) } && reservePrimaryWrite(cam) == null
+    }
+
     fun setAutoExposureMode(mode: AutoExposureMode) {
         if (remoteActive()) {
             remoteSubmit(RemoteCommand.SetAutoExposureMode(mode.name))
@@ -6433,10 +6476,22 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             mode
         }
         val previous = autoExposureController.mode
-        if (previous != effectiveMode) invalidateStackSettings()
-        autoExposureController.mode = effectiveMode
-        if (effectiveMode != AutoExposureMode.OFF) autoExposureController.reset()
-        _autoExposureMode.value = effectiveMode
+        val enabling = cameraManager.activeCamera?.takeIf { effectiveMode != AutoExposureMode.OFF }
+        if (enabling != null) {
+            if (primaryCaptureOwner.get() != null || frameSnapshots.currentState != null) {
+                _statusMessage.value = app.getString(R.string.polar_capture_busy)
+                return
+            }
+            reservePrimaryWrite(enabling)?.let { _statusMessage.value = it; return }
+        }
+        try {
+            // AE needs the next frames to decide its writes. Invalidate science data only;
+            // turning AE off below restarts acquisition with fixed settings and fresh provenance.
+            if (previous != effectiveMode) invalidateStackSettings(retireCallback = false)
+            autoExposureController.mode = effectiveMode
+            if (effectiveMode != AutoExposureMode.OFF) autoExposureController.reset()
+            _autoExposureMode.value = effectiveMode
+        } finally { if (enabling != null) finishPrimaryWrite(enabling) }
         if (effectiveMode == AutoExposureMode.OFF && previous != effectiveMode) {
             cameraManager.activeCamera?.let { cam -> changeCaptureSettings(cam) {} }
         }

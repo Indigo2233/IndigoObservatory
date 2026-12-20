@@ -156,6 +156,7 @@ class RemoteProtocolTest {
             RemoteCommand.StartGuiding,
             RemoteCommand.SetGuideRunning(false),
             RemoteCommand.StartGuideCalibration,
+            RemoteCommand.ClearGuideHistory,
             RemoteCommand.ClearGuideCalibration,
             RemoteCommand.AutoSelectGuideStar,
             RemoteCommand.SelectGuideStar(123.5f, 456.25f),

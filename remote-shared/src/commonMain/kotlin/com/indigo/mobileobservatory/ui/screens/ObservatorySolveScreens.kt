@@ -1,6 +1,24 @@
 package com.indigo.mobileobservatory.ui.screens
 
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material3.Icon
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Button
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import com.indigo.mobileobservatory.ui.model.PolarAxisReading
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -27,7 +45,7 @@ import com.indigo.mobileobservatory.ui.components.ObservatoryMetric
 import com.indigo.mobileobservatory.ui.components.ObservatoryNotice
 import com.indigo.mobileobservatory.ui.components.ObservatoryNumberField
 import com.indigo.mobileobservatory.ui.components.ObservatorySectionHeader
-import com.indigo.mobileobservatory.ui.components.ObservatoryTextField
+import com.indigo.mobileobservatory.ui.model.ObservatoryMediaCategory
 import com.indigo.mobileobservatory.ui.components.ObservatoryToggleRow
 import com.indigo.mobileobservatory.ui.components.formatDec
 import com.indigo.mobileobservatory.ui.components.formatDecimal
@@ -45,6 +63,8 @@ fun ObservatoryPlateSolveScreen(
     actions: ObservatoryActions,
     modifier: Modifier = Modifier,
     initialFileId: String? = null,
+    initialFileName: String? = null,
+    onOpenFrame: ((com.indigo.mobileobservatory.ui.model.ObservatoryExposureFrame) -> Unit)? = null,
     localSlot: (@Composable () -> Unit)? = null
 ) {
     val plate = state.plateSolve
@@ -63,7 +83,16 @@ fun ObservatoryPlateSolveScreen(
     }
     var searchRadiusText by remember { mutableStateOf("30.0") }
     var blindFallback by remember { mutableStateOf(false) }
-    var fileId by remember(initialFileId) { mutableStateOf(initialFileId.orEmpty()) }
+    var fileId by remember(initialFileId) { mutableStateOf(initialFileId) }
+    var fileName by remember(initialFileId) { mutableStateOf(initialFileName) }
+    var current by remember(initialFileId) { mutableStateOf(initialFileId == null && state.camera.connected) }
+    var picking by remember(state.canControl) { mutableStateOf(false) }
+    val coordinates = state.mount.let { mount ->
+        if (mount.raHours != null && mount.decDegrees != null && mount.connected)
+            "${formatRa(mount.raHours)}  ${formatDec(mount.decDegrees)}" else null
+    }
+    var useHint by remember(coordinates != null) { mutableStateOf(coordinates != null) }
+    val solving = plate.status == "SOLVING" || plate.status == "CAPTURING"
     val focal = focalText.value.toDoubleOrNull()?.takeIf { it > 0.0 }
     val pixel = pixelText.value.toDoubleOrNull()?.takeIf { it > 0.0 }
     val selectedSensor = OpticsEquipment.defaultSensors.firstOrNull { it.id == selectedSensorId }
@@ -74,7 +103,21 @@ fun ObservatoryPlateSolveScreen(
         OpticsEquipment.computeSensor(focal, selectedSensor).rectHeightDeg
     } else null
     val searchRadius = searchRadiusText.toDoubleOrNull()?.takeIf { it in 1.0..180.0 }
-    val canControl = state.canControl && state.capabilities.plateSolve
+    val canControl = state.canControl && state.capabilities.plateSolve && !solving
+    if (picking && canControl) {
+        val images = remember(state.media.items, state.media.loading) {
+            if (state.media.loading) emptyList() else state.media.items.filter {
+                it.kind.uppercase() in setOf("FITS", "FIT", "JPG", "JPEG", "PNG")
+            }
+        }
+        HostSolvePicker(images.map { it.name }, state.media.loading, state.media.error,
+            onClose = { picking = false }, onPick = { index ->
+                fileId = images[index].id
+                fileName = images[index].name
+                current = false
+                picking = false
+            })
+    }
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -87,6 +130,12 @@ fun ObservatoryPlateSolveScreen(
                 tone = NoticeTone.WARNING
             )
         }
+        HostSolveSource(current, fileName, canControl,
+            onChoose = {
+                actions.media.load(ObservatoryMediaCategory.RECENT, "")
+                picking = true
+            },
+            onCurrent = { current = true })
         ObservatoryCard(title = stringResource(Res.string.observatory_solve_optics)) {
             SolveOpticsFields(
                 focalLengthText = focalText.value,
@@ -115,19 +164,24 @@ fun ObservatoryPlateSolveScreen(
                 onCheckedChange = { blindFallback = it },
                 enabled = canControl
             )
-            ObservatoryActionButton(
-                text = stringResource(Res.string.observatory_solve_current),
-                onClick = {
-                    actions.tasks.captureAndSolveCurrentFrame(
-                        focalLengthMm = focal,
-                        pixelSizeUm = pixel,
-                        blindFallback = blindFallback,
-                        searchRadiusDeg = searchRadius
-                    )
-                },
-                enabled = canControl && state.camera.connected && searchRadius != null,
-                tone = ObservatoryButtonTone.PRIMARY,
-                modifier = Modifier.fillMaxWidth().testTag("solve-current")
+            HostSolveAction(
+                coordinates = coordinates, useMountHint = useHint, onMountHint = { useHint = it },
+                solving = solving, editable = canControl,
+                enabled = canControl && searchRadius != null &&
+                    (if (current) state.camera.connected else !fileId.isNullOrBlank()),
+                onSolve = {
+                    if (current) {
+                        actions.tasks.captureAndSolveCurrentFrame(
+                            focalLengthMm = focal, pixelSizeUm = pixel, blindFallback = blindFallback,
+                            searchRadiusDeg = searchRadius, useMountHint = useHint && coordinates != null
+                        )
+                    } else fileId?.let { id ->
+                        actions.tasks.solveHostFile(
+                            fileId = id, focalLengthMm = focal, pixelSizeUm = pixel, blindFallback = blindFallback,
+                            searchRadiusDeg = searchRadius, useMountHint = useHint && coordinates != null
+                        )
+                    }
+                }
             )
         }
 
@@ -143,65 +197,23 @@ fun ObservatoryPlateSolveScreen(
             }
         }
 
-        ObservatoryCard(title = stringResource(Res.string.observatory_solve_host_file)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                ObservatoryTextField(
-                    label = stringResource(Res.string.observatory_solve_file_id),
-                    value = fileId,
-                    onValueChange = { fileId = it },
-                    enabled = canControl,
-                    modifier = Modifier.weight(1f).testTag("solve-file-id")
-                )
-                ObservatoryActionButton(
-                    text = stringResource(Res.string.observatory_start),
-                    onClick = {
-                        val id = fileId.trim()
-                        if (id.isNotEmpty()) {
-                            actions.tasks.solveHostFile(
-                                fileId = id,
-                                focalLengthMm = focal,
-                                pixelSizeUm = pixel,
-                                blindFallback = blindFallback,
-                                searchRadiusDeg = searchRadius
-                            )
-                        }
-                    },
-                    enabled = canControl && fileId.isNotBlank() && searchRadius != null,
-                    tone = ObservatoryButtonTone.PRIMARY,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-            val candidates = state.media.items.filter {
-                it.kind.equals("FITS", true) || it.kind.equals("FIT", true) ||
-                    it.kind.equals("JPG", true) || it.kind.equals("PNG", true)
-            }.take(8)
-            if (candidates.isNotEmpty()) {
-                ObservatorySectionHeader(stringResource(Res.string.observatory_solve_files))
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    candidates.forEach { item ->
-                        ObservatoryActionButton(
-                            text = item.name,
-                            onClick = {
-                                actions.tasks.solveHostFile(
-                                    fileId = item.id,
-                                    focalLengthMm = focal,
-                                    pixelSizeUm = pixel,
-                                    blindFallback = blindFallback,
-                                    searchRadiusDeg = searchRadius
-                                )
-                            },
-                            enabled = canControl && searchRadius != null
-                        )
-                    }
-                }
-            }
-        }
-
         SolveResultCard(plate)
+        if (onOpenFrame != null && plate.framing != null && state.canControl && plate.status == "READY") {
+            SolvedFrameAction { onOpenFrame(plate.framing) }
+        }
         localSlot?.invoke()
+    }
+}
+
+@Composable
+fun SolvedFrameAction(open: () -> Unit) {
+    Button(
+        onClick = open,
+        modifier = Modifier.fillMaxWidth().testTag("plate-solve-view-framing")
+    ) {
+        Icon(Icons.Default.Star, contentDescription = null, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(8.dp))
+        Text(stringResource(Res.string.solved_framing_view))
     }
 }
 
@@ -289,8 +301,43 @@ fun ObservatoryPolarSolveScreen(
     state: ObservatorySessionUi,
     actions: ObservatoryActions,
     modifier: Modifier = Modifier,
-    detailSlot: (@Composable () -> Unit)? = null
+    onSelectPreview: (Boolean?) -> Unit,
+    preview: @Composable () -> ImageBitmap?
 ) {
+    val polar = state.polarSolve
+    DisposableEffect(Unit) {
+        onSelectPreview(false)
+        onDispose { onSelectPreview(null) }
+    }
+    Column(modifier.fillMaxSize()) {
+        com.indigo.mobileobservatory.ui.components.ObservatorySubpageHeader(
+            title = stringResource(Res.string.observatory_tool_polar_alignment),
+            onBack = actions.navigation::closePage
+        )
+        PolarWorkflowLayout(
+            modifier = Modifier.weight(1f),
+            failureVisible = polar.status == "FAILED",
+            resultVisible = polar.status == "READY",
+            preview = { pane ->
+                Box(pane) {
+                    preview()?.let {
+                        Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+                        Text(stringResource(Res.string.polar_camera_live), style = MaterialTheme.typography.labelSmall)
+                    }
+                    if (polar.status == "FAILED") Text(polar.message.orEmpty(), color = MaterialTheme.colorScheme.error)
+                }
+            },
+            controls = { pane ->
+                key(state.mount.sessionId, state.mount.controlEpoch, state.canControl) {
+                    PolarControls(state, actions, pane.verticalScroll(rememberScrollState()).padding(12.dp))
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun PolarControls(state: ObservatorySessionUi, actions: ObservatoryActions, modifier: Modifier) {
     val polar = state.polarSolve
     val hints = state.plateSolve.hints
     val focal = remember(hints.focalLengthMm) {
@@ -315,6 +362,43 @@ fun ObservatoryPolarSolveScreen(
         OpticsEquipment.computeSensor(focalValue, selectedSensor).rectHeightDeg
     } else null
     val canControl = state.canControl && state.capabilities.polarSolve
+    val running = polar.workflow && polar.status in setOf(
+        "CAPTURING", "MOVING", "ADJUSTING", "MEASURED", "UNSTABLE"
+    )
+    val busy = running || polar.status in setOf("CAPTURING", "SOLVING") || state.mount.busy
+    val camera = state.camera
+    var seconds by remember(camera.connected) { mutableStateOf(exposureSecondsLabel(camera.exposureUs)) }
+    var samples by remember { mutableStateOf(emptyList<ObservatoryPolarSolveUi>()) }
+    var pending by remember { mutableStateOf<Long?>(null) }
+    // The first private snapshot may arrive after the control seat is granted.
+    // Follow the Host until the observer starts editing either coordinate.
+    var siteDraft by remember { mutableStateOf<Pair<String, String>?>(null) }
+    val latitude = siteDraft?.first ?: state.mount.siteLatitudeDeg?.toString().orEmpty()
+    val longitude = siteDraft?.second ?: state.mount.siteLongitudeDeg?.toString().orEmpty()
+    val lat = latitude.toDoubleOrNull()?.takeIf { it in -90.0..90.0 }
+    val lon = longitude.toDoubleOrNull()?.takeIf { it in -180.0..180.0 }
+    var axis by remember(samples, lat, lon) { mutableStateOf<PolarAxisReading?>(null) }
+    var autoMove by remember { mutableStateOf(false) }
+    var autoRefresh by remember { mutableStateOf(false) }
+    var distance by remember { mutableStateOf("10") }
+    var east by remember { mutableStateOf(true) }
+    var rate by remember { mutableStateOf("3") }
+    var tolerance by remember { mutableStateOf("0") }
+    var confirm by remember { mutableStateOf<com.indigo.mobileobservatory.ui.model.PolarWorkflowRequest?>(null) }
+    var referenceFloor by remember { mutableStateOf(polar.sequence) }
+    val workflowEnabled = state.capabilities.polarWorkflow && canControl
+    DisposableEffect(Unit) { onDispose { actions.tasks.stopPolarWorkflow() } }
+    LaunchedEffect(polar.sequence, polar.axis, polar.workflow) {
+        if (workflowEnabled && polar.workflow && polar.sequence > referenceFloor) axis = polar.axis
+    }
+    // A stale or unrelated Host result must never fill a point on a page opened later.
+    LaunchedEffect(pending, polar.sequence, polar.status) {
+        val expected = pending ?: return@LaunchedEffect
+        if (polar.sequence < expected || polar.status in setOf("CAPTURING", "SOLVING")) return@LaunchedEffect
+        if (polar.sequence == expected && polar.status == "READY" && polar.capturedAtMs != null &&
+            polar.raDeg != null && polar.decDeg != null && samples.size < 3) samples = samples + polar
+        pending = null
+    }
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -325,6 +409,17 @@ fun ObservatoryPolarSolveScreen(
                 body = state.control.reason ?: stringResource(Res.string.observatory_read_only),
                 tone = NoticeTone.WARNING
             )
+        }
+        if (running && canControl) {
+            Button(onClick = { actions.tasks.stopPolarWorkflow(polar.sequence) }, modifier = Modifier.testTag("polar-stop")) {
+                Text(stringResource(Res.string.polar_workflow_stop))
+            }
+            Text(when (polar.status) {
+                "MOVING" -> stringResource(Res.string.polar_workflow_moving)
+                "UNSTABLE" -> stringResource(Res.string.polar_workflow_unstable)
+                else -> if (polar.point in 1..3) stringResource(Res.string.point_number, polar.point)
+                    else stringResource(Res.string.polar_workflow_camera)
+            })
         }
         ObservatoryCard(title = stringResource(Res.string.observatory_solve_optics)) {
             SolveOpticsFields(
@@ -339,22 +434,119 @@ fun ObservatoryPolarSolveScreen(
                 onPixelSizeChange = { pixel.value = it },
                 sensors = OpticsEquipment.defaultSensors,
                 computedFovHeightDeg = computedFov,
-                enabled = canControl
+                enabled = canControl && !busy && samples.isEmpty() && axis == null
             )
-            ObservatoryActionButton(
-                text = stringResource(Res.string.observatory_polar_capture),
-                onClick = {
-                    if (focalValue != null && pixelValue != null) {
-                        actions.tasks.capturePolarSolve(focalValue, pixelValue)
+            PolarExposureControls(
+                seconds = seconds, onSecondsChange = { seconds = it },
+                minimumUs = camera.exposureMinUs, maximumUs = camera.exposureMaxUs,
+                connected = camera.connected, busy = busy || !canControl || pending != null,
+                captureEnabled = focalValue != null && pixelValue != null && samples.size < 3 && !autoMove && axis == null
+            ) {
+                val us = parseExposureInputUs(seconds, camera.exposureMinUs, camera.exposureMaxUs)
+                if (us != null && focalValue != null && pixelValue != null) {
+                    actions.tasks.capturePolarSolve(focalValue, pixelValue, us.toDouble()) {
+                        if (state.capabilities.polarAxis) pending = it
                     }
-                },
-                enabled = canControl && state.camera.connected && focalValue != null && pixelValue != null,
-                tone = ObservatoryButtonTone.PRIMARY,
-                modifier = Modifier.fillMaxWidth().testTag("polar-capture-solve")
-            )
+                }
+            }
+        }
+        if (state.capabilities.polarAxis && canControl) {
+            if (workflowEnabled && axis == null && samples.isEmpty()) {
+                PolarParameterSwitch(stringResource(Res.string.polar_auto_move), autoMove, Modifier.fillMaxWidth(),
+                    enabled = !busy && pending == null) { autoMove = it }
+            }
+            if (!autoMove && axis == null) Text(stringResource(Res.string.polar_manual_instructions),
+                style = MaterialTheme.typography.bodySmall)
+            val editable = !busy && pending == null && axis == null
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ObservatoryNumberField(stringResource(Res.string.polar_site_latitude), latitude, { siteDraft = it to longitude }, Modifier.weight(1f), enabled = editable)
+                ObservatoryNumberField(stringResource(Res.string.polar_site_longitude), longitude, { siteDraft = latitude to it }, Modifier.weight(1f), enabled = editable)
+            }
+            if (workflowEnabled && (autoMove || axis != null)) {
+                val initial = axis == null
+                val motor = state.mount.canHoldManualMove && state.mount.raHours != null
+                if (initial) {
+                    PolarParameterSwitch(stringResource(Res.string.polar_moves_east), east,
+                        Modifier.fillMaxWidth(), enabled = editable) { east = it }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ObservatoryNumberField(stringResource(Res.string.polar_move_distance), distance,
+                            { distance = it }, Modifier.weight(1f), enabled = editable)
+                        ObservatoryNumberField(stringResource(Res.string.polar_move_rate), rate,
+                            { rate = it }, Modifier.weight(1f), enabled = editable)
+                    }
+                    if (!motor && !busy) Text(stringResource(Res.string.polar_workflow_mount))
+                } else Text(stringResource(Res.string.polar_workflow_adjust))
+                if (!running) {
+                    PolarRefreshSelector(autoRefresh) { autoRefresh = it }
+                    if (autoRefresh) ObservatoryNumberField(stringResource(Res.string.polar_adjust_tolerance), tolerance,
+                        { tolerance = it }, Modifier.fillMaxWidth())
+                    val arcMin = if (autoRefresh) tolerance.toDoubleOrNull()?.takeIf { it in 0.0..600.0 } else 0.0
+                    val degrees = distance.toDoubleOrNull()?.takeIf { it in 1.0..90.0 }
+                    val speed = rate.toDoubleOrNull()?.takeIf { it in 0.1..20.0 }
+                    val exposure = parseExposureInputUs(seconds, camera.exposureMinUs, camera.exposureMaxUs)
+                    val reference = axis?.reference ?: 0L
+                    Button(enabled = !busy && camera.connected && exposure != null && lat != null && lon != null &&
+                        focalValue != null && pixelValue != null && arcMin != null &&
+                        (if (initial) motor && degrees != null && speed != null else reference > 0),
+                        modifier = Modifier.testTag("polar-workflow-start"), onClick = {
+                            val request = com.indigo.mobileobservatory.ui.model.PolarWorkflowRequest(
+                                reference, autoRefresh, arcMin ?: return@Button, exposure?.toDouble() ?: return@Button,
+                                focalValue ?: return@Button, pixelValue ?: return@Button, lat ?: return@Button,
+                                lon ?: return@Button, degrees ?: 0.0, east, speed ?: 0.0
+                            )
+                            if (initial) confirm = request else actions.tasks.startPolarWorkflow(request)
+                        }) {
+                        Text(stringResource(when {
+                            initial -> Res.string.polar_start_auto
+                            autoRefresh -> Res.string.polar_refresh_start
+                            else -> Res.string.polar_refresh_once
+                        }))
+                    }
+                }
+                confirm?.let { request ->
+                    androidx.compose.material3.AlertDialog(onDismissRequest = { confirm = null },
+                        text = { Text(stringResource(Res.string.polar_confirm_motion, distance)) },
+                        confirmButton = {
+                            Button(enabled = motor && !busy && camera.connected, onClick = {
+                                confirm = null
+                                actions.tasks.startPolarWorkflow(request)
+                            }) { Text(stringResource(Res.string.polar_start_auto)) }
+                        }, dismissButton = {
+                            TextButton(onClick = { confirm = null }) { Text(stringResource(Res.string.polar_not_now)) }
+                        })
+                }
+                if (polar.status == "ALIGNED" && axis != null) Text(stringResource(Res.string.polar_workflow_aligned))
+            }
+            samples.forEachIndexed { index, point ->
+                PolarMeasurementFrame(index) {
+                    Text("RA ${formatRa(requireNotNull(point.raDeg) / 15.0)}  Dec ${formatDec(requireNotNull(point.decDeg))}")
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (!autoMove && axis == null) Button(enabled = samples.size == 3 && lat != null && lon != null && !busy, onClick = {
+                    if (lat != null && lon != null) {
+                        actions.tasks.calculatePolarAxis(samples.map { it.sequence }, lat, lon) { axis = it }
+                    }
+                }) { Text(stringResource(Res.string.calculate)) }
+                TextButton(enabled = (samples.isNotEmpty() || axis != null) && !busy && pending == null, onClick = {
+                    referenceFloor = polar.sequence
+                    axis = null
+                    samples = emptyList()
+                }) { Text(stringResource(Res.string.polar_axis_reset)) }
+            }
+            axis?.let {
+                ObservatoryCard(title = stringResource(Res.string.result)) {
+                    PolarResultRow(stringResource(Res.string.axis_azimuth), "${formatDecimal(it.axisAzimuth, 4)}°")
+                    PolarResultRow(stringResource(Res.string.axis_altitude), "${formatDecimal(it.axisAltitude, 4)}°")
+                    PolarResultRow(stringResource(Res.string.altitude), "${formatDecimal(it.altitudeError, 4)}°")
+                    PolarResultRow(stringResource(Res.string.azimuth), "${formatDecimal(it.azimuthError, 4)}°")
+                    PolarResultRow(stringResource(Res.string.total), "${formatDecimal(it.totalError, 4)}°")
+                    if (it.spreadLarge || it.errorLarge) Text(stringResource(Res.string.polar_quality_warning),
+                        color = MaterialTheme.colorScheme.error)
+                }
+            }
         }
         PolarResultCard(polar)
-        detailSlot?.invoke()
     }
 }
 

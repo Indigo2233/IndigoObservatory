@@ -35,16 +35,6 @@ data class GuideCalibrationConfig(
 
 enum class GuideCalibrationPhase { WEST, EAST, CLEAR_NORTH, NORTH, SOUTH, NUDGE_SOUTH }
 
-enum class GuideCalibrationAdvisory {
-    TOO_FEW_STEPS,
-    FIT_RESIDUAL,
-    RA_RETURN_OFFSET,
-    DEC_RETURN_OFFSET,
-    REVERSE_RESPONSE,
-    AXIS_ANGLE,
-    BACKLASH_UNCERTAIN
-}
-
 data class GuideCalibrationProgress(
     val phase: GuideCalibrationPhase,
     val step: Int,

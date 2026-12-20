@@ -12,11 +12,7 @@ import com.indigo.mobileobservatory.camera.FrameProcessor
 import com.indigo.mobileobservatory.camera.PixelFormat
 import com.indigo.mobileobservatory.camera.ReadoutMode
 import com.indigo.mobileobservatory.guide.GuideAlgorithm
-import com.indigo.mobileobservatory.mount.MountConnectionState
 import com.indigo.mobileobservatory.mount.MountDirection
-import com.indigo.mobileobservatory.mount.MountMotionType
-import com.indigo.mobileobservatory.mount.MountSlewRate
-import com.indigo.mobileobservatory.mount.MountTrackingRate
 import com.indigo.mobileobservatory.sequence.SequencePhase
 import com.indigo.mobileobservatory.sequence.SimpleExposureRow
 import com.indigo.mobileobservatory.sequence.SequenceTemplateKind
@@ -48,8 +44,6 @@ import com.indigo.mobileobservatory.ui.model.ObservatoryGuideActions
 import com.indigo.mobileobservatory.ui.model.ObservatoryGuideUi
 import com.indigo.mobileobservatory.ui.model.ObservatoryMediaActions
 import com.indigo.mobileobservatory.ui.model.ObservatoryMediaUi
-import com.indigo.mobileobservatory.ui.model.ObservatoryMountActions
-import com.indigo.mobileobservatory.ui.model.ObservatoryMountUi
 import com.indigo.mobileobservatory.ui.model.ObservatoryNavigationActions
 import com.indigo.mobileobservatory.ui.model.ObservatoryPlateSolveUi
 import com.indigo.mobileobservatory.ui.model.ObservatoryPolarSolveUi
@@ -85,7 +79,7 @@ internal fun rememberAndroidObservatorySession(
 ): AndroidObservatorySession {
     val connectionState by viewModel.connectionState.collectAsStateWithPageLifecycle()
     val guideConnectionState by viewModel.guideConnectionState.collectAsStateWithPageLifecycle()
-    val mountConnectionState by viewModel.mountConnectionState.collectAsStateWithPageLifecycle()
+    val mountBinding = rememberAndroidMount(viewModel)
     val previewBitmap by viewModel.previewBitmap.collectAsStateWithPageLifecycle()
     val guidePreviewBitmap by viewModel.guidePreviewBitmap.collectAsStateWithPageLifecycle()
     val exposureUs by viewModel.exposureUs.collectAsStateWithPageLifecycle()
@@ -142,16 +136,6 @@ internal fun rememberAndroidObservatorySession(
     val liveStack by viewModel.liveStackState.collectAsStateWithPageLifecycle()
     val stackTarget by viewModel.stackLiveTarget.collectAsStateWithPageLifecycle()
 
-    val mountCoordinates by viewModel.mountCoordinates.collectAsStateWithPageLifecycle()
-    val mountSite by viewModel.mountSite.collectAsStateWithPageLifecycle()
-    val mountTime by viewModel.mountTime.collectAsStateWithPageLifecycle()
-    val mountTrackingEnabled by viewModel.mountTrackingEnabled.collectAsStateWithPageLifecycle()
-    val mountTrackingRate by viewModel.mountTrackingRate.collectAsStateWithPageLifecycle()
-    val mountSlewRate by viewModel.mountSlewRate.collectAsStateWithPageLifecycle()
-    val mountBusy by viewModel.mountBusy.collectAsStateWithPageLifecycle()
-    val mountMotion by viewModel.mountMotionState.collectAsStateWithPageLifecycle()
-    val mountCapabilities by viewModel.mountPointingCapabilities.collectAsStateWithPageLifecycle()
-    val precisionProgress by viewModel.precisionGotoProgress.collectAsStateWithPageLifecycle()
 
     val guideRunning by viewModel.guideRunning.collectAsStateWithPageLifecycle()
     val guideCalibrating by viewModel.guideCalibrating.collectAsStateWithPageLifecycle()
@@ -185,6 +169,7 @@ internal fun rememberAndroidObservatorySession(
     val guideExposing by viewModel.guideExposing.collectAsStateWithPageLifecycle()
     val guideCalibrationState by viewModel.guideCalibrationState.collectAsStateWithPageLifecycle()
 
+    val sequenceMode by viewModel.sequenceRuntime.mode.collectAsStateWithPageLifecycle()
     val sequenceRun by viewModel.sequenceRunState.collectAsStateWithPageLifecycle()
     val sequenceDraft by viewModel.sequenceRuntime.draft.collectAsStateWithPageLifecycle()
     val sequenceRequiresSkip by viewModel.sequenceRequiresSkip.collectAsStateWithPageLifecycle()
@@ -234,8 +219,6 @@ internal fun rememberAndroidObservatorySession(
     val guideConnected = guideConnectionState is ConnectionState.Connected
     val guideConnecting = guideConnectionState is ConnectionState.Connecting ||
         guideConnectionState is ConnectionState.Enumerating
-    val mountConnected = mountConnectionState is MountConnectionState.Connected
-    val mountConnecting = mountConnectionState is MountConnectionState.Connecting
     val remoteActive = remoteClientState.isRemoteActive && remoteClientState.isController
 
     val camera = ObservatoryCameraUi(
@@ -252,6 +235,14 @@ internal fun rememberAndroidObservatorySession(
         name = cameraInfo?.name,
         serialNumber = cameraInfo?.serialNumber,
         sensorName = cameraInfo?.sensorName,
+        sensorWidth = cameraInfo?.sensorWidth ?: 0,
+        sensorHeight = cameraInfo?.sensorHeight ?: 0,
+        detectedBitDepth = viewModel.detectedBitDepth.collectAsStateWithPageLifecycle().value,
+        bayer = (viewModel.liveStackPixelFormat.collectAsStateWithPageLifecycle().value ?: pixelFormat).isBayer,
+        canSetTarget = coolingInfo?.canSetTarget == true,
+        binningUsesHardware = viewModel.binningUsesHardware.collectAsStateWithPageLifecycle().value,
+        binningUsesSdk = viewModel.binningUsesSdk.collectAsStateWithPageLifecycle().value,
+        binningUsesSoftware = viewModel.binningUsesSoftware.collectAsStateWithPageLifecycle().value,
         exposureUs = exposureUs,
         exposureMinUs = exposureMin,
         exposureMaxUs = exposureMax,
@@ -322,39 +313,7 @@ internal fun rememberAndroidObservatorySession(
         )
     )
 
-    val motionType = mountMotion.type
-    val mount = ObservatoryMountUi(
-        connected = mountConnected,
-        connecting = mountConnecting,
-        error = (mountConnectionState as? MountConnectionState.Error)?.message,
-        state = when (mountConnectionState) {
-            MountConnectionState.Connected -> "Connected"
-            MountConnectionState.Connecting -> "Connecting"
-            is MountConnectionState.Error -> "Error"
-            else -> "Disconnected"
-        },
-        moving = motionType != MountMotionType.IDLE,
-        motion = motionType.name.lowercase(),
-        motionLabel = mountMotion.label,
-        trackingEnabled = mountTrackingEnabled,
-        trackingRate = mountTrackingRate?.name,
-        slewRate = mountSlewRate.name,
-        busy = mountBusy,
-        raHours = mountCoordinates?.raHours,
-        decDegrees = mountCoordinates?.decDeg,
-        siteLatitudeDeg = mountSite?.latitudeDeg,
-        siteLongitudeDeg = mountSite?.longitudeDeg,
-        timeEpochMillis = mountTime?.epochMillis,
-        canGoto = mountCapabilities.goto,
-        canManualMove = mountCapabilities.manualMove,
-        canStop = true,
-        canHome = mountCapabilities.home,
-        canSync = mountCapabilities.sync,
-        manualDirection = mountMotion.manualDirection?.name,
-        precisionGotoPhase = precisionProgress.phase.name,
-        precisionGotoMessage = precisionProgress.message.takeIf(String::isNotBlank),
-        precisionGotoActive = precisionProgress.isActive
-    )
+    val mount = mountBinding.state
 
     val guide = ObservatoryGuideUi(
         connected = guideConnected,
@@ -410,7 +369,8 @@ internal fun rememberAndroidObservatorySession(
         count = draftRow?.count ?: 0,
         rowCount = sequenceDraft.rows.size,
         targetCount = sequenceDraft.targets.size,
-        mode = "simple",
+        mode = sequenceMode.name.lowercase(),
+        draft = sequenceDraft,
         slewBefore = sequenceDraft.slewBefore,
         centerBefore = sequenceDraft.centerBefore,
         guideBefore = sequenceDraft.guideBefore,
@@ -431,6 +391,9 @@ internal fun rememberAndroidObservatorySession(
         stars = liveStack.stars,
         rmsPixels = liveStack.rmsPixels,
         rotationDegrees = liveStack.rotationDegrees,
+        generation = liveStack.generation,
+        targetLocked = viewModel.stacking.calibration.state.value.busy || viewModel.stacking.task.value.busy,
+        hasResult = viewModel.stacking.hasResult(com.indigo.mobileobservatory.stacking.StackMode.LIVE),
         reason = liveStack.reason.takeIf(String::isNotBlank)
     )
 
@@ -462,8 +425,8 @@ internal fun rememberAndroidObservatorySession(
             ObservatoryEquipmentDevice(
                 key = "mount",
                 label = "",
-                connected = mountConnected,
-                detail = mountMotion.label
+                connected = mount.connected,
+                detail = mount.motionLabel
             ),
             ObservatoryEquipmentDevice(
                 key = "cooler",
@@ -625,201 +588,25 @@ internal fun rememberAndroidObservatorySession(
             override fun stopAll() = viewModel.stopMountMotion()
         }
     }
-    val captureActions = remember(viewModel, navigation) {
-        object : ObservatoryCaptureActions {
-            override fun setExposure(us: Float) = viewModel.setExposure(us)
-            override fun setGain(value: Float) = viewModel.setGain(value)
-            override fun setOffset(value: Float) = viewModel.setOffset(value)
-            override fun setBinning(value: Int) = viewModel.setBinning(value)
-            override fun setPixelFormat(format: String) {
-                runCatching { PixelFormat.valueOf(format) }.getOrNull()?.let(viewModel::setPixelFormat)
-            }
-            override fun setReadoutMode(mode: String) {
-                runCatching { ReadoutMode.valueOf(mode) }.getOrNull()?.let(viewModel::setReadoutMode)
-            }
-            override fun setUsbBandwidth(value: Int) = viewModel.setUsbBandwidth(value)
-            override fun setPreviewPaused(paused: Boolean) {
-                if (viewModel.previewPaused.value != paused) viewModel.togglePreviewPause()
-            }
-            override fun setAutoStretch(enabled: Boolean) = viewModel.setAutoStretch(enabled)
-            override fun setLp750(enabled: Boolean) = viewModel.setLp750PreviewEnabled(enabled)
-            override fun setLongExposure(enabled: Boolean) {
-                if (viewModel.longExposureEnabled.value != enabled) viewModel.toggleLongExposure()
-            }
-            override fun setAutoExposureMode(mode: String) {
-                runCatching { AutoExposureMode.valueOf(mode) }.getOrNull()?.let(viewModel::setAutoExposureMode)
-            }
-            override fun setAwbMode(mode: String) {
-                runCatching { FrameProcessor.AwbMode.valueOf(mode) }.getOrNull()?.let(viewModel::setAwbMode)
-            }
-            override fun setCameraCfa(mode: String, resetLiveStack: Boolean) {
-                runCatching { SerCfaInterpretation.valueOf(mode) }.getOrNull()?.let {
-                    viewModel.applyCameraCfa(it, resetLiveStack)
-                }
-            }
-            override fun setCooler(on: Boolean) = viewModel.setCoolerOn(on)
-            override fun setTargetTemperature(tenths: Int) = viewModel.setTargetTemperature(tenths)
-            override fun startCoolDown(targetTenths: Int, minutes: Int) =
-                viewModel.startCoolDown(targetTenths, minutes)
-            override fun startWarmUp(minutes: Int) = viewModel.startWarmUp(minutes)
-            override fun stopCoolingRamp() = viewModel.stopRamp()
-            override fun setTargetName(name: String?) = viewModel.setTargetName(name.orEmpty())
-            override fun setCalibrationType(type: CalibrationType?) = viewModel.setCaptureFrameType(type)
-            override fun setCaptureFormat(format: String) = viewModel.setCaptureFormat(format)
-            override fun setRecordFormat(format: String) = viewModel.setRecordFormat(format)
-            override fun setRecordLimit(limit: RecordLimit) = viewModel.setRecordLimit(limit)
-            override fun capture() = viewModel.capture()
-            override fun startRecording() = viewModel.startRecording()
-            override fun stopRecording() = viewModel.stopRecording()
-            override fun continueAfterRecordLimit() = viewModel.continueLiveStackAfterCaptureLimit()
-            override fun setRoi(roi: ObservatoryRoiUi) = viewModel.setRoi(
-                com.indigo.mobileobservatory.camera.Roi(roi.x, roi.y, roi.width, roi.height)
-            )
-            override fun resetRoi() {
-                val width = viewModel.imagingWidth.value
-                val height = viewModel.imagingHeight.value
-                if (width > 0 && height > 0) {
-                    viewModel.setRoi(com.indigo.mobileobservatory.camera.Roi(0, 0, width, height))
-                }
-            }
-            override fun chooseCaptureTarget() = navigation.openTargetLibrary()
-            override fun openMedia() = navigation.openMedia()
-            override fun findWithScope() = navigation.openStarMap()
-            override fun openPreparation() = navigation.openPreparation()
-            override fun openPlateSolve() = navigation.openPlateSolve()
-            override fun openSolarScan() = navigation.openSolarScan()
-        }
-    }
-    val mountActions = remember(viewModel, navigation) {
-        object : ObservatoryMountActions {
-            override fun connectMount() = viewModel.connectMount()
-            override fun disconnectMount() = viewModel.disconnectMount()
-            override fun scanMount() = viewModel.scanMountUsbDevices()
-            override fun goto(name: String, raHours: Double, decDegrees: Double, frame: String) =
-                viewModel.gotoMountTarget(name, raHours, decDegrees, frame)
-            override fun sync(name: String, raHours: Double, decDegrees: Double, frame: String) =
-                viewModel.syncMountToTarget(name, raHours, decDegrees, frame)
-            override fun startPrecisionGoto(
-                name: String,
-                raHours: Double,
-                decDegrees: Double,
-                frame: String,
-                toleranceArcmin: Double
-            ) {
-                viewModel.startPrecisionGoto(name, raHours, decDegrees, frame, toleranceArcmin)
-            }
-            override fun setTracking(enabled: Boolean) = viewModel.setMountTracking(enabled)
-            override fun setTrackingRate(rate: String) {
-                runCatching { MountTrackingRate.valueOf(rate) }.getOrNull()?.let(viewModel::setMountTrackingRate)
-            }
-            override fun setSlewRate(rate: String) {
-                runCatching { MountSlewRate.valueOf(rate) }.getOrNull()?.let(viewModel::setMountSlewRate)
-            }
-            override fun goHome() = viewModel.goMountHome()
-            override fun stopMountMotion() = viewModel.stopMountMotion()
-            override fun startManualMove(direction: String) {
-                runCatching { MountDirection.valueOf(direction) }.getOrNull()?.let(viewModel::startMountManualMove)
-            }
-            override fun stopManualMove() = viewModel.stopMountManualMove()
-            override fun readMountCoordinates() = viewModel.readMountCoordinates()
-            override fun readMountSite() = viewModel.readMountSite()
-            override fun readMountTime() = viewModel.readMountTime()
-            override fun syncMountTime() = viewModel.syncPhoneTimeToMount()
-            override fun selectTarget(target: ObservatoryTargetUi) = viewModel.setTargetName(target.name)
-        }
-    }
-    val guideActions = remember(viewModel) {
-        object : ObservatoryGuideActions {
-            override fun connectGuideCamera(serialNumber: String) =
-                viewModel.connectGuideCameraBySn(serialNumber)
-            override fun disconnectGuideCamera() = viewModel.disconnectGuideCamera()
-            override fun scanGuideCamera() = viewModel.scanGuideCameras()
-            override fun startGuiding() = viewModel.setGuideRunning(true)
-            override fun stopGuiding() = viewModel.setGuideRunning(false)
-            override fun startCalibration() = viewModel.startGuideCalibration()
-            override fun clearCalibration() = viewModel.clearGuideCalibration()
-            override fun autoSelectStar() = viewModel.autoSelectGuideStar()
-            override fun selectStar(x: Double, y: Double) {
-                viewModel.selectGuideStar(x.toFloat(), y.toFloat())
-            }
-            override fun setExposure(us: Float) = viewModel.setGuideExposure(us)
-            override fun setGain(value: Float) = viewModel.setGuideGain(value)
-            override fun setPixelFormat(format: String) {
-                runCatching { PixelFormat.valueOf(format) }.getOrNull()?.let(viewModel::setGuidePixelFormat)
-            }
-            override fun setReadoutMode(mode: String) {
-                runCatching { ReadoutMode.valueOf(mode) }.getOrNull()?.let(viewModel::setGuideReadoutMode)
-            }
-            override fun setMultiStar(enabled: Boolean) = viewModel.setGuideMultiStarEnabled(enabled)
-            override fun setCalibrationSteps(value: Int) = viewModel.setGuideCalibrationSteps(value)
-            override fun setCalibrationDistance(value: Double) = viewModel.setGuideCalibrationDistance(value.toFloat())
-            override fun setCalibrationPulseMs(value: Int) = viewModel.setGuideCalibrationPulseMs(value)
-            override fun setAlgorithm(algorithm: String) {
-                runCatching { GuideAlgorithm.valueOf(algorithm.uppercase()) }.getOrNull()
-                    ?.let(viewModel::setGuideAlgorithm)
-            }
-            override fun setDecAlgorithm(algorithm: String) {
-                runCatching { GuideAlgorithm.valueOf(algorithm.uppercase()) }.getOrNull()
-                    ?.let(viewModel::setGuideDecAlgorithm)
-            }
-            override fun setRaAggressiveness(value: Double) = viewModel.setGuideRaAggressiveness(value.toFloat())
-            override fun setDecAggressiveness(value: Double) = viewModel.setGuideDecAggressiveness(value.toFloat())
-            override fun setMinMovePx(value: Double) = viewModel.setGuideMinMovePx(value.toFloat())
-            override fun setDecMinMovePx(value: Double) = viewModel.setGuideDecMinMove(value.toFloat())
-            override fun setReverseRa(enabled: Boolean) = viewModel.setGuideReverseRa(enabled)
-            override fun setReverseDec(enabled: Boolean) = viewModel.setGuideReverseDec(enabled)
-        }
-    }
+    val captureActions = rememberAndroidCaptureActions(viewModel, navigation)
+    val mountActions = mountBinding.actions
+    val guideActions = rememberGuideActions(viewModel)
     val solarHold = remember { arrayOfNulls<String>(1) }
     val taskActions = remember(viewModel, navigation) {
         object : ObservatoryTaskActions {
-            override fun startSequence() = viewModel.sequenceRuntime.start(confirmRestart = false)
+            override fun startSequence(expectedRevision: Int?) = viewModel.sequenceRuntime.start(confirmRestart = false)
             override fun pauseSequence() = viewModel.sequenceRuntime.pause()
             override fun resumeSequence() = viewModel.sequenceRuntime.resume()
             override fun stopSequence() = viewModel.sequenceRuntime.stop()
             override fun skipSequence() = viewModel.sequenceRuntime.skip()
             override fun skipSequenceToEnd() = viewModel.sequenceRuntime.skipToEnd()
-            override fun configureSequence(
-                title: String,
-                raHours: Double,
-                decDegrees: Double,
-                exposureSeconds: Double,
-                gain: Int,
-                count: Int,
-                slewBefore: Boolean,
-                centerBefore: Boolean,
-                guideBefore: Boolean,
-                autofocusBefore: Boolean
-            ) {
+            override fun configureSequence(draft: com.indigo.mobileobservatory.sequence.SimpleSequenceDraft, expectedRevision: Int?) {
                 val runtime = viewModel.sequenceRuntime
-                val draft = runtime.draft.value
-                val existing = draft.rows.firstOrNull()
-                runtime.updateDraft(
-                    draft.copy(
-                        title = title,
-                        raHours = raHours,
-                        decDegrees = decDegrees,
-                        slewBefore = slewBefore,
-                        centerBefore = centerBefore,
-                        guideBefore = guideBefore,
-                        autofocusBefore = autofocusBefore,
-                        rows = listOf(
-                            SimpleExposureRow(
-                                filterName = existing?.filterName,
-                                exposureSeconds = exposureSeconds,
-                                gain = gain,
-                                offset = existing?.offset ?: -1,
-                                count = count,
-                                binX = existing?.binX ?: 1,
-                                binY = existing?.binY ?: 1,
-                                enabled = true,
-                                imageType = existing?.imageType ?: "LIGHT"
-                            )
-                        )
-                    )
-                )
+                if (!runtime.running() && !runtime.locked.value &&
+                    runtime.mode.value == com.indigo.mobileobservatory.sequence.SequenceEditorMode.Simple
+                ) runtime.updateDraft(draft)
             }
-            override fun loadSequenceTemplate(kind: String, name: String) {
+            override fun loadSequenceTemplate(kind: String, name: String, applyRevision: Int?) {
                 if (SequenceTemplateKind.fromWire(kind) == SequenceTemplateKind.SEQUENCE) {
                     viewModel.sequenceRuntime.load(name)
                 }
@@ -830,9 +617,9 @@ internal fun rememberAndroidObservatorySession(
             override fun resetLiveStack() {
                 viewModel.resetLiveStack()
             }
-            override fun setLiveStackTarget(target: String) {
+            override fun setLiveStackTarget(target: String, resetConfirmed: Boolean) {
                 runCatching { StackTarget.valueOf(target.uppercase()) }.getOrNull()
-                    ?.let { viewModel.setLiveStackTarget(it) }
+                    ?.let { viewModel.setLiveStackTarget(it, resetConfirmed) }
             }
             override fun openLiveStack() = navigation.openLiveStack()
             override fun openPostStack() = navigation.openPostStack()
@@ -842,7 +629,8 @@ internal fun rememberAndroidObservatorySession(
                 fovHeightDeg: Double?,
                 fovWidthDeg: Double?,
                 blindFallback: Boolean,
-                searchRadiusDeg: Double?
+                searchRadiusDeg: Double?,
+                useMountHint: Boolean
             ) {
                 navigation.openPlateSolve()
             }
@@ -853,11 +641,14 @@ internal fun rememberAndroidObservatorySession(
                 fovHeightDeg: Double?,
                 fovWidthDeg: Double?,
                 blindFallback: Boolean,
-                searchRadiusDeg: Double?
+                searchRadiusDeg: Double?,
+                useMountHint: Boolean
             ) {
                 navigation.openPlateSolve()
             }
-            override fun capturePolarSolve(focalLengthMm: Double, pixelSizeUm: Double) {
+            override fun capturePolarSolve(
+                focalLengthMm: Double, pixelSizeUm: Double, exposureUs: Double?, onAccepted: (Long) -> Unit
+            ) {
                 navigation.openPolarSolve()
             }
             override fun openPolarSolve() = navigation.openPolarSolve()
@@ -880,8 +671,13 @@ internal fun rememberAndroidObservatorySession(
             override fun solarLeaveManualPreparation() = solarViewModel.leaveManualTrialPreparation()
             override fun solarStartManualRecording() = solarViewModel.startManualTrialRecording(viewModel)
             override fun solarFinishManualTrial() = solarViewModel.finishManualTrial()
-            override fun solarStartReciprocating(count: Int) =
-                solarViewModel.startReciprocating(viewModel, count, false)
+            override fun solarFinishTrial() = solarViewModel.finishTrial()
+            override fun solarTestMountMotion(direction: String) {
+                MountDirection.entries.firstOrNull { it.name == direction && it in listOf(MountDirection.WEST, MountDirection.EAST) }
+                    ?.let { solarViewModel.testMountMotion(viewModel, it) }
+            }
+            override fun solarStartReciprocating(count: Int, deleteSerAfterReconstruction: Boolean) =
+                solarViewModel.startReciprocating(viewModel, count, deleteSerAfterReconstruction)
             override fun solarStartManualMove(direction: String) {
                 runCatching { MountDirection.valueOf(direction.uppercase()) }.getOrNull()
                     ?.let {
@@ -905,7 +701,7 @@ internal fun rememberAndroidObservatorySession(
             }
         }
     }
-    val equipmentActions = remember(viewModel, availableAccessoryDevices) {
+    val equipmentActions = remember(viewModel, availableAccessoryDevices, mountActions) {
         object : ObservatoryEquipmentActions {
             override fun scanEquipment() {
                 viewModel.scanAccessories()
@@ -921,7 +717,7 @@ internal fun rememberAndroidObservatorySession(
                 when (deviceKey) {
                     "main_camera" -> candidate?.serialNumber?.let(viewModel::connectCameraBySn)
                     "guide_camera" -> candidate?.serialNumber?.let(viewModel::connectGuideCameraBySn)
-                    "mount" -> viewModel.connectMount()
+                    "mount" -> mountActions.connectMount()
                     "filter_wheel", "focuser", "cover", "rotator", "power_box" -> {
                         val destination = when (deviceKey) {
                             "filter_wheel" -> DeviceControlDestination.FILTER
@@ -944,7 +740,7 @@ internal fun rememberAndroidObservatorySession(
                 when (deviceKey) {
                     "main_camera" -> viewModel.disconnectCamera()
                     "guide_camera" -> viewModel.disconnectGuideCamera()
-                    "mount" -> viewModel.disconnectMount()
+                    "mount" -> mountActions.disconnectMount()
                     "filter_wheel" -> viewModel.disconnectFilterWheel()
                     "focuser" -> viewModel.disconnectEaf()
                     "cover" -> viewModel.disconnectCover()
@@ -1044,3 +840,126 @@ private fun CameraDeviceChoice.toCandidate(destination: String) = ObservatoryDev
     destination = destination
 )
 
+
+@Composable
+internal fun rememberAndroidCaptureActions(
+    viewModel: CameraViewModel,
+    navigation: ObservatoryNavigationActions = com.indigo.mobileobservatory.ui.model.NoopNavigationActions
+): ObservatoryCaptureActions = remember(viewModel, navigation) {
+        object : ObservatoryCaptureActions {
+            override fun setExposure(us: Float) = viewModel.setExposure(us)
+            override fun setGain(value: Float) = viewModel.setGain(value)
+            override fun setOffset(value: Float) = viewModel.setOffset(value)
+            override fun setBinning(value: Int) = viewModel.setBinning(value)
+            override fun setPixelFormat(format: String) {
+                runCatching { PixelFormat.valueOf(format) }.getOrNull()?.let(viewModel::setPixelFormat)
+            }
+            override fun setReadoutMode(mode: String) {
+                runCatching { ReadoutMode.valueOf(mode) }.getOrNull()?.let(viewModel::setReadoutMode)
+            }
+            override fun setUsbBandwidth(value: Int) = viewModel.setUsbBandwidth(value)
+            override fun setPreviewPaused(paused: Boolean) {
+                if (viewModel.previewPaused.value != paused) viewModel.togglePreviewPause()
+            }
+            override fun setAutoStretch(enabled: Boolean) = viewModel.setAutoStretch(enabled)
+            override fun setLp750(enabled: Boolean) = viewModel.setLp750PreviewEnabled(enabled)
+            override fun setLongExposure(enabled: Boolean) {
+                if (viewModel.longExposureEnabled.value != enabled) viewModel.toggleLongExposure()
+            }
+            override fun setAutoExposureMode(mode: String) {
+                runCatching { AutoExposureMode.valueOf(mode) }.getOrNull()?.let(viewModel::setAutoExposureMode)
+            }
+            override fun setAwbMode(mode: String) {
+                runCatching { FrameProcessor.AwbMode.valueOf(mode) }.getOrNull()?.let(viewModel::setAwbMode)
+            }
+            override fun setCameraCfa(mode: String, resetLiveStack: Boolean) {
+                runCatching { SerCfaInterpretation.valueOf(mode) }.getOrNull()?.let {
+                    viewModel.applyCameraCfa(it, resetLiveStack)
+                }
+            }
+            override fun setCooler(on: Boolean) = viewModel.setCoolerOn(on)
+            override fun setTargetTemperature(tenths: Int) = viewModel.setTargetTemperature(tenths)
+            override fun startCoolDown(targetTenths: Int, minutes: Int) =
+                viewModel.startCoolDown(targetTenths, minutes)
+            override fun startWarmUp(minutes: Int) = viewModel.startWarmUp(minutes)
+            override fun stopCoolingRamp() = viewModel.stopRamp()
+            override fun setTargetName(name: String?) = viewModel.setTargetName(name.orEmpty())
+            override fun setCalibrationType(type: CalibrationType?) = viewModel.setCaptureFrameType(type)
+            override fun setCaptureFormat(format: String) = viewModel.setCaptureFormat(format)
+            override fun setRecordFormat(format: String) = viewModel.setRecordFormat(format)
+            override fun setRecordLimit(limit: RecordLimit) = viewModel.setRecordLimit(limit)
+            override fun capture() = viewModel.capture()
+            override fun startRecording() = viewModel.startRecording()
+            override fun stopRecording() = viewModel.stopRecording()
+            override fun continueAfterRecordLimit() = viewModel.continueLiveStackAfterCaptureLimit()
+            override fun setRoi(roi: ObservatoryRoiUi) = viewModel.setRoi(
+                com.indigo.mobileobservatory.camera.Roi(roi.x, roi.y, roi.width, roi.height)
+            )
+            override fun resetRoi() {
+                val width = viewModel.imagingWidth.value
+                val height = viewModel.imagingHeight.value
+                if (width > 0 && height > 0) {
+                    viewModel.setRoi(com.indigo.mobileobservatory.camera.Roi(0, 0, width, height))
+                }
+            }
+            override fun chooseCaptureTarget() = navigation.openTargetLibrary()
+            override fun openMedia() = navigation.openMedia()
+            override fun findWithScope() = navigation.openStarMap()
+            override fun openPreparation() = navigation.openPreparation()
+            override fun openPlateSolve() = navigation.openPlateSolve()
+            override fun openSolarScan() = navigation.openSolarScan()
+        }
+    }
+
+@Composable
+internal fun rememberGuideActions(viewModel: CameraViewModel) = remember(viewModel) {
+    object : ObservatoryGuideActions {
+        override fun setNativeReadoutMode(id: String) = viewModel.setGuideNativeReadoutMode(id)
+        override fun setGuideRateSidereal(value: Float) = viewModel.setGuideRateSidereal(value)
+        override fun setBacklashEnabled(enabled: Boolean) = viewModel.setGuideBacklashEnabled(enabled)
+        override fun setFocalLength(value: Float) = viewModel.setGuideFocalLength(value)
+        override fun setFilterParameters(dec: Boolean, parameters: com.indigo.mobileobservatory.guide.GuideFilterParameters) {
+            if (dec) viewModel.setGuideDecFilterParameters(parameters) else viewModel.setGuideFilterParameters(parameters)
+        }
+        override fun setExposureRunning(enabled: Boolean) = viewModel.setGuideExposureRunning(enabled)
+        override fun connectGuideCamera(serialNumber: String) =
+            viewModel.connectGuideCameraBySn(serialNumber)
+        override fun disconnectGuideCamera() = viewModel.disconnectGuideCamera()
+        override fun scanGuideCamera() = viewModel.scanGuideCameras()
+        override fun startGuiding() = viewModel.setGuideRunning(true)
+        override fun stopGuiding() = viewModel.setGuideRunning(false)
+        override fun startCalibration() = viewModel.startGuideCalibration()
+        override fun clearHistory() = viewModel.clearGuideHistory()
+        override fun clearCalibration() = viewModel.clearGuideCalibration()
+        override fun autoSelectStar() = viewModel.autoSelectGuideStar()
+        override fun selectStar(x: Double, y: Double) {
+            viewModel.selectGuideStar(x.toFloat(), y.toFloat())
+        }
+        override fun setExposure(us: Float) = viewModel.setGuideExposure(us)
+        override fun setGain(value: Float) = viewModel.setGuideGain(value)
+        override fun setPixelFormat(format: String) {
+            runCatching { PixelFormat.valueOf(format) }.getOrNull()?.let(viewModel::setGuidePixelFormat)
+        }
+        override fun setReadoutMode(mode: String) {
+            runCatching { ReadoutMode.valueOf(mode) }.getOrNull()?.let(viewModel::setGuideReadoutMode)
+        }
+        override fun setMultiStar(enabled: Boolean) = viewModel.setGuideMultiStarEnabled(enabled)
+        override fun setCalibrationSteps(value: Int) = viewModel.setGuideCalibrationSteps(value)
+        override fun setCalibrationDistance(value: Double) = viewModel.setGuideCalibrationDistance(value.toFloat())
+        override fun setCalibrationPulseMs(value: Int) = viewModel.setGuideCalibrationPulseMs(value)
+        override fun setAlgorithm(algorithm: String) {
+            runCatching { GuideAlgorithm.valueOf(algorithm.uppercase()) }.getOrNull()
+                ?.let(viewModel::setGuideAlgorithm)
+        }
+        override fun setDecAlgorithm(algorithm: String) {
+            runCatching { GuideAlgorithm.valueOf(algorithm.uppercase()) }.getOrNull()
+                ?.let(viewModel::setGuideDecAlgorithm)
+        }
+        override fun setRaAggressiveness(value: Double) = viewModel.setGuideRaAggressiveness(value.toFloat())
+        override fun setDecAggressiveness(value: Double) = viewModel.setGuideDecAggressiveness(value.toFloat())
+        override fun setMinMovePx(value: Double) = viewModel.setGuideMinMovePx(value.toFloat())
+        override fun setDecMinMovePx(value: Double) = viewModel.setGuideDecMinMove(value.toFloat())
+        override fun setReverseRa(enabled: Boolean) = viewModel.setGuideReverseRa(enabled)
+        override fun setReverseDec(enabled: Boolean) = viewModel.setGuideReverseDec(enabled)
+    }
+}

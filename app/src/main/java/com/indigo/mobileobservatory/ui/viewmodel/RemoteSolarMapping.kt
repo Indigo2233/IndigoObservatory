@@ -1,5 +1,6 @@
 package com.indigo.mobileobservatory.ui.viewmodel
 
+import com.indigo.mobileobservatory.solar.fromJson
 import com.indigo.mobileobservatory.mount.MountDirection
 import com.indigo.mobileobservatory.mount.SolarSweepControl
 import com.indigo.mobileobservatory.remote.RemoteClientState
@@ -114,7 +115,7 @@ internal fun remoteSolarHardwareState(remote: RemoteClientState): SolarHardwareV
             val array = JSONArray(raw)
             buildList {
                 for (index in 0 until array.length()) {
-                    array.optJSONObject(index)?.let(SolarSlitReport::fromJson)?.let(::add)
+                    array.optJSONObject(index)?.let { SolarSlitReport.fromJson(it) }?.let(::add)
                 }
             }
         }.getOrDefault(emptyList())

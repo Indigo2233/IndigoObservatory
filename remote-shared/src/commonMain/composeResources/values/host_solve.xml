@@ -1,0 +1,12 @@
+<resources>
+    <string name="media_loading">Loading captures…</string>
+    <string name="mount_hint">Mount hint</string>
+    <string name="plate_image_library">App images</string>
+    <string name="remote_plate_solve_choose_host">Choose Host image</string>
+    <string name="remote_plate_solve_current_host">Current Host frame</string>
+    <string name="remote_plate_solve_host_note">Capture and ASTAP solving run on the Host. Only the solve result is returned.</string>
+    <string name="remote_plate_solve_no_images">No solvable images were found on the Host.</string>
+    <string name="remote_plate_solve_source">Image source</string>
+    <string name="solve">Solve</string>
+    <string name="solving">Solving…</string>
+</resources>

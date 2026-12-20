@@ -24,4 +24,7 @@ interface RemoteForegroundObservation {
     fun dispose()
 }
 
-expect fun observeRemoteForeground(onChange: (Boolean) -> Unit): RemoteForegroundObservation
+expect fun observeRemoteForeground(
+    onChange: (Boolean) -> Unit,
+    onMotionInterrupted: () -> Unit
+): RemoteForegroundObservation

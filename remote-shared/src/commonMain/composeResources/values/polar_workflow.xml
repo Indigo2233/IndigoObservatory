@@ -1,0 +1,25 @@
+<resources>
+    <string name="altitude">Altitude</string>
+    <string name="axis_altitude">Axis altitude</string>
+    <string name="axis_azimuth">Axis azimuth</string>
+    <string name="azimuth">Azimuth</string>
+    <string name="calculate">Calculate</string>
+    <string name="point_number">Point %1$d</string>
+    <string name="polar_capture_no_camera">The main camera is disconnected. Reconnect it before capturing a sample.</string>
+    <string name="polar_correction_sample">Latest correction image</string>
+    <string name="polar_exposure_out_of_range">Enter an exposure between %1$s and %2$s s.</string>
+    <string name="polar_exposure_presets">Common exposure times</string>
+    <string name="polar_exposure_seconds">Exposure (s)</string>
+    <string name="polar_exposure_value">%1$s s</string>
+    <string name="polar_recapture_sample">Capture again here</string>
+    <string name="polar_sample_details">Sample details</string>
+    <string name="polar_test_capture">Take test exposure</string>
+    <string name="result">Result</string>
+    <string name="total">Total</string>
+    <string name="polar_manual_instructions">Rotate only the RA axis between exposures. Keep declination and the tripod fixed. Uses standard atmospheric refraction.</string>
+    <string name="polar_axis_reset">Clear samples</string>
+    <string name="polar_site_latitude">Latitude (°)</string>
+    <string name="polar_site_longitude">Longitude (° east)</string>
+    <string name="polar_quality_warning">Check the measurements and mount alignment before adjusting.</string>
+    <string name="polar_camera_live">Live camera preview</string>
+</resources>

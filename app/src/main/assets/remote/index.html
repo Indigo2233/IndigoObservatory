@@ -965,6 +965,7 @@
     let lastImageKey = "";
     let lastGuideSequence = -1;
     let sequenceInputsReady = false;
+    let sequenceInputsRevision = null;
     let holdOwner = null;
     let holdDirection = null;
     let holdTimer = null;
@@ -1124,8 +1125,12 @@
         setText("focusPosition", `${s.mount.focusPosition ?? "-"}${s.mount.focusMoving ? " · 移动中" : ""}`);
         setText("mountBadge", s.mount.state === "connected" ? (s.mount.motion === "idle" ? "已连接" : s.mount.motionLabel) : s.mount.state);
         $("mountBadge").className = `badge ${s.mount.state === "connected" ? "good" : "warn"}`;
-        if (!sequenceInputsReady && s.sequence.title) {
+        if (!Number.isInteger(s.sequence.revision)) {
+          sequenceInputsReady = false;
+          sequenceInputsRevision = null;
+        } else if (!sequenceInputsReady && s.sequence.title && s.sequence.mode !== "advanced") {
           sequenceInputsReady = true;
+          sequenceInputsRevision = s.sequence.revision;
           $("sequenceTitle").value = s.sequence.title;
           $("sequenceExposure").value = s.sequence.exposureSeconds;
           $("sequenceRa").value = s.sequence.raHours;
@@ -1182,15 +1187,18 @@
     }
 
     async function applySequence() {
+      const revision = Number.isInteger(sequenceInputsRevision) ? sequenceInputsRevision : undefined;
       await post("sequence.configure", {
         title: $("sequenceTitle").value.trim(),
         raHours: Number($("sequenceRa").value),
         decDegrees: Number($("sequenceDec").value),
         exposureSeconds: Number($("sequenceExposure").value),
         gain: Math.round(Number($("sequenceGain").value)),
-        count: Math.round(Number($("sequenceCount").value))
+        count: Math.round(Number($("sequenceCount").value)),
+        ...(revision ? {expectedRevision: revision} : {})
       });
       sequenceInputsReady = false;
+      sequenceInputsRevision = null;
     }
 
     const actions = {
@@ -1210,7 +1218,12 @@
         confirmed: $("gotoConfirm").checked
       }),
       "sequence-apply": applySequence,
-      "sequence-start": () => post("sequence.start"),
+      "sequence-start": () => {
+        const revision = Number.isInteger(sequenceInputsRevision)
+          ? sequenceInputsRevision
+          : (Number.isInteger(state?.sequence?.revision) ? state.sequence.revision : undefined);
+        return post("sequence.start", revision ? {expectedRevision: revision} : {});
+      },
       "sequence-pause": () => post("sequence.pause"),
       "sequence-resume": () => post("sequence.resume"),
       "sequence-stop": () => post("sequence.stop"),

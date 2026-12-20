@@ -79,7 +79,10 @@ internal enum class RemoteCapability(val wireName: String) {
     LIVE_STACK_CONTROL("stack.control"),
     SOLAR_SCAN("solar.scan"),
     SOLAR_RECONSTRUCTION("solar.reconstruct"),
+    SOLAR_HISTORY("solar.history"),
     POLAR_SOLVE("polar.solve"),
+    POLAR_AXIS("polar.axis"),
+    POLAR_WORKFLOW("polar.workflow"),
     PLATE_SOLVE("plate.solve"),
     FILE_BROWSING("files.browse"),
     MEDIA_IMPORT("files.import"),
@@ -98,6 +101,7 @@ data class RemoteRequestContext(
     val role: RemoteSessionRole,
     val clientKind: RemoteClientKind,
     val control: RemoteControlState,
+    val cameraPanel: String? = null,
     val checkControl: () -> Boolean = { control.isController }
 )
 
