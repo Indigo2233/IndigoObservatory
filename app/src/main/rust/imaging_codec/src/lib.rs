@@ -238,6 +238,10 @@ fn ser_header(
     header[..id.len()].copy_from_slice(id);
     header[14..18].copy_from_slice(&0_u32.to_le_bytes());
     header[18..22].copy_from_slice(&color_id.to_le_bytes());
+    // Existing SER software (Siril, SER Player and this app's COMPATIBILITY
+    // reader) treats 0 as little-endian. The original SER specification defines
+    // LittleEndian as a boolean where 1 means little-endian. Keep 0 here and
+    // write little-endian samples to stay compatible with existing recordings.
     header[22..26].copy_from_slice(&0_u32.to_le_bytes());
     header[26..30].copy_from_slice(&width.to_le_bytes());
     header[30..34].copy_from_slice(&height.to_le_bytes());
@@ -2465,6 +2469,16 @@ mod tests {
         assert_eq!(parsed[5], 12);
         assert_eq!(parsed[6], 37);
         assert_eq!(parsed[8], -1);
+    }
+
+    #[test]
+    fn ser_header_uses_compatible_little_endian_flag() {
+        for pser in [false, true] {
+            let header = ser_header(pser, 0, 2, 2, 16, 1, "", "", "", 42).expect("header");
+            assert_eq!(&header[22..26], &[0, 0, 0, 0]);
+            let parsed = parse_ser_header(&header, 178 + 8).expect("parse");
+            assert_eq!(parsed[2], 0);
+        }
     }
 
     #[test]
