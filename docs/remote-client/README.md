@@ -1,6 +1,6 @@
 # 靛空台远程客户端架构与三端共用界面
 
-Android 本机、Android 远程和 Web 远程使用同一组 `remote-shared/src/commonMain` Compose 页面、状态接口和动作契约。差异通过会话状态绑定、能力声明、平台服务和少量槽位接入。Host 始终是设备控制、权限、任务、文件与观测计算的权威来源。验证范围与已确认的最终结果见[验证顺序](05-validation.md)；Android 模拟器最终结果待 1 号返回后填写。
+Android 本机、Android 远程和 Web 远程使用同一组 `remote-shared/src/commonMain` Compose 页面、状态接口和动作契约。差异通过会话状态绑定、能力声明、平台服务和少量槽位接入。Host 始终是设备控制、权限、任务、文件与观测计算的权威来源。验证范围与最终结果见[验证顺序](05-validation.md)，含 Android 模拟器 235 次执行、按 `class#method` 去重 234 项全部通过及复审 `findings=[]`。
 
 | 层次 | 共用入口 | Android 本机 | Android 远程 | Web 远程 |
 |---|---|---|---|---|
@@ -49,7 +49,7 @@ Android 本机、Android 远程和 Web 远程使用同一组 `remote-shared/src/
 - 远程查看端默认不显示私有器材、导星画面、精确观测地点、设备设置投影和原片文件；页面只读约束与 Host 授权同时生效。
 - 旧 Host 缺少 `files.preview`、`camera.preview.focus`、星图 FOV POST 或设备设置投影时，共享页按能力显示不可用或使用受限兼容路径，不把降级视为完全等价。
 - 真实相机、赤道仪、导星相机、旋转器、太阳器材、USB Hub 供电、弱网大文件、6～8 小时息屏与热稳定、Safari 18.2+ 真机和真实控制权交接属于独立现场验收。
-- 已确认的全量编译、`remote-shared` 148 项与 `app` 2221 项 JVM、星图 JS 回归、生产 Wasm `9e59a3f1035a476733ad.wasm`、严格 CSP 13/13 组和 S22 真机本机可见 Chromium 结果见[验证顺序](05-validation.md)；Android 模拟器最终结果待 1 号返回后填写。
+- 全量编译、`remote-shared` 148 项与 `app` 2221 项 JVM、星图 JS 回归、生产 Wasm `9e59a3f1035a476733ad.wasm`、严格 CSP 13/13 组、S22 真机本机可见 Chromium 与 Android 模拟器（235 次执行、去重 234 项全部通过）结果见[验证顺序](05-validation.md)；最终复审 `findings=[]`。
 
 ## 阅读顺序
 

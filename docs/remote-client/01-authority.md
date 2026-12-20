@@ -54,7 +54,7 @@
 | 画面与文件 | `main`/`stack` 对有效会话开放，`guide` 仅活动控制端；授权预览与一次性票据下载分离 | 公开画面下发后无法收回；大文件在途取消和弱网恢复需现场验证 |
 | 共享页面权限 | `GuideWorkspace`、`SequenceWorkspace`、`ObservatoryEquipmentScreen`、`ObservatoryMediaDetailScreen`、`ObservatoryTargetLibraryPage`、`StarMapPage` 等按 `canControl`/能力门控；序列确认绑定会话和修订，地点与时间面板保持内联语义 | 界面门控与 Host 校验同时存在；断线与席位交接行为由设备和浏览器验收确认 |
 
-协议与 HTTP 验证入口及已确认的编译、JVM、生产 Wasm、严格 CSP Web 与 S22 结果见[验证顺序](05-validation.md)；Android 模拟器最终结果待 1 号返回后填写。Safari 18.2+、真实相机/赤道仪/导星/旋转器/太阳器材、USB Hub 供电和 6～8 小时息屏稳定性仍属独立现场验收。
+协议与 HTTP 验证入口及最终编译、JVM、生产 Wasm、严格 CSP Web、S22 与 Android 模拟器结果见[验证顺序](05-validation.md)；Android 模拟器 235 次执行、去重 234 项全部通过，复审 `findings=[]`。Safari 18.2+、真实相机/赤道仪/导星/旋转器/太阳器材、USB Hub 供电和 6～8 小时息屏稳定性仍属独立现场验收。
 
 ## 交接规则
 

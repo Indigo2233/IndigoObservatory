@@ -1,6 +1,6 @@
 # 验证顺序与退出条件
 
-[研究索引](README.md) · 本文定义验证范围、退出条件和复测入口。模拟 Host、Android 模拟器、桌面 Chromium 与真实器材属于不同验收环境。已确认结果见本页“统一验收待填写”与“最终构建与三端验收结果”；Android 模拟器最终结果待 1 号返回后填写。
+[研究索引](README.md) · 本文定义验证范围、退出条件和复测入口。模拟 Host、Android 模拟器、桌面 Chromium 与真实器材属于不同验收环境。最终验收结果见本页“统一验收结果”与“最终构建与三端验收结果”。
 
 ## 验证范围
 
@@ -8,15 +8,15 @@
 - 应用与共享 JVM 测试、Android 仪器测试、Chromium 浏览器回归和真机现场验收。
 - 控制席位/只读隔离、目标库与媒体库、FITS 序列目录与批量操作、手机浏览跟随与光路安全、地点与时间内联面板、离线序列草稿、调速能力门控、星图 FOV/旋转器角度 Host Rust 调用、旧 Host 降级和设备安全。
 
-## 统一验收待填写
+## 统一验收结果
 
-已确认项按实际执行结果记录；Android 仪器测试与模拟器最终结果保持待填。
+最终验收与复审结果按实际执行结果记录。
 
 | 项目 | 检查重点 | 回归入口 | 结果 |
 |---|---|---|---|
-| 手机浏览跟随 | 样本超过 1 秒、拖动或切回架台跟随会暂停；手机姿态不能启用未验证光路跟随；UI 仪器测试隔离模拟器姿态节拍 | `StarMapPanelInteractionTest`、`scripts/tests/star-map-interaction.test.cjs` | JS 回归通过：退出码 0，19/19 项测试通过，99 次运行时断言，0 失败（含过期姿态暂停与恢复）；Android 仪器结果待模拟器最终结果填写 |
+| 手机浏览跟随 | 样本超过 1 秒、拖动或切回架台跟随会暂停；手机姿态不能启用未验证光路跟随；UI 仪器测试隔离模拟器姿态节拍 | `StarMapPanelInteractionTest`、`scripts/tests/star-map-interaction.test.cjs` | JS 回归通过：退出码 0，19/19 项测试通过，99 次运行时断言，0 失败（含过期姿态暂停与恢复）；Android 仪器 `r6Star` 15/15，定向用例 `phoneBrowseSwitchHasAccessibleLabelAndNeverEnablesUnverifiedOpticalFollow` 通过 |
 | 地点与时间 | 三端共用内联 `MountSiteTimePanel`，读取、应用、取消、系统返回、Escape 与全部动作可用，关闭后主语义 Owner 保持 | `MountSiteTimeAccessibilityTest`、`scripts/remote_web/test_shared_navigation.py` | 通过：app 2221 项 JVM 0 失败；Web `shared_navigation` 分组合入严格 CSP 13/13 组 |
-| 媒体编辑与 FITS | 非目录 JPG/JPEG/PNG/FIT/FITS 可编辑，本机 `onLocalEdit` 可打开可编辑 JPG；FTS 仅 Host 预览；FITS 目录隐藏单文件动作；本机批量分享/导出/移入回收站按能力启用 | `MediaParityPolicyTest`、`MediaParityWiringTest`、`MediaSolveShareInstrumentedTest` | 共享与应用 JVM 通过：`remote-shared` 148 项、`app` 2221 项，均 0 失败；Android 仪器结果待模拟器最终结果填写 |
+| 媒体编辑与 FITS | 非目录 JPG/JPEG/PNG/FIT/FITS 可编辑，本机 `onLocalEdit` 可打开可编辑 JPG；FTS 仅 Host 预览；FITS 目录隐藏单文件动作；本机批量分享/导出/移入回收站按能力启用 | `MediaParityPolicyTest`、`MediaParityWiringTest`、`MediaSolveShareInstrumentedTest` | 共享与应用 JVM 通过：`remote-shared` 148 项、`app` 2221 项，均 0 失败；Android 仪器 `r6Extra` 72/72，目录动作、只读门控及本地编辑槽位定向用例通过 |
 | 离线序列草稿 | 新增或编辑曝光保持待提交，保留 Host 修订与基线；离线脏草稿显示保留提示；修订或草稿冲突使旧确认失效 | `RemoteSequenceEditBindingTest`、`SequenceActionGuardTest`、`RemoteSequenceDraftTest` | 通过：`remote-shared` 148 项 JVM，0 失败 |
 | 调速门控 | `canSetSlewRate` 缺失时星图与拍摄不显示可选速度菜单和下拉箭头，保留当前速度读数、方向点动与松手停止；赤道仪卡片和太阳硬件页的速度芯片按能力禁用 | `StarMapSlewRateGateTest`、`StarMapSlewRateGateWiringTest`、`CapturePageSharingTest` | 通过：`remote-shared` 148 项、`app` 2221 项 JVM，均 0 失败 |
 
@@ -33,7 +33,8 @@
 | 生产 Wasm | `9e59a3f1035a476733ad.wasm`（12,083,511 字节，20:12:50） | `remote-shared/build/dist/wasmJs/productionExecutable`、`out/parity/unifyR6.log` |
 | 严格 CSP Web | 13/13 组通过，`SUMMARY failures=0` | `out/parity/uR6Web.log` 与 13 份 `out/parity/uR6-*.log` |
 | S22 真机本机可见 Chromium | 通过；独立包 `v1.2.0-sequence` build80；15 条 `[PASS]`；`parity-check.jpg` 两次打开均收到真实预览 GET HTTP 200 JPEG（8,409 字节，`X-Indigo-Frame-Count=1`），浏览器 Back 后又通过新的预览 GET 复核两次；无未捕获页面错误 | `bin/Installer/IndigoObservatory_sequence_phone_v1.2.0-sequence-build80.apk`、`out/parity/r6S22.log` |
-| Android 模拟器最终结果 | 待 1 号返回后填写 | 不预填结果或数字 |
+| Android 模拟器最终结果 | 通过：`r6Extra` 72/72、`r6Star` 15/15、`r6Rest` 117/117、`r6Push` 31/31；合计执行 235 次，按 `class#method` 去重 234 项全部通过，0 失败、0 跳过、0 负状态码 | `out/parity/r6-emulator-summary.txt`、`out/parity/r6Extra.log`、`out/parity/r6Star.log`、`out/parity/r6Rest.log`、`out/parity/r6Push.log` |
+| 最终复审与 HEAD | reviewId `cr-20261220-160811-f9ca62`，turn 3 `completed`，`findings=[]`；最终 HEAD `2d5c32d4`（`2d5c32d4f49a9f173e4d47c1d4ef2363037da305`） | `out/parity/unifyReview3.log` |
 
 ## 验收类别与重点
 
@@ -61,7 +62,6 @@ Android 仪器测试应覆盖与共享页面相关的入口、只读门控、返
 
 ## 未验收与现场边界
 
-- Android 模拟器最终测试结果（待 1 号返回后填写）。
 - Safari 18.2+、其他 iOS WasmGC/Skia 浏览器、软键盘和触摸行为的真机验证。
 - 真实相机、赤道仪、导星相机、滤镜轮、调焦器、旋转器（含角度映射与校准迁移）、电源盒、太阳器材和 USB Hub 供电。
 - 真实网络下的接管、旧命令拒绝、弱网大文件、在途下载取消、长时间息屏 6～8 小时、热稳定性和热点切换。

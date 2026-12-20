@@ -46,4 +46,4 @@ Android 本机由 `ObservatoryShell`/`CameraScreen` 组织会话与返回；Andr
 - **离线简单序列草稿**：`ObservatorySequenceScreen` 的 `pendingSimpleEdit` 把 Host 修订和基线草稿与用户编辑分开保存；新增或修改曝光后草稿保持 pending，失去连接且仍有未提交修改时显示离线保留提示，不隐式上传。回归入口为 `RemoteSequenceEditBindingTest`、`SequenceActionGuardTest` 和 `RemoteSequenceDraftTest`。
 - **地点与时间内联面板**：三端共用 `SharedMountControlScreen` 的 `MountSiteTimePanel`。它保留读取、应用、取消、Back/Escape 与能力门控，不创建 Dialog 层，避免 Compose Web 关闭模态层时解除主语义 Owner。
 - **仍保留的独立代码**：`ObservatoryShell`/`CameraScreen` 的本机壳层和旧版远程兼容路径、Host 的 `RemoteObservatoryController`/`RemoteHttpServer`/端点/驱动/前台服务、Android 的 WebView、文件/MediaStore/通知/权限适配，以及 Web 的 iframe、浏览器下载/上传和无 Rust 适配。共享页面减少重复布局，并未消除所有平台实现。
-- **验证边界**：已确认的编译、JVM、生产 Wasm、严格 CSP Web 与 S22 结果见[验证顺序](05-validation.md)；Android 模拟器最终结果待 1 号返回后填写。
+- **验证边界**：最终编译、JVM、生产 Wasm、严格 CSP Web、S22 与 Android 模拟器结果见[验证顺序](05-validation.md)；Android 模拟器 235 次执行、去重 234 项全部通过，复审 `findings=[]`。

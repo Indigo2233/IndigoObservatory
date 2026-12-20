@@ -44,5 +44,5 @@ Android 本机和 Android 远程的后期叠加入口复用本机已有 Android/
 ## 计算与验证边界
 
 - Rust 生产计算位于 `app/src/main/rust`：`observatory_domain`（含星图 FOV、序列模型/评估）、`planetary_stack`（焦点/亮度/画质）、`phd2_guiding`、`dwt_stack`、`solar_scan`/`mjsolex` 等。Android 经 JNI 调用，Host 远程接口在同机进程中调用。
-- 验证范围、命令和退出条件见[验证顺序](05-validation.md)；已确认的编译、JVM、生产 Wasm、Web 与 S22 结果见该页，Android 模拟器最终结果待 1 号返回后填写。
+- 验证范围、命令和退出条件见[验证顺序](05-validation.md)；最终编译、JVM、生产 Wasm、Web、S22 与 Android 模拟器（235 次执行、去重 234 项全部通过）结果及复审 `findings=[]` 见该页。
 - 真机对焦读数、ROI 推荐、星图方向传感器、真实解析/极轴/太阳结果、调速硬件行为和浏览器弱网内存仍需现场验收。
