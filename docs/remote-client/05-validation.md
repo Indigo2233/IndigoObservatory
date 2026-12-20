@@ -2,7 +2,58 @@
 
 [研究索引](README.md) · 新旧版本分开记录。模拟 Host、模拟器与连接器材的真机是三种不同的验收环境。
 
-## 2026-12-20 Web 远控 P1 复验
+## 合并后待验收
+
+2026-12-20 以 PR #50 合并提交 `9e0c2cb` 为基线核对源码与分项日志。`review2.log` 已在提交 `bffa2ab6d300b283ffe3990a570b992ddce9e941` 上确认 `review1.log` 六项修复全部通过且无新发现；共享模块 114 项 JVM 测试通过；`instrument3.log` 的星图面板 14 项和 NINA 往返 1 项（共 15 项）通过。旧包 S22/Chromium 结果保留为历史；新一轮构建完成后补充最终结果。以下记录仍为分项证据，**尚未形成统一构建后的最终验收结论，不宣称最终通过**；应用 JVM、完整仪器测试、Chromium 全量、Safari 与真机长时验收仍待完成。复测时应记录提交、APK SHA-256、浏览器实际加载的 Wasm 文件名和设备。
+
+### 2026-12-20 已取得的分项里程碑
+
+| 项目 | 实际结果 | 覆盖范围与限制 |
+|---|---|---|
+| Rust `planetary_stack` | `out/parity/rust2.log`：17/17 通过，0 失败 | 覆盖焦点星点 HFD、预览亮度 16 位通道权重与上限、画质 ROI、取消等；只代表该 crate |
+| Rust `observatory_domain` | `out/parity/domain1.log`：42/42 通过，0 失败 | 覆盖目镜真实视场/放大倍率、传感器 FOV 与 binning、无效几何拒绝等；只代表该 crate |
+| 共享模块 JVM 测试 | 共享模块 114 项通过，0 失败、0 错误、0 跳过 | 覆盖共享协议、状态、媒体、导航、设备设置与星图等测试；应用 JVM 与仪器测试未完成，不能替代整体验收 |
+| 仪器分项（`instrument3.log`） | 星图面板 14 项 + NINA 往返 1 项，共 15 项通过（`OK (15 tests)`） | 覆盖 `StarMapPanelInteractionTest` 14 项（含按住跨空闲截止后松开重新计时、面板锁定、竖屏大字体、目标卡与无障碍）及 `SequencePortraitUsabilityTest.importAndExportDesktopSequence` 1 项；该结果对应 `bffa2ab` 后的星图按下/松开计时修复，不能替代新一轮完整构建与全量仪器验收 |
+| S22 独立包（旧包，历史） | `v1.2.0-sequence` build 80；APK SHA-256 `986546F0A1DE3EA2D3C781E4266892C772D68CC5164A32A085B02EF363FD476E`；浏览器 Wasm `b50308c8275a411da63b.wasm` | 旧包在初审源码构建期间生成，早于 `review1` 六项修复。`out/parity/live6.log` 验证五个工作区、控制申请/释放、两次 JPEG 授权预览与返回、赤道仪详情返回和无未捕获页面错误；历史结果不代表复审后源码或新一轮构建通过 |
+| Chromium 业务组（旧包，历史） | `out/parity/webS22.log`：11/12 组通过 | 旧包 `media_frames` 失败，等待连续 `prev` 帧 98 超时；通过组为赤道仪、竖屏、拍摄面板、媒体上传、观测工具、序列叠加、极轴采样、导星叠加详情、高级序列、太阳重建和空闲重绘。当前源码已补 `rememberUpdatedState` 等修复与回归测试，待复测，不能记为通过 |
+| `review1.log` / `review2.log` | `review2.log` 对 `bffa2ab6d300b283ffe3990a570b992ddce9e941` 复核确认 6 项 findings 全部修复，无新发现 | 2 项 P1、4 项 P2；属于源码复审结论，不替代应用 JVM、仪器、浏览器或真机验收 |
+
+`live6.log` 的旧包 S22 阶段已完成：二维码与会话验证、页面加载与共享工作区导航、控制申请与释放、Capture/Media/Equipment/Tools 工作区、赤道仪详情进入与返回、星图仅显式导航后渲染、控制释放后的只读提示。`parity-check.jpg` 连续打开两次，每次经真实 `GET /api/v1/files/{id}/preview?frame=0` 返回 HTTP 200 JPEG（8,409 字节，`X-Indigo-Frame-Count=1`），播放器可见且无错误；浏览器返回后再次验证两次预览 GET，随后完成赤道仪返回与只读提示检查。该结果属于旧包历史，复审后需在统一包上复测；共享模块 114 项测试通过，应用 JVM 与完整仪器测试仍未完成。
+
+`instrument3.log` 在当前源码修复后的仪器分项中通过 15 项：`StarMapPanelInteractionTest` 14 项和 `SequencePortraitUsabilityTest.importAndExportDesktopSequence` 1 项。星图面板覆盖按下跨空闲截止、松开重新计时、空白点击、锁定、目标卡显示与无障碍语义；NINA 项完成桌面序列文件往返。星图按下/松开计时修复包括：移除 Android `StarMapScreen` 外层重复 `pointerInput` 观察，由共享 `StarMapPage` 的 `PointerEventPass.Initial` 监听统一发出 `onHudPointerStateChange(pressed)`，Android 本机与远程星图页据此更新 `hudPointerActive` 并参与 4 秒空闲定时器判断。旧包分项历史保留，新一轮构建的完整结果待补。
+
+### `review1.log` 六项修复复审结果（`review2.log` 已通过）
+
+`review2.log` 在提交 `bffa2ab6d300b283ffe3990a570b992ddce9e941` 上重新核对六项修复，结论为全部修复且无新发现。以下为实现摘要，复审结论不替代构建与设备验收。
+
+1. **P1 Tools 与 Media 后期任务互相劫持**：`RemoteWorkspaceNavigation` 按来源分流，Tools 只复用无来源任务，Media 只复用当前工作区中稳定文件 ID 相同的页面并绑定 `ObservatoryMediaItem`；相关导航回归测试已补。
+2. **P1 媒体逐帧回调为首次组合旧值**：`ObservatoryMediaPlayer` 使用 `rememberUpdatedState`，`RepeatableMediaButton` 与滑块读取最新回调和启用状态；`test_media_frames.py` 覆盖连续逐帧、长按和滑块定位。
+3. **P2 媒体列表未过滤不可编辑类型**：`ObservatoryMediaScreen` 和 `RemoteMediaEditor` 共同使用 `mediaKindSupportsClientEdit`，只允许 JPG/JPEG/PNG/FIT/FITS；媒体列表、菜单、点击与缓存创建前均有守卫。
+4. **P2 旋转器保存失败留下未说明部分修改**：Host 将保存拆为 `stepsPerDegree`、`reversed`、可选 `hold`，每条命令前后校验原设备和读回，失败、换机、断开或撤权返回 `PARTIAL`/`READBACK`；设备设置页显示已应用字段和当前读回，新增 `RemoteEquipmentSaveExecutionTest`。
+5. **P2 Android 远程星图未接入方向传感器**：`MainActivity` 用 `ProvideAndroidStarMapPlatform` 包裹共享远程工作区，适配器经 `LocalStarMapPlatform` 提供方向传感器、主线程采样与销毁清理。
+6. **P2 远程星图未接入连接相机光学几何**：`RemoteWorkspaceApp` 传入 `starMapConnectedOptics`，`ObservatoryStarMapScreen` 经 `withSessionGeometry` 合并会话相机与板解提示，覆盖断开、实测 hints、目录精确匹配和未知几何。
+
+### 当前源码需要覆盖的复测项
+
+- **导航与来源**：Android 本机、Android 远程与 Web 的共享导航栈、太阳标签、媒体文件参数、Tools/Media 后期分流、页面返回与候选草稿保留。
+- **媒体与后期**：Host `/api/v1/files/{id}/preview?frame=N` 的 JPEG/PNG/FITS/SER/PSER/MP4（另支持 WebP）预览、`files.preview` 门控、旧 Host 静态图片回退、独立一次性票据；Android 槽位下载授权副本、编辑类型过滤、SER/PSER 后期叠加、任务缓存从打开/离页/撤权/任务中到完成删除的生命周期，以及页内 `PlayerScreen`。Web 不显示编辑与后期入口。
+- **星图 FOV、对焦与授权**：活动控制下的 `POST /api/v1/star-map/fov`（同源 JSON、8,192 字符上限）调用 Rust `optics.computeFov`；Android 本机走 JNI，Android 远程与 Web 走 Host RPC；`GET /api/v1/focus/preview` 经 Rust `planetary_stack` 按精确主画面序号和 ROI 测量并受 `camera.preview.focus` 门控；只读端、失效授权和跨源 JSON 必须被拒绝。
+- **设备设置与安全**：旋转器分步保存、`PARTIAL`/`READBACK` 显示、设备更换或撤权时不停留在“成功”；系统 USB 授权留在 Host；观看端字段裁剪、控制席位接管和票据一次性约束不回退。
+- **平台能力差异**：Android 本机/远程使用 WebView 与平台槽位；Web 使用同源 iframe、Compose Wasm，无 Rust Wasm/编辑/后期槽位；Android 方向传感器、缓存与 Stellarium 消息分别验证。恢复重连不自动夺回控制权，断线后由 Host 租约独立停止人工运动。
+
+### 统一复测顺序
+
+| 优先顺序 | 复测环境和操作 | 通过条件 |
+|---|---|---|
+| 1. 统一包与 `webS22` 失败项 | 在统一提交的同一构建上安装 Android 包，并用 Chromium 连接局域网 Host；重跑 `media_frames` 的连续下一帧/上一帧、长按、滑块、暂停与撤权后停止 | `media_frames` 由失败转为通过；五个工作区、赤道仪详情、控制释放与两次 JPEG 双开返回保持通过；记录构建提交、APK 哈希和实际 Wasm |
+| 2. 星图 FOV 与对焦 | 分别用 Android 本机、Android 远程和 Web 打开星图视场与拍摄对焦；比较本机 JNI 与 Host `POST /api/v1/star-map/fov` / `GET /api/v1/focus/preview`；在只读、无控制权、旧 Host、跨源和无效几何下检查 | 只有活动控制端可调用受控接口；FOV 与对焦读数来自 Rust/Host 路径，Web 无本地 Rust/JS 回退；旧 Host/缺能力明确不可用；真实相机对焦和传感器/缓存行为另记录真机结果 |
+| 3. 媒体与后期副本 | Android 远程从 Media/Tools 进入 SER/PSER 后期叠加与受支持静态图编辑；打开结果、返回、离页并覆盖空闲、运行中、导出中和撤权；Web 检查入口 | 列表/编辑器只显示允许类型，Tools 与 Media 使用各自来源；离页后任务结束再释放任务缓存，页内可打开结果；Web 显示不支持，不进入实时或本地 Rust 计算 |
+| 4. 运动安全与设备设置 | 先在模拟器材，再在有人值守且可立即急停时接真实架台；测试指针移出、失焦、切页、断网和另一端接管，覆盖旋转器分步保存失败/换机/撤权 | 记录最后续租、Host 停止动作和实际停机时间；旧控制端不能恢复运动；设置失败显示部分应用/读回或设备变化提示 |
+| 5. 预览、权限与长时运行 | 同源/跨源、只读/控制端、旧 Host 与当前 Host；局域网与热点各测试单控制端加多个观看端、弱网大文件、USB 拔插、息屏 6～8 小时 | 授权预览与原片票据分离，观看端拿不到私有字段；断线恢复不重复执行任务；文件完整、热状态与供电稳定 |
+
+本轮文档更新按最新源码和上述实际日志核对，没有重新运行完整构建、应用 JVM、AndroidTest、Chromium 全量、Safari 或真机长时测试。共享模块 114 项测试与 `instrument3.log` 15 项分项已通过，应用 JVM 与完整仪器测试仍待完成；待统一复测完成后再更新本表，不以分项通过代替最终验收。
+
+## 2026-12-20 Web 远控 P1 复验（历史）
 
 本轮从 `fa6643fb` 继续，Android 版本号仍为 80。下方的首轮记录和 12 月 19 日发布记录均为历史数据。
 
@@ -29,7 +80,7 @@
 
 现场验收仍包括 S22、Safari、真实相机与赤道仪、USB Hub、断网后物理停机、弱网大文件和 6 至 8 小时息屏。客户端离线修图是独立选项，本次未实现。
 
-## 2026-12-20 首轮验证记录（P1 补齐前）
+## 2026-12-20 首轮验证记录（P1 补齐前，历史）
 
 基于 `fa6643fb`，保留版本号 80，未发布。测试所用模拟器为 Android 14 / API 34 x86_64。浏览器使用真实 Chromium、生产 Compose Wasm、同源 CSP 与回环模拟 Host，不发命令到实物。
 
@@ -106,6 +157,7 @@ Windows 下先加载本机 Android 工具链，确认 JDK、SDK、NDK 和 Rust �
 python -B scripts/remote_web/test_idle_redraw.py
 python -B scripts/remote_web/test_capture_panel.py
 python -B scripts/remote_web/test_media_upload.py
+python -B scripts/remote_web/test_media_frames.py
 python -B scripts/remote_web/test_observing_tools.py
 python -B scripts/remote_web/test_sequence_stack.py --safety
 python -B scripts/remote_web/test_polar_samples.py
@@ -114,6 +166,8 @@ python -B scripts/remote_web/test_advanced_sequence.py
 python -B scripts/remote_web/test_solar_reconstruction.py
 .\Build.ps1 -NonCommercial
 ```
+
+Rust 模块测试在统一提交上重跑并分别保存日志，当前分项记录为 `out/parity/rust2.log`（`planetary_stack` 17/17）和 `out/parity/domain1.log`（`observatory_domain` 42/42）；对应命令以工程构建脚本和 Cargo 清单为准。
 
 本轮的 Android 编译、JVM 测试和模拟器安装包在同一次 Gradle 调用中使用 `-PemulatorTest=true -PstellariumNonCommercial=true -PsequenceEnabled=true`，并追加 `:app:assembleDebug :app:assembleDebugAndroidTest`。在空闲的测试 AVD 上安装二者，使用 AndroidJUnitRunner 运行以下类。ARM64 本地包和 x86_64 模拟器包不能互相替代。
 
@@ -126,8 +180,9 @@ python -B scripts/remote_web/test_solar_reconstruction.py
 
 ### 未验收
 
-- S22、Safari、实体相机/赤道仪/导星与太阳器材、弱网大文件、USB Hub 供电、连续 6 至 8 小时息屏与热稳定性。真实架台测试必须有人值守并能立即停止。单反 Live View 接入滤镜轮后切换滤镜和复位的回调恢复路径尚未验证，需要单独观察是否持续出帧。
-- 共享页面未覆盖的原生能力见 [本轮边界](README.md#当前实现与后续研究项的边界)。未执行发布、真机覆盖或 `codexreview-loop`。
+- 应用 JVM 测试、完整仪器测试、新一轮构建的 Android 最终包、Chromium 业务组（尤其 `media_frames`）、Safari 与真机验收仍待完成。共享模块 114 项测试、`instrument3.log` 15 项分项与 `review2` 源码复审已通过；旧包 S22 `v1.2.0-sequence` build 80、`live6.log` 与 `webS22.log` 保留为历史证据，不能代替统一提交验收。
+- Safari 18.2+ 真机、S22/真实相机/赤道仪/导星与太阳器材、弱网大文件、USB Hub 供电、连续 6 至 8 小时息屏与热稳定性。真实架台测试必须有人值守并能立即停止。单反 Live View 接入滤镜轮后切换滤镜和复位的回调恢复路径尚未验证，需要单独观察是否持续出帧。
+- 共享页面未覆盖的原生能力见[三端差距](README.md#pr-50-合并后的差距与本轮变化)。
 
 ## 2026-12-19 历史验证（不计入本轮）
 
@@ -196,7 +251,7 @@ python -B scripts/remote_web/test_solar_reconstruction.py
 4. 影像浏览、一次性下载和上传已有自动化覆盖。继续测浏览器保存大文件、弱网、断点需求与磁盘不足。
 5. 可选本地修图。先对齐一条 16 位处理链再评估 Rust Wasm。该任务不阻塞前四批。
 
-每批都应由现有 Android 操作和结果作为回归基线。达到功能、权限、安全和离线要求后再切换默认入口。任一批出现旧控制者还能写入、隐私泄露、手动运动不能可靠停止、重复执行或原片损坏时，保留已验证路径并关闭受影响能力。回退版本仍需遵守单控制席位。
+每批都应由现有 Android 操作和结果作为回归基线。默认远程入口已使用共享工作区。任一批出现旧控制者还能写入、隐私泄露、手动运动不能可靠停止、重复执行或原片损坏时，保留已验证路径并关闭受影响能力。回退版本仍需遵守单控制席位。
 
 ## 可复用的现有测试
 

@@ -145,6 +145,11 @@ def exercise(page, host, artifacts):
     page.click(old_apply.x, old_apply.y)
     click(*LABELS_CLAIM)
     expect(*LABELS_RELEASE)
+    # Releasing control hides the writable panel and reclaiming rebuilds the
+    # authority-scoped workspace with Capture selected. Re-enter ROI to verify
+    # the old 320x320 draft cannot be submitted.
+    click("裁切区域", "ROI")
+    expect("4×4")
     expect("480x480")
     click(*apply)
     if host.state.snapshot_commands(since_seq=count):
@@ -193,8 +198,28 @@ def exercise(page, host, artifacts):
     if not page.find_target(("拍摄设置", "Capture settings"), exact=True):
         print("[INFO] Portrait settings have stale AX labels immediately after dialog dismissal.")
     page.click(portrait_settings.x, portrait_settings.y)
-    time.sleep(.5)
-    click("图像", "Image")
+
+    def settled_click(*labels, timeout=5.0):
+        deadline = time.monotonic() + timeout
+        previous = None
+        stable_since = 0.0
+        while time.monotonic() < deadline:
+            item = page._find_via_axtree(labels, exact=True) or page.find_target(labels, exact=True)
+            if item is not None:
+                box = (round(item.left, 1), round(item.top, 1), round(item.width, 1), round(item.height, 1))
+                if box == previous:
+                    if time.monotonic() - stable_since >= .6:
+                        page.click(item.x, item.y)
+                        time.sleep(.2)
+                        return item
+                else:
+                    previous = box
+                    stable_since = time.monotonic()
+            time.sleep(.12)
+        raise TimeoutError(f"Bottom sheet target did not settle: {list(labels)}")
+
+    settled_click("图像", "Image")
+    expect("翻转/旋转", "Flip/Rot")
     click("0°")
     expect("90°")
     page.screenshot(artifacts / "portrait-image.png")

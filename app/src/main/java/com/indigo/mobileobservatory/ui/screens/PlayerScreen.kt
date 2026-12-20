@@ -20,7 +20,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
@@ -34,7 +33,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
@@ -67,6 +65,7 @@ import com.indigo.mobileobservatory.media.MediaRename
 import com.indigo.mobileobservatory.media.MediaTrash
 import com.indigo.mobileobservatory.media.MediaUsageRegistry
 import com.indigo.mobileobservatory.ui.components.Lp750Credit
+import com.indigo.mobileobservatory.ui.components.ObservatoryMediaPlayer
 import com.indigo.mobileobservatory.mount.MountCoordinates
 import com.indigo.mobileobservatory.recording.SERReader
 import com.indigo.mobileobservatory.recording.MediaLibrary
@@ -93,44 +92,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import java.io.File
 import org.json.JSONObject
 import kotlin.math.pow
-
-@Composable
-private fun RepeatableIconButton(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    description: String,
-    onTap: () -> Unit,
-    onRepeat: () -> Unit,
-    size: androidx.compose.ui.unit.Dp = 36.dp,
-    iconSize: androidx.compose.ui.unit.Dp = 20.dp
-) {
-    val scope = rememberCoroutineScope()
-    var repeatJob by remember { mutableStateOf<Job?>(null) }
-
-    Box(
-        modifier = Modifier
-            .size(size)
-            .pointerInput(Unit) {
-                detectTapGestures(
-                    onPress = {
-                        onTap()
-                        repeatJob = scope.launch {
-                            delay(300)
-                            while (true) {
-                                onRepeat()
-                                delay(33)
-                            }
-                        }
-                        tryAwaitRelease()
-                        repeatJob?.cancel()
-                        repeatJob = null
-                    }
-                )
-            },
-        contentAlignment = Alignment.Center
-    ) {
-        Icon(icon, description, tint = Color.White, modifier = Modifier.size(iconSize))
-    }
-}
 
 // Preserve source compatibility for screens that previously imported these UI types.
 typealias VideoFileInfo = com.indigo.mobileobservatory.recording.VideoFileInfo
@@ -204,7 +165,9 @@ fun PlayerScreen(
     onFramesEdited: (File) -> Unit = {},
     isRecordingFile: (File) -> Boolean = { it.absoluteFile == excludeFile?.absoluteFile },
     remoteClient: RemoteClientController? = null,
-    onRemotePlateSolve: ((RemoteFileEntry) -> Unit)? = null
+    onRemotePlateSolve: ((RemoteFileEntry) -> Unit)? = null,
+    /** Downloaded copy for playback or optional editing. Hides local rename, delete and solve. */
+    detached: Boolean = false
 ) {
     // Orientation belongs to CameraScreen's navigation owner. Mutating it again here,
     // especially during disposal, can request a second Activity configuration change.
@@ -626,6 +589,7 @@ fun PlayerScreen(
                 recordingsDir = recordingsDir,
                 excludeFile = excludeFile,
                 onBack = leaveFile,
+                detached = detached,
                 onNavigateUp = onNavigateUp,
                 waitingForMediaLease = readyLeaseRevision != leaseRevision || selectedMediaLease == null,
                 deletingFile = deletingFile,
@@ -765,7 +729,8 @@ private fun PlaybackView(
     onReacquireRenameLease: () -> Unit = {},
     onNavigateUp: (() -> Unit)? = null,
     onImageExported: () -> Unit = {},
-    onViewExported: (File) -> Unit = {}
+    onViewExported: (File) -> Unit = {},
+    detached: Boolean = false
 ) {
     val isImage = fileInfo.format.equals("JPG", true) ||
                   fileInfo.format.equals("JPEG", true) ||
@@ -789,14 +754,74 @@ private fun PlaybackView(
             onReleaseRenameLease = onReleaseRenameLease,
             onReacquireRenameLease = onReacquireRenameLease,
             externalUp = onNavigateUp != null,
+            detached = detached,
             onExported = onImageExported,
             onViewExported = onViewExported
+        )
+        return
+    }
+    if (fileInfo.format.equals("MP4", true)) {
+        val context = LocalContext.current
+        val exit = onNavigateUp ?: onBack
+        BackHandler { exit() }
+        val backLabel = stringResource(if (onNavigateUp != null) R.string.external_media_up else R.string.back)
+        LaunchedEffect(fileInfo.file) { openMp4(context, fileInfo.file) }
+        ObservatoryMediaPlayer(
+            image = null,
+            imageDescription = fileInfo.name,
+            frameIndex = 0,
+            frameCount = 1,
+            playing = false,
+            canPlay = false,
+            loading = false,
+            error = null,
+            onTogglePlay = {},
+            onSeek = {},
+            onStep = {},
+            modifier = Modifier.fillMaxSize(),
+            header = {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xCC000000))
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = exit) {
+                        Icon(Icons.Default.ArrowBack, backLabel, tint = Color.White)
+                    }
+                    Text(
+                        fileInfo.name,
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        maxLines = 1,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (!detached) {
+                        IconButton(onClick = onDelete) {
+                            Icon(Icons.Default.Delete, stringResource(R.string.delete), tint = Color(0xFFFF6B6B))
+                        }
+                    }
+                }
+            },
+            placeholder = {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Button(onClick = { openMp4(context, fileInfo.file) }) {
+                        Text(stringResource(R.string.play))
+                    }
+                }
+            },
+            playerTestTag = "media-player-mp4"
         )
         return
     }
 
     val reader = remember { SERReader(fileInfo.file) }
     var isOpened by remember { mutableStateOf(false) }
+    var openFinished by remember { mutableStateOf(false) }
     var isPlaying by remember { mutableStateOf(false) }
     var currentFrame by rememberSaveable { mutableIntStateOf(0) }
     var bitmap by remember { mutableStateOf<Bitmap?>(null) }
@@ -816,7 +841,12 @@ private fun PlaybackView(
         openJob = scope.launch(Dispatchers.IO) {
             try {
                 val opened = reader.open()
-                withContext(Dispatchers.Main) { if (!readerClosed) isOpened = opened }
+                withContext(Dispatchers.Main) {
+                    if (!readerClosed) {
+                        isOpened = opened
+                        openFinished = true
+                    }
+                }
                 if (opened && isActive && !readerClosed) {
                     withContext(Dispatchers.Main) {
                         totalFrames = reader.header?.frameCount ?: 0
@@ -981,170 +1011,67 @@ private fun PlaybackView(
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(Color(0xCC000000))
-                .padding(horizontal = 4.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(onClick = {
-                closeThen(onNavigateUp ?: onBack)
-            }) {
-                Icon(Icons.Default.ArrowBack, stringResource(if (onNavigateUp != null) R.string.external_media_up else R.string.back), tint = Color.White)
-            }
-            Text(
-                fileInfo.name,
-                color = Color.White,
-                fontSize = 13.sp,
-                maxLines = 1,
-                modifier = Modifier.weight(1f)
-            )
-            if (onStackFile != null && (fileInfo.format.equals("SER", true) || fileInfo.format.equals("PSER", true))) {
-                IconButton(onClick = { pauseThen { onStackFile(fileInfo.file) } }, enabled = !readerClosed && !navigationPending) {
-                    Icon(Icons.Default.Layers, stringResource(R.string.stack_planetary), tint = Color.White)
-                }
-            }
-            if (onSolarScanFile != null && fileInfo.format.equals("SER", true)) {
-                IconButton(
-                    onClick = { pauseThen { onSolarScanFile(fileInfo.file) } },
-                    enabled = !readerClosed && !navigationPending
-                ) {
-                    Icon(
-                        Icons.Default.WbSunny,
-                        stringResource(R.string.solar_scan_reconstruct),
-                        tint = Color.White
-                    )
-                }
-            }
-            IconButton(onClick = {
-                closeThen(onDelete)
-            }) {
-                Icon(Icons.Default.Delete, stringResource(R.string.delete), tint = Color(0xFFFF6B6B))
-            }
-        }
-        if (isOpened && !readerClosed) {
-            val h = reader.header
-            val recFps = reader.recordedFps
-            val fpsStr = if (recFps > 0) " %.0ffps".format(recFps) else ""
-            Text(
-                "${h?.width}x${h?.height} ${h?.pixelDepth}bit ${h?.frameCount}f$fpsStr" +
-                    if (h?.isPSER == true) " PSER" else " SER",
-                color = Color.White.copy(alpha = 0.7f), fontSize = 11.sp,
-                fontFamily = FontFamily.Monospace, modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
-            )
-        }
-
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
-            contentAlignment = Alignment.Center
-        ) {
-            val bmp = bitmap
-            if (bmp != null) {
-                Image(
-                    bitmap = bmp.asImageBitmap(),
-                    contentDescription = stringResource(R.string.frame_desc, currentFrame),
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else if (!isOpened) {
-                Text(stringResource(R.string.failed_to_open_file), color = Color.Red, fontSize = 14.sp)
-            } else {
-                CircularProgressIndicator(color = Color.White, modifier = Modifier.size(32.dp))
-            }
-        }
-
-        if (isOpened && totalFrames > 0) {
-            Column(
+    val backLabel = stringResource(if (onNavigateUp != null) R.string.external_media_up else R.string.back)
+    val metadataText = if (isOpened && !readerClosed) {
+        val h = reader.header
+        val recFps = reader.recordedFps
+        val fpsStr = if (recFps > 0) " %.0ffps".format(recFps) else ""
+        "${h?.width}x${h?.height} ${h?.pixelDepth}bit ${h?.frameCount}f$fpsStr" +
+            if (h?.isPSER == true) " PSER" else " SER"
+    } else ""
+    ObservatoryMediaPlayer(
+        image = bitmap?.asImageBitmap(),
+        imageDescription = stringResource(R.string.frame_desc, currentFrame),
+        frameIndex = currentFrame,
+        frameCount = totalFrames,
+        playing = isPlaying,
+        canPlay = totalFrames > 1,
+        loading = bitmap == null && !(openFinished && !isOpened),
+        error = if (openFinished && !isOpened) stringResource(R.string.failed_to_open_file) else null,
+        onTogglePlay = { togglePlay() },
+        onSeek = { seekTo(it) },
+        onStep = { delta -> seekTo(currentFrame + delta) },
+        modifier = Modifier.fillMaxSize(),
+        subtitle = metadataText,
+        header = {
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(Color(0xCC000000))
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .padding(horizontal = 4.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Slider(
-                    value = currentFrame.toFloat(),
-                    onValueChange = { seekTo(it.toInt()) },
-                    onValueChangeFinished = {},
-                    valueRange = 0f..(totalFrames - 1).toFloat().coerceAtLeast(0f),
-                    modifier = Modifier.fillMaxWidth().height(24.dp),
-                    colors = SliderDefaults.colors(
-                        thumbColor = Color.White,
-                        activeTrackColor = MaterialTheme.colorScheme.primary,
-                        inactiveTrackColor = Color.White.copy(alpha = 0.3f)
-                    )
+                IconButton(onClick = { closeThen(onNavigateUp ?: onBack) }) {
+                    Icon(Icons.Default.ArrowBack, backLabel, tint = Color.White)
+                }
+                Text(
+                    fileInfo.name,
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    modifier = Modifier.weight(1f)
                 )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        RepeatableIconButton(
-                            icon = Icons.Default.FastRewind,
-                            description = stringResource(R.string.rewind),
-                            onTap = { seekTo(currentFrame - 20) },
-                            onRepeat = { seekTo(currentFrame - 20) },
-                            size = 36.dp,
-                            iconSize = 20.dp
-                        )
-                        RepeatableIconButton(
-                            icon = Icons.Default.SkipPrevious,
-                            description = stringResource(R.string.prev_frame),
-                            onTap = { seekTo(currentFrame - 1) },
-                            onRepeat = { seekTo(currentFrame - 1) },
-                            size = 36.dp,
-                            iconSize = 20.dp
-                        )
-                        IconButton(
-                            onClick = { togglePlay() },
-                            modifier = Modifier.size(44.dp)
-                        ) {
-                            Icon(
-                                if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                if (isPlaying) stringResource(R.string.pause) else stringResource(R.string.play),
-                                tint = Color.White,
-                                modifier = Modifier.size(28.dp)
-                            )
-                        }
-                        RepeatableIconButton(
-                            icon = Icons.Default.SkipNext,
-                            description = stringResource(R.string.next_frame),
-                            onTap = { seekTo(currentFrame + 1) },
-                            onRepeat = { seekTo(currentFrame + 1) },
-                            size = 36.dp,
-                            iconSize = 20.dp
-                        )
-                        RepeatableIconButton(
-                            icon = Icons.Default.FastForward,
-                            description = stringResource(R.string.forward),
-                            onTap = { seekTo(currentFrame + 20) },
-                            onRepeat = { seekTo(currentFrame + 20) },
-                            size = 36.dp,
-                            iconSize = 20.dp
-                        )
+                if (onStackFile != null && (fileInfo.format.equals("SER", true) || fileInfo.format.equals("PSER", true))) {
+                    IconButton(onClick = { pauseThen { onStackFile(fileInfo.file) } }, enabled = !readerClosed && !navigationPending) {
+                        Icon(Icons.Default.Layers, stringResource(R.string.stack_planetary), tint = Color.White)
                     }
-
-                    Text(
-                        stringResource(R.string.frame_counter, currentFrame + 1, totalFrames),
-                        color = Color.White.copy(alpha = 0.8f),
-                        fontSize = 12.sp,
-                        fontFamily = FontFamily.Monospace
-                    )
+                }
+                if (onSolarScanFile != null && fileInfo.format.equals("SER", true)) {
+                    IconButton(
+                        onClick = { pauseThen { onSolarScanFile(fileInfo.file) } },
+                        enabled = !readerClosed && !navigationPending
+                    ) {
+                        Icon(Icons.Default.WbSunny, stringResource(R.string.solar_scan_reconstruct), tint = Color.White)
+                    }
+                }
+                if (!detached) {
+                    IconButton(onClick = { closeThen(onDelete) }) {
+                        Icon(Icons.Default.Delete, stringResource(R.string.delete), tint = Color(0xFFFF6B6B))
+                    }
                 }
             }
         }
-    }
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -1164,6 +1091,7 @@ private fun ImageViewScreen(
     onReleaseRenameLease: () -> Unit = {},
     onReacquireRenameLease: () -> Unit = {},
     externalUp: Boolean = false,
+    detached: Boolean = false,
     onExported: () -> Unit = {},
     onViewExported: (File) -> Unit = {}
 ) {
@@ -1731,7 +1659,7 @@ private fun ImageViewScreen(
                         modifier = Modifier.semantics { contentDescription = context.getString(if (editing) R.string.media_edit_done else R.string.media_edit_action) })
                 }
             }
-            if (!editing) {
+            if (!editing && !detached) {
                 IconButton(onClick = {
                     fileToRename = fileInfo.file
                     renameText = fileInfo.name.substringBeforeLast('.', fileInfo.name)
@@ -1747,7 +1675,7 @@ private fun ImageViewScreen(
         }
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (!editing) TextButton(onClick = { leaveImage(onSolve) }, enabled = !exporting) {
+            if (!editing && !detached) TextButton(onClick = { leaveImage(onSolve) }, enabled = !exporting) {
                 Icon(Icons.Default.Search, null, tint = ObservatoryTheme.colors.onImage)
                 Spacer(Modifier.width(6.dp))
                 Text(stringResource(R.string.plate_solve), color = ObservatoryTheme.colors.onImage,

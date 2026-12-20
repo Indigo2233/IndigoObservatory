@@ -125,6 +125,14 @@ Android 与 Web 使用同一组组件，不为 Web 单独调色或重新设计�
 后期修图可由客户端执行，前提是共享页面已声明对应能力和结果状态。未获得该能力的
 平台隐藏编辑入口并保留查看或下载操作。
 
+平台槽位与能力必须同时成立。Android 远程提供后期叠加与编辑槽位时，仅在持有控制权
+时启用入口，并先取得允许下载的文件副本。浏览器未提供槽位时隐藏或显示不支持。
+Host 授权预览用于 JPEG、PNG、FITS、SER、PSER 和 MP4 的显示帧，原片下载保持独立授权。
+旧 Host 缺少预览能力时按平台回退到可用操作。对焦读数由 Host 在已下发预览帧上测量。
+星图 FOV 由 Rust `optics.computeFov` 计算，Android 本机经 JNI，Android 远程与 Web
+经 Host `POST /api/v1/star-map/fov`；Web 不编译 Rust Wasm。Android 本机与远程的
+WebView 星图和 Web 的同源 iframe 星图是独立宿主实现，共用目标、视场与导航状态。
+
 ## 7. 迁移规则
 
 以现有 Android 原生界面为迁移基线。每次迁移一个完整业务流程，同时迁移其页面、
@@ -148,10 +156,52 @@ Android 与 Web 使用同一组组件，不为 Web 单独调色或重新设计�
 - 不长期维护两个同类控件或两套命令字符串。
 - 新功能只在共享页面中增加，同时声明平台能力和只读行为。
 - 每迁完一页，在同一批状态与控制用例下验证 Android 本机、Android 远程和 Web 远程。
-- 现有 `RemoteWorkspaceApp` 与 `Remote*Panel.kt` 七页面板只属于过渡验证实现。
-  它不构成视觉或交互先例，不再增加功能，完成共享页面替代后删除。
+- `RemoteWorkspaceApp` 与 Android 远程共用 `RemoteWorkspaceNavigation` 和
+  `ObservatoryNavigation` 返回栈。Android 本机与远程复用 `ObservatoryWorkspaceFrame`。
+  以[三端差距表](remote-client/README.md#pr-50-合并后的差距与本轮变化)跟踪进度。
 
-## 8. 文案与信息密度
+## 8. 本轮源码状态（2026-12-20，PR #50 基线 `9e0c2cb`）
+
+以下为按当前源码核对的状态，分项实测与复审记录见
+[验证记录](remote-client/05-validation.md#合并后待验收)。统一构建、自动化与真机验收尚未完成。
+
+- Android 本机、Android 远程和 Web 远程共用导航规则与工作区壳层。页面参数保存来源、
+  太阳标签、媒体选择和后期素材；Tools 后期入口只复用无来源任务，Media 入口绑定具体
+  `ObservatoryMediaItem` 和稳定文件 ID，避免工具与媒体任务互相劫持。
+- 拍摄页接入共享预览工具、对焦辅助、太阳 ROI 推荐和虚拟观测菜单。Host 对焦接口
+  `/api/v1/focus/preview` 在已下发主画面序号和 ROI 上调用 Rust `planetary_stack`，
+  受 `camera.preview.focus` 门控；Android 本机焦点读数同样来自本机 Rust。旧 Host
+  缺少能力时不显示对应操作。
+- 星图页接入共享视场表单、星图时间、叠加层锁定、手机跟随和平台能力服务。FOV 由
+  Rust `observatory_domain` 的 `optics.computeFov` 计算，Android 本机走 JNI，
+  Android 远程与 Web 通过 `POST /api/v1/star-map/fov` 请求 Host；接口只接受活动
+  控制端、同源 JSON 和 8,192 字符以内请求。Android 远程通过平台适配器提供方向传感器
+  和会话相机光学几何；Android 使用 WebView、Web 使用同源 iframe 作为独立星图宿主，
+  Web 不编译 Rust Wasm。按下/松开状态由共享 `StarMapPage` 监听并通过 `onHudPointerStateChange`
+  传给本机与远程星图页，按住期间保持面板，松开重新计时。
+- 设备设置页共用字段与保存流程。Host 负责权限、字段投影和持久化；旋转器分步保存并
+  逐项回读，失败、换机、断开或撤权时显示部分保存和当前读回。系统权限留在 Host。
+- 影像页共享受控预览帧播放，原片下载仍取一次性票据。编辑只允许 JPG/JPEG/PNG/FIT/FITS；
+  Android 经平台槽位下载授权副本后复用原生编辑和 SER/PSER 后期叠加，结果在页内复用
+  `PlayerScreen` 并处理任务缓存生命周期；Web 提供预览、播放、下载和上传，编辑与后期
+  入口显式不可用。
+
+### 2026-12-20 分项验收里程碑
+
+- `planetary_stack` Rust 测试 17/17、`observatory_domain` Rust 测试 42/42 通过，覆盖
+  对焦测量、预览亮度 16 位、星图光学 FOV 与无效几何拒绝。
+- 共享模块 114 项 JVM 测试通过，0 失败、0 错误、0 跳过；应用 JVM 与完整仪器测试未完成。
+- `instrument3.log` 星图面板 14 项与 NINA 往返 1 项，共 15 项通过；覆盖按住跨空闲截止、
+  松开重新计时和桌面 NINA 序列往返，对应星图按下/松开计时修复。
+- 旧包 S22 独立包 `v1.2.0-sequence` build 80（APK SHA-256 `986546F0A1DE3EA2D3C781E4266892C772D68CC5164A32A085B02EF363FD476E`，
+  浏览器 Wasm `b50308c8275a411da63b.wasm`）经 `live6.log` 验证了两次 JPEG 授权预览（每次 8,409 字节、
+  HTTP 200）与返回、五个工作区、赤道仪详情和控制释放。该旧包早于复审修复，结果保留为历史，不计为最终包。
+- 旧包 `webS22.log` 11/12 组通过；`media_frames` 连续上一帧在帧 98 超时失败。当前源码已补
+  逐帧回调更新修复和回归测试，待复测，不记为通过。
+- `review2.log` 对提交 `bffa2ab6d300b283ffe3990a570b992ddce9e941` 复核 `review1.log`
+  六项 findings（2 项 P1、4 项 P2），确认全部修复且无新发现；新一轮构建最终结果与统一验收仍未完成。
+
+## 9. 文案与信息密度
 
 - 标签和提示使用短句，先说明当前状态或用户要执行的动作。
 - 操作按钮使用具体动词，例如“保存”“同步”“开始拍摄”“释放控制权”。
@@ -161,7 +211,7 @@ Android 与 Web 使用同一组组件，不为 Web 单独调色或重新设计�
 - 失败状态给出简短原因和一个恢复动作，详细日志按需展开。
 - 空状态说明这里会出现什么，并提供进入相关任务的入口。
 
-## 9. 验收清单
+## 10. 验收清单
 
 一份业务界面迁移或新增功能完成时，至少满足以下条件：
 

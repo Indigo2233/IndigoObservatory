@@ -5,6 +5,7 @@ mod blind_solver;
 mod gemini;
 mod mount_protocol;
 mod oasis;
+mod optics;
 mod polar;
 mod sequence;
 mod skywatcher;
@@ -34,6 +35,7 @@ fn dispatch(operation: &str, input: &Value) -> Result<Value, String> {
         "astro.refractedAltitudeFromConstants" => astro::refracted_altitude_from_constants(input),
         "astro.trueAltitude" => astro::true_altitude(input),
         "astro.trueAltitudeFromConstants" => astro::true_altitude_from_constants(input),
+        "optics.computeFov" => optics::compute_fov(input),
         "polar.determineAxis" => polar::determine_axis(input),
         "polar.errorFor" => polar::error_for(input),
         "polar.resultForResidual" => polar::result_for_residual(input),
@@ -97,8 +99,7 @@ fn result_json(result: Result<Value, String>) -> String {
     }
 }
 
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_com_indigo_mobileobservatory_domain_ObservatoryDomainNative_execute(
+fn execute_jni(
     mut env: JNIEnv<'_>,
     _class: JClass<'_>,
     operation: JString<'_>,
@@ -126,6 +127,26 @@ pub extern "system" fn Java_com_indigo_mobileobservatory_domain_ObservatoryDomai
         Ok(value) => value.into_raw(),
         Err(_) => std::ptr::null_mut(),
     }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_indigo_mobileobservatory_domain_ObservatoryDomainNative_execute(
+    env: JNIEnv<'_>,
+    class: JClass<'_>,
+    operation: JString<'_>,
+    input_json: JString<'_>,
+) -> jni::sys::jstring {
+    execute_jni(env, class, operation, input_json)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_indigo_mobileobservatory_astro_StarMapOpticsNative_execute(
+    env: JNIEnv<'_>,
+    class: JClass<'_>,
+    operation: JString<'_>,
+    input_json: JString<'_>,
+) -> jni::sys::jstring {
+    execute_jni(env, class, operation, input_json)
 }
 
 #[unsafe(no_mangle)]

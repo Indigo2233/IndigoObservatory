@@ -32,12 +32,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.stringResource
+import org.jetbrains.compose.resources.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.indigo.mobileobservatory.R
+import com.indigo.mobileobservatory.remote.shared.resources.*
 import com.indigo.mobileobservatory.astro.EyepieceSpec
 import com.indigo.mobileobservatory.astro.FovComputation
 import com.indigo.mobileobservatory.astro.FovInstrumentMode
@@ -50,7 +50,8 @@ import com.indigo.mobileobservatory.astro.SensorSpec
 import com.indigo.mobileobservatory.astro.StarMapMosaicConfig
 import com.indigo.mobileobservatory.astro.TelescopeSpec
 import com.indigo.mobileobservatory.astro.UserOpticsCatalog
-import java.util.Locale
+import com.indigo.mobileobservatory.remote.shared.remoteEpochMillis
+import com.indigo.mobileobservatory.ui.components.formatDecimal
 
 /**
  * Stellarium Plus–style FOV simulator: pick telescope + eyepiece/sensor
@@ -83,7 +84,8 @@ fun StarMapFovSheet(
     showOverlaySwitch: Boolean = true,
     onInvalidConfigurationDraft: () -> Unit = {},
     showTrainSelector: Boolean = true,
-    showEndpointSelector: Boolean = true
+    showEndpointSelector: Boolean = true,
+    statusText: String? = null
 ) {
     var telescopeDraftValid by remember(editingTrain, config.telescopeId, config.focalLengthMm(telescopes)) { mutableStateOf(true) }
     var endpointDraftValid by remember(editingTrain, config.mode, config.eyepieceId, config.sensorId) { mutableStateOf(true) }
@@ -101,11 +103,11 @@ fun StarMapFovSheet(
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            val defaultTelescopeName = stringResource(R.string.fov_named_telescope)
-            val defaultEyepieceName = stringResource(R.string.fov_named_eyepiece)
-            val defaultCameraName = stringResource(R.string.fov_named_camera)
+            val defaultTelescopeName = stringResource(Res.string.fov_named_telescope)
+            val defaultEyepieceName = stringResource(Res.string.fov_named_eyepiece)
+            val defaultCameraName = stringResource(Res.string.fov_named_camera)
             Text(
-                stringResource(R.string.fov_simulator_title),
+                stringResource(Res.string.fov_simulator_title),
                 style = MaterialTheme.typography.titleMedium
             )
 
@@ -113,12 +115,12 @@ fun StarMapFovSheet(
                 FilterChip(
                     selected = editingTrain == OpticsTrainId.PRIMARY,
                     onClick = { onEditingTrainChange(OpticsTrainId.PRIMARY) },
-                    label = { Text(stringResource(R.string.star_map_train_primary), maxLines = 1) }
+                    label = { Text(stringResource(Res.string.star_map_train_primary), maxLines = 1) }
                 )
                 FilterChip(
                     selected = editingTrain == OpticsTrainId.SECONDARY,
                     onClick = { onEditingTrainChange(OpticsTrainId.SECONDARY) },
-                    label = { Text(stringResource(R.string.star_map_train_secondary), maxLines = 1) }
+                    label = { Text(stringResource(Res.string.star_map_train_secondary), maxLines = 1) }
                 )
             }
 
@@ -126,21 +128,21 @@ fun StarMapFovSheet(
                 FilterChip(
                     selected = config.mode == FovInstrumentMode.EYEPIECE,
                     onClick = { onConfigChange(config.copy(mode = FovInstrumentMode.EYEPIECE)) },
-                    label = { Text(stringResource(R.string.fov_mode_eyepiece)) }
+                    label = { Text(stringResource(Res.string.fov_mode_eyepiece)) }
                 )
                 FilterChip(
                     selected = config.mode == FovInstrumentMode.SENSOR,
                     onClick = { onConfigChange(config.copy(mode = FovInstrumentMode.SENSOR)) },
-                    label = { Text(stringResource(R.string.fov_mode_sensor)) }
+                    label = { Text(stringResource(Res.string.fov_mode_sensor)) }
                 )
             }
             if (!showTrainSelector || !showEndpointSelector) Text(
-                stringResource(if (editingTrain == OpticsTrainId.PRIMARY) R.string.star_map_train_primary else R.string.star_map_train_secondary) +
-                    " · " + stringResource(if (config.mode == FovInstrumentMode.EYEPIECE) R.string.fov_mode_eyepiece else R.string.fov_mode_sensor),
+                stringResource(if (editingTrain == OpticsTrainId.PRIMARY) Res.string.star_map_train_primary else Res.string.star_map_train_secondary) +
+                    " · " + stringResource(if (config.mode == FovInstrumentMode.EYEPIECE) Res.string.fov_mode_eyepiece else Res.string.fov_mode_sensor),
                 style = MaterialTheme.typography.titleSmall)
 
             Text(
-                stringResource(R.string.fov_telescope),
+                stringResource(Res.string.fov_telescope),
                 style = MaterialTheme.typography.labelLarge
             )
             NamedEquipmentChips(
@@ -162,7 +164,7 @@ fun StarMapFovSheet(
                         name = defaultTelescopeName,
                         focalLengthMm = selected?.focalLengthMm ?: 500.0,
                         apertureMm = selected?.apertureMm,
-                        id = UserOpticsCatalog.newId("user_scope", System.currentTimeMillis())
+                        id = UserOpticsCatalog.newId("user_scope", remoteEpochMillis())
                     )
                     val spec = next.last()
                     onTelescopesChange(next)
@@ -208,7 +210,7 @@ fun StarMapFovSheet(
             when (config.mode) {
                 FovInstrumentMode.EYEPIECE -> {
                     Text(
-                        stringResource(R.string.fov_eyepiece),
+                        stringResource(Res.string.fov_eyepiece),
                         style = MaterialTheme.typography.labelLarge
                     )
                     NamedEquipmentChips(
@@ -231,7 +233,7 @@ fun StarMapFovSheet(
                                 name = defaultEyepieceName,
                                 focalLengthMm = selected?.focalLengthMm ?: 25.0,
                                 apparentFovDeg = selected?.apparentFovDeg ?: 50.0,
-                                id = UserOpticsCatalog.newId("user_ep", System.currentTimeMillis())
+                                id = UserOpticsCatalog.newId("user_ep", remoteEpochMillis())
                             )
                             val spec = next.last()
                             onEyepiecesChange(next)
@@ -280,7 +282,7 @@ fun StarMapFovSheet(
 
                 FovInstrumentMode.SENSOR -> {
                     Text(
-                        stringResource(R.string.fov_sensor),
+                        stringResource(Res.string.fov_sensor),
                         style = MaterialTheme.typography.labelLarge
                     )
                     val libraryCameras = sensors.filter {
@@ -300,7 +302,7 @@ fun StarMapFovSheet(
                                 pixelSizeUm = selected?.pixelSizeUm ?: 3.76,
                                 widthPx = selected?.widthPx ?: 1920,
                                 heightPx = selected?.heightPx ?: 1080,
-                                id = UserOpticsCatalog.newId("user_cam", System.currentTimeMillis())
+                                id = UserOpticsCatalog.newId("user_cam", remoteEpochMillis())
                             )
                             onCamerasChange(next)
                             onConfigChange(config.copy(sensorId = next.last().id))
@@ -357,9 +359,13 @@ fun StarMapFovSheet(
                 }
             }
 
-            LiveFovSummary(computation.takeIf { telescopeDraftValid && endpointDraftValid })
+            val validDraft = telescopeDraftValid && endpointDraftValid
+            LiveFovSummary(
+                computation = computation.takeIf { validDraft },
+                statusText = statusText.takeIf { validDraft }
+            )
             val canConfirm = computation?.hasOverlay == true && telescopeDraftValid && endpointDraftValid && !configurationConfirmed
-            val confirmLabel = stringResource(if (configurationConfirmed) R.string.wf_optics_confirmed else R.string.wf_optics_use_setup)
+            val confirmLabel = stringResource(if (configurationConfirmed) Res.string.wf_optics_confirmed else Res.string.wf_optics_use_setup)
             if (!showFramingControls) Button(onClick = onConfirmConfiguration, enabled = canConfirm,
                 modifier = Modifier.fillMaxWidth()) { Text(confirmLabel) }
             else TextButton(onClick = onConfirmConfiguration, enabled = canConfirm) { Text(confirmLabel) }
@@ -371,7 +377,7 @@ fun StarMapFovSheet(
             ) {
                 Switch(checked = showOverlay, onCheckedChange = onShowOverlayChange)
                 Text(
-                    stringResource(R.string.fov_show_overlay),
+                    stringResource(Res.string.fov_show_overlay),
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -380,7 +386,7 @@ fun StarMapFovSheet(
                 onClick = onDismiss,
                 modifier = Modifier.align(Alignment.End)
             ) {
-                Text(stringResource(R.string.close))
+                Text(stringResource(Res.string.close))
             }
             Spacer(modifier = Modifier.height(4.dp))
         }
@@ -426,21 +432,21 @@ private fun NamedEquipmentChips(
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             TextButton(onClick = onAdd) {
-                Text(stringResource(R.string.fov_add_equipment))
+                Text(stringResource(Res.string.fov_add_equipment))
             }
             TextButton(onClick = onDelete, enabled = canDelete) {
-                Text(stringResource(R.string.fov_delete_equipment))
+                Text(stringResource(Res.string.fov_delete_equipment))
             }
         }
         if (!canDelete && selectedId == OpticsEquipment.CONNECTED_SENSOR_ID) {
             Text(
-                stringResource(R.string.fov_connected_camera_locked),
+                stringResource(Res.string.fov_connected_camera_locked),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.outline
             )
         } else if (!canDelete) {
             Text(
-                stringResource(R.string.fov_keep_one_equipment),
+                stringResource(Res.string.fov_keep_one_equipment),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.outline
             )
@@ -467,7 +473,7 @@ private fun TelescopeEditor(
             name = it
             onChange(spec.copy(name = it))
         },
-        label = { Text(stringResource(R.string.fov_equipment_name)) },
+        label = { Text(stringResource(Res.string.fov_equipment_name)) },
         singleLine = true,
         modifier = Modifier.fillMaxWidth()
     )
@@ -479,7 +485,7 @@ private fun TelescopeEditor(
             onValidityChange(fl != null && fl.isFinite() && fl > 0)
             if (fl != null && fl.isFinite() && fl > 0.0) onChange(spec.copy(focalLengthMm = fl))
         },
-        label = { Text(stringResource(R.string.focal_length_mm)) },
+        label = { Text(stringResource(Res.string.focal_length_mm)) },
         isError = focalLength.toDoubleOrNull()?.let { it.isFinite() && it > 0 } != true,
         singleLine = true,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -492,7 +498,7 @@ private fun TelescopeEditor(
             val ap = it.toDoubleOrNull()
             onChange(spec.copy(apertureMm = ap?.takeIf { value -> value > 0.0 }))
         },
-        label = { Text(stringResource(R.string.fov_aperture_mm)) },
+        label = { Text(stringResource(Res.string.fov_aperture_mm)) },
         singleLine = true,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
         modifier = Modifier.fillMaxWidth()
@@ -518,7 +524,7 @@ private fun EyepieceEditor(
             name = it
             onChange(spec.copy(name = it))
         },
-        label = { Text(stringResource(R.string.fov_equipment_name)) },
+        label = { Text(stringResource(Res.string.fov_equipment_name)) },
         singleLine = true,
         modifier = Modifier.fillMaxWidth()
     )
@@ -530,7 +536,7 @@ private fun EyepieceEditor(
             onValidityChange(fl != null && fl.isFinite() && fl > 0 && apparentFov.toDoubleOrNull()?.let { it.isFinite() && it > 0 } == true)
             if (fl != null && fl.isFinite() && fl > 0.0) onChange(spec.copy(focalLengthMm = fl))
         },
-        label = { Text(stringResource(R.string.eyepiece_focal_length_mm)) },
+        label = { Text(stringResource(Res.string.eyepiece_focal_length_mm)) },
         singleLine = true,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
         modifier = Modifier.fillMaxWidth()
@@ -543,7 +549,7 @@ private fun EyepieceEditor(
             onValidityChange(afov != null && afov.isFinite() && afov > 0 && focalLength.toDoubleOrNull()?.let { it.isFinite() && it > 0 } == true)
             if (afov != null && afov.isFinite() && afov > 0.0) onChange(spec.copy(apparentFovDeg = afov))
         },
-        label = { Text(stringResource(R.string.eyepiece_apparent_fov)) },
+        label = { Text(stringResource(Res.string.eyepiece_apparent_fov)) },
         singleLine = true,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
         modifier = Modifier.fillMaxWidth()
@@ -558,7 +564,7 @@ private fun MosaicFramingControls(
     onPositionAngleChange: (String) -> Unit
 ) {
     Text(
-        stringResource(R.string.fov_mosaic_title),
+        stringResource(Res.string.fov_mosaic_title),
         style = MaterialTheme.typography.labelLarge
     )
     Row(
@@ -566,7 +572,7 @@ private fun MosaicFramingControls(
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         MosaicCounter(
-            label = stringResource(R.string.fov_mosaic_rows),
+            label = stringResource(Res.string.fov_mosaic_rows),
             value = config.rows,
             valueSuffix = "",
             onDecrease = {
@@ -578,7 +584,7 @@ private fun MosaicFramingControls(
             modifier = Modifier.weight(1f)
         )
         MosaicCounter(
-            label = stringResource(R.string.fov_mosaic_columns),
+            label = stringResource(Res.string.fov_mosaic_columns),
             value = config.columns,
             valueSuffix = "",
             onDecrease = {
@@ -590,7 +596,7 @@ private fun MosaicFramingControls(
             modifier = Modifier.weight(1f)
         )
         MosaicCounter(
-            label = stringResource(R.string.fov_mosaic_overlap),
+            label = stringResource(Res.string.fov_mosaic_overlap),
             value = config.overlapPercent,
             valueSuffix = "%",
             onDecrease = {
@@ -603,19 +609,19 @@ private fun MosaicFramingControls(
         )
     }
     Text(
-        stringResource(R.string.fov_mosaic_panel_count, config.panelCount),
+        stringResource(Res.string.fov_mosaic_panel_count, config.panelCount),
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant
     )
     Text(
-        stringResource(R.string.fov_mosaic_order),
+        stringResource(Res.string.fov_mosaic_order),
         style = MaterialTheme.typography.labelMedium
     )
     ChipRow {
         listOf(
-            MosaicTraversal.ROWS to R.string.fov_mosaic_order_rows,
-            MosaicTraversal.SNAKE to R.string.fov_mosaic_order_snake,
-            MosaicTraversal.COLUMNS to R.string.fov_mosaic_order_columns
+            MosaicTraversal.ROWS to Res.string.fov_mosaic_order_rows,
+            MosaicTraversal.SNAKE to Res.string.fov_mosaic_order_snake,
+            MosaicTraversal.COLUMNS to Res.string.fov_mosaic_order_columns
         ).forEach { (value, label) ->
             FilterChip(
                 selected = config.traversal == value,
@@ -625,15 +631,15 @@ private fun MosaicFramingControls(
         }
     }
     Text(
-        stringResource(R.string.fov_mosaic_start_corner),
+        stringResource(Res.string.fov_mosaic_start_corner),
         style = MaterialTheme.typography.labelMedium
     )
     ChipRow {
         listOf(
-            MosaicStartCorner.TOP_LEFT to R.string.fov_mosaic_top_left,
-            MosaicStartCorner.TOP_RIGHT to R.string.fov_mosaic_top_right,
-            MosaicStartCorner.BOTTOM_LEFT to R.string.fov_mosaic_bottom_left,
-            MosaicStartCorner.BOTTOM_RIGHT to R.string.fov_mosaic_bottom_right
+            MosaicStartCorner.TOP_LEFT to Res.string.fov_mosaic_top_left,
+            MosaicStartCorner.TOP_RIGHT to Res.string.fov_mosaic_top_right,
+            MosaicStartCorner.BOTTOM_LEFT to Res.string.fov_mosaic_bottom_left,
+            MosaicStartCorner.BOTTOM_RIGHT to Res.string.fov_mosaic_bottom_right
         ).forEach { (value, label) ->
             FilterChip(
                 selected = config.startCorner == value,
@@ -643,7 +649,7 @@ private fun MosaicFramingControls(
         }
     }
     Text(
-        stringResource(R.string.fov_mosaic_rotation),
+        stringResource(Res.string.fov_mosaic_rotation),
         style = MaterialTheme.typography.labelMedium
     )
     Row(
@@ -694,7 +700,7 @@ private fun MosaicFramingControls(
                 onConfigChange(config.copy(showPanelNumbers = it))
             }
         )
-        Text(stringResource(R.string.fov_mosaic_show_numbers))
+        Text(stringResource(Res.string.fov_mosaic_show_numbers))
     }
 }
 
@@ -730,7 +736,7 @@ private fun formatPositionAngle(value: Double): String {
     return if (normalized == normalized.toLong().toDouble()) {
         normalized.toLong().toString()
     } else {
-        "%.1f".format(Locale.US, normalized)
+        formatDecimal(normalized, 1)
     }
 }
 
@@ -754,7 +760,7 @@ private fun CameraEditor(
             onChange(spec.copy(name = it))
         },
         enabled = !locked,
-        label = { Text(stringResource(R.string.fov_equipment_name)) },
+        label = { Text(stringResource(Res.string.fov_equipment_name)) },
         singleLine = true,
         modifier = Modifier.fillMaxWidth()
     )
@@ -767,7 +773,7 @@ private fun CameraEditor(
             if (um != null && um.isFinite() && um > 0.0) onChange(spec.copy(pixelSizeUm = um))
         },
         enabled = !locked,
-        label = { Text(stringResource(R.string.sensor_pixel_size_um)) },
+        label = { Text(stringResource(Res.string.sensor_pixel_size_um)) },
         singleLine = true,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
         modifier = Modifier.fillMaxWidth()
@@ -782,7 +788,7 @@ private fun CameraEditor(
                 if (px != null && px > 0) onChange(spec.copy(widthPx = px))
             },
             enabled = !locked,
-            label = { Text(stringResource(R.string.sensor_width_px)) },
+            label = { Text(stringResource(Res.string.sensor_width_px)) },
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             modifier = Modifier.weight(1f)
@@ -796,7 +802,7 @@ private fun CameraEditor(
                 if (px != null && px > 0) onChange(spec.copy(heightPx = px))
             },
             enabled = !locked,
-            label = { Text(stringResource(R.string.sensor_height_px)) },
+            label = { Text(stringResource(Res.string.sensor_height_px)) },
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             modifier = Modifier.weight(1f)
@@ -808,26 +814,29 @@ private fun formatEquipmentNumber(value: Double): String {
     return if (value == value.toLong().toDouble()) {
         value.toLong().toString()
     } else {
-        "%.4f".format(Locale.US, value).trimEnd('0').trimEnd('.')
+        formatDecimal(value, 4).trimEnd('0').trimEnd('.')
     }
 }
 
 @Composable
-private fun LiveFovSummary(computation: FovComputation?) {
+private fun LiveFovSummary(
+    computation: FovComputation?,
+    statusText: String? = null
+) {
     val text = when {
         computation == null || !computation.hasOverlay ->
-            stringResource(R.string.fov_summary_incomplete)
+            statusText ?: stringResource(Res.string.fov_summary_incomplete)
         computation.mode == FovInstrumentMode.EYEPIECE -> {
             val fov = computation.circleDeg!!
             val mag = computation.magnification
             if (mag != null) {
-                stringResource(R.string.fov_summary_eyepiece, fov, mag)
+                stringResource(Res.string.fov_summary_eyepiece, fov, mag)
             } else {
-                stringResource(R.string.fov_summary_eyepiece_only, fov)
+                stringResource(Res.string.fov_summary_eyepiece_only, fov)
             }
         }
         else -> stringResource(
-            R.string.fov_summary_sensor,
+            Res.string.fov_summary_sensor,
             computation.rectWidthDeg!!,
             computation.rectHeightDeg!!
         )

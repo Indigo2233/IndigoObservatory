@@ -56,6 +56,7 @@ import com.indigo.mobileobservatory.ui.model.ObservatoryDeviceCandidate
 import com.indigo.mobileobservatory.ui.model.ObservatoryEquipmentDevice
 import com.indigo.mobileobservatory.ui.model.ObservatoryFilterWheelUi
 import com.indigo.mobileobservatory.ui.model.ObservatorySessionUi
+import com.indigo.mobileobservatory.ui.model.toMountMotionState
 import org.jetbrains.compose.resources.stringResource
 import kotlin.math.roundToInt
 
@@ -66,15 +67,38 @@ fun ObservatoryEquipmentScreen(
     modifier: Modifier = Modifier,
     onOpenDeviceSettings: ((String) -> Unit)? = null,
     deviceSettingsAvailable: (String) -> Boolean = { it != "cooler" },
+    deviceSettingsHost: ObservatoryEquipmentSettingsHost? = null,
+    deviceSettingsExitBridge: ObservatoryEquipmentSettingsExitBridge? = null,
+    onDeviceSettingsExitRequest: (() -> Unit)? = null,
     initialDeviceKey: String? = null,
     onInitialDeviceKeyConsumed: () -> Unit = {}
 ) {
     var selectedKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var settingsKey by rememberSaveable { mutableStateOf<String?>(null) }
+    val settingsHost = deviceSettingsHost
     LaunchedEffect(initialDeviceKey) {
         if (initialDeviceKey != null) {
             selectedKey = initialDeviceKey
             onInitialDeviceKeyConsumed()
         }
+    }
+    val openSettingsKey = settingsKey?.takeIf { settingsHost != null }
+    LaunchedEffect(settingsHost) {
+        if (settingsHost == null) settingsKey = null
+    }
+    if (openSettingsKey != null && settingsHost != null) {
+        ObservatoryEquipmentSettingsPage(
+            deviceKey = openSettingsKey,
+            canControl = state.canControl,
+            mountMotion = state.mount.toMountMotionState(),
+            onStopMount = actions.mount::stopMountMotion,
+            host = settingsHost,
+            onBack = { settingsKey = null },
+            externalExit = deviceSettingsExitBridge,
+            requestExternalExit = onDeviceSettingsExitRequest,
+            modifier = modifier
+        )
+        return
     }
     ObservatoryPopupBackHandler(enabled = selectedKey != null) {
         selectedKey = null
@@ -103,10 +127,16 @@ fun ObservatoryEquipmentScreen(
                 state = state,
                 actions = actions,
                 onBack = { selectedKey = null },
-                onOpenDeviceSettings = onOpenDeviceSettings?.takeIf {
-                    deviceSettingsAvailable(key)
-                }?.let { callback ->
-                    { callback(key) }
+                onOpenDeviceSettings = when {
+                    settingsHost != null -> {
+                        if (settingsHost.isAvailable(key)) {
+                            { settingsKey = key }
+                        } else null
+                    }
+                    onOpenDeviceSettings != null && deviceSettingsAvailable(key) -> {
+                        { onOpenDeviceSettings(key) }
+                    }
+                    else -> null
                 }
             )
         }

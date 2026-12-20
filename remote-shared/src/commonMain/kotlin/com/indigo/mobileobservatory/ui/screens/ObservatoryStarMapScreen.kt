@@ -33,7 +33,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -41,6 +43,8 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -51,6 +55,18 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.indigo.mobileobservatory.astro.OpticsTrainId
+import com.indigo.mobileobservatory.astro.FovComputation
+import com.indigo.mobileobservatory.astro.FovInstrumentMode
+import com.indigo.mobileobservatory.astro.StarMapHostFovClient
+import com.indigo.mobileobservatory.astro.computeStarMapFovWithHostRust
+import com.indigo.mobileobservatory.astro.StarMapMosaicConfig
+import com.indigo.mobileobservatory.astro.StarMapOpticsPrefs
+import com.indigo.mobileobservatory.astro.UserOpticsCatalog
+import com.indigo.mobileobservatory.astro.OpticsTrainConfig
+import com.indigo.mobileobservatory.astro.OpticsEquipment
+import com.indigo.mobileobservatory.astro.EyepieceSpec
+import com.indigo.mobileobservatory.astro.SensorSpec
+import com.indigo.mobileobservatory.astro.TelescopeSpec
 import com.indigo.mobileobservatory.ui.model.toMountMotionState
 import com.indigo.mobileobservatory.mount.MountSlewRate
 import com.indigo.mobileobservatory.remote.shared.resources.*
@@ -62,39 +78,209 @@ import com.indigo.mobileobservatory.ui.model.ObservatoryActions
 import com.indigo.mobileobservatory.ui.model.ObservatorySessionUi
 import com.indigo.mobileobservatory.ui.model.ObservatoryTargetUi
 import org.jetbrains.compose.resources.stringResource
+import kotlinx.coroutines.delay
+
+private enum class StarMapFovUiState {
+    PENDING,
+    READY,
+    INCOMPLETE,
+    UNAVAILABLE
+}
 
 @Composable
 fun ObservatoryStarMapScreen(
     state: ObservatorySessionUi,
     actions: ObservatoryActions,
     modifier: Modifier = Modifier,
-    exposure: com.indigo.mobileobservatory.ui.model.ObservatoryExposureFrame? = null
+    exposure: com.indigo.mobileobservatory.ui.model.ObservatoryExposureFrame? = null,
+    platform: StarMapPlatform? = null,
+    optics: StarMapConnectedOptics = StarMapConnectedOptics()
 ) {
     val mount = state.mount
     val catalog = state.targets.catalog
     val starMapType = stringResource(Res.string.observatory_sky_title)
     val mountSourceCaption = mount.motionLabel.ifBlank { stringResource(Res.string.observatory_mount) }
+    val providedPlatform = LocalStarMapPlatform.current
+    val resolvedPlatform = remember(platform, providedPlatform) {
+        platform ?: providedPlatform ?: createStarMapPlatform()
+    }
+    val opticsPrefs = remember(resolvedPlatform) { StarMapPlatformPrefReader(resolvedPlatform) }
+    val connectedSensorName = stringResource(Res.string.connected_camera_sensor)
+    val resolvedOptics = remember(state.camera, state.plateSolve.hints, optics, connectedSensorName) {
+        optics.withSessionGeometry(state.camera, state.plateSolve.hints, connectedSensorName)
+    }
     var selectedTarget by remember { mutableStateOf(state.targets.selected) }
     var interaction by remember {
         mutableStateOf(StarMapInteractionState(targetCardVisible = exposure == null && state.targets.selected != null))
     }
     var showPicker by remember { mutableStateOf(false) }
+    var searchDialogVisible by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
     var focusRequest by remember { mutableIntStateOf(0) }
     var mountFocusRequest by remember { mutableIntStateOf(0) }
     var mapReloadKey by remember { mutableIntStateOf(0) }
     var followMount by remember { mutableStateOf(false) }
-    var precisionTolerance by remember { mutableStateOf("5.0") }
+    var precisionTolerance by remember(resolvedPlatform) {
+        mutableStateOf(StarMapPrecisionTolerance.initialText(resolvedPlatform))
+    }
     var skyStyle by remember { mutableStateOf(ObservatorySkyStyle()) }
     var atmosphereVisible by remember { mutableStateOf(false) }
     var landscapeVisible by remember { mutableStateOf(false) }
     var overlaysLocked by remember { mutableStateOf(false) }
+    var hudPointerActive by remember { mutableStateOf(false) }
     var gotoConfirmation by remember { mutableStateOf<ObservatoryTargetUi?>(null) }
     var syncConfirmation by remember { mutableStateOf<ObservatoryTargetUi?>(null) }
     var precisionConfirmation by remember { mutableStateOf<ObservatoryTargetUi?>(null) }
-    var topCutout by remember { mutableStateOf<ObservatoryMapCutout?>(null) }
-    var controlsCutout by remember { mutableStateOf<ObservatoryMapCutout?>(null) }
-    var targetCutout by remember { mutableStateOf<ObservatoryMapCutout?>(null) }
-    var motionCutout by remember { mutableStateOf<ObservatoryMapCutout?>(null) }
+    val initialTelescopes = remember(opticsPrefs) {
+        UserOpticsCatalog.loadTelescopes(
+            opticsPrefs.getString(UserOpticsCatalog.TELESCOPES_KEY, null)
+        )
+    }
+    val initialEyepieces = remember(opticsPrefs) {
+        UserOpticsCatalog.loadEyepieces(
+            opticsPrefs.getString(UserOpticsCatalog.EYEPIECES_KEY, null)
+        )
+    }
+    val initialCameras = remember(opticsPrefs) {
+        UserOpticsCatalog.loadCameras(
+            opticsPrefs.getString(UserOpticsCatalog.CAMERAS_KEY, null)
+        )
+    }
+    DisposableEffect(resolvedPlatform) {
+        onDispose { resolvedPlatform.stopOrientationFollow() }
+    }
+    var overlaysVisible by remember { mutableStateOf(true) }
+    var hudRevision by remember { mutableIntStateOf(0) }
+    var fovDialogVisible by remember { mutableStateOf(false) }
+    var editingTrain by remember { mutableStateOf(OpticsTrainId.PRIMARY) }
+    var activeTrain by remember(opticsPrefs) {
+        mutableStateOf(StarMapOpticsPrefs.loadActive(opticsPrefs))
+    }
+    var showFovOverlay by remember(opticsPrefs) {
+        mutableStateOf(opticsPrefs.getBoolean(StarMapOpticsPrefs.SHOW_OVERLAY, true))
+    }
+    var telescopes by remember(opticsPrefs) { mutableStateOf(initialTelescopes) }
+    var eyepieces by remember(opticsPrefs) { mutableStateOf(initialEyepieces) }
+    var cameras by remember(opticsPrefs) { mutableStateOf(initialCameras) }
+    var primaryTrain by remember(opticsPrefs, resolvedOptics.primarySensor) {
+        mutableStateOf(
+            sanitizeSharedOpticsTrain(
+                if (opticsPrefs.contains("star_map_fov_mode") || resolvedOptics.primarySensor != null) {
+                    StarMapOpticsPrefs.loadPrimary(opticsPrefs)
+                } else {
+                    OpticsTrainConfig(
+                        id = OpticsTrainId.PRIMARY,
+                        mode = FovInstrumentMode.EYEPIECE,
+                        telescopeId = "scope_80_500",
+                        eyepieceId = "ep_25_50"
+                    )
+                },
+                initialTelescopes,
+                initialEyepieces
+            )
+        )
+    }
+    var secondaryTrain by remember(opticsPrefs, resolvedOptics.secondarySensor) {
+        mutableStateOf(
+            sanitizeSharedOpticsTrain(
+                StarMapOpticsPrefs.loadSecondary(
+                    opticsPrefs,
+                    hasConnectedCamera = resolvedOptics.secondarySensor != null
+                ),
+                initialTelescopes,
+                initialEyepieces
+            )
+        )
+    }
+    var mosaicConfig by remember(opticsPrefs) {
+        mutableStateOf(
+            StarMapMosaicConfig(
+                rows = opticsPrefs.getInt(StarMapMosaicConfig.ROWS_PREF, 1),
+                columns = opticsPrefs.getInt(StarMapMosaicConfig.COLUMNS_PREF, 1),
+                overlapPercent = opticsPrefs.getInt(StarMapMosaicConfig.OVERLAP_PREF, 10),
+                showPanelNumbers = opticsPrefs.getBoolean(
+                    StarMapMosaicConfig.SHOW_NUMBERS_PREF,
+                    true
+                ),
+                traversal = com.indigo.mobileobservatory.astro.MosaicTraversal.fromPref(
+                    opticsPrefs.getString(StarMapMosaicConfig.TRAVERSAL_PREF, null)
+                ),
+                startCorner = com.indigo.mobileobservatory.astro.MosaicStartCorner.fromPref(
+                    opticsPrefs.getString(StarMapMosaicConfig.START_CORNER_PREF, null)
+                )
+            ).normalized()
+        )
+    }
+    var positionAngleText by remember { mutableStateOf("0") }
+    var followPhone by remember { mutableStateOf(false) }
+    var phoneFollowFailed by remember { mutableStateOf(false) }
+    var phoneFollowHasSample by remember { mutableStateOf(false) }
+    var phoneOrientation by remember { mutableStateOf<StarMapOrientationSample?>(null) }
+    var starMapTimeManual by remember {
+        mutableStateOf(resolvedPlatform.getPreference("star_map_epoch_millis")?.toLongOrNull() != null)
+    }
+    var starMapEpochMillis by remember {
+        mutableStateOf(
+            resolvedPlatform.getPreference("star_map_epoch_millis")?.toLongOrNull()?.takeIf { it > 0L }
+                ?: resolvedPlatform.nowEpochMillis()
+        )
+    }
+    var starMapTimeDialogVisible by remember { mutableStateOf(false) }
+    var starMapTimeText by remember { mutableStateOf("") }
+    var starMapTimeError by remember { mutableStateOf(false) }
+    var onlineDssEnabled by remember {
+        mutableStateOf(resolvedPlatform.supportsOnlineSurvey && resolvedPlatform.initialOnlineSurveyEnabled())
+    }
+    var hipsCacheBytes by remember { mutableStateOf(resolvedPlatform.imageryCacheBytes()) }
+
+    fun wakeHud() {
+        overlaysVisible = true
+        hudRevision += 1
+    }
+
+    fun persistOptics() {
+        val optics = StarMapOpticsPrefs.snapshot(
+            primaryTrain,
+            secondaryTrain,
+            activeTrain,
+            showFovOverlay
+        )
+        optics.strings.forEach { (key, value) -> resolvedPlatform.putPreference(key, value) }
+        optics.bools.forEach { (key, value) -> resolvedPlatform.putPreference(key, value.toString()) }
+        resolvedPlatform.putPreference(
+            UserOpticsCatalog.TELESCOPES_KEY,
+            UserOpticsCatalog.formatTelescopes(telescopes)
+        )
+        resolvedPlatform.putPreference(
+            UserOpticsCatalog.EYEPIECES_KEY,
+            UserOpticsCatalog.formatEyepieces(eyepieces)
+        )
+        resolvedPlatform.putPreference(
+            UserOpticsCatalog.CAMERAS_KEY,
+            UserOpticsCatalog.formatCameras(cameras)
+        )
+        resolvedPlatform.putPreference(StarMapMosaicConfig.ROWS_PREF, mosaicConfig.rows.toString())
+        resolvedPlatform.putPreference(
+            StarMapMosaicConfig.COLUMNS_PREF,
+            mosaicConfig.columns.toString()
+        )
+        resolvedPlatform.putPreference(
+            StarMapMosaicConfig.OVERLAP_PREF,
+            mosaicConfig.overlapPercent.toString()
+        )
+        resolvedPlatform.putPreference(
+            StarMapMosaicConfig.SHOW_NUMBERS_PREF,
+            mosaicConfig.showPanelNumbers.toString()
+        )
+        resolvedPlatform.putPreference(
+            StarMapMosaicConfig.TRAVERSAL_PREF,
+            mosaicConfig.traversal.name
+        )
+        resolvedPlatform.putPreference(
+            StarMapMosaicConfig.START_CORNER_PREF,
+            mosaicConfig.startCorner.name
+        )
+    }
 
     LaunchedEffect(state.targets.selected?.id, state.targets.selected?.name) {
         val incoming = state.targets.selected ?: return@LaunchedEffect
@@ -104,41 +290,154 @@ fun ObservatoryStarMapScreen(
             focusRequest += 1
         }
     }
+    LaunchedEffect(starMapTimeManual) {
+        if (starMapTimeManual) return@LaunchedEffect
+        while (true) {
+            starMapEpochMillis = resolvedPlatform.nowEpochMillis()
+            delay(60_000L)
+        }
+    }
 
     val canGoto = state.canControl && mount.connected && mount.canGoto && !mount.busy
     val canSync = state.canControl && mount.connected && mount.canSync && !mount.busy
     val selectedHasPosition = selectedTarget?.hasPosition == true
+    val supportsGotoSelected = mount.connected && mount.canGoto && selectedHasPosition
+    val supportsSyncSelected = mount.connected && mount.canSync && selectedHasPosition
     val canGotoSelected = canGoto && selectedHasPosition
     val canSyncSelected = canSync && selectedHasPosition
     val canManualMove = state.canControl && mount.canHoldManualMove &&
         (!mount.busy || mount.manualMotion || mount.manualDirection != null)
     val canHome = state.canControl && mount.connected && mount.canHome && !mount.busy
     val followAvailable = mountConnectedWithPosition(mount)
-    val tolerance = precisionTolerance.toDoubleOrNull()?.takeIf { it in 0.5..60.0 }
+    val tolerance = StarMapPrecisionTolerance.currentArcmin(precisionTolerance)
     val slewRate = remember(mount.slewRate) { MountSlewRate.fromStoredName(mount.slewRate) }
     val motionState = mount.toMountMotionState()
     val showGlobalStop = motionState.showsGlobalStop
-    val targetCardVisible = selectedTarget != null && interaction.targetCardVisible &&
-        interaction.panel == StarMapCornerPanel.NONE && !showGlobalStop
-    val dialogsVisible = showPicker || gotoConfirmation != null ||
-        syncConfirmation != null || precisionConfirmation != null
-    val mapCutouts = listOfNotNull(
-        topCutout,
-        if (!showGlobalStop) controlsCutout else null,
-        if (targetCardVisible) targetCutout else null,
-        if (showGlobalStop) motionCutout else null
-    )
-
-    LaunchedEffect(showGlobalStop, targetCardVisible) {
-        if (showGlobalStop) {
-            controlsCutout = null
-            targetCutout = null
-        } else if (!targetCardVisible) {
-            targetCutout = null
-        }
-        if (!showGlobalStop) motionCutout = null
+    val activeConfig = if (activeTrain == OpticsTrainId.PRIMARY) primaryTrain else secondaryTrain
+    val editingConfig = if (editingTrain == OpticsTrainId.PRIMARY) primaryTrain else secondaryTrain
+    val primarySensors = remember(resolvedOptics.primarySensor, cameras) {
+        listOfNotNull(resolvedOptics.primarySensor?.copy(id = OpticsEquipment.CONNECTED_SENSOR_ID)) +
+            cameras.filter { it.id != OpticsEquipment.CONNECTED_SENSOR_ID }
     }
-
+    val secondarySensors = remember(resolvedOptics.secondarySensor, cameras) {
+        listOfNotNull(resolvedOptics.secondarySensor?.copy(id = OpticsEquipment.CONNECTED_SENSOR_ID)) +
+            cameras.filter { it.id != OpticsEquipment.CONNECTED_SENSOR_ID }
+    }
+    val activeSensors = if (activeTrain == OpticsTrainId.PRIMARY) primarySensors else secondarySensors
+    val editingSensors = if (editingTrain == OpticsTrainId.PRIMARY) primarySensors else secondarySensors
+    val hostFovClient = remember(actions.mount) {
+        actions.mount as? StarMapHostFovClient
+    }
+    val activeFovRequest = remember(activeConfig, telescopes, eyepieces, activeSensors) {
+        activeConfig.toFovRequest(telescopes, eyepieces, activeSensors)
+    }
+    val editingFovRequest = remember(editingConfig, telescopes, eyepieces, editingSensors) {
+        editingConfig.toFovRequest(telescopes, eyepieces, editingSensors)
+    }
+    var activeComputation by remember { mutableStateOf<FovComputation?>(null) }
+    var editingComputation by remember { mutableStateOf<FovComputation?>(null) }
+    var editingFovState by remember { mutableStateOf(StarMapFovUiState.PENDING) }
+    LaunchedEffect(
+        activeFovRequest,
+        hostFovClient,
+        state.canControl,
+        state.control.isController,
+        state.phase
+    ) {
+        val request = activeFovRequest
+        val client = hostFovClient
+        activeComputation = null
+        if (request == null) {
+            return@LaunchedEffect
+        }
+        if (client == null) {
+            val local = computeStarMapFovWithHostRust(request)
+            activeComputation = local
+            return@LaunchedEffect
+        }
+        if (!state.canControl || !state.control.isController) {
+            return@LaunchedEffect
+        }
+        delay(120L)
+        val result = client.computeStarMapFov(request)
+        activeComputation = result
+    }
+    LaunchedEffect(
+        editingFovRequest,
+        hostFovClient,
+        state.canControl,
+        state.control.isController,
+        state.phase
+    ) {
+        val request = editingFovRequest
+        val client = hostFovClient
+        editingComputation = null
+        if (request == null) {
+            editingFovState = StarMapFovUiState.INCOMPLETE
+            return@LaunchedEffect
+        }
+        if (client == null) {
+            val local = computeStarMapFovWithHostRust(request)
+            editingComputation = local
+            editingFovState = if (local != null) StarMapFovUiState.READY else StarMapFovUiState.UNAVAILABLE
+            return@LaunchedEffect
+        }
+        if (!state.canControl || !state.control.isController) {
+            editingFovState = StarMapFovUiState.UNAVAILABLE
+            return@LaunchedEffect
+        }
+        editingFovState = StarMapFovUiState.PENDING
+        delay(120L)
+        val result = client.computeStarMapFov(request)
+        editingComputation = result
+        editingFovState = if (result != null) StarMapFovUiState.READY else StarMapFovUiState.UNAVAILABLE
+    }
+    val trainName = UserOpticsCatalog.combinationName(activeConfig, telescopes, eyepieces, activeSensors)
+    val starMapCurrentLabel = stringResource(Res.string.wf_fov_mount_estimate)
+    val starMapTargetLabel = stringResource(Res.string.star_map_fov_target)
+    val phoneFollowCaption = stringResource(when {
+        !resolvedPlatform.supportsOrientationSensor -> Res.string.sky_phone_follow_unavailable
+        phoneFollowFailed -> Res.string.sky_phone_follow_failed
+        followPhone && !phoneFollowHasSample -> Res.string.sky_phone_follow_waiting
+        mount.siteLatitudeDeg == null || mount.siteLongitudeDeg == null -> Res.string.sky_phone_follow_magnetic
+        else -> Res.string.sky_phone_follow_hint
+    })
+    val overlayRequest = remember(
+        showFovOverlay, exposure, activeComputation, mount.raHours, mount.decDegrees,
+        selectedTarget?.raHours, selectedTarget?.decDegrees, selectedTarget?.frame,
+        positionAngleText, mosaicConfig, trainName, starMapCurrentLabel, starMapTargetLabel
+    ) {
+        StarMapOverlayRequest(
+            show = showFovOverlay && exposure == null,
+            computation = activeComputation,
+            currentAnchor = if (mount.raHours != null && mount.decDegrees != null)
+                ObservatoryOverlayAnchor(mount.raHours, mount.decDegrees, "JNOW") else null,
+            targetAnchor = selectedTarget?.takeIf { it.hasPosition }?.let {
+                ObservatoryOverlayAnchor(it.raHours, it.decDegrees, it.frame)
+            },
+            currentLabel = "$starMapCurrentLabel · $trainName".trim(),
+            targetLabel = "$starMapTargetLabel · $trainName".trim(),
+            positionAngleDeg = positionAngleText.toDoubleOrNull() ?: 0.0,
+            mosaic = mosaicConfig,
+            zoomTarget = fovDialogVisible
+        )
+    }
+    LaunchedEffect(overlaysVisible, overlaysLocked, hudPointerActive, hudRevision, interaction, fovDialogVisible,
+        starMapTimeDialogVisible, showPicker, searchDialogVisible, showGlobalStop) {
+        if (!overlaysVisible || overlaysLocked || hudPointerActive || showGlobalStop ||
+            interaction.targetExpanded || interaction.panel != StarMapCornerPanel.NONE ||
+            fovDialogVisible || starMapTimeDialogVisible || showPicker || searchDialogVisible ||
+            gotoConfirmation != null || syncConfirmation != null || precisionConfirmation != null
+        ) return@LaunchedEffect
+        delay(4_000L)
+        if (!overlaysLocked && !hudPointerActive && !fovDialogVisible && !starMapTimeDialogVisible &&
+            !searchDialogVisible &&
+            interaction.panel == StarMapCornerPanel.NONE && !interaction.targetExpanded
+        ) overlaysVisible = false
+    }
+    val dialogsVisible = showPicker || searchDialogVisible || gotoConfirmation != null ||
+        syncConfirmation != null || precisionConfirmation != null ||
+        fovDialogVisible || starMapTimeDialogVisible
     if (showPicker) {
         ObservatoryTargetLibraryDialog(
             targets = catalog,
@@ -153,6 +452,34 @@ fun ObservatoryStarMapScreen(
             },
             onAddToSequence = actions.tasks::addToSequence,
             onDismiss = { showPicker = false }
+        )
+    }
+    if (searchDialogVisible) {
+        val searchResults = remember(catalog, searchQuery) {
+            searchStarMapTargets(catalog, searchQuery)
+        }
+        StarMapSearchDialog(
+            query = searchQuery,
+            onQueryChange = { value ->
+                searchQuery = value
+                actions.mount.setTargetQuery(value)
+            },
+            results = searchResults.map { it.toStarMapSearchItem() },
+            onSelect = { item ->
+                catalog.firstOrNull { it.id == item.id }?.let { target ->
+                    selectedTarget = target
+                    interaction = interaction.selectTarget()
+                    focusRequest += 1
+                    actions.mount.selectTarget(target)
+                }
+                searchDialogVisible = false
+                searchQuery = ""
+                wakeHud()
+            },
+            onDismiss = {
+                searchDialogVisible = false
+                searchQuery = ""
+            }
         )
     }
 
@@ -204,7 +531,7 @@ fun ObservatoryStarMapScreen(
                     Text(target.coordinatesText())
                     Text(
                         "${stringResource(Res.string.precision_goto_tolerance)} ≤ " +
-                            "${tolerance ?: precisionTolerance}′"
+                            "${StarMapPrecisionTolerance.format(tolerance)}′"
                     )
                 }
             },
@@ -212,18 +539,17 @@ fun ObservatoryStarMapScreen(
                 Button(
                     onClick = {
                         precisionConfirmation = null
-                        val value = tolerance ?: return@Button
                         if (canGoto && target.hasPosition) {
                             actions.mount.startPrecisionGoto(
                                 name = target.name,
                                 raHours = target.raHours,
                                 decDegrees = target.decDegrees,
                                 frame = target.frame,
-                                toleranceArcmin = value
+                                toleranceArcmin = tolerance
                             )
                         }
                     },
-                    enabled = canGoto && target.hasPosition && tolerance != null
+                    enabled = canGoto && target.hasPosition
                 ) {
                     Text(stringResource(Res.string.execute_goto))
                 }
@@ -236,10 +562,10 @@ fun ObservatoryStarMapScreen(
         )
     }
 
-    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
-        val panelMax = minOf(360.dp, maxWidth - 16.dp)
-        val availablePanelHeight = minOf(420.dp, (maxHeight - 78.dp).coerceAtLeast(48.dp))
-        Box(Modifier.fillMaxSize()) {
+    StarMapPage(
+        modifier = Modifier.fillMaxSize(),
+        showConnectMountHint = true,
+        mapContent = { mapModifier, cuts ->
             key(mapReloadKey) {
                 ObservatoryStellariumMapHost(
                     selectedTarget = selectedTarget?.takeIf { it.hasPosition },
@@ -247,13 +573,31 @@ fun ObservatoryStarMapScreen(
                     skyStyle = skyStyle,
                     atmosphereVisible = atmosphereVisible,
                     landscapeVisible = landscapeVisible,
-                    timeEpochMillis = mount.timeEpochMillis,
+                    timeEpochMillis = starMapEpochMillis,
                     followMount = followMount,
                     mountFocusRequest = mountFocusRequest,
-                    cutouts = mapCutouts,
+                    cutouts = cuts,
                     visible = !dialogsVisible,
                     focusRequest = focusRequest,
                     exposure = exposure,
+                    onlineSurveyEnabled = onlineDssEnabled,
+                    overlayRequest = overlayRequest,
+                    phoneFollow = followPhone,
+                    phoneOrientation = phoneOrientation,
+                    onBlankTap = {
+                        if (!overlaysVisible) {
+                            wakeHud()
+                        } else {
+                            interaction = interaction.dismissTopLayer()
+                        }
+                    },
+                    onFollowMountChanged = { enabled ->
+                        followMount = enabled
+                    },
+                    onPhoneFollowChanged = { enabled ->
+                        followPhone = enabled && resolvedPlatform.supportsOrientationSensor
+                        if (!followPhone) resolvedPlatform.stopOrientationFollow()
+                    },
                     onSelection = { selection ->
                         val target = ObservatoryTargetUi(
                             id = "sky:${selection.name}",
@@ -271,366 +615,340 @@ fun ObservatoryStarMapScreen(
                         interaction = interaction.selectTarget()
                         actions.mount.selectTarget(target)
                     },
-                    modifier = Modifier.fillMaxSize().testTag("stellarium-map")
+                    modifier = mapModifier.testTag("stellarium-map")
                 )
             }
-
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .onGloballyPositioned { topCutout = it.toMapCutout() }
-                    .padding(8.dp)
-            ) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    StarMapActionStrip {
-                        TextButton(
-                            onClick = { showPicker = true },
-                            modifier = Modifier.testTag("sky-open-targets")
-                        ) {
-                            Text(stringResource(Res.string.target_library_title))
-                        }
-                        TextButton(
-                            onClick = { showPicker = true },
-                            modifier = Modifier.testTag("sky-open-search")
-                        ) {
-                            Icon(Icons.Default.Search, null, Modifier.size(18.dp))
-                            Text(
-                                stringResource(Res.string.star_map_search),
-                                modifier = Modifier.padding(start = 4.dp)
-                            )
-                        }
-                    }
-                    StarMapActionStrip {
-                        TextButton(
-                            onClick = actions.mount::readMountSite,
-                            modifier = Modifier.testTag("star-map-location")
-                        ) {
-                            Icon(Icons.Default.LocationOn, null, Modifier.size(18.dp))
-                            Text(
-                                if (followAvailable) stringResource(Res.string.wf_observer_site)
-                                else stringResource(Res.string.sky_set_location),
-                                modifier = Modifier.padding(start = 4.dp)
-                            )
-                        }
-                        TextButton(
-                            onClick = actions.navigation::openPreparation,
-                            modifier = Modifier.testTag("star-map-preparation")
-                        ) {
-                            Text(stringResource(Res.string.wf_star_map_preparation))
-                        }
-                        if (selectedTarget != null && !interaction.targetCardVisible) {
-                            TextButton(
-                                onClick = { interaction = interaction.selectTarget() },
-                                modifier = Modifier.testTag("star-map-current-target")
-                            ) {
-                                Text(stringResource(Res.string.wf_star_map_current_target))
-                            }
-                        }
-                    }
+        },
+        selection = StarMapPageSelection(
+            target = selectedTarget,
+            cardVisible = interaction.targetCardVisible,
+            cardExpanded = interaction.targetExpanded,
+            panel = interaction.panel
+        ),
+        layout = StarMapPageLayout(
+            overlaysVisible = overlaysVisible,
+            overlaysLocked = overlaysLocked,
+            showGlobalStop = showGlobalStop,
+            motionState = motionState,
+            globalStopDetail = mount.precisionGotoMessage?.takeIf(String::isNotBlank),
+            hasObserverSite = mount.siteLatitudeDeg != null && mount.siteLongitudeDeg != null
+        ),
+        mount = StarMapPageMount(
+            connected = mount.connected,
+            canGoto = canGotoSelected,
+            canSync = canSyncSelected,
+            supportsGoto = supportsGotoSelected,
+            supportsSync = supportsSyncSelected,
+            canManualMove = mount.canManualMove,
+            canHome = mount.canHome,
+            homeEnabled = canHome,
+            moveEnabled = canManualMove,
+            slewRate = slewRate,
+            followAvailable = followAvailable,
+            followMount = followMount,
+            followPhone = followPhone,
+            phoneFollowAvailable = resolvedPlatform.supportsOrientationSensor,
+            phoneFollowCaption = phoneFollowCaption,
+            pointingSourceCaption = mountSourceCaption
+        ),
+        optics = StarMapPageOptics(
+            activeTrain = activeTrain,
+            showFovOverlay = showFovOverlay,
+            starMapTimeLabel = formatStarMapTime(starMapEpochMillis),
+            hipsCacheSizeLabel = formatStarMapCacheSize(hipsCacheBytes),
+            onlineDssEnabled = onlineDssEnabled,
+            onlineSurveyAvailable = resolvedPlatform.supportsOnlineSurvey,
+            imageryCacheAvailable = resolvedPlatform.supportsImageryCache,
+            atmosphereVisible = atmosphereVisible,
+            landscapeVisible = landscapeVisible,
+            skyStyle = skyStyle,
+            precisionToleranceText = precisionTolerance
+        ),
+        actions = StarMapPageActions(
+            onHudInteraction = ::wakeHud,
+            onHudPointerStateChange = { pressed ->
+                hudPointerActive = pressed
+                if (pressed) wakeHud()
+            },
+            onPanelChange = { panel ->
+                interaction = interaction.openPanel(panel)
+                if (panel == StarMapCornerPanel.SKY) {
+                    hipsCacheBytes = resolvedPlatform.imageryCacheBytes()
                 }
-            }
-
-            if (showGlobalStop) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .onGloballyPositioned { motionCutout = it.toMapCutout() }
-                        .padding(12.dp)
-                ) {
-                    MountMotionStopBanner(
-                        state = motionState,
-                        onStop = actions.mount::stopMountMotion,
-                        detail = mount.precisionGotoMessage?.takeIf(String::isNotBlank),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
+            },
+            onOpenTargets = {
+                showPicker = true
+                wakeHud()
+            },
+            onOpenSearch = {
+                searchQuery = ""
+                searchDialogVisible = true
+                wakeHud()
+            },
+            onOpenLocation = if (mount.connected && mount.canUseSiteTime) {
+                actions.mount::readMountSite
             } else {
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .padding(8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.Bottom
-                ) {
-                    Box(Modifier.onGloballyPositioned { controlsCutout = it.toMapCutout() }) {
-                        StarMapCornerControls(
-                            modifier = Modifier.widthIn(max = panelMax),
-                            maxPanelHeight = availablePanelHeight,
-                            panel = interaction.panel,
-                            onPanelChange = { interaction = interaction.openPanel(it) },
-                            mountConnected = mount.connected,
-                            followAvailable = followAvailable,
-                            pointingSourceCaption = mountSourceCaption,
-                            canManualMove = mount.canManualMove,
-                            canHome = mount.canHome,
-                            homeEnabled = canHome,
-                            moveEnabled = canManualMove,
-                            mountSlewRate = slewRate,
-                            followMount = followMount,
-                            followPhone = false,
-                            phoneFollowAvailable = false,
-                            phoneFollowCaption = "",
-                            activeTrain = OpticsTrainId.PRIMARY,
-                            showFovOverlay = false,
-                            equatorialGrid = skyStyle.equatorialGrid,
-                            azimuthalGrid = skyStyle.azimuthalGrid,
-                            meridian = skyStyle.meridian,
-                            ecliptic = skyStyle.ecliptic,
-                            constellationLines = skyStyle.constellationLines,
-                            constellationLabels = skyStyle.constellationLabels,
-                            constellationBounds = skyStyle.constellationBounds,
-                            starHints = skyStyle.starHints,
-                            hasObserverSite = mount.siteLatitudeDeg != null &&
-                                mount.siteLongitudeDeg != null,
-                            onSetObserverSite = actions.mount::readMountSite,
-                            atmosphereVisible = atmosphereVisible,
-                            landscapeVisible = landscapeVisible,
-                            onlineDssEnabled = false,
-                            starMapTimeLabel = "",
-                            overlaysLocked = overlaysLocked,
-                            hipsCacheSizeLabel = "",
-                            onSlewRateChange = { actions.mount.setSlewRate(it.name) },
-                            onManualMoveStart = { actions.mount.startManualMove(it.name) },
-                            onManualMoveStop = { actions.mount.stopManualMove() },
-                            onStopMount = actions.mount::stopMountMotion,
-                            onConfirmHome = actions.mount::goHome,
-                            onFollowMountChange = { enabled ->
-                                followMount = enabled && followAvailable
-                                if (followMount) mountFocusRequest += 1
-                            },
-                            onFollowPhoneChange = {},
-                            onCenterOnPointing = {
-                                if (followAvailable) {
-                                    followMount = true
-                                    mountFocusRequest += 1
-                                }
-                            },
-                            onRefreshPointing = actions.mount::readMountCoordinates,
-                            onActiveTrainChange = {},
-                            onOpenFov = {},
-                            onOpenTimeSettings = {},
-                            onShowFovOverlayChange = {},
-                            precisionToleranceText = precisionTolerance,
-                            onPrecisionToleranceChange = { value ->
-                                precisionTolerance = value.filter { it.isDigit() || it == '.' }
-                            },
-                            onEquatorialGridChange = {
-                                skyStyle = skyStyle.copy(equatorialGrid = it)
-                            },
-                            onAzimuthalGridChange = {
-                                skyStyle = skyStyle.copy(azimuthalGrid = it)
-                            },
-                            onMeridianChange = {
-                                skyStyle = skyStyle.copy(meridian = it)
-                            },
-                            onEclipticChange = {
-                                skyStyle = skyStyle.copy(ecliptic = it)
-                            },
-                            onConstellationLinesChange = {
-                                skyStyle = skyStyle.copy(constellationLines = it)
-                            },
-                            onConstellationLabelsChange = {
-                                skyStyle = skyStyle.copy(constellationLabels = it)
-                            },
-                            onConstellationBoundsChange = {
-                                skyStyle = skyStyle.copy(constellationBounds = it)
-                            },
-                            onStarHintsChange = {
-                                skyStyle = skyStyle.copy(starHints = it)
-                            },
-                            onAtmosphereChange = { atmosphereVisible = it },
-                            onLandscapeChange = { landscapeVisible = it },
-                            onOnlineDssChange = {},
-                            onOverlaysLockedChange = { overlaysLocked = it },
-                            onRefreshHipsCache = {},
-                            onClearHipsCache = {},
-                            onReloadStarMap = { mapReloadKey += 1 },
-                            showPhoneFollow = false,
-                            showFovSection = false,
-                            showTimeSettings = false,
-                            showImageryTools = false,
-                            showOverlayLock = false
-                        )
+                null
+            },
+            onOpenPreparation = {
+                wakeHud()
+                actions.navigation.openPreparation()
+            },
+            onShowCurrentTarget = {
+                interaction = interaction.selectTarget()
+                wakeHud()
+            },
+            onReloadMap = {
+                mapReloadKey += 1
+                wakeHud()
+            },
+            onDismissTargetCard = {
+                interaction = interaction.dismissTopLayer()
+            },
+            onToggleTargetDetails = {
+                interaction = interaction.copy(targetExpanded = !interaction.targetExpanded)
+                wakeHud()
+            },
+            onGoto = {
+                if (canGotoSelected) gotoConfirmation = selectedTarget
+            },
+            onSync = {
+                if (canSyncSelected) syncConfirmation = selectedTarget
+            },
+            onPrecisionGoto = {
+                if (canGotoSelected) precisionConfirmation = selectedTarget
+            },
+            onUseCapture = {
+                actions.capture.setTargetName(selectedTarget?.name)
+            },
+            useCaptureEnabled = state.canControl && state.camera.connected,
+            showSequenceAction = state.capabilities.sequenceTargetAdd,
+            sequenceEnabled = state.canControl && state.capabilities.sequence,
+            onAddToSequence = {
+                selectedTarget?.let(actions.tasks::addToSequence)
+            },
+            onSlewRateChange = { actions.mount.setSlewRate(it.name) },
+            onManualMoveStart = { actions.mount.startManualMove(it) },
+            onManualMoveStop = { _ -> actions.mount.stopManualMove() },
+            onStopMount = actions.mount::stopMountMotion,
+            onConfirmHome = {
+                if (canHome) actions.mount.goHome()
+            },
+            onFollowMountChange = { enabled ->
+                followMount = enabled && followAvailable
+                if (followMount) mountFocusRequest += 1
+                wakeHud()
+            },
+            onFollowPhoneChange = { enabled ->
+                if (enabled) {
+                    followMount = false
+                    phoneFollowHasSample = false
+                    phoneFollowFailed = false
+                    followPhone = resolvedPlatform.startOrientationFollow(
+                        mount.siteLatitudeDeg,
+                        mount.siteLongitudeDeg
+                    ) { sample ->
+                        phoneOrientation = sample
+                        phoneFollowHasSample = true
                     }
-
-                    if (targetCardVisible) {
-                        Box(
-                            modifier = Modifier
-                                .onGloballyPositioned { targetCutout = it.toMapCutout() }
-                        ) {
-                            StarMapTargetCard(
-                                target = selectedTarget!!,
-                                mountConnected = mount.connected,
-                                canGoto = canGotoSelected,
-                                canSync = canSyncSelected,
-                                canHome = canHome,
-                                showDetails = interaction.targetExpanded,
-                                onToggleDetails = {
-                                    interaction = interaction.copy(
-                                        targetExpanded = !interaction.targetExpanded
-                                    )
-                                },
-                                onDismiss = { interaction = interaction.dismissTopLayer() },
-                                onGoto = {
-                                    if (canGotoSelected) gotoConfirmation = selectedTarget
-                                },
-                                onSync = {
-                                    if (canSyncSelected) syncConfirmation = selectedTarget
-                                },
-                                onPrecisionGoto = {
-                                    if (canGotoSelected) precisionConfirmation = selectedTarget
-                                },
-                                useCaptureEnabled = state.canControl && state.camera.connected,
-                                onUseCapture = {
-                                    actions.capture.setTargetName(selectedTarget?.name)
-                                },
-                                showSequenceAction = state.capabilities.sequenceTargetAdd,
-                                sequenceEnabled = state.canControl && state.capabilities.sequence,
-                                onAddToSequence = {
-                                    selectedTarget?.let(actions.tasks::addToSequence)
-                                },
-                                modifier = Modifier
-                                    .widthIn(max = panelMax)
-                                    .heightIn(max = availablePanelHeight)
-                                    .testTag("star-map-target-card")
-                                    .consumeStarMapPanelTouches()
-                            )
-                        }
-                    }
+                    if (!followPhone) phoneFollowFailed = true
+                } else {
+                    followPhone = false
+                    resolvedPlatform.stopOrientationFollow()
                 }
+                wakeHud()
+            },
+            onCenterOnPointing = {
+                if (followAvailable) {
+                    followMount = true
+                    mountFocusRequest += 1
+                    wakeHud()
+                }
+            },
+            onRefreshPointing = actions.mount::readMountCoordinates,
+            onActiveTrainChange = {
+                activeTrain = it
+                persistOptics()
+                wakeHud()
+            },
+            onOpenFov = {
+                editingTrain = activeTrain
+                fovDialogVisible = true
+                wakeHud()
+            },
+            onOpenTimeSettings = {
+                starMapTimeText = formatStarMapTime(starMapEpochMillis)
+                starMapTimeError = false
+                starMapTimeDialogVisible = true
+                wakeHud()
+            },
+            onShowFovOverlayChange = {
+                showFovOverlay = it
+                persistOptics()
+                wakeHud()
+            },
+            onPrecisionToleranceChange = { value ->
+                precisionTolerance = StarMapPrecisionTolerance.update(resolvedPlatform, value)
+            },
+            onEquatorialGridChange = { skyStyle = skyStyle.copy(equatorialGrid = it) },
+            onAzimuthalGridChange = { skyStyle = skyStyle.copy(azimuthalGrid = it) },
+            onMeridianChange = { skyStyle = skyStyle.copy(meridian = it) },
+            onEclipticChange = { skyStyle = skyStyle.copy(ecliptic = it) },
+            onConstellationLinesChange = { skyStyle = skyStyle.copy(constellationLines = it) },
+            onConstellationLabelsChange = { skyStyle = skyStyle.copy(constellationLabels = it) },
+            onConstellationBoundsChange = { skyStyle = skyStyle.copy(constellationBounds = it) },
+            onStarHintsChange = { skyStyle = skyStyle.copy(starHints = it) },
+            onAtmosphereChange = { atmosphereVisible = it },
+            onLandscapeChange = { landscapeVisible = it },
+            onOnlineDssChange = { enabled ->
+                if (resolvedPlatform.supportsOnlineSurvey) {
+                    onlineDssEnabled = enabled
+                    resolvedPlatform.setOnlineSurveyEnabled(enabled)
+                }
+            },
+            onOverlaysLockedChange = {
+                overlaysLocked = it
+                overlaysVisible = true
+                hudRevision += 1
+            },
+            onRefreshHipsCache = {
+                hipsCacheBytes = resolvedPlatform.imageryCacheBytes()
+            },
+            onClearHipsCache = {
+                resolvedPlatform.clearImageryCache()
+                hipsCacheBytes = resolvedPlatform.imageryCacheBytes()
             }
-        }
+        )
+    )
+
+
+    if (starMapTimeDialogVisible) {
+        StarMapTimeDialog(
+            initialText = formatStarMapTime(starMapEpochMillis),
+            nowMillis = { resolvedPlatform.nowEpochMillis() },
+            onApply = { epochMillis, manual ->
+                starMapEpochMillis = epochMillis
+                starMapTimeManual = manual
+                resolvedPlatform.putPreference(
+                    "star_map_epoch_millis",
+                    if (manual) epochMillis.toString() else null
+                )
+                starMapTimeDialogVisible = false
+                wakeHud()
+            },
+            onDismiss = { starMapTimeDialogVisible = false }
+        )
+    }
+
+    if (fovDialogVisible) {
+        val fovStatusText = if (editingComputation == null) {
+            when (editingFovState) {
+                StarMapFovUiState.PENDING ->
+                    stringResource(Res.string.star_parity_fov_host_pending)
+                StarMapFovUiState.UNAVAILABLE ->
+                    stringResource(Res.string.star_parity_fov_host_unavailable)
+                StarMapFovUiState.READY,
+                StarMapFovUiState.INCOMPLETE -> null
+            }
+        } else null
+        StarMapFovSheet(
+            editingTrain = editingTrain,
+            config = editingConfig,
+            telescopes = telescopes,
+            eyepieces = eyepieces,
+            sensors = editingSensors,
+            showOverlay = showFovOverlay,
+            computation = editingComputation,
+            statusText = fovStatusText,
+            mosaicConfig = mosaicConfig,
+            positionAngleText = positionAngleText,
+            onEditingTrainChange = { editingTrain = it },
+            onConfigChange = { updated ->
+                if (updated.id == OpticsTrainId.PRIMARY) primaryTrain = updated
+                else secondaryTrain = updated
+                showFovOverlay = true
+                persistOptics()
+                wakeHud()
+            },
+            onMosaicConfigChange = {
+                mosaicConfig = it.normalized()
+                showFovOverlay = true
+                persistOptics()
+                wakeHud()
+            },
+            onPositionAngleChange = {
+                positionAngleText = it
+                showFovOverlay = true
+            },
+            onShowOverlayChange = {
+                showFovOverlay = it
+                persistOptics()
+                wakeHud()
+            },
+            onTelescopesChange = {
+                telescopes = it
+                showFovOverlay = true
+                persistOptics()
+                wakeHud()
+            },
+            onEyepiecesChange = {
+                eyepieces = it
+                showFovOverlay = true
+                persistOptics()
+                wakeHud()
+            },
+            onCamerasChange = {
+                cameras = it
+                showFovOverlay = true
+                persistOptics()
+                wakeHud()
+            },
+            onDismiss = {
+                persistOptics()
+                fovDialogVisible = false
+                wakeHud()
+            },
+            onConfirmConfiguration = {
+                persistOptics()
+                fovDialogVisible = false
+                wakeHud()
+            }
+        )
     }
 }
 
-@Composable
-private fun StarMapTargetCard(
-    target: ObservatoryTargetUi,
-    mountConnected: Boolean,
-    canGoto: Boolean,
-    canSync: Boolean,
-    canHome: Boolean,
-    showDetails: Boolean,
-    onToggleDetails: () -> Unit,
-    onDismiss: () -> Unit,
-    onGoto: () -> Unit,
-    onSync: () -> Unit,
-    onPrecisionGoto: () -> Unit,
-    useCaptureEnabled: Boolean,
-    onUseCapture: () -> Unit,
-    showSequenceAction: Boolean,
-    sequenceEnabled: Boolean,
-    onAddToSequence: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val expandDescription = stringResource(Res.string.expand_target_details)
-    Card(modifier = modifier) {
-        Column(
-            modifier = Modifier.padding(10.dp).verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = target.name,
-                    style = MaterialTheme.typography.titleSmall,
-                    modifier = Modifier
-                        .weight(1f)
-                        .clickable(onClick = onToggleDetails)
-                        .semantics { contentDescription = expandDescription }
-                )
-                IconButton(onClick = onDismiss) {
-                    Icon(
-                        Icons.Default.Close,
-                        contentDescription = stringResource(Res.string.close)
-                    )
-                }
-            }
-            if (showDetails) {
-                Text(
-                    "${target.type} · ${target.id}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    target.coordinatesText(),
-                    style = MaterialTheme.typography.bodySmall
-                )
-            }
-            if (mountConnected && canGoto) {
-                Button(onClick = onGoto, modifier = Modifier.fillMaxWidth()) {
-                    Text(stringResource(Res.string.goto_label))
-                }
-            }
-            if (mountConnected && (canGoto || canSync)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    if (canSync) {
-                        FilledTonalButton(
-                            onClick = onSync,
-                            enabled = canSync,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text(stringResource(Res.string.sync_label))
-                        }
-                    }
-                    if (canGoto) {
-                        OutlinedButton(
-                            onClick = onPrecisionGoto,
-                            enabled = canGoto,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text(stringResource(Res.string.precision_goto_label))
-                        }
-                    }
-                }
-            }
-            if (!mountConnected) {
-                Text(
-                    stringResource(Res.string.connect_mount_for_goto),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            FilledTonalButton(
-                onClick = onUseCapture,
-                enabled = useCaptureEnabled,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(stringResource(Res.string.observatory_sky_use_capture))
-            }
-            if (showSequenceAction) {
-                TextButton(
-                    onClick = onAddToSequence,
-                    enabled = sequenceEnabled,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(stringResource(Res.string.observatory_sky_add_sequence))
-                }
-            }
-        }
-    }
-}
-
-private fun mountConnectedWithPosition(mount: com.indigo.mobileobservatory.ui.model.ObservatoryMountUi): Boolean =
-    mount.connected && mount.raHours != null && mount.decDegrees != null
 
 private fun ObservatoryTargetUi.coordinatesText(): String =
     if (!hasPosition) "—" else "${formatRa(raHours)}  ${formatDec(decDegrees)}  $frame"
 
-private fun LayoutCoordinates.toMapCutout(): ObservatoryMapCutout? {
-    val bounds = boundsInWindow()
-    if (bounds.width <= 0f || bounds.height <= 0f) return null
-    return ObservatoryMapCutout(
-        left = bounds.left,
-        top = bounds.top,
-        width = bounds.width,
-        height = bounds.height
-    )
+private fun mountConnectedWithPosition(
+    mount: com.indigo.mobileobservatory.ui.model.ObservatoryMountUi
+): Boolean =
+    mount.connected && mount.raHours != null && mount.decDegrees != null
+
+private fun sanitizeSharedOpticsTrain(
+    train: OpticsTrainConfig,
+    telescopes: List<TelescopeSpec>,
+    eyepieces: List<EyepieceSpec>
+): OpticsTrainConfig {
+    var next = train
+    if (telescopes.none { it.id == next.telescopeId }) {
+        val spec = telescopes.firstOrNull() ?: return next
+        next = next.copy(
+            telescopeId = spec.id,
+            customTelescopeFl = sharedOpticsNumber(spec.focalLengthMm)
+        )
+    }
+    if (eyepieces.none { it.id == next.eyepieceId }) {
+        val spec = eyepieces.firstOrNull() ?: return next
+        next = next.copy(
+            eyepieceId = spec.id,
+            customEyepieceFl = sharedOpticsNumber(spec.focalLengthMm),
+            customEyepieceAfov = sharedOpticsNumber(spec.apparentFovDeg)
+        )
+    }
+    return next
 }
+
+private fun sharedOpticsNumber(value: Double): String =
+    if (value == value.toLong().toDouble()) value.toLong().toString() else value.toString()

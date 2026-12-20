@@ -19,16 +19,22 @@ class SharedUiArchitectureTest {
             "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/components/ObservatoryNavigation.kt"
         )
 
-        assertTrue(shell.contains("observatoryNavigationEntries()"))
-        assertTrue(shell.contains("ObservatoryBottomBar("))
-        assertTrue(shell.contains("ObservatoryNavRail("))
+        val frame = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/components/ObservatoryWorkspaceFrame.kt"
+        )
+        for (entry in listOf(shell, remoteApp)) {
+            assertTrue(entry.contains("ObservatoryWorkspaceFrame("))
+            assertFalse(entry.contains("ObservatoryBottomBar("))
+            assertFalse(entry.contains("ObservatoryNavRail("))
+        }
+        assertTrue(frame.contains("observatoryNavigationEntries()"))
+        assertTrue(frame.contains("ObservatoryBottomBar("))
+        assertTrue(frame.contains("ObservatoryNavRail("))
         assertTrue(shell.contains("AndroidEquipmentWorkspace("))
         assertTrue(shell.contains("AndroidMediaWorkspace("))
         assertTrue(shell.contains("ToolsScreen("))
 
-        assertTrue(remoteApp.contains("observatoryNavigationEntries()"))
-        assertTrue(remoteApp.contains("ObservatoryBottomBar("))
-        assertTrue(remoteApp.contains("ObservatoryNavRail("))
+        assertFalse(remoteApp.contains("enum class RemoteToolPage"))
         assertTrue(remoteApp.contains("ObservatoryStarMapScreen("))
         assertTrue(remoteApp.contains("ObservatoryCaptureScreen("))
         assertTrue(remoteApp.contains("ObservatoryMediaScreen("))
@@ -255,6 +261,9 @@ class SharedUiArchitectureTest {
         val sharedMap = read(
             "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/ObservatoryStarMapScreen.kt"
         )
+        val sharedPage = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/StarMapPage.kt"
+        )
         val sharedHud = read(
             "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/StarMapHud.kt"
         )
@@ -270,11 +279,62 @@ class SharedUiArchitectureTest {
         val sharedTargetLibrary = read(
             "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/ObservatoryTargetLibrary.kt"
         )
-        assertTrue(nativeMap.contains("StarMapCornerControls("))
-        assertTrue(nativeMap.contains("StarMapActionStrip {"))
-        assertTrue(sharedMap.contains("StarMapCornerControls("))
-        assertTrue(sharedMap.contains("StarMapActionStrip {"))
-        assertTrue(sharedMap.contains("MountMotionStopBanner("))
+        val sharedTargetCard = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/StarMapTargetCard.kt"
+        )
+        val sharedSearch = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/StarMapSearchDialog.kt"
+        )
+        val sharedOpticsRuntime = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/astro/StarMapOpticsRuntime.kt"
+        )
+        val wasmOpticsRuntime = read(
+            "../remote-shared/src/wasmJsMain/kotlin/com/indigo/mobileobservatory/astro/StarMapOpticsRuntime.wasmJs.kt"
+        )
+        val sharedOpticsTrain = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/astro/StarMapOpticsTrain.kt"
+        )
+        val remoteActions = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/remote/shared/RemoteObservatoryActions.kt"
+        )
+        val remoteApi = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/remote/shared/RemoteApi.kt"
+        )
+        val remoteFov = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/remote/shared/RemoteStarMapFov.kt"
+        )
+        val httpServer = read(
+            "src/main/java/com/indigo/mobileobservatory/remote/RemoteHttpServer.kt"
+        )
+        val hostFov = read(
+            "src/main/java/com/indigo/mobileobservatory/remote/HostStarMapFovEndpoint.kt"
+        )
+        assertTrue(nativeMap.contains("StarMapPage("))
+        assertTrue(sharedMap.contains("StarMapPage("))
+        assertTrue(nativeMap.contains("StarMapSearchDialog("))
+        assertTrue(sharedMap.contains("StarMapSearchDialog("))
+        assertTrue(sharedPage.contains("StarMapTargetCard("))
+        assertTrue(sharedTargetCard.contains("fun StarMapTargetCard("))
+        assertTrue(sharedSearch.contains("fun StarMapSearchDialog("))
+        assertTrue(sharedOpticsRuntime.contains("computeStarMapFovWithHostRust("))
+        assertTrue(sharedOpticsTrain.contains("::computeStarMapFovWithHostRust"))
+        assertFalse(sharedOpticsTrain.contains("OpticsEquipment.computeSensor("))
+        assertFalse(sharedOpticsTrain.contains("OpticsEquipment.computeEyepiece("))
+        assertTrue(wasmOpticsRuntime.contains("FovComputation? = null"))
+        assertTrue(sharedMap.contains("actions.mount as? StarMapHostFovClient"))
+        assertTrue(sharedMap.contains("client.computeStarMapFov(request)"))
+        assertTrue(sharedMap.contains("StarMapFovSheet("))
+        assertTrue(sharedMap.contains("statusText = fovStatusText"))
+        assertTrue(remoteActions.contains("StarMapHostFovClient"))
+        assertTrue(remoteApi.contains("StarMapHostFovRpc.PATH"))
+        assertTrue(remoteFov.contains("authorizeEquipmentCommand()"))
+        assertTrue(remoteFov.contains("isEquipmentCommandAuthorized(authorization)"))
+        assertTrue(httpServer.contains("HostStarMapFovEndpoint.PATH"))
+        assertTrue(hostFov.contains("optics.computeFov"))
+        assertTrue(sharedPage.contains("StarMapCornerControls("))
+        assertTrue(sharedPage.contains("StarMapActionStrip {"))
+        assertTrue(sharedPage.contains("MountMotionStopBanner("))
+        assertTrue(sharedMap.contains("StarMapTimeDialog("))
         assertTrue(sharedMap.contains("StarMapGotoConfirmation("))
         assertTrue(sharedMap.contains("StarMapSyncConfirmation("))
         assertTrue(sharedMap.contains("ObservatoryTargetLibraryDialog("))

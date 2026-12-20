@@ -1,0 +1,21 @@
+<resources>
+    <string name="media_parity_play">播放</string>
+    <string name="media_parity_pause">暂停</string>
+    <string name="media_parity_prev_frame">上一帧</string>
+    <string name="media_parity_next_frame">下一帧</string>
+    <string name="media_parity_rewind">快退</string>
+    <string name="media_parity_forward">快进</string>
+    <string name="media_parity_frame_counter">%1$d / %2$d</string>
+    <string name="media_parity_frame_counter_label">帧</string>
+    <string name="media_parity_loading_preview">正在加载预览…</string>
+    <string name="media_parity_loading_frame">正在读取画面…</string>
+    <string name="media_parity_preview_failed">预览失败。</string>
+    <string name="media_parity_preview_timeout">读取超时，请重试。</string>
+    <string name="media_parity_preview_too_large">文件过大，无法内嵌预览。请下载后查看。</string>
+    <string name="media_parity_frame_preview_unavailable">当前主机不支持预览，请下载后查看。</string>
+    <string name="media_parity_frame_timeout">读取画面超时，已暂停播放。</string>
+    <string name="media_parity_playback_paused">播放已暂停。</string>
+    <string name="media_parity_permission_hint">请先申请控制权。</string>
+    <string name="media_parity_edit_unavailable">当前客户端不支持离线编辑，请下载后处理。</string>
+    <string name="media_parity_media_unsupported">此类文件暂不支持预览。</string>
+</resources>

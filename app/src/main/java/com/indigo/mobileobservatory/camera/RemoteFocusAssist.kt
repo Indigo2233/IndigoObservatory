@@ -73,11 +73,11 @@ internal class RemoteFocusAssist {
         }
         val region = selection.region
         if (regionPixels.size < region.width * region.height) return null
-        val frame = previewFrame(regionPixels, region.width, region.height, sequence, nowNanos)
         synchronized(lock) {
             if (session !== active) return null
             if (!isSampleDueLocked(active, nowNanos)) return null
             val reading = runCatching {
+                val frame = previewFrame(regionPixels, region.width, region.height, sequence, nowNanos)
                 active.meter.measure(
                     frame,
                     PixelTraits(validBits = 16),
@@ -110,18 +110,9 @@ internal class RemoteFocusAssist {
         sequence: Long,
         nowNanos: Long
     ): FrameData {
-        val pixels = ByteArray(width * height * 2)
-        var out = 0
-        for (index in 0 until width * height) {
-            val color = argb[index]
-            val red = (color shr 16) and 0xff
-            val green = (color shr 8) and 0xff
-            val blue = color and 0xff
-            val luma = (77 * red + 150 * green + 29 * blue) ushr 8
-            // Cap at 65000/65535 so display-stretched white does not count as sensor clipping.
-            val value = (luma * 65_000) / 255
-            pixels[out++] = (value and 0xff).toByte()
-            pixels[out++] = ((value shr 8) and 0xff).toByte()
+        check(FocusMeterNative.available) { "Focus meter Rust library is unavailable" }
+        val pixels = requireNotNull(FocusMeterNative.previewLuma16(argb, width, height)) {
+            "Preview luma conversion failed"
         }
         return FrameData(
             data = pixels,

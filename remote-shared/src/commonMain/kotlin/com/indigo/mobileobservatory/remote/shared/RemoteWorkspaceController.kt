@@ -36,6 +36,14 @@ class RemoteWorkspaceController(
     private val _state = MutableStateFlow(RemoteUiState())
     val state: StateFlow<RemoteUiState> = _state.asStateFlow()
 
+    /** Client-side target search text. The target catalog lives on the client and never reaches the Host. */
+    private val _targetQuery = MutableStateFlow("")
+    val targetQuery: StateFlow<String> = _targetQuery.asStateFlow()
+
+    fun setTargetQuery(query: String) {
+        _targetQuery.value = query.take(MAX_TARGET_QUERY_LENGTH)
+    }
+
     private val refreshSignal = Channel<Unit>(Channel.CONFLATED)
     // Off-screen charts cost no bandwidth. Clear them immediately, including during a pending poll.
     @Volatile private var cameraPanel: RemoteCameraPanel? = null
@@ -340,6 +348,106 @@ class RemoteWorkspaceController(
                     )
                 }
             }
+        }
+    }
+
+    internal fun authorizeEquipmentCommand(): RemoteEquipmentCommandAuthorization? {
+        val currentApi = api ?: return null
+        val credential = controlCredential ?: return null
+        val current = _state.value
+        if (!current.canControl) return null
+        return RemoteEquipmentCommandAuthorization(
+            connection = currentApi,
+            credential = credential,
+            controlEpoch = current.snapshot?.control?.epoch ?: 0L
+        )
+    }
+
+    internal fun isEquipmentCommandAuthorized(
+        authorization: RemoteEquipmentCommandAuthorization
+    ): Boolean = authorization.isStillAuthorized(api, controlCredential, _state.value)
+
+    /**
+     * Equipment settings use their own result channel. Do not inject these
+     * commands into global feedback or accept a newer control credential.
+     */
+    internal suspend fun sendEquipmentCommand(
+        authorization: RemoteEquipmentCommandAuthorization,
+        command: JsonObject
+    ): RemoteEquipmentCommandOutcome {
+        val currentApi = api
+        if (currentApi == null ||
+            !authorization.isStillAuthorized(currentApi, controlCredential, _state.value)
+        ) {
+            return RemoteEquipmentCommandOutcome.Rejected("device_changed")
+        }
+        return try {
+            val result = currentApi.submitCommand(command, authorization.credential)
+            if (!authorization.isStillAuthorized(api, controlCredential, _state.value)) {
+                RemoteEquipmentCommandOutcome.Rejected("device_changed")
+            } else if (result.ok) {
+                refreshSignal.trySend(Unit)
+                RemoteEquipmentCommandOutcome.Accepted(result.result)
+            } else {
+                RemoteEquipmentCommandOutcome.Rejected(result.message)
+            }
+        } catch (failure: CancellationException) {
+            throw failure
+        } catch (failure: RemoteApiException) {
+            if (failure.requiresNewSession) {
+                val message = failure.message ?: "连接已失效，请重新扫码"
+                handleSessionInvalid(message)
+                RemoteEquipmentCommandOutcome.Rejected(message)
+            } else {
+                if (failure.statusCode == 409) refreshSignal.trySend(Unit)
+                RemoteEquipmentCommandOutcome.Rejected(
+                    localizedControlError(failure.message ?: "命令失败", controlHeld = true)
+                )
+            }
+        } catch (failure: Throwable) {
+            RemoteEquipmentCommandOutcome.Rejected(failure.message ?: "命令发送失败")
+        }
+    }
+
+    /**
+     * Fresh state for equipment save pre/post checks. The caller keeps the
+     * original connection, credential and control epoch for the whole save.
+     */
+    internal suspend fun readEquipmentState(
+        authorization: RemoteEquipmentCommandAuthorization
+    ): RemoteEquipmentStateOutcome {
+        val currentApi = api
+        if (currentApi == null ||
+            !authorization.isStillAuthorized(currentApi, controlCredential, _state.value)
+        ) {
+            return RemoteEquipmentStateOutcome.Rejected("device_changed")
+        }
+        return try {
+            val snapshot = currentApi.fetchState(authorization.credential)
+            when {
+                !authorization.isStillAuthorized(api, controlCredential, _state.value) ||
+                    snapshot.role != RemoteWorkspaceRole.CONTROL ||
+                    !snapshot.control.isController ||
+                    snapshot.control.epoch != authorization.controlEpoch ||
+                    snapshot.equipmentSettings == null ->
+                    RemoteEquipmentStateOutcome.Rejected("device_changed")
+                else -> RemoteEquipmentStateOutcome.Current(snapshot)
+            }
+        } catch (failure: CancellationException) {
+            throw failure
+        } catch (failure: RemoteApiException) {
+            if (failure.requiresNewSession) {
+                val message = failure.message ?: "连接已失效，请重新扫码"
+                handleSessionInvalid(message)
+                RemoteEquipmentStateOutcome.Rejected(message)
+            } else {
+                if (failure.statusCode == 409) refreshSignal.trySend(Unit)
+                RemoteEquipmentStateOutcome.Rejected(
+                    localizedControlError(failure.message ?: "读取状态失败", controlHeld = true)
+                )
+            }
+        } catch (failure: Throwable) {
+            RemoteEquipmentStateOutcome.Rejected(failure.message ?: "读取状态失败")
         }
     }
 
@@ -747,6 +855,20 @@ class RemoteWorkspaceController(
         requestJob.start()
     }
 
+    /** Scope a local working copy to the original control grant, including each streamed chunk. */
+    internal suspend fun <T> withMediaDownload(
+        id: String,
+        consume: suspend (String, String?, () -> Boolean) -> T
+    ): T {
+        val currentApi = checkNotNull(api)
+        val credential = checkNotNull(controlCredential)
+        fun authorized() = api === currentApi && controlCredential == credential && _state.value.canControl
+        check(authorized())
+        val url = currentApi.requestDownloadTicket(id, credential)
+        check(authorized())
+        return consume(url, currentApi.cookieHeader, ::authorized)
+    }
+
     fun downloadFile(entry: RemoteFileEntry) {
         val currentApi = api ?: run {
             publishFeedback(false, "未连接主机")
@@ -782,61 +904,57 @@ class RemoteWorkspaceController(
         }
     }
 
-    fun openMediaPreview(entry: RemoteFileEntry) {
-        val currentApi = api ?: run {
-            publishFeedback(false, "未连接主机")
-            return
-        }
-        val credential = controlCredential
-        if (!_state.value.canControl || credential == null) {
-            publishFeedback(false, "当前无法读取文件")
-            return
-        }
-        val previewable = entry.kind.uppercase() in setOf("JPG", "JPEG", "PNG", "WEBP")
+    private var filePreviewJob: Job? = null
+
+    fun openMediaPreview(entry: RemoteFileEntry, index: Int = 0) {
+        val currentApi = api ?: return
+        val credential = controlCredential ?: return
+        val state = _state.value
+        if (!state.canControl || index < 0) return
+        val kind = entry.kind.uppercase()
+        val frames = kind in setOf("FIT", "FITS", "FTS", "SER", "PSER", "MP4", "JPG", "JPEG", "PNG", "WEBP") &&
+            state.snapshot?.supports("files.preview") == true
+        val previewable = frames || kind in setOf("JPG", "JPEG", "PNG", "WEBP")
+        if (index > 0 && !frames) return
+        val previous = state.mediaPreview?.takeIf { it.itemId == entry.id }
+        val request = RemoteMediaPreview(entry.id, entry.name, entry.kind,
+            bitmap = previous?.bitmap, loading = previewable, frameIndex = index,
+            frameCount = previous?.frameCount ?: 1)
+        // StateFlow compares structurally. Keep an in-flight identical request, while a
+        // settled or failed frame at the same index still retries.
+        if (previous == request && filePreviewJob?.isActive == true) return
+        filePreviewJob?.cancel()
+        filePreviewJob = null
         _state.update {
-            it.copy(
-                mediaPreview = RemoteMediaPreview(
-                    itemId = entry.id,
-                    name = entry.name,
-                    kind = entry.kind,
-                    loading = previewable
-                )
-            )
+            if (api === currentApi && controlCredential == credential && it.canControl)
+                it.copy(mediaPreview = request) else it
         }
-        if (!previewable) return
-        scope.launch {
-            try {
-                val bytes = currentApi.fetchFileBytes(entry.id, credential)
+        // An equal request can leave the previous instance in StateFlow; compare by value.
+        val published = _state.value
+        if (!previewable || published.mediaPreview != request ||
+            api !== currentApi || controlCredential != credential || !published.canControl) return
+        filePreviewJob = scope.launch {
+            val result = try {
+                val (bytes, count) = if (frames) currentApi.fetchFileFrame(entry.id, index, credential)
+                    else currentApi.fetchFileBytes(entry.id, credential) to 1
                 val bitmap = decodeRemoteImage(bytes)
-                _state.update { state ->
-                    if (api !== currentApi || credential != controlCredential ||
-                        !state.isController || state.mediaPreview?.itemId != entry.id) state
-                    else state.copy(
-                        mediaPreview = state.mediaPreview.copy(
-                            bitmap = bitmap,
-                            loading = false,
-                            error = if (bitmap == null) "无法显示此文件" else null
-                        )
-                    )
-                }
+                request.copy(bitmap = bitmap, frameCount = count, loading = false,
+                    error = if (bitmap == null) "无法显示此文件" else null)
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: Throwable) {
-                _state.update { state ->
-                    if (api !== currentApi || credential != controlCredential ||
-                        !state.isController || state.mediaPreview?.itemId != entry.id) state
-                    else state.copy(
-                        mediaPreview = state.mediaPreview.copy(
-                            loading = false,
-                            error = failure.message ?: "无法读取文件"
-                        )
-                    )
-                }
+                request.copy(loading = false, error = failure.message ?: "无法读取文件")
+            }
+            _state.update {
+                if (api !== currentApi || controlCredential != credential || !it.canControl ||
+                    it.mediaPreview != request) it else it.copy(mediaPreview = result)
             }
         }
     }
 
     fun clearMediaPreview() {
+        filePreviewJob?.cancel()
+        filePreviewJob = null
         _state.update { it.copy(mediaPreview = null) }
     }
 
@@ -981,6 +1099,24 @@ class RemoteWorkspaceController(
         null -> preferredKind
     }
 
+    internal val focusMeter = com.indigo.mobileobservatory.ui.components.PreviewFocusMeter { bitmap, selection ->
+        val current = api ?: return@PreviewFocusMeter null
+        val credential = controlCredential ?: return@PreviewFocusMeter null
+        val state = _state.value
+        val image = state.preview?.takeIf { it.kind == "main" && it.bitmap === bitmap }
+            ?: return@PreviewFocusMeter null
+        if (!state.canControl) return@PreviewFocusMeter null
+        try {
+            current.measureFocus(image.sequence, selection, credential)?.takeIf {
+                api === current && credential == controlCredential && _state.value.canControl
+            }
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private fun updatePreviews(
         currentApi: RemoteApi,
         snapshot: RemoteSnapshot,
@@ -1002,7 +1138,8 @@ class RemoteWorkspaceController(
                 previewJob?.cancel()
                 previewJob = scope.launch {
                     try {
-                        val bytes = currentApi.fetchFrame(kind, controlCredential) ?: return@launch
+                        var actualSequence = sequence
+                        val bytes = currentApi.fetchFrame(kind, controlCredential) { actualSequence = it } ?: return@launch
                         val bitmap = decodeRemoteImage(bytes) ?: return@launch
                         _state.update { state ->
                             if (api === currentApi && lastPreviewKey == key &&
@@ -1010,7 +1147,7 @@ class RemoteWorkspaceController(
                                 state.copy(
                                     preview = RemotePreviewImage(
                                         kind = kind,
-                                        sequence = sequence,
+                                        sequence = actualSequence,
                                         bitmap = bitmap,
                                         receivedAtMs = remoteEpochMillis()
                                     )
@@ -1273,6 +1410,7 @@ class RemoteWorkspaceController(
     }
 
     private fun cancelFileRequests() {
+        clearMediaPreview()
         val previousJob = withFilesRequestLock {
             filesRequestGeneration += 1L
             val job = filesRequestJob
@@ -1339,6 +1477,7 @@ class RemoteWorkspaceController(
 
     private companion object {
         const val REQUIRED_PROTOCOL_VERSION = 2
+        const val MAX_TARGET_QUERY_LENGTH = 80
         const val MANUAL_LEASE_MS = 1_200
         const val MANUAL_RENEW_INTERVAL_MS = 400L
         const val CONTROL_HEARTBEAT_INTERVAL_MS = 5_000L

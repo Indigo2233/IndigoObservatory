@@ -67,7 +67,9 @@ import java.io.File
 
 @Composable
 fun StackingScreen(viewModel: CameraViewModel, mode: StackMode, onBack: () -> Unit,
-    onCamera: () -> Unit = onBack, onOpenResult: (File?) -> Unit = {}) {
+    onCamera: () -> Unit = onBack, onOpenResult: (File?) -> Unit = {},
+    initialOfflineSource: File? = null, initialOfflineSourceKey: String? = null,
+    onInitialOfflineSourceConsumed: (() -> Unit)? = null) {
     val coordinator = viewModel.stacking
     val task = coordinator.task.collectAsStateWithPageLifecycle().value
     val rendering by coordinator.rendering.collectAsStateWithPageLifecycle()
@@ -89,27 +91,17 @@ fun StackingScreen(viewModel: CameraViewModel, mode: StackMode, onBack: () -> Un
     val calibrationState by coordinator.calibration.state.collectAsStateWithPageLifecycle()
     val targetSelectionEnabled = !calibrationState.busy && task.phase != StackTaskPhase.EXPORTING &&
         !(mode == StackMode.LIVE && task.busy)
-    val remoteDownloads = remember { mutableStateListOf<List<File>>() }
-    fun releaseRemoteDownloads(keepActive: Boolean) {
-        val active = if (keepActive) {
-            task.source?.file?.let { runCatching { it.canonicalFile }.getOrNull() }
-        } else null
-        val iterator = remoteDownloads.iterator()
-        while (iterator.hasNext()) {
-            val group = iterator.next()
-            val inUse = active != null && group.any { file ->
-                runCatching { file.canonicalFile == active }.getOrDefault(false)
-            }
-            if (!inUse) {
-                viewModel.remoteClient.releaseDownloadedFiles(group)
-                iterator.remove()
-            }
-        }
+    val remoteAuthorized = remoteClient.isRemoteActive && remoteClient.isController
+    val cacheLifecycle = rememberStackCacheLifecycle(viewModel, coordinator, remoteAuthorized)
+    LaunchedEffect(cacheLifecycle, remoteAuthorized) {
+        cacheLifecycle.setAuthorized(remoteAuthorized)
     }
-    LaunchedEffect(task.busy, task.phase, task.source?.file?.absolutePath) {
-        if (!task.busy) releaseRemoteDownloads(keepActive = true)
+    LaunchedEffect(cacheLifecycle, task.busy, task.phase, task.source?.file?.absolutePath) {
+        cacheLifecycle.releaseUnused(StackCacheOwnerState(task.busy, task.source?.file))
     }
-    DisposableEffect(Unit) { onDispose { releaseRemoteDownloads(keepActive = false) } }
+    DisposableEffect(cacheLifecycle) {
+        onDispose { cacheLifecycle.dispose() }
+    }
     var previousTarget by rememberSaveable(mode) { mutableStateOf(target) }
     var pendingTarget by rememberSaveable(mode) { mutableStateOf<StackTarget?>(null) }
     var drawRoi by rememberSaveable { mutableStateOf(false) }
@@ -119,6 +111,28 @@ fun StackingScreen(viewModel: CameraViewModel, mode: StackMode, onBack: () -> Un
     // must not keep that image on screen as if it answered the current settings.
     var offlineResultStale by remember(mode, task.source?.identity) { mutableStateOf(false) }
     var pendingDiscard by remember(mode, target, task.source?.identity) { mutableStateOf<(() -> Unit)?>(null) }
+    var initialSourceDialog by remember(mode, initialOfflineSource?.absolutePath, initialOfflineSourceKey) {
+        mutableStateOf<Pair<String, File>?>(null)
+    }
+    var loadedInitialSourceKey by remember { mutableStateOf<String?>(null) }
+    if (initialOfflineSource != null) {
+        LaunchedEffect(mode, initialOfflineSource.absolutePath, initialOfflineSource.lastModified(),
+            initialOfflineSource.length(), initialOfflineSourceKey, task.busy) {
+            val file = initialOfflineSource
+            if (mode != StackMode.PLANETARY || task.busy) return@LaunchedEffect
+            val key = initialOfflineSourceKey ?: "${file.absolutePath}:${file.lastModified()}:${file.length()}"
+            if (loadedInitialSourceKey == key) return@LaunchedEffect
+            if (coordinator.shouldConfirmReplacement(file)) {
+                loadedInitialSourceKey = key
+                initialSourceDialog = key to file
+            } else {
+                loadedInitialSourceKey = key
+                coordinator.open(StackMode.PLANETARY)
+                coordinator.loadFile(file)
+                onInitialOfflineSourceConsumed?.invoke()
+            }
+        }
+    }
     val confirmDiscard: (() -> Unit) -> Unit = { action ->
         if (coordinator.shouldConfirmReplacement()) pendingDiscard = action
         else action()
@@ -127,8 +141,21 @@ fun StackingScreen(viewModel: CameraViewModel, mode: StackMode, onBack: () -> Un
         StackDiscardDialog(live = false, enabled = !task.busy && !calibrationState.busy,
             onCancel = {
                 pendingDiscard = null
-                releaseRemoteDownloads(keepActive = true)
+                cacheLifecycle.releaseUnused(StackCacheOwnerState(task.busy, task.source?.file))
             }, onConfirm = { pendingDiscard = null; action() })
+    }
+    initialSourceDialog?.let { (key, file) ->
+        StackDiscardDialog(live = false, enabled = !task.busy && !calibrationState.busy,
+            onCancel = {
+                initialSourceDialog = null
+            },
+            onConfirm = {
+                initialSourceDialog = null
+                loadedInitialSourceKey = key
+                coordinator.open(StackMode.PLANETARY)
+                coordinator.loadFile(file)
+                onInitialOfflineSourceConsumed?.invoke()
+            })
     }
     LaunchedEffect(task.source?.identity) {
         drawRoi = false; drawnRoi = null; selectedRegion = null
@@ -178,7 +205,11 @@ fun StackingScreen(viewModel: CameraViewModel, mode: StackMode, onBack: () -> Un
         fitsChoices = mode == StackMode.PLANETARY && target == StackTarget.DEEP_SKY)
     if (browseRecordings) AppRecordingPicker(viewModel,
         onDismiss = { browseRecordings = false },
-        onRemoteDownloaded = { files -> remoteDownloads += files },
+        onRemoteDownloaded = { files ->
+            cacheLifecycle.retainGroup(files) { group ->
+                viewModel.remoteClient.releaseDownloadedFiles(group)
+            }
+        },
         onSelect = { file ->
             browseRecordings = false
             if (coordinator.shouldConfirmReplacement(file)) pendingDiscard = { viewModel.openPlanetaryStack(file) }
@@ -376,6 +407,13 @@ internal fun mediaStackAction(vm: CameraViewModel, onOpened: () -> Unit): (File)
     return { file ->
         if (vm.stacking.shouldConfirmReplacement(file)) pending = file else openFile(file)
     }
+}
+
+internal fun sameCachedFile(left: File, right: File?): Boolean {
+    if (right == null) return false
+    val a = runCatching { left.canonicalFile }.getOrElse { left.absoluteFile }
+    val b = runCatching { right.canonicalFile }.getOrElse { right.absoluteFile }
+    return a == b
 }
 
 private val LiveStackState.atCaptureLimit get() = phase == LiveStackPhase.PAUSED &&

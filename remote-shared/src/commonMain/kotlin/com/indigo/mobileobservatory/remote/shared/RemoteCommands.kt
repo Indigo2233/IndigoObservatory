@@ -799,4 +799,41 @@ object RemoteCommands {
 
     fun continueLiveStack(): JsonObject = buildJsonObject { put("type", "stack.continue") }
     fun resetLiveStack(): JsonObject = buildJsonObject { put("type", "stack.reset") }
+
+    /** Host-side spectral-line ROI recommendation, computed by the existing Rust path. */
+    fun recommendSolarRoi(): JsonObject = buildJsonObject { put("type", "solarRoi.recommend") }
+
+    fun startVirtualObservation(): JsonObject = buildJsonObject {
+        put("type", "camera.virtualObservation.start")
+    }
+
+    fun stopVirtualObservation(): JsonObject = buildJsonObject {
+        put("type", "camera.virtualObservation.stop")
+    }
+
+    fun setVirtualPoleError(eastDeg: Double, upDeg: Double): JsonObject = buildJsonObject {
+        put("type", "virtualObservation.pole.set")
+        put("eastDeg", eastDeg)
+        put("upDeg", upDeg)
+    }
+
+    fun adjustVirtualPole(eastDeg: Double, upDeg: Double): JsonObject = buildJsonObject {
+        put("type", "virtualObservation.pole.adjust")
+        put("eastDeg", eastDeg)
+        put("upDeg", upDeg)
+    }
+
+    fun setVirtualStarsVisible(visible: Boolean): JsonObject = buildJsonObject {
+        put("type", "virtualObservation.stars.set")
+        put("visible", visible)
+    }
+
+    fun queueVirtualFailedSolve(): JsonObject = buildJsonObject {
+        put("type", "virtualObservation.failSolve")
+    }
+
+    fun setVirtualDecBacklash(milliseconds: Int): JsonObject = buildJsonObject {
+        put("type", "virtualObservation.decBacklash.set")
+        put("milliseconds", milliseconds)
+    }
 }

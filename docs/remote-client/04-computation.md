@@ -2,6 +2,16 @@
 
 [研究索引](README.md) · **首版远控可以只用 Android 上的 Rust。** 在浏览器渲染 Compose 界面需要 Web 运行时。靛空台的 Rust 计算核心是否另行编译为 Wasm，是一项独立选择。建议等客户端修图确有需求再引入。
 
+## 2026-12-20 本轮计算与验证边界
+
+- **Host 授权文件预览。** `/api/v1/files/{id}/preview?frame=N` 在 Host 读取受管文件并渲染显示尺寸 JPEG 帧：静态图经现有图像预览路径，FITS 读取预览帧，SER/PSER 读取指定帧，MP4 按 100 ms 位置取帧（实现同时支持 WebP）。接口只返回 JPEG 帧、帧号和 `X-Indigo-Frame-Count`，不返回原始像素或原片；活动控制权在渲染前后复验，一次只运行一个预览渲染。原片下载仍使用独立一次性票据和 `/api/v1/files/{id}`。
+- **旧 Host 回退。** Host 未声明 `files.preview` 时，客户端对受限大小的 JPG/JPEG/PNG/WebP 回退旧票据字节预览；FITS、SER/PSER 和 MP4 提示下载或不可预览。回退不改变 Host 侧权限校验。
+- **Host 预览对焦与 Rust 路径。** `/api/v1/focus/preview` 按已下发主画面序号和 ROI 在 Host 对 JPEG 做区域解码，调用 `FocusMeter`/`RemoteFocusAssist` 与 Rust `planetary_stack` 的焦点测量，返回星点 HFD 或行星锐度读数。能力为 `camera.preview.focus`，只有活动控制端可以读取；序号不匹配不测量，旧 Host 缺少能力时不显示读数。Android 本机 `FocusMeter` 经同一 `planetary_stack` JNI 执行，Web 不在本地测量。读数用于手动比较焦点变化，不能替代调焦器自动对焦闭环。
+- **星图 FOV 与 Rust 路径。** Rust `observatory_domain` 的 `optics.computeFov` 计算目镜真实视场/放大倍率或带 binning 的传感器矩形 FOV，并拒绝无效几何。Android 本机通过 `StarMapOpticsRuntime.android` 调用 `observatory_domain_jni`；Android 远程与 Web 通过 `POST /api/v1/star-map/fov` 调用 Host，请求须为活动控制端、同源 `application/json` 且不超过 8,192 字符。`RemoteWorkspaceController.computeStarMapFov` 在调用前后核对授权；`wasmJs` 的本地 FOV 实现固定返回不可用，浏览器不编译 Rust Wasm，也不另写 JS 数值算法。
+- **Android 远程本地后期与编辑。** 只有 Android 槽位存在且当前持有控制权时，`RemotePostStackScreen` / `RemoteMediaEditor` 才通过 `cacheRemoteFile` 下载授权副本到独立任务缓存，再复用 Android 本机既有离线叠加 Rust 路径或原生编辑页。编辑只允许 JPG/JPEG/PNG/FIT/FITS，`RemotePostStackScreen` 媒体入口仅允许 SER/PSER 并按 `sourceItem` 绑定；结果查看在页内复用 `PlayerScreen`，离页后等待任务结束、解除源引用再释放副本。Web 端不提供这些槽位，不把 Rust 计算核心编译为 Wasm。
+- **授权与隔离。** 预览、对焦和 FOV 接口分别复验活动控制权；原片下载使用独立一次性票据；观看端仅接收公开白名单状态、主画面与实时叠加。`solarRoi.recommend` 由 Host Rust 路径计算，虚拟观测命令由 Host 驱动模拟状态，客户端只显示公开结果。
+- **分项实测与复审结果。** `planetary_stack` Rust 测试 17/17（含焦点 HFD、预览亮度 16 位、画质）和 `observatory_domain` Rust 测试 42/42（含目镜/传感器 FOV 与无效几何拒绝）通过，共享模块 114 项 JVM 测试和 `instrument3.log` 15 项（星图面板 14 项、NINA 往返 1 项）通过；应用 JVM 与完整仪器测试未完成。旧包 S22 独立包 `v1.2.0-sequence` build 80（APK SHA-256 `986546F0A1DE3EA2D3C781E4266892C772D68CC5164A32A085B02EF363FD476E`，浏览器 Wasm `b50308c8275a411da63b.wasm`）的 `live6.log` 两次 JPEG 预览（每次 HTTP 200、8,409 字节）与返回等分项检查，以及旧包 `webS22.log` 11/12 组结果保留为历史；`media_frames` 连续步进失败项已修复待复测。`review2.log` 已确认 `review1.log` 六项修复通过且无新发现（受审 SHA `bffa2ab6d300b283ffe3990a570b992ddce9e941`）。新一轮构建最终结果、应用 JVM、AndroidTest、Safari 与真机长时验收仍待完成，不宣称最终通过。
+
 ## 一、先区分实时预览和后期编辑
 
 | 任务 | 建议执行位置 | 需要跨网络传递的内容 |
@@ -19,16 +29,20 @@
 
 实时预览由采集管线产生，控制者改变主机拉伸可能影响多人画面。后期修图处理固定作品副本。观看端可以独立放大画面，默认无权拉取原片。退出远程控制后，用户仍可编辑已经保存的作品。将成品写回 Host 属于新的写入操作，需另行设计授权、空间与冲突处理。
 
-## 二、对极轴的现状和迁移重点
+## 二、对极轴的执行位置
 
-现有 Android 原生远控可复用本机的采样页面，部分工作仍发生在操作手机上。以下为静态调用路径，具体设备流程需要真机复测。
+PR #50 合并后，默认 Android 远程和 Web 都通过 `RemoteObservatoryActions` 提交极轴任务。Host 负责采样、解算和误差计算。自动三点需要确认转轴，连续复测只更新误差。现场仍需核对架台转向和停机距离，见[验证记录](05-validation.md)。
+
+### 旧版 Android 远程路径
+
+旧版 Android 远程界面可复用本机的采样页面，部分工作仍发生在操作手机上。以下为静态调用路径，具体设备流程需要真机复测。
 
 1. [ObservatoryShell](../../app/src/main/java/com/indigo/mobileobservatory/ui/screens/ObservatoryShell.kt) 将 `vm.captureTempFitsForPlateSolve` 作为 onCaptureFits 传给极轴页面。
 2. [PolarAlignmentScreen](../../app/src/main/java/com/indigo/mobileobservatory/ui/screens/PolarAlignmentScreen.kt) 的 settledCapture 等待稳定，executeSample 接收 File，读取 FITS 线索，再调用 solveWithFallback。页面还负责重采、样本和调整阶段的编排。
 3. [CameraViewModel](../../app/src/main/java/com/indigo/mobileobservatory/ui/viewmodel/CameraViewModel.kt) 远程分支调用 [RemoteClientController.captureTempFitsForPlateSolve](../../app/src/main/java/com/indigo/mobileobservatory/remote/RemoteClientController.kt)。复核时工作区已改为异步采集。命令 `camera.solveFits.capture` 先返回 sequence，客户端等待状态中的 solveCapture 变为 READY，取得 fileId 后再下载到本地。
 4. 该方式依赖客户端文件系统、星表和解算能力。直接共享原页面会把这些依赖引入 Web。现有 `mount.precisionGoto.start` 和 `mount.precisionGoto` 进度可作为 Host 执行、客户端订阅结果的参考。
 
-当前等待条件使用 `solveCapture.sequence >= sequence`。换机后若新的采集先完成，旧等待者可能看到更新的样本。建议将任务、样本和请求标识精确关联。后续序号只能表明有新进度，不能充当旧请求的解算输入。临时文件名和 ID 也要从观看状态中移除。
+原调研记录的等待条件使用 `solveCapture.sequence >= sequence`。换机后若新的采集先完成，旧等待者可能看到更新的样本。建议将任务、样本和请求标识精确关联。后续序号只能表明有新进度，不能充当旧请求的解算输入。临时文件名和 ID 也要从观看状态中移除。
 
 ### 推荐的主机任务
 
@@ -77,10 +91,10 @@
 
 | crate | 现有边界与建议 |
 |---|---|
-| observatory_domain | astro.rs 主要使用 serde_json 和数学函数。当前 lib.rs 还分派极轴、协议、序列等操作且依赖 JNI。仅在独立构图计算有实测需求时考虑抽取天文子集。极轴和执行决策保留在 Host |
+| observatory_domain | `astro.rs` 主要使用 serde_json 和数学函数，`optics.rs` 提供 `optics.computeFov`（目镜与传感器 FOV），当前 `lib.rs` 还分派极轴、协议、序列等操作并依赖 JNI。Android 本机星图 FOV 通过 JNI 调用；远程星图经 Host `POST /api/v1/star-map/fov` 调用该 Rust 实现。极轴和执行决策保留在 Host |
 | imaging_codec | 最值得为修图复核。display、fits_preview、lp700、bayer8 可评估提取。preview_histogram 等源文件含 JNI。先核对数值语义和位深，再决定可复用范围 |
 | demosaic、calibration | 仅在需要客户端处理原始 Bayer 或校准帧时评估。实时链路保留在 Host |
-| dwt_stack、planetary_stack | 保留现有叠加实现与内存策略。本次没有核实到单独受控的 stack_accumulator Cargo 项目 |
+| dwt_stack、planetary_stack | 保留现有叠加实现与内存策略；`planetary_stack` 的 `focus.rs` 提供焦点 HFD、行星锐度与预览亮度 16 位路径，供 Host 对焦预览和 Android 本机 `FocusMeter` 共同调用 |
 | phd2_guiding | 保持 Host 内导星控制闭环 |
 | solar_scan、mjsolex | 继续遵守固定子模块和 JNI 边界，保持 Host 文件与重建流程 |
 | vulkan_bayer、iris_model | Vulkan 运行时和角色模型独立处理。均无首版远控的浏览器编译需求 |
@@ -90,7 +104,7 @@
 延伸阅读见 [Rust 迁移清单](../RUST_MIGRATION_TODO.md) 和 [验证矩阵](../RUST_VALIDATION_MATRIX.md)。
 
 
-## 实现记录（2026-12-19）
+## 实现记录（2026-12-19，历史）
 
 共享 Web 客户端使用 Compose Multiplatform 的 Compose 运行时 Wasm 与 Skiko 渲染；首版没有把 `observatory_domain`、`imaging_codec` 或其他自研 Rust crate 编译进浏览器。
 

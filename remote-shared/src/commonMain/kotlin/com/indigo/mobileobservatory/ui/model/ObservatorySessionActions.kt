@@ -19,7 +19,7 @@ interface ObservatoryControlActions {
     fun dismissFeedback() {}
 }
 
-interface ObservatoryCaptureActions {
+interface ObservatoryCaptureActions : ObservatoryCapturePreviewActions {
     fun configurePlanetTracking(mode: String, fraction: Double, intervalMs: Int) {}
     fun armPlanetTracking() {}
     fun setExposure(us: Float) {}
@@ -266,6 +266,7 @@ interface ObservatoryMediaActions {
     fun refreshTrash() {}
     fun openItem(item: ObservatoryMediaItem) {}
     fun preview(item: ObservatoryMediaItem) {}
+    fun previewFrame(item: ObservatoryMediaItem, index: Int) {}
     fun importMedia() {}
     fun cancelImport() {}
     fun rename(item: ObservatoryMediaItem, stem: String) {}
@@ -300,6 +301,8 @@ interface ObservatoryNavigationActions {
     fun openLiveStack() {}
     fun openPostStack() {}
     fun openSolarScan() {}
+    fun openMediaEditor(item: ObservatoryMediaItem) {}
+    fun openPostStackFile(item: ObservatoryMediaItem) {}
     fun openMediaItem(item: ObservatoryMediaItem) {}
     fun closePage() {}
 }

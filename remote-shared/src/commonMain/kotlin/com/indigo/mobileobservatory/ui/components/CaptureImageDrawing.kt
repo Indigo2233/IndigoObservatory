@@ -103,6 +103,7 @@ fun RemoteCaptureImage(
     showCenterMarker: Boolean,
     roi: Roi,
     source: Roi,
+    focusWindow: Roi? = null,
     modifier: Modifier = Modifier
 ) {
     val trackingColor = com.indigo.mobileobservatory.ui.theme.ObservatoryTheme.colors.status.active
@@ -140,6 +141,17 @@ fun RemoteCaptureImage(
             }) {
                 drawImage(image)
                 drawCaptureRoi(roi, source, imgW, imgH, 1.25.dp.toPx(), displayScale)
+                if (focusWindow != null && focusWindow.width > 0 && focusWindow.height > 0) {
+                    val stroke = (2.dp.toPx() / displayScale).coerceAtLeast(0.5f)
+                    drawRect(
+                        color = Color(0xFFFFC857),
+                        topLeft = Offset(focusWindow.x.toFloat(), focusWindow.y.toFloat()),
+                        size = androidx.compose.ui.geometry.Size(
+                            focusWindow.width.toFloat(), focusWindow.height.toFloat()
+                        ),
+                        style = Stroke(width = stroke)
+                    )
+                }
                 if (planet?.crop != null && planet.width > 0 && planet.height > 0) {
                     val sx = imgW / planet.width
                     val sy = imgH / planet.height

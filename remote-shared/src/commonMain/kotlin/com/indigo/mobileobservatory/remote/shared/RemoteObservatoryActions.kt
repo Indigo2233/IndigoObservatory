@@ -1,5 +1,14 @@
 package com.indigo.mobileobservatory.remote.shared
 
+import com.indigo.mobileobservatory.astro.FovComputation
+import com.indigo.mobileobservatory.astro.StarMapFovRequest
+import com.indigo.mobileobservatory.astro.StarMapHostFovClient
+import com.indigo.mobileobservatory.sequence.SEQUENCE_WIRE_CHAR_LIMIT
+import com.indigo.mobileobservatory.sequence.addSequenceNode
+import com.indigo.mobileobservatory.sequence.applyDsoSkyTarget
+import com.indigo.mobileobservatory.sequence.childItems
+import com.indigo.mobileobservatory.sequence.editorJson
+import com.indigo.mobileobservatory.sequence.parseEditorNode
 import com.indigo.mobileobservatory.solar.SolarHistoryAction
 import com.indigo.mobileobservatory.solar.SolarProductFileUi
 import com.indigo.mobileobservatory.solar.SolarReconstructionSettings
@@ -9,6 +18,8 @@ import com.indigo.mobileobservatory.ui.components.RecordLimitType
 import com.indigo.mobileobservatory.ui.model.ObservatoryActions
 import com.indigo.mobileobservatory.ui.model.PolarAxisReading
 import com.indigo.mobileobservatory.ui.model.ObservatoryCaptureActions
+import com.indigo.mobileobservatory.ui.model.ObservatorySolarRoiUi
+import com.indigo.mobileobservatory.ui.model.ObservatoryVirtualObservationUi
 import com.indigo.mobileobservatory.ui.model.ObservatoryControlActions
 import com.indigo.mobileobservatory.ui.model.ObservatoryDeviceCandidate
 import com.indigo.mobileobservatory.ui.model.ObservatoryEquipmentActions
@@ -21,6 +32,7 @@ import com.indigo.mobileobservatory.ui.model.ObservatoryMountActions
 import com.indigo.mobileobservatory.ui.model.ObservatoryMountUi
 import com.indigo.mobileobservatory.ui.model.ObservatoryNavigationActions
 import com.indigo.mobileobservatory.ui.model.ObservatoryTaskActions
+import com.indigo.mobileobservatory.ui.model.ObservatoryTargetUi
 import kotlinx.serialization.json.JsonObject
 
 fun remoteObservatoryActions(
@@ -159,8 +171,102 @@ fun remoteObservatoryActions(
         override fun openPreparation() = navigation.openPreparation()
         override fun openPlateSolve() = navigation.openPlateSolve()
         override fun openSolarScan() = navigation.openSolarScan()
+
+        private fun canControlNow(): Boolean {
+            val current = controller.state.value
+            return current.canControl && current.snapshot?.control?.isController == true
+        }
+
+        override fun solarRoiAvailable(): Boolean? {
+            val current = controller.state.value
+            val snapshot = current.snapshot ?: return null
+            return current.canControl &&
+                snapshot.camera.connected &&
+                snapshot.camera.supportsRoi &&
+                snapshot.camera.solarRoiAvailable
+        }
+
+        override fun recommendSolarRoi(onResult: (ObservatorySolarRoiUi?, String?) -> Unit) {
+            val current = controller.state.value
+            val snapshot = current.snapshot
+            if (!canControlNow() || snapshot == null || solarRoiAvailable() != true) {
+                onResult(null, "当前无法读取谱线")
+                return
+            }
+            controller.sendForResult(RemoteCommands.recommendSolarRoi()) { result ->
+                val roi = result?.let {
+                    val x = it.integer("x")
+                    val y = it.integer("y")
+                    val width = it.integer("width")
+                    val height = it.integer("height")
+                    if (x != null && y != null && width != null && height != null && width > 0 && height > 0) {
+                        ObservatorySolarRoiUi(x, y, width, height)
+                    } else null
+                }
+                if (roi != null) onResult(roi, null) else onResult(null, "未找到谱线")
+            }
+        }
+
+        override fun virtualObservation(): ObservatoryVirtualObservationUi? {
+            val current = controller.state.value
+            val snapshot = current.snapshot ?: return null
+            val host = snapshot.host
+            val busy = current.busyCommand == "camera.virtualObservation.start" ||
+                current.busyCommand == "camera.virtualObservation.stop" ||
+                host.virtualObservationBusy
+            return ObservatoryVirtualObservationUi(
+                active = host.virtualObservation,
+                busy = busy,
+                eastDeg = host.virtualPoleEastDeg ?: 0.0,
+                upDeg = host.virtualPoleUpDeg ?: 0.0,
+                starsVisible = host.virtualStarsVisible,
+                failedSolvesRemaining = host.virtualFailedSolvesRemaining,
+                decBacklashMs = host.virtualDecBacklashMs,
+                message = host.virtualObservationMessage ?: current.feedback?.takeIf {
+                    !it.ok && (it.message.contains("virtual", ignoreCase = true) ||
+                        it.message.contains("模拟"))
+                }?.message
+            )
+        }
+
+        override fun startVirtualObservation() {
+            if (!canControlNow()) return
+            val current = controller.state.value
+            if (current.busyCommand?.startsWith("camera.virtualObservation") == true) return
+            controller.sendCommand(RemoteCommands.startVirtualObservation())
+        }
+
+        override fun stopVirtualObservation() {
+            if (!canControlNow()) return
+            controller.sendCommand(RemoteCommands.stopVirtualObservation())
+        }
+
+        override fun setVirtualPoleError(eastDeg: Double, upDeg: Double) {
+            if (!canControlNow() || virtualObservation()?.active != true) return
+            controller.sendCommand(RemoteCommands.setVirtualPoleError(eastDeg, upDeg))
+        }
+
+        override fun adjustVirtualPole(eastDeg: Double, upDeg: Double) {
+            if (!canControlNow() || virtualObservation()?.active != true) return
+            controller.sendCommand(RemoteCommands.adjustVirtualPole(eastDeg, upDeg))
+        }
+
+        override fun setVirtualStarsVisible(visible: Boolean) {
+            if (!canControlNow() || virtualObservation()?.active != true) return
+            controller.sendCommand(RemoteCommands.setVirtualStarsVisible(visible))
+        }
+
+        override fun queueVirtualFailedSolve() {
+            if (!canControlNow() || virtualObservation()?.active != true) return
+            controller.sendCommand(RemoteCommands.queueVirtualFailedSolve())
+        }
+
+        override fun setVirtualDecBacklash(milliseconds: Int) {
+            if (!canControlNow() || virtualObservation()?.active != true) return
+            controller.sendCommand(RemoteCommands.setVirtualDecBacklash(milliseconds.coerceIn(0, 10_000)))
+        }
     }
-    val mount = object : ObservatoryMountActions {
+    val mount = object : ObservatoryMountActions, StarMapHostFovClient {
         // Re-evaluate the live snapshot, not the composable's last rendered button state.
         private fun current(): ObservatoryMountUi? {
             val state = controller.state.value
@@ -297,9 +403,17 @@ fun remoteObservatoryActions(
         override fun syncMountTime() {
             changeMotion(RemoteCommands.syncMountTime()) { it.canWriteTime }
         }
-        override fun selectTarget(target: com.indigo.mobileobservatory.ui.model.ObservatoryTargetUi) {}
-        override fun clearTarget() {}
-        override fun setTargetQuery(query: String) {}
+        override fun selectTarget(target: ObservatoryTargetUi) {
+            if (current() != null) controller.sendCommand(RemoteCommands.setTargetName(target.name))
+        }
+        override fun clearTarget() {
+            if (current() != null) controller.sendCommand(RemoteCommands.setTargetName(null))
+        }
+        override fun setTargetQuery(query: String) = controller.setTargetQuery(query)
+
+        override suspend fun computeStarMapFov(
+            request: StarMapFovRequest
+        ): FovComputation? = controller.computeStarMapFov(request)
     }
     val guide = object : ObservatoryGuideActions {
         override fun setNativeReadoutMode(id: String) {
@@ -607,7 +721,24 @@ fun remoteObservatoryActions(
         override fun solarStopManualMove() {
             controller.stopSolarManualMove()
         }
-        override fun addToSequence(target: com.indigo.mobileobservatory.ui.model.ObservatoryTargetUi) {}
+        override fun addToSequence(target: ObservatoryTargetUi) {
+            val current = controller.state.value
+            val snapshot = current.snapshot ?: return
+            if (!current.canControl || !snapshot.control.isController) return
+            val sequence = snapshot.sequence
+            val revision = sequence.revision ?: return
+            if (sequence.active || sequence.locked) return
+            when (sequence.mode.lowercase()) {
+                "advanced" -> controller.sendForResult(RemoteCommands.readSequenceDocument(revision)) { result ->
+                    val json = result?.str("json") ?: return@sendForResult
+                    val live = controller.state.value
+                    if (!live.canControl || live.snapshot?.control?.isController != true) return@sendForResult
+                    val updated = addTargetToAdvancedSequence(json, target) ?: return@sendForResult
+                    controller.sendForResult(RemoteCommands.writeSequenceDocument(updated, revision)) {}
+                }
+                "simple" -> sequenceAddTargetCommand(sequence, target, revision)?.let { controller.sendCommand(it) }
+            }
+        }
     }
     val equipment = object : ObservatoryEquipmentActions {
         override fun scanEquipment() {
@@ -761,7 +892,10 @@ fun remoteObservatoryActions(
             navigation.openMediaItem(item)
         }
         override fun preview(item: ObservatoryMediaItem) {
-            controller.findEntry(item.id)?.let(controller::openMediaPreview)
+            controller.findEntry(item.id)?.let { controller.openMediaPreview(it) }
+        }
+        override fun previewFrame(item: ObservatoryMediaItem, index: Int) {
+            controller.findEntry(item.id)?.let { controller.openMediaPreview(it, index) }
         }
         override fun rename(item: ObservatoryMediaItem, stem: String) {
             controller.findEntry(item.id)?.let { controller.renameFile(it, stem) }
@@ -777,6 +911,13 @@ fun remoteObservatoryActions(
         }
         override fun download(item: ObservatoryMediaItem) {
             controller.findEntry(item.id)?.let(controller::downloadFile)
+        }
+        override fun edit(item: ObservatoryMediaItem) {
+            if (controller.state.value.canControl) navigation.openMediaEditor(item)
+        }
+        override fun postStack(item: ObservatoryMediaItem) {
+            if (controller.state.value.canControl && item.kind.uppercase() in setOf("SER", "PSER"))
+                navigation.openPostStackFile(item)
         }
         override fun plateSolve(item: ObservatoryMediaItem) {
             navigation.openPlateSolveFile(item.id, item.name)
@@ -807,3 +948,50 @@ private fun remoteScope(category: ObservatoryMediaCategory): String = when (cate
 
 private fun RemoteWorkspaceController.findEntry(id: String): RemoteFileEntry? =
     state.value.files.files.firstOrNull { it.id == id }
+
+private const val SEQUENCE_TARGET_TITLE_MAX = 80
+
+private fun ObservatoryTargetUi.validSequenceTargetName(): String? {
+    if (raHours !in 0.0..24.0 || decDegrees !in -90.0..90.0) return null
+    return name.trim().takeIf { it.isNotEmpty() && it.length <= SEQUENCE_TARGET_TITLE_MAX }
+}
+
+/**
+ * Simple edits keep one primary target. Adding from the target library replaces it,
+ * matching the native SequenceRuntime.addTarget behavior.
+ */
+internal fun sequenceAddTargetCommand(
+    sequence: RemoteSequenceInfo,
+    target: ObservatoryTargetUi,
+    revision: Int
+): JsonObject? {
+    if (sequence.active || sequence.locked || !sequence.mode.equals("simple", ignoreCase = true)) return null
+    val title = target.validSequenceTargetName() ?: return null
+    val draft = sequence.draft ?: return null
+    return encodeSimpleDraft(
+        draft.copy(
+            title = title,
+            raHours = target.raHours,
+            decDegrees = target.decDegrees,
+            positionAngleDeg = 0.0,
+            targets = emptyList()
+        ),
+        revision
+    )
+}
+
+/**
+ * Advanced edits append a target node under the existing TargetAreaContainer and
+ * preserve every other node, reference and unknown field of the Host document.
+ */
+internal fun addTargetToAdvancedSequence(json: String, target: ObservatoryTargetUi): String? {
+    val title = target.validSequenceTargetName() ?: return null
+    val root = runCatching { parseEditorNode(json) }.getOrNull() ?: return null
+    if (root.className != "SequenceRootContainer") return null
+    val area = root.childItems().firstOrNull { it.className == "TargetAreaContainer" } ?: return null
+    val areaId = area.id ?: return null
+    if (!addSequenceNode(root, areaId, "DeepSkyObjectContainer")) return null
+    val targetId = area.childItems().lastOrNull()?.id ?: return null
+    if (!applyDsoSkyTarget(root, targetId, title, target.raHours, target.decDegrees, 0.0)) return null
+    return root.editorJson().takeIf { it.length <= SEQUENCE_WIRE_CHAR_LIMIT }
+}

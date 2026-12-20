@@ -1,0 +1,13 @@
+<resources>
+    <string name="remote_post_stack_title">Post stacking</string>
+    <string name="remote_post_stack_preparing_title">Preparing local copy</string>
+    <string name="remote_post_stack_download_progress">%1$s / %2$s MiB</string>
+    <string name="remote_post_stack_download_failed_title">Download failed</string>
+    <string name="remote_post_stack_download_failed_body">Download failed. Retry or choose a local file.</string>
+    <string name="remote_post_stack_refresh">Refresh</string>
+    <string name="remote_post_stack_select_local">Use a local file</string>
+    <string name="remote_post_stack_type_title">Unsupported file</string>
+    <string name="remote_post_stack_type_body">Choose a SER or PSER recording.</string>
+    <string name="remote_post_stack_reopen_title">Reopen from media</string>
+    <string name="remote_post_stack_reopen_body">Reopen post stacking from the media item.</string>
+</resources>

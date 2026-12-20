@@ -62,6 +62,13 @@ internal actual fun ObservatoryStellariumMapHost(
     visible: Boolean,
     focusRequest: Int,
     exposure: com.indigo.mobileobservatory.ui.model.ObservatoryExposureFrame?,
+    onlineSurveyEnabled: Boolean,
+    overlayRequest: StarMapOverlayRequest,
+    phoneFollow: Boolean,
+    phoneOrientation: StarMapOrientationSample?,
+    onBlankTap: () -> Unit,
+    onFollowMountChanged: (Boolean) -> Unit,
+    onPhoneFollowChanged: (Boolean) -> Unit,
     onSelection: (ObservatorySkySelection) -> Unit,
     modifier: Modifier
 ) {
@@ -73,6 +80,9 @@ internal actual fun ObservatoryStellariumMapHost(
     val failed = remember { mutableStateOf(false) }
     val latestSelection = rememberUpdatedState(onSelection)
     val latestVisible = rememberUpdatedState(visible)
+    val latestBlankTap = rememberUpdatedState(onBlankTap)
+    val latestFollowMountChanged = rememberUpdatedState(onFollowMountChanged)
+    val latestPhoneFollowChanged = rememberUpdatedState(onPhoneFollowChanged)
     var lastMountFocusRequest by remember { mutableStateOf(0) }
     var webView by remember { mutableStateOf<WebView?>(null) }
     val bridge = remember {
@@ -87,9 +97,13 @@ internal actual fun ObservatoryStellariumMapHost(
             },
             onSelection = { payload ->
                 parseObservatorySkySelection(payload)?.let { latestSelection.value(it) }
-            }
+            },
+            onBlankTap = { latestBlankTap.value() },
+            onFollowMountChanged = { latestFollowMountChanged.value(it) },
+            onPhoneFollowChanged = { latestPhoneFollowChanged.value(it) }
         )
     }
+    val hipsCache = remember(assetsContext) { AndroidStarMapRuntime.tileCache(assetsContext) }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, webView) {
@@ -126,7 +140,7 @@ internal actual fun ObservatoryStellariumMapHost(
                 "${landscapeVisible.toString().lowercase()});" +
                 "window.MercStarMap && window.MercStarMap.setAtmosphereVisible(" +
                 "${atmosphereVisible.toString().lowercase()});" +
-                "window.MercStarMap && window.MercStarMap.setOnlineSurveyEnabled(false);" +
+                "window.MercStarMap && window.MercStarMap.setOnlineSurveyEnabled(${onlineSurveyEnabled});" +
                 "window.MercStarMap && window.MercStarMap.setSkyAppearance(" +
                 "${skyStyle.equatorialGrid},${skyStyle.azimuthalGrid},${skyStyle.meridian}," +
                 "${skyStyle.ecliptic},${skyStyle.constellationLines},${skyStyle.constellationLabels}," +
@@ -208,6 +222,48 @@ internal actual fun ObservatoryStellariumMapHost(
         )
     }
 
+    LaunchedEffect(webView, ready.value, onlineSurveyEnabled) {
+        if (!ready.value) return@LaunchedEffect
+        webView?.evaluateJavascript(
+            "window.MercStarMap && window.MercStarMap.setOnlineSurveyEnabled($onlineSurveyEnabled);",
+            null
+        )
+    }
+
+    LaunchedEffect(webView, ready.value, timeEpochMillis) {
+        if (!ready.value) return@LaunchedEffect
+        val epoch = timeEpochMillis ?: System.currentTimeMillis()
+        webView?.evaluateJavascript(
+            "window.MercStarMap && window.MercStarMap.setTime($epoch);",
+            null
+        )
+    }
+
+    LaunchedEffect(webView, ready.value, overlayRequest) {
+        if (!ready.value) return@LaunchedEffect
+        StarMapOverlayBridge.scripts(overlayRequest).forEach { script ->
+            webView?.evaluateJavascript(script, null)
+        }
+    }
+
+    LaunchedEffect(webView, ready.value, phoneFollow) {
+        if (!ready.value) return@LaunchedEffect
+        webView?.evaluateJavascript(
+            "window.MercStarMap && window.MercStarMap.setPhoneFollow($phoneFollow);",
+            null
+        )
+    }
+
+    LaunchedEffect(webView, ready.value, phoneOrientation) {
+        if (!ready.value || !phoneFollow) return@LaunchedEffect
+        val sample = phoneOrientation ?: return@LaunchedEffect
+        webView?.evaluateJavascript(
+            "window.MercStarMap && window.MercStarMap.setPhoneOrientation(" +
+                "${sample.azimuthDeg},${sample.altitudeDeg},${sample.utcMillis});",
+            null
+        )
+    }
+
     LaunchedEffect(
         webView,
         ready.value,
@@ -246,6 +302,7 @@ internal actual fun ObservatoryStellariumMapHost(
                 }
                 val assetLoader = WebViewAssetLoader.Builder()
                     .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(assetsContext))
+                    .addPathHandler("/hips/", hipsCache.pathHandler())
                     .build()
                 mapView.apply {
                     setBackgroundColor(android.graphics.Color.BLACK)
@@ -330,7 +387,10 @@ internal actual fun ObservatoryStellariumMapHost(
 private class AndroidStellariumBridge(
     private val onReady: () -> Unit,
     private val onError: (String) -> Unit,
-    private val onSelection: (String) -> Unit
+    private val onSelection: (String) -> Unit,
+    private val onBlankTap: () -> Unit,
+    private val onFollowMountChanged: (Boolean) -> Unit,
+    private val onPhoneFollowChanged: (Boolean) -> Unit
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var lastTargetKey: String? = null
@@ -352,16 +412,22 @@ private class AndroidStellariumBridge(
     fun onTargetUpdated(payload: String) = readTarget(payload)
 
     @JavascriptInterface
-    fun onBlankTapped(@Suppress("UNUSED_PARAMETER") value: String) = Unit
+    fun onBlankTapped(@Suppress("UNUSED_PARAMETER") value: String) {
+        mainHandler.post(onBlankTap)
+    }
 
     @JavascriptInterface
     fun onViewChanged(@Suppress("UNUSED_PARAMETER") payload: String) = Unit
 
     @JavascriptInterface
-    fun onFollowMountChanged(@Suppress("UNUSED_PARAMETER") value: String) = Unit
+    fun onFollowMountChanged(value: String) {
+        mainHandler.post { onFollowMountChanged(value.equals("true", ignoreCase = true)) }
+    }
 
     @JavascriptInterface
-    fun onPhoneFollowChanged(@Suppress("UNUSED_PARAMETER") value: String) = Unit
+    fun onPhoneFollowChanged(value: String) {
+        mainHandler.post { onPhoneFollowChanged(value.equals("true", ignoreCase = true)) }
+    }
 
     private fun readTarget(payload: String) {
         val selection = parseObservatorySkySelection(payload) ?: return

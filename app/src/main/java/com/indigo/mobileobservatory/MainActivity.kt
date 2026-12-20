@@ -31,6 +31,12 @@ import com.indigo.mobileobservatory.remote.RemoteHostPhase
 import com.indigo.mobileobservatory.remote.shared.RemoteWorkspaceController
 import com.indigo.mobileobservatory.remote.shared.SharedRemoteWorkspace
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.CompositionLocalProvider
+import com.indigo.mobileobservatory.remote.shared.LocalRemoteEditorSlot
+import com.indigo.mobileobservatory.remote.shared.LocalRemotePostStackSlot
+import com.indigo.mobileobservatory.ui.screens.RemotePostStackScreen
+import com.indigo.mobileobservatory.ui.screens.RemoteMediaEditor
+import com.indigo.mobileobservatory.ui.screens.ProvideAndroidStarMapPlatform
 
 class MainActivity : ComponentActivity() {
     private var mediaNavigationRequest by mutableStateOf<MediaNavigationRequest?>(null)
@@ -101,11 +107,29 @@ class MainActivity : ComponentActivity() {
                         BackHandler(enabled = true) {
                             viewModel.closeSharedRemote()
                         }
-                        SharedRemoteWorkspace(
-                            controller = sharedController,
-                            showConnectionControls = false,
-                            onClose = viewModel::closeSharedRemote
-                        )
+                        CompositionLocalProvider(
+                            LocalRemoteEditorSlot provides { controller, item, back ->
+                                RemoteMediaEditor(viewModel, controller, item, back)
+                            },
+                            LocalRemotePostStackSlot provides { request ->
+                                RemotePostStackScreen(
+                                    viewModel = viewModel,
+                                    controller = request.controller,
+                                    sourceFileId = request.sourceFileId,
+                                    sourceName = request.sourceName,
+                                    sourceItem = request.sourceItem,
+                                    onBack = request.onBack
+                                )
+                            }
+                        ) {
+                            ProvideAndroidStarMapPlatform {
+                                SharedRemoteWorkspace(
+                                    controller = sharedController,
+                                    redNightMode = redNightMode,
+                                    onClose = viewModel::closeSharedRemote
+                                )
+                            }
+                        }
                     } else {
                         CameraScreen(
                             viewModel = viewModel,

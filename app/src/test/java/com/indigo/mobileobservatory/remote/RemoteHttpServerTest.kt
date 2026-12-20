@@ -444,7 +444,12 @@ class RemoteHttpServerTest {
             0,
             RemoteCredentials("control-token", "view-token"),
             host,
-            "<!doctype html><title>remote</title>"
+            "<!doctype html><title>remote</title>",
+            renderPreview = { source, frame, authorized ->
+                check(authorized())
+                check(source.name == "shot.jpg")
+                RemoteFilePreview("preview-$frame".toByteArray(), 4)
+            }
         )
         server.start(1_000, true)
         try {
@@ -482,6 +487,17 @@ class RemoteHttpServerTest {
             assertEquals(403, request("$base/api/v1/files/$id", cookie = viewCookie).first)
             assertEquals(409, request("$base/api/v1/files/$id", cookie = secondControlCookie).first)
             assertEquals(409, request("$base/api/v1/files/$id", cookie = controlCookie).first)
+            val preview = "$base/api/v1/files/$id/preview"
+            val headers = mapOf("X-Indigo-Control" to credential)
+            assertEquals(403, request("$preview?frame=1", cookie = viewCookie).first)
+            assertEquals(409, request("$preview?frame=1", cookie = secondControlCookie, headers = headers).first)
+            assertEquals(409, request("$preview?frame=1", cookie = controlCookie).first)
+            assertEquals(400, request("$preview?frame=-1", cookie = controlCookie, headers = headers).first)
+            assertEquals(404, request("$preview?frame=4", cookie = controlCookie, headers = headers).first)
+            val sample = request("$preview?frame=2", cookie = controlCookie, headers = headers)
+            assertEquals(200, sample.first)
+            assertEquals("preview-2", sample.second.body)
+            assertEquals("4", sample.second["X-Indigo-Frame-Count"]!!.single())
             val download = request(
                 "$base/api/v1/files/$id",
                 cookie = controlCookie,

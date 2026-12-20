@@ -38,7 +38,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.ui.platform.LocalDensity
 import com.indigo.mobileobservatory.mount.MountSlewRate
@@ -63,21 +67,37 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.indigo.mobileobservatory.camera.ObservatoryExposureFormat
+import com.indigo.mobileobservatory.remote.shared.remoteEpochMillis
 import com.indigo.mobileobservatory.remote.shared.resources.*
 import com.indigo.mobileobservatory.ui.components.CameraPreviewTools
 import com.indigo.mobileobservatory.ui.components.CameraPreviewToolsAvailability
 import com.indigo.mobileobservatory.ui.components.CapturePreviewLayout
+import com.indigo.mobileobservatory.ui.components.LocalPreviewFocusMeter
 import com.indigo.mobileobservatory.ui.components.ObservatoryActionButton
 import com.indigo.mobileobservatory.ui.components.ObservatoryButtonTone
 import com.indigo.mobileobservatory.ui.components.ObservatoryStatusChip
 import com.indigo.mobileobservatory.ui.components.ObservatoryTargetPickerDialog
 import com.indigo.mobileobservatory.ui.components.PortraitCaptureControls
+import com.indigo.mobileobservatory.ui.components.PreviewFocusAssistSession
+import com.indigo.mobileobservatory.ui.components.PreviewFocusTarget
 import com.indigo.mobileobservatory.ui.components.RecordBar
+import com.indigo.mobileobservatory.ui.components.RoiEditing
+import com.indigo.mobileobservatory.ui.components.SharedFocusAssistOverlay
+import com.indigo.mobileobservatory.ui.components.SharedVirtualObservationBar
+import com.indigo.mobileobservatory.ui.components.SolarRoiIssue
+import com.indigo.mobileobservatory.ui.components.centeredFocusRegion
 import com.indigo.mobileobservatory.ui.components.captureTargetDisplayName
 import com.indigo.mobileobservatory.ui.components.formatDecimal
+import com.indigo.mobileobservatory.ui.components.solarRoiAvailable
+import com.indigo.mobileobservatory.ui.components.solarRoiIssue
 import com.indigo.mobileobservatory.ui.model.ObservatoryActions
+import com.indigo.mobileobservatory.ui.model.ObservatoryRoiUi
+import com.indigo.mobileobservatory.ui.model.ObservatorySolarRoiUi
 import com.indigo.mobileobservatory.ui.model.ObservatorySessionUi
+import com.indigo.mobileobservatory.ui.model.ObservatoryVirtualObservationUi
 import com.indigo.mobileobservatory.ui.model.toMountMotionState
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.stringResource
 
 @Composable
@@ -93,6 +113,7 @@ fun ObservatoryCaptureScreen(
     charts: @Composable (image: Boolean, device: Boolean) -> Unit = { _, _ -> },
     histogramSlot: (@Composable (Modifier, Boolean) -> Unit)? = null,
     coolingChartSlot: (@Composable () -> Unit)? = null,
+    onOpenSolarReconstruction: () -> Unit = actions.navigation::openSolarScan,
     onOpenFullscreen: (ImageBitmap) -> Unit = {}
 ) {
     var showSettings by remember { mutableStateOf(false) }
@@ -127,6 +148,85 @@ fun ObservatoryCaptureScreen(
     val applied = with(camera.roi) { Roi(x, y, width, height) }
     var draft by remember(session, epoch, writable, camera.serialNumber, camera.name, camera.binning, applied, limits) {
         mutableStateOf(applied)
+    }
+    val scope = rememberCoroutineScope()
+    val reportedSolarAvailable = actions.capture.solarRoiAvailable()
+    val solarAvailable = state.canControl && camera.connected && (
+        reportedSolarAvailable ?: solarRoiAvailable(
+            canControl = true,
+            connected = true,
+            supportsRoi = camera.supportsRoi,
+            solarScan = state.capabilities.solarScan,
+            pixelFormat = camera.pixelFormat
+        )
+    )
+    var findingSolarRoi by remember { mutableStateOf(false) }
+    var solarRoiIssue by remember { mutableStateOf<SolarRoiIssue?>(null) }
+    var solarRoiNoChange by remember { mutableStateOf(false) }
+    var solarRoiFailed by remember { mutableStateOf(false) }
+    var hasSolarDraft by remember { mutableStateOf(false) }
+    LaunchedEffect(applied, limits, camera.serialNumber) {
+        hasSolarDraft = false
+        solarRoiIssue = null
+        solarRoiNoChange = false
+        solarRoiFailed = false
+    }
+    fun dismissSolarRoi() {
+        if (hasSolarDraft) draft = applied
+        hasSolarDraft = false
+        solarRoiIssue = null
+        solarRoiNoChange = false
+        solarRoiFailed = false
+    }
+    fun findSolarRoi() {
+        if (!solarAvailable || findingSolarRoi || !writable) return
+        val issue = solarRoiIssue(
+            canControl = state.canControl,
+            recordingActive = recording.active,
+            recordingFinalizing = recording.finalizing,
+            roiApplying = camera.roiApplying,
+            previewPaused = camera.previewPaused,
+            pixelFormat = camera.pixelFormat,
+            autoExposureMode = camera.autoExposureMode
+        )
+        if (issue != null) {
+            solarRoiIssue = issue
+            solarRoiNoChange = false
+            solarRoiFailed = false
+            return
+        }
+        solarRoiIssue = null
+        solarRoiNoChange = false
+        solarRoiFailed = false
+        findingSolarRoi = true
+        val sourceRoi = applied
+        val roiLimits = limits
+        scope.launch {
+            val timeoutJob = launch {
+                delay(6_000)
+                if (findingSolarRoi) {
+                    findingSolarRoi = false
+                    solarRoiFailed = true
+                }
+            }
+            actions.capture.recommendSolarRoi { result, _ ->
+                timeoutJob.cancel()
+                findingSolarRoi = false
+                if (result == null) {
+                    solarRoiFailed = true
+                    return@recommendSolarRoi
+                }
+                val proposed = RoiEditing.fitSpectralStrip(
+                    Roi(result.x, result.y, result.width, result.height),
+                    sourceRoi,
+                    roiLimits
+                )
+                draft = proposed
+                hasSolarDraft = proposed != sourceRoi
+                solarRoiNoChange = !hasSolarDraft
+                solarRoiFailed = false
+            }
+        }
     }
     val planet = camera.planet.takeIf { writable }
     var planetDialog by remember(session, epoch, camera.serialNumber, writable) { mutableStateOf(false) }
@@ -209,65 +309,53 @@ fun ObservatoryCaptureScreen(
         )
     }
 
-    Column(modifier.fillMaxSize()) {
-        if (camera.simulated && portrait) {
-            Surface(color = MaterialTheme.colorScheme.tertiaryContainer) {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        stringResource(Res.string.observatory_sim_camera_badge),
-                        modifier = Modifier.weight(1f),
-                        style = MaterialTheme.typography.labelMedium
+    ObservatoryCapturePage(
+        modifier = modifier,
+        portrait = portrait,
+        simulated = camera.simulated,
+        connected = camera.connected,
+        showControls = showPanel,
+        previewAspectRatio = if (camera.connected && camera.roi.width > 0 && camera.roi.height > 0) {
+            if (rotation == 90 || rotation == 270) camera.roi.height.toFloat() / camera.roi.width
+            else camera.roi.width.toFloat() / camera.roi.height
+        } else null,
+        simulateStopEnabled = writable,
+        onStopSimulated = actions.equipment::stopSimulatedCamera,
+        preview = {
+            Box(Modifier.fillMaxSize().background(Color.Black)) {
+                val image = if (previewImageSlot != null) previewImageSlot() else previewImage
+                if (previewSlot != null) {
+                    previewSlot(Modifier.fillMaxSize(), image)
+                } else {
+                    CapturePreview(
+                        state = state,
+                        actions = actions,
+                        bitmap = image,
+                        modifier = Modifier.fillMaxSize(),
+                        onOpenFullscreen = onOpenFullscreen,
+                        portrait = portrait,
+                        showPanel = showPanel,
+                        onTogglePanel = { showPanel = !showPanel },
+                        onChooseTarget = { showTargetPicker = true },
+                        onOpenSettings = { showCfa = true },
+                        onPlanetTracking = if (planet != null) ({ planetDialog = true }) else null,
+                        flipH = flipH,
+                        flipV = flipV,
+                        rotation = rotation,
+                        selectionEditable = selectionEditable,
+                        roi = draft,
+                        overlayVisible = overlayVisible,
+                        onToggleOverlay = { showOverlayPanel = !showOverlayPanel },
+                        histogramSlot = histogramSlot,
+                        onOpenSequence = actions.navigation::openSequence,
+                        onOpenSolarScan = actions.navigation::openSolarScan,
+                        onOpenSolarReconstruction = onOpenSolarReconstruction,
+                        onFindSolarRoi = if (solarAvailable) ({ findSolarRoi() }) else null,
+                        findingSolarRoi = findingSolarRoi
                     )
-                    TextButton(enabled = writable, onClick = actions.equipment::stopSimulatedCamera) {
-                        Text(stringResource(Res.string.observatory_sim_camera_stop))
-                    }
                 }
             }
-        }
-        CapturePreviewLayout(
-            portrait = portrait,
-            showControls = camera.connected && showPanel,
-            previewAspectRatio = if (camera.connected && camera.roi.width > 0 && camera.roi.height > 0) {
-                camera.roi.width.toFloat() / camera.roi.height
-            } else {
-                null
-            },
-            modifier = Modifier.weight(1f),
-            preview = {
-                Box(Modifier.fillMaxSize().background(Color.Black)) {
-                    val image = if (previewImageSlot != null) previewImageSlot() else previewImage
-                    if (previewSlot != null) {
-                        previewSlot(Modifier.fillMaxSize(), image)
-                    } else {
-                        CapturePreview(
-                            state = state,
-                            actions = actions,
-                            bitmap = image,
-                            modifier = Modifier.fillMaxSize(),
-                            onOpenFullscreen = onOpenFullscreen,
-                            portrait = portrait,
-                            showPanel = showPanel,
-                            onTogglePanel = { showPanel = !showPanel },
-                            onChooseTarget = { showTargetPicker = true },
-                            onOpenSettings = { showCfa = true },
-                            onPlanetTracking = if (planet != null) ({ planetDialog = true }) else null,
-                            flipH = flipH,
-                            flipV = flipV,
-                            rotation = rotation,
-                            selectionEditable = selectionEditable,
-                            roi = draft,
-                            overlayVisible = overlayVisible,
-                            onToggleOverlay = { showOverlayPanel = !showOverlayPanel },
-                            histogramSlot = histogramSlot,
-                            onOpenSequence = actions.navigation::openSequence,
-                            onOpenSolarScan = actions.navigation::openSolarScan
-                        )
-                    }
-                }
-            },
+        },
             quickControls = {
                 PortraitCaptureControls(
                     exposureUs = camera.exposureUs,
@@ -349,11 +437,81 @@ fun ObservatoryCaptureScreen(
                     }
                 }
             },
-            landscapeCapture = if (!portrait && camera.connected) recordBar else null
-        )
-        if (portrait && camera.connected) recordBar()
-        extrasSlot?.invoke()
-    }
+            landscapeCapture = if (!portrait && camera.connected) recordBar else null,
+            portraitCapture = recordBar,
+            extras = extrasSlot,
+            feedback = {
+        if (solarAvailable && (findingSolarRoi || solarRoiIssue != null || solarRoiNoChange ||
+                solarRoiFailed || hasSolarDraft)) {
+            Surface(color = MaterialTheme.colorScheme.surfaceVariant) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        val text = when {
+                            findingSolarRoi -> stringResource(Res.string.capture_solar_roi_analyzing)
+                            solarRoiIssue != null -> stringResource(
+                                when (solarRoiIssue) {
+                                    SolarRoiIssue.BUSY -> Res.string.capture_solar_roi_found_busy
+                                    SolarRoiIssue.PAUSED -> Res.string.capture_solar_roi_paused
+                                    SolarRoiIssue.NOT_MONO -> Res.string.capture_solar_roi_mono
+                                    SolarRoiIssue.AUTO_EXPOSURE -> Res.string.capture_solar_roi_exposure
+                                    null -> Res.string.capture_solar_roi_failed
+                                }
+                            )
+                            solarRoiNoChange -> stringResource(Res.string.capture_solar_roi_no_change)
+                            solarRoiFailed -> stringResource(Res.string.capture_solar_roi_failed)
+                            else -> stringResource(
+                                Res.string.capture_solar_roi_ready, draft.width, draft.height
+                            )
+                        }
+                        Text(
+                            text,
+                            modifier = Modifier.weight(1f).padding(vertical = 8.dp),
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        if (!findingSolarRoi) {
+                            TextButton(
+                                onClick = { dismissSolarRoi() },
+                                modifier = Modifier.testTag("solar-roi-dismiss")
+                            ) {
+                                Text(stringResource(Res.string.close))
+                            }
+                        }
+                    }
+                    if (hasSolarDraft && !findingSolarRoi) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            TextButton(
+                                enabled = !camera.roiApplying,
+                                onClick = {
+                                    activeSection = ControlPanelSection.ROI
+                                    showPanel = true
+                                    if (portrait) showSettings = true
+                                }
+                            ) {
+                                Text(stringResource(Res.string.capture_solar_roi_adjust))
+                            }
+                            Button(
+                                enabled = writable && !recording.active && !recording.finalizing &&
+                                    !camera.roiApplying && draft != applied,
+                                onClick = {
+                                    actions.capture.setRoi(
+                                        ObservatoryRoiUi(
+                                            x = draft.x,
+                                            y = draft.y,
+                                            width = draft.width,
+                                            height = draft.height
+                                        )
+                                    )
+                                }
+                            ) {
+                                Text(stringResource(Res.string.observatory_capture_roi_apply))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+            }
+    )
 }
 
 @Composable
@@ -378,7 +536,10 @@ private fun CapturePreview(
     onToggleOverlay: () -> Unit,
     histogramSlot: (@Composable (Modifier, Boolean) -> Unit)?,
     onOpenSequence: () -> Unit,
-    onOpenSolarScan: () -> Unit
+    onOpenSolarScan: () -> Unit,
+    onOpenSolarReconstruction: () -> Unit,
+    onFindSolarRoi: (() -> Unit)?,
+    findingSolarRoi: Boolean
 ) {
     val camera = state.camera
     val mount = state.mount
@@ -388,16 +549,51 @@ private fun CapturePreview(
     var viewportReset by remember { mutableStateOf(0) }
     var actualPixels by remember { mutableStateOf(false) }
     var showCenterMarker by rememberSaveable { mutableStateOf(false) }
+    val focusMeter = LocalPreviewFocusMeter.current
+    val focus = remember(focusMeter) { PreviewFocusAssistSession(focusMeter) }
+    DisposableEffect(focus) {
+        onDispose { focus.release() }
+    }
+    var focusAssistEnabled by rememberSaveable { mutableStateOf(false) }
+    var focusTarget by rememberSaveable { mutableStateOf(PreviewFocusTarget.STAR) }
+    var focusSizeIndex by rememberSaveable { mutableIntStateOf(0) }
+    val focusRegion = remember(bitmap?.width, bitmap?.height, focusSizeIndex) {
+        bitmap?.let { centeredFocusRegion(it.width, it.height, focusSizeIndex) }
+    }
+    val focusSelection = focus.selection
+    val focusSequence = remember { longArrayOf(0L) }
+    LaunchedEffect(bitmap, focusAssistEnabled, focusSelection, focusMeter) {
+        if (focusAssistEnabled && focusMeter != null && bitmap != null && focusSelection != null) {
+            focus.measure(
+                bitmap = bitmap,
+                sequence = ++focusSequence[0],
+                nowNanos = remoteEpochMillis() * 1_000_000L
+            )
+        }
+    }
+    val virtualObservation = actions.capture.virtualObservation()
+    val virtualControls: (@Composable () -> Unit)? = if (virtualObservation != null &&
+        (virtualObservation.active || virtualObservation.busy || !virtualObservation.message.isNullOrBlank())
+    ) {
+        {
+            CaptureVirtualObservationMenu(
+                virtual = virtualObservation,
+                canControl = state.canControl,
+                actions = actions.capture
+            )
+        }
+    } else null
     val selectedTargetLabel = camera.captureSelection.targetName?.let { captureTargetDisplayName(it) }
     val lp750Available = camera.pixelFormat.contains("BAYER", true) ||
         camera.pixelFormat.contains("RGGB", true) || camera.pixelFormat.contains("BGGR", true) ||
         camera.pixelFormat.contains("GRBG", true) || camera.pixelFormat.contains("GBRG", true)
     val availability = remember(
-        state.capabilities.plateSolve, state.capabilities.solarScan, lp750Available, state.canControl, padAvailable, histogramSlot != null, onPlanetTracking != null
+        state.capabilities.plateSolve, state.capabilities.solarScan, lp750Available, state.canControl,
+        padAvailable, histogramSlot != null, onPlanetTracking != null, focusMeter != null
     ) {
         CameraPreviewToolsAvailability(
             overlay = state.canControl && histogramSlot != null,
-            focusAssist = false,
+            focusAssist = focusMeter != null,
             centerMarker = true,
             plateSolve = state.canControl && state.capabilities.plateSolve,
             lp750 = lp750Available && state.canControl,
@@ -428,6 +624,7 @@ private fun CapturePreview(
                 showCenterMarker = showCenterMarker,
                 roi = roi,
                 source = applied,
+                focusWindow = if (focusAssistEnabled) (focusSelection?.region ?: focusRegion) else null,
                 modifier = Modifier.fillMaxSize()
             )
         } else {
@@ -520,11 +717,47 @@ private fun CapturePreview(
                     modifier = Modifier.align(if (shortMountPreview) Alignment.BottomStart else Alignment.BottomEnd).padding(8.dp)
                 )
             }
+            if (focusAssistEnabled) {
+                SharedFocusAssistOverlay(
+                    bitmap = bitmap,
+                    selection = focusSelection,
+                    planned = focusRegion,
+                    target = focusTarget,
+                    samples = focus.trace.samples,
+                    available = focusMeter != null,
+                    autoExposure = !camera.autoExposureMode.equals("OFF", true),
+                    onTargetChange = { target ->
+                        focusTarget = target
+                        val current = focusSelection
+                        if (current != null && bitmap != null) {
+                            focus.apply(
+                                current.sourceWidth, current.sourceHeight, current.region, target
+                            )
+                        }
+                    },
+                    onApply = {
+                        val region = focusRegion
+                        if (region != null && bitmap != null) {
+                            focus.apply(bitmap.width, bitmap.height, region, focusTarget)
+                        }
+                    },
+                    onReselect = { focus.clear() },
+                    onResetScale = { focus.resetHistory() },
+                    onDismiss = {
+                        focusAssistEnabled = false
+                        focus.clear()
+                    },
+                    onChangeSize = if (focusSelection == null) ({
+                        focusSizeIndex = (focusSizeIndex + 1) % 3
+                    }) else null,
+                    modifier = Modifier.align(Alignment.BottomEnd).padding(8.dp)
+                )
+            }
             CameraPreviewTools(
                 connected = true,
                 showPanel = showPanel,
                 showOverlayPanel = overlayVisible,
-                focusAssistEnabled = false,
+                focusAssistEnabled = focusAssistEnabled,
                 showCenterMarker = showCenterMarker,
                 lp750Enabled = camera.lp750Enabled,
                 lp750Available = lp750Available,
@@ -533,7 +766,10 @@ private fun CapturePreview(
                 onFitToView = { actualPixels = false; viewportReset++ },
                 onTogglePanel = onTogglePanel,
                 onToggleOverlay = onToggleOverlay,
-                onToggleFocusAssist = {},
+                onToggleFocusAssist = {
+                    focusAssistEnabled = !focusAssistEnabled
+                    focus.clear()
+                },
                 onToggleCenterMarker = { showCenterMarker = !showCenterMarker },
                 onToggleLp750 = actions.capture::setLp750,
                 onSolveCurrentFrame = { actions.tasks.captureAndSolveCurrentFrame() },
@@ -543,18 +779,18 @@ private fun CapturePreview(
                 showSequence = state.capabilities.sequence,
                 onOpenSequence = onOpenSequence,
                 onOpenSolarScan = onOpenSolarScan,
-                onOpenSolarReconstruction = onOpenSolarScan,
+                onOpenSolarReconstruction = onOpenSolarReconstruction,
                 mountConnected = mount.connected,
                 showMountPad = padVisible,
                 onToggleMountPad = { showMountPad = !showMountPad },
                 modifier = Modifier.align(Alignment.TopEnd),
                 onActualPixels = { actualPixels = true; viewportReset++ },
                 actualPixelsAvailable = bitmap != null,
-                onFindSolarRoi = null,
-                findingSolarRoi = false,
+                onFindSolarRoi = onFindSolarRoi,
+                findingSolarRoi = findingSolarRoi,
                 onPlanetTracking = onPlanetTracking,
                 chooseTargetEnabled = selectionEditable,
-                virtualControls = null,
+                virtualControls = virtualControls,
                 availability = availability
             )
 
@@ -606,6 +842,18 @@ private fun CapturePreview(
                     )
                 }
             }
+        }
+        val virtualOverlay = virtualObservation?.takeIf {
+            it.active || it.busy || !it.message.isNullOrBlank()
+        }
+        if (virtualOverlay != null && !focusAssistEnabled) {
+            SharedVirtualObservationBar(
+                state = virtualOverlay,
+                canControl = state.canControl,
+                actions = actions.capture,
+                captureOverlay = true,
+                modifier = Modifier.align(Alignment.TopStart).padding(start = 8.dp, top = 60.dp)
+            )
         }
     }
 }

@@ -1,0 +1,21 @@
+<resources>
+    <string name="media_parity_play">Play</string>
+    <string name="media_parity_pause">Pause</string>
+    <string name="media_parity_prev_frame">Prev frame</string>
+    <string name="media_parity_next_frame">Next frame</string>
+    <string name="media_parity_rewind">Rewind</string>
+    <string name="media_parity_forward">Forward</string>
+    <string name="media_parity_frame_counter">%1$d / %2$d</string>
+    <string name="media_parity_frame_counter_label">Frame</string>
+    <string name="media_parity_loading_preview">Loading preview…</string>
+    <string name="media_parity_loading_frame">Loading frame…</string>
+    <string name="media_parity_preview_failed">Preview failed.</string>
+    <string name="media_parity_preview_timeout">Preview timed out. Retry.</string>
+    <string name="media_parity_preview_too_large">File is too large for inline preview. Download it to view.</string>
+    <string name="media_parity_frame_preview_unavailable">This host cannot preview frames. Download the file to view it.</string>
+    <string name="media_parity_frame_timeout">Frame loading timed out. Playback paused.</string>
+    <string name="media_parity_playback_paused">Playback paused.</string>
+    <string name="media_parity_permission_hint">Request control to view this file.</string>
+    <string name="media_parity_edit_unavailable">Offline editing is unavailable. Download the file to edit it.</string>
+    <string name="media_parity_media_unsupported">Preview is unavailable for this file type.</string>
+</resources>

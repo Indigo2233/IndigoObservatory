@@ -1,0 +1,9 @@
+<resources>
+    <string name="post_stack_title">后期叠加</string>
+    <string name="post_stack_platform_unsupported_title">当前平台不支持</string>
+    <string name="post_stack_platform_unsupported_body">当前客户端不支持后期叠加。</string>
+    <string name="post_stack_disconnected_title">主机未连接</string>
+    <string name="post_stack_disconnected_body">请先重新连接主机，再下载该文件。</string>
+    <string name="post_stack_control_required_title">需要控制权</string>
+    <string name="post_stack_control_required_body">下载主机文件前请先取得控制权。本机文件仍可使用。</string>
+</resources>

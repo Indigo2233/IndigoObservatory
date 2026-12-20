@@ -167,7 +167,7 @@ fun StarMapCornerControls(
     constellationBounds: Boolean,
     starHints: Boolean,
     hasObserverSite: Boolean,
-    onSetObserverSite: () -> Unit,
+    onSetObserverSite: (() -> Unit)?,
     atmosphereVisible: Boolean,
     landscapeVisible: Boolean,
     onlineDssEnabled: Boolean,
@@ -208,7 +208,9 @@ fun StarMapCornerControls(
     showFovSection: Boolean = true,
     showTimeSettings: Boolean = true,
     showImageryTools: Boolean = true,
-    showOverlayLock: Boolean = true
+    showOverlayLock: Boolean = true,
+    onlineSurveyAvailable: Boolean = true,
+    imageryCacheAvailable: Boolean = true
 ) {
     fun toggle(target: StarMapCornerPanel) {
         onPanelChange(if (panel == target) StarMapCornerPanel.NONE else target)
@@ -325,8 +327,9 @@ fun StarMapCornerControls(
                     SkyLayer(Icons.Outlined.Landscape, stringResource(Res.string.sky_simulated_landscape),
                         landscapeVisible, onLandscapeChange, "sky-landscape")
                 )
-                if (!hasObserverSite) {
-                    PanelAction(Icons.Outlined.LocationOn, stringResource(Res.string.sky_layers_location), onSetObserverSite)
+                val openObserverSite = onSetObserverSite
+                if (!hasObserverSite && openObserverSite != null) {
+                    PanelAction(Icons.Outlined.LocationOn, stringResource(Res.string.sky_layers_location), openObserverSite)
                 }
                 PanelSection(stringResource(Res.string.star_map_sky_section_grids))
                 LayerPair(
@@ -356,13 +359,18 @@ fun StarMapCornerControls(
                 )
                 if (showImageryTools) {
                     PanelSection(stringResource(Res.string.sky_imagery_section))
-                    PanelSwitch(
-                        icon = Icons.Outlined.Photo,
-                        label = stringResource(Res.string.online_dss_survey),
-                        checked = onlineDssEnabled,
-                        onCheckedChange = onOnlineDssChange
-                    )
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    if (onlineSurveyAvailable) {
+                        PanelSwitch(
+                            icon = Icons.Outlined.Photo,
+                            label = stringResource(Res.string.online_dss_survey),
+                            checked = onlineDssEnabled,
+                            onCheckedChange = onOnlineDssChange
+                        )
+                    }
+                    if (imageryCacheAvailable) Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Text(
                             stringResource(Res.string.hips_cache_size, hipsCacheSizeLabel),
                             style = MaterialTheme.typography.bodySmall,
@@ -370,11 +378,18 @@ fun StarMapCornerControls(
                             modifier = Modifier.weight(1f)
                         )
                         IconButton(onClick = onRefreshHipsCache) {
-                            Icon(Icons.Default.Refresh, stringResource(Res.string.refresh), Modifier.size(20.dp))
+                            Icon(
+                                Icons.Default.Refresh,
+                                stringResource(Res.string.refresh),
+                                Modifier.size(20.dp)
+                            )
                         }
                         TextButton(onClick = onClearHipsCache) {
                             Text(stringResource(Res.string.clear_hips_cache))
                         }
+                    }
+                    if (!onlineSurveyAvailable && !imageryCacheAvailable) {
+                        PanelCaption(stringResource(Res.string.star_parity_imagery_unavailable))
                     }
                 }
                 Divider(color = MaterialTheme.colorScheme.outlineVariant)

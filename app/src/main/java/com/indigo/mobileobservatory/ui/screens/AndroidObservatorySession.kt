@@ -3,6 +3,7 @@ package com.indigo.mobileobservatory.ui.screens
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.graphics.asImageBitmap
 import com.indigo.mobileobservatory.accessories.power.DewHeaterMode
 import com.indigo.mobileobservatory.camera.AutoExposureMode
@@ -26,6 +27,8 @@ import com.indigo.mobileobservatory.ui.components.RecordLimitType
 import com.indigo.mobileobservatory.ui.devices.DeviceConnectionRules
 import com.indigo.mobileobservatory.ui.devices.DeviceControlDestination
 import com.indigo.mobileobservatory.ui.model.ObservatoryActions
+import com.indigo.mobileobservatory.ui.model.ObservatorySolarRoiUi
+import com.indigo.mobileobservatory.ui.model.ObservatoryVirtualObservationUi
 import com.indigo.mobileobservatory.ui.model.ObservatoryCameraUi
 import com.indigo.mobileobservatory.ui.model.ObservatoryCapabilities
 import com.indigo.mobileobservatory.ui.model.ObservatoryCaptureActions
@@ -64,6 +67,7 @@ import com.indigo.mobileobservatory.ui.model.defaultObservatoryTargets
 import com.indigo.mobileobservatory.ui.viewmodel.CameraDeviceChoice
 import com.indigo.mobileobservatory.ui.viewmodel.CameraViewModel
 import com.indigo.mobileobservatory.ui.viewmodel.SolarScanViewModel
+import kotlinx.coroutines.launch
 
 internal data class AndroidObservatorySession(
     val state: ObservatorySessionUi,
@@ -845,7 +849,9 @@ private fun CameraDeviceChoice.toCandidate(destination: String) = ObservatoryDev
 internal fun rememberAndroidCaptureActions(
     viewModel: CameraViewModel,
     navigation: ObservatoryNavigationActions = com.indigo.mobileobservatory.ui.model.NoopNavigationActions
-): ObservatoryCaptureActions = remember(viewModel, navigation) {
+): ObservatoryCaptureActions {
+    val scope = rememberCoroutineScope()
+    return remember(viewModel, navigation, scope) {
         object : ObservatoryCaptureActions {
             override fun setExposure(us: Float) = viewModel.setExposure(us)
             override fun setGain(value: Float) = viewModel.setGain(value)
@@ -908,8 +914,34 @@ internal fun rememberAndroidCaptureActions(
             override fun openPreparation() = navigation.openPreparation()
             override fun openPlateSolve() = navigation.openPlateSolve()
             override fun openSolarScan() = navigation.openSolarScan()
+            override fun solarRoiAvailable(): Boolean? = null
+            override fun recommendSolarRoi(onResult: (ObservatorySolarRoiUi?, String?) -> Unit) {
+                scope.launch {
+                    val result = runCatching { viewModel.recommendSolarRoi() }
+                    val roi = result.getOrNull()
+                    if (roi != null) {
+                        onResult(ObservatorySolarRoiUi(roi.x, roi.y, roi.width, roi.height), null)
+                    } else {
+                        onResult(null, result.exceptionOrNull()?.message ?: "未找到谱线")
+                    }
+                }
+            }
+            override fun virtualObservation(): ObservatoryVirtualObservationUi? =
+                androidVirtualObservationState(viewModel)
+            override fun startVirtualObservation() = viewModel.startVirtualObservation()
+            override fun stopVirtualObservation() = viewModel.stopVirtualObservation()
+            override fun setVirtualPoleError(eastDeg: Double, upDeg: Double) =
+                viewModel.setVirtualPoleError(eastDeg, upDeg)
+            override fun adjustVirtualPole(eastDeg: Double, upDeg: Double) =
+                viewModel.adjustVirtualPole(eastDeg, upDeg)
+            override fun setVirtualStarsVisible(visible: Boolean) =
+                viewModel.setVirtualStarsVisible(visible)
+            override fun queueVirtualFailedSolve() = viewModel.queueVirtualFailedSolve()
+            override fun setVirtualDecBacklash(milliseconds: Int) =
+                viewModel.setVirtualDecBacklash(milliseconds)
         }
     }
+}
 
 @Composable
 internal fun rememberGuideActions(viewModel: CameraViewModel) = remember(viewModel) {

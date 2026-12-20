@@ -48,7 +48,8 @@ import com.indigo.mobileobservatory.ui.model.ObservatoryTargetUi
 import com.indigo.mobileobservatory.ui.model.defaultObservatoryTargets
 
 internal fun RemoteMediaPreview.toMediaPreviewUi() = ObservatoryMediaPreviewUi(
-    itemId = itemId, name = name, kind = kind, bitmap = bitmap, loading = loading, error = error
+    itemId = itemId, name = name, kind = kind, bitmap = bitmap, loading = loading, error = error,
+    frameIndex = frameIndex, frameCount = frameCount
 )
 
 fun RemoteUiState.toObservatorySessionUi(includePreviews: Boolean = true): ObservatorySessionUi {
@@ -783,6 +784,7 @@ private fun mapMedia(snapshot: RemoteSnapshot?, state: RemoteUiState): Observato
         importBusy = files.importBusy,
         importError = files.importError,
         canShare = false,
+        canPreviewFrames = canControl && snapshot?.supports("files.preview") == true,
         canEdit = false,
         canPostStack = false,
         canPlateSolve = canControl && snapshot?.supports("plate.solve") == true,

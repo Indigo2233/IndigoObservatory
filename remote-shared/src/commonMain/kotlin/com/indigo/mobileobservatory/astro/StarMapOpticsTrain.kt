@@ -1,6 +1,7 @@
 package com.indigo.mobileobservatory.astro
 
-import java.util.Locale
+import com.indigo.mobileobservatory.ui.components.formatDecimal
+
 
 data class OpticsTrainConfig(
     val id: OpticsTrainId,
@@ -21,11 +22,11 @@ data class OpticsTrainConfig(
         it.takeIf { value -> value.isFinite() && value > 0 }
     } ?: if (telescopeFocalLengthOverrideMm == null) resolveTelescopeFl(telescopes, telescopeId, customTelescopeFl) else null
 
-    fun compute(
+    internal fun toFovRequest(
         telescopes: List<TelescopeSpec> = OpticsEquipment.defaultTelescopes,
         eyepieces: List<EyepieceSpec> = OpticsEquipment.defaultEyepieces,
         sensors: List<SensorSpec>
-    ): FovComputation? {
+    ): StarMapFovRequest? {
         val fl = focalLengthMm(telescopes) ?: return null
         return when (mode) {
             FovInstrumentMode.EYEPIECE -> {
@@ -35,7 +36,11 @@ data class OpticsTrainConfig(
                     customEyepieceFl,
                     customEyepieceAfov
                 ) ?: return null
-                OpticsEquipment.computeEyepiece(fl, eyepiece)
+                StarMapFovRequest.Eyepiece(
+                    focalLengthMm = fl,
+                    eyepieceFocalLengthMm = eyepiece.focalLengthMm,
+                    apparentFovDeg = eyepiece.apparentFovDeg
+                )
             }
             FovInstrumentMode.SENSOR -> {
                 val sensor = resolveSensor(
@@ -45,10 +50,22 @@ data class OpticsTrainConfig(
                     customSensorWidth,
                     customSensorHeight
                 ) ?: return null
-                OpticsEquipment.computeSensor(fl, sensor)
+                StarMapFovRequest.Sensor(
+                    focalLengthMm = fl,
+                    pixelSizeUm = sensor.pixelSizeUm,
+                    widthPx = sensor.widthPx,
+                    heightPx = sensor.heightPx
+                )
             }
         }
     }
+
+    fun compute(
+        telescopes: List<TelescopeSpec> = OpticsEquipment.defaultTelescopes,
+        eyepieces: List<EyepieceSpec> = OpticsEquipment.defaultEyepieces,
+        sensors: List<SensorSpec>
+    ): FovComputation? =
+        toFovRequest(telescopes, eyepieces, sensors)?.let(::computeStarMapFovWithHostRust)
 }
 
 data class OpticsPrefWrite(
@@ -146,7 +163,7 @@ object StarMapOpticsPrefs {
     ): OpticsTrainConfig {
         if (hasConnectedCamera) {
             val customFl = plateFocalLengthMm?.takeIf { it > 0f }?.let {
-                "%.1f".format(Locale.US, it)
+                formatDecimal(it.toDouble(), 1)
             }
             return OpticsTrainConfig(
                 id = OpticsTrainId.SECONDARY,
@@ -202,7 +219,7 @@ object StarMapOpticsPrefs {
         }
         val customFl = prefs.getString(keys.customScopeFl, null)
             ?: prefs.getFloat(PLATE_FOCAL_LENGTH_MM, 0f).takeIf { id == OpticsTrainId.SECONDARY && it.isFinite() && it > 0f }?.let {
-                "%.1f".format(Locale.US, it)
+                formatDecimal(it.toDouble(), 1)
             }
             ?: "500"
         return OpticsTrainConfig(

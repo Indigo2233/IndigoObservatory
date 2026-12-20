@@ -75,8 +75,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.testTag
@@ -86,6 +84,7 @@ import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.doOnLayout
@@ -137,6 +136,7 @@ import com.indigo.mobileobservatory.starmap.StarMapSearch
 import com.indigo.mobileobservatory.ui.components.StarMapGotoConfirmation
 import com.indigo.mobileobservatory.ui.components.StarMapPrecisionGotoConfirmation
 import com.indigo.mobileobservatory.ui.components.StarMapSyncConfirmation
+import com.indigo.mobileobservatory.ui.model.ObservatoryTargetUi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -1571,21 +1571,7 @@ fun StarMapScreen(
     }
 
     val mapContent: @Composable (Modifier) -> Unit = { mapModifier ->
-    BoxWithConstraints(modifier = mapModifier.pointerInput(Unit) {
-        // Observe, without consuming, all Compose/WebView presses. A live press/scroll
-        // cancels the idle coroutine; release starts a complete new interval.
-        awaitPointerEventScope {
-            while (true) {
-                val event = awaitPointerEvent(PointerEventPass.Initial)
-                val pressed = event.changes.any { it.pressed }
-                if (hudPointerActive != pressed) {
-                    hudPointerActive = pressed
-                    hudActivityRevision++
-                }
-            }
-        }
-    }) {
-        val availablePanelHeight = minOf(420.dp, (maxHeight - 78.dp).coerceAtLeast(48.dp))
+    BoxWithConstraints(modifier = mapModifier) {
         key(webViewSession) {
             AndroidView<View>(
                 factory = { viewContext ->
@@ -1694,166 +1680,67 @@ fun StarMapScreen(
             )
         }
 
-        // Every ordinary browsing control shares one idle timer and blank-tap wakeup.
-        AnimatedVisibility(
-            visible = overlaysVisible || engineState !is StarMapEngineState.Ready,
-            enter = fadeIn(), exit = fadeOut(),
-            modifier = Modifier.align(Alignment.TopStart)
-        ) {
-            // One layout owns the top corners so longer labels cannot cover the search button.
-            FlowRow(
-                modifier = Modifier.padding(8.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                val actionPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                val textStyle = MaterialTheme.typography.labelMedium
-                val ready = engineState is StarMapEngineState.Ready
-                StarMapActionStrip {
-                    if (!interaction.targetCardVisible || selectedTarget == null) {
-                        Button(
-                            onClick = { selectedTarget?.let(onPushTo) ?: onOpenPushTo() },
-                            modifier = Modifier.testTag("sky-open-push-to"),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                        ) {
-                            Icon(Icons.Default.MyLocation, null, Modifier.size(16.dp))
-                            Text(stringResource(R.string.push_to_title), Modifier.padding(start = 4.dp),
-                                style = textStyle)
-                        }
-                    }
-                    TextButton(onClick = onOpenTargets, contentPadding = actionPadding) {
-                        Text(stringResource(R.string.target_library_title), style = textStyle)
-                    }
-                    if (ready) {
-                        TextButton(onClick = ::selectMapCenterTarget, contentPadding = actionPadding) {
-                            Text(stringResource(R.string.star_map_use_center), style = textStyle)
-                        }
-                        IconButton(onClick = {
-                            searchQuery = ""
-                            searchDialogVisible = true
-                            overlaysVisible = true
-                        }) {
-                            Icon(Icons.Default.Search, stringResource(R.string.star_map_search))
-                        }
-                    }
-                }
-                StarMapActionStrip {
-                    TextButton(
-                        onClick = onObserverSiteSettings,
-                        modifier = Modifier.testTag("star-map-location"),
-                        contentPadding = actionPadding
-                    ) {
-                        Icon(Icons.Default.LocationOn, null, Modifier.size(16.dp))
-                        Text(
-                            if (resolvedObserverSite == null) stringResource(R.string.sky_set_location)
-                                else observerSiteLabel ?: stringResource(R.string.wf_observer_site),
-                            Modifier.padding(start = 4.dp).widthIn(max = 144.dp),
-                            style = textStyle, maxLines = 1, overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    TextButton(onClick = onOpenPreparation, contentPadding = actionPadding) {
-                        Text(stringResource(R.string.wf_star_map_preparation), style = textStyle)
-                    }
-                    if (selectedTarget != null && !interaction.targetCardVisible) {
-                        TextButton(onClick = {
-                            interaction = interaction.selectTarget()
-                            overlaysVisible = true
-                        }, contentPadding = actionPadding) {
-                            Text(stringResource(R.string.wf_star_map_current_target), style = textStyle)
-                        }
-                    }
-                }
-                when (val state = engineState) {
-                    StarMapEngineState.Ready -> Unit
-                    StarMapEngineState.Loading -> Card {
-                        Text(stringResource(R.string.loading_star_map), Modifier.padding(10.dp),
-                            style = MaterialTheme.typography.bodySmall)
-                    }
-                    is StarMapEngineState.Error -> Card(Modifier.widthIn(max = 320.dp)) {
-                        Column(
-                            modifier = Modifier.padding(10.dp).verticalScroll(rememberScrollState()),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(state.message, color = MaterialTheme.colorScheme.error,
-                                style = MaterialTheme.typography.bodySmall)
-                            OutlinedButton(onClick = ::reloadStarMap) {
-                                Icon(Icons.Default.Refresh, contentDescription = null)
-                                Text(stringResource(R.string.reload_star_map))
-                            }
-                            if (onUseTargetLibrary != null) {
-                                TextButton(onClick = onUseTargetLibrary) {
-                                    Text(stringResource(R.string.sky_switch_to_list))
-                                }
-                            }
-                        }
-                    }
-                }
-                if (ready && solvedFraming == null &&
-                    (showFovOverlay && activeComputation?.hasOverlay == true || followMount || followInterrupted)) {
-                    Surface(
-                        shape = MaterialTheme.shapes.medium,
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
-                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant
-                    ) {
-                        Column {
-                            Text(pointingSourceCaption,
-                                Modifier.testTag("pointing-follow-source").padding(horizontal = 10.dp, vertical = 6.dp),
-                                style = MaterialTheme.typography.labelSmall)
-                            if (followInterrupted) TextButton(onClick = {
-                                if (currentFollowSource.showCurrent && resolvedObserverSite != null)
-                                    setFollowMountEnabled(true) else refreshPointing()
-                            }) {
-                                Text(stringResource(when {
-                                    resolvedObserverSite == null -> R.string.wf_observer_site
-                                    currentFollowSource.showCurrent -> R.string.wf_follow_resume
-                                    else -> R.string.wf_follow_refresh
-                                }))
-                            }
-                        }
-                    }
-                }
-            }
-        }
+    }
 
-        AnimatedVisibility(
-            visible = overlaysVisible &&
-                engineState is StarMapEngineState.Ready &&
-                !showGlobalStop,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-        ) {
-            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-                val panelMax = minOf(360.dp, maxWidth - 16.dp)
-                val target = selectedTarget
-                val showTargetCard = target != null && interaction.targetCardVisible &&
-                    cornerPanel == StarMapCornerPanel.NONE
-                val canSlewMount = canGoto
-                val canSyncMount = canSync
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.Bottom
-                ) {
-            StarMapCornerControls(
-                modifier = Modifier.widthIn(max = panelMax),
-                maxPanelHeight = availablePanelHeight,
-                panel = cornerPanel,
-                onPanelChange = {
-                    interaction = interaction.openPanel(it)
-                    overlaysVisible = true
-                    if (it == StarMapCornerPanel.SKY) refreshHipsCacheLabel()
+    }
+    val selectedTargetCard = selectedTarget
+    val targetPushAction: (() -> Unit)? = selectedTargetCard?.let { target ->
+        {
+            overlaysVisible = true
+            onPushTo(
+                target.copy(
+                    positionAngleDeg = normalizePositionAngle(
+                        importAngleText.toDoubleOrNull() ?: 0.0
+                    )
+                )
+            )
+        }
+    }
+    Column(Modifier.fillMaxSize()) {
+        StarMapPage(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            mapContent = { mapModifier, _ -> mapContent(mapModifier) },
+            selection = StarMapPageSelection(
+                target = selectedTarget?.let { target ->
+                    ObservatoryTargetUi(
+                        id = target.name,
+                        name = target.name,
+                        raHours = target.raHours,
+                        decDegrees = target.decDegrees,
+                        frame = target.frame
+                    )
                 },
-                mountConnected = mountConnected,
-                followAvailable = currentFollowSource.showCurrent && resolvedObserverSite != null,
-                pointingSourceCaption = pointingSourceCaption,
-                canManualMove = mountPointingCapabilities.manualMove,
-                canHome = mountPointingCapabilities.home,
+                cardVisible = interaction.targetCardVisible,
+                cardExpanded = interaction.targetExpanded,
+                panel = interaction.panel,
+                coordinatesText = selectedTarget?.coordinatesText(),
+                showCatalogMeta = false
+            ),
+            layout = StarMapPageLayout(
+                overlaysVisible = overlaysVisible,
+                overlaysLocked = overlaysLocked,
+                showGlobalStop = showGlobalStop,
+                motionState = mountMotionState,
+                globalStopDetail = precisionGotoProgress.message.takeIf {
+                    precisionGotoProgress.isActive && it.isNotBlank()
+                },
+                engineLoading = engineState is StarMapEngineState.Loading,
+                engineError = (engineState as? StarMapEngineState.Error)?.message,
+                hasObserverSite = resolvedObserverSite != null,
+                observerSiteLabel = observerSiteLabel
+            ),
+            mount = StarMapPageMount(
+                connected = mountConnected,
+                canGoto = canGoto,
+                canSync = canSync,
+                supportsGoto = mountConnected && mountPointingCapabilities.goto,
+                supportsSync = mountConnected && mountPointingCapabilities.sync,
+                canManualMove = mountConnected && mountPointingCapabilities.manualMove,
+                canHome = canHome,
                 homeEnabled = canHome,
                 moveEnabled = moveEnabled,
-                mountSlewRate = mountSlewRate,
+                slewRate = mountSlewRate,
+                followAvailable = currentFollowSource.showCurrent && resolvedObserverSite != null,
                 followMount = followMount,
                 followPhone = followPhone,
                 phoneFollowAvailable = phoneOrientation.available,
@@ -1864,27 +1751,94 @@ fun StarMapScreen(
                     resolvedObserverSite == null -> R.string.sky_phone_follow_magnetic
                     else -> R.string.sky_phone_follow_hint
                 }),
+                pointingSourceCaption = pointingSourceCaption
+            ),
+            optics = StarMapPageOptics(
                 activeTrain = activeTrain,
                 showFovOverlay = showFovOverlay,
-                equatorialGrid = equatorialGrid,
-                azimuthalGrid = azimuthalGrid,
-                meridian = meridianLine,
-                ecliptic = eclipticLine,
-                constellationLines = constellationLines,
-                constellationLabels = constellationLabels,
-                constellationBounds = constellationBounds,
-                starHints = starHints,
-                hasObserverSite = resolvedObserverSite != null,
-                onSetObserverSite = onObserverSiteSettings,
+                starMapTimeLabel = formatStarMapTime(starMapEpochMillis),
+                hipsCacheSizeLabel = hipsCacheSizeLabel,
+                onlineDssEnabled = onlineDssEnabled,
+                onlineSurveyAvailable = true,
+                imageryCacheAvailable = true,
                 atmosphereVisible = atmosphereVisible,
                 landscapeVisible = landscapeVisible,
-                onlineDssEnabled = onlineDssEnabled,
-                starMapTimeLabel = formatStarMapTime(starMapEpochMillis),
-                overlaysLocked = overlaysLocked,
-                hipsCacheSizeLabel = hipsCacheSizeLabel,
+                skyStyle = ObservatorySkyStyle(
+                    equatorialGrid = equatorialGrid,
+                    azimuthalGrid = azimuthalGrid,
+                    meridian = meridianLine,
+                    ecliptic = eclipticLine,
+                    constellationLines = constellationLines,
+                    constellationLabels = constellationLabels,
+                    constellationBounds = constellationBounds,
+                    starHints = starHints
+                ),
+                precisionToleranceText = precisionToleranceText
+            ),
+            actions = StarMapPageActions(
+                onHudInteraction = {
+                    overlaysVisible = true
+                    hudActivityRevision++
+                },
+                onHudPointerStateChange = { pressed ->
+                    if (hudPointerActive != pressed) {
+                        hudPointerActive = pressed
+                        hudActivityRevision++
+                    }
+                },
+                onPanelChange = {
+                    interaction = interaction.openPanel(it)
+                    overlaysVisible = true
+                    if (it == StarMapCornerPanel.SKY) refreshHipsCacheLabel()
+                },
+                onOpenTargets = onOpenTargets,
+                onOpenSearch = {
+                    searchQuery = ""
+                    searchDialogVisible = true
+                    overlaysVisible = true
+                },
+                onUseMapCenter = ::selectMapCenterTarget,
+                onOpenPushTo = {
+                    selectedTarget?.let(onPushTo) ?: onOpenPushTo()
+                },
+                onPushToTarget = targetPushAction,
+                onOpenLocation = onObserverSiteSettings,
+                onOpenPreparation = onOpenPreparation,
+                onShowCurrentTarget = {
+                    interaction = interaction.selectTarget()
+                    overlaysVisible = true
+                },
+                onReloadMap = ::reloadStarMap,
+                onUseTargetLibrary = onUseTargetLibrary,
+                onDismissTargetCard = { interaction = interaction.dismissTopLayer() },
+                onToggleTargetDetails = {
+                    interaction = interaction.copy(targetExpanded = !interaction.targetExpanded)
+                },
+                onGoto = {
+                    selectedTarget?.let { target ->
+                        overlaysVisible = true
+                        gotoConfirmation = target
+                    }
+                },
+                onSync = {
+                    selectedTarget?.let { target ->
+                        overlaysVisible = true
+                        syncConfirmation = target
+                    }
+                },
+                onPrecisionGoto = {
+                    selectedTarget?.let { target ->
+                        overlaysVisible = true
+                        precisionConfirmation = target
+                    }
+                },
                 onSlewRateChange = onSlewRateChange,
-                onManualMoveStart = onManualMoveStart,
-                onManualMoveStop = onManualMoveStop,
+                onManualMoveStart = { direction ->
+                    MountDirection.entries.firstOrNull { it.name == direction }?.let(onManualMoveStart)
+                },
+                onManualMoveStop = { direction ->
+                    MountDirection.entries.firstOrNull { it.name == direction }?.let(onManualMoveStop)
+                },
                 onStopMount = onStopMount,
                 onConfirmHome = { if (canHome) confirmHome = true },
                 onFollowMountChange = ::setFollowMountEnabled,
@@ -1902,13 +1856,12 @@ fun StarMapScreen(
                     overlaysVisible = true
                 },
                 onOpenTimeSettings = ::openStarMapTimeDialog,
-                precisionToleranceText = precisionToleranceText,
-                onPrecisionToleranceChange = ::persistPrecisionTolerance,
                 onShowFovOverlayChange = {
                     showFovOverlay = it
                     persistFovPrefs()
                     applyFovOverlays(alsoZoom = false)
                 },
+                onPrecisionToleranceChange = ::persistPrecisionTolerance,
                 onEquatorialGridChange = {
                     equatorialGrid = it
                     persistAndApplySkyAppearance()
@@ -1957,369 +1910,259 @@ fun StarMapScreen(
                     hipsCache.clearCache()
                     refreshHipsCacheLabel()
                 },
-                onReloadStarMap = ::reloadStarMap
-            )
-            if (showTargetCard && target != null) {
-                Card(
-                    modifier = Modifier
-                        .padding(8.dp)
-                        .widthIn(max = panelMax)
-                        .heightIn(max = availablePanelHeight)
-                        .testTag("star-map-target-card")
-                        .consumeStarMapPanelTouches()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(10.dp).verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                onGlobalStopDetails = onPrecisionDetails.takeIf { precisionGotoProgress.isActive }
+            ),
+            targetDetailsContent = {
+                selectedTarget?.let { target ->
+                    Text(
+                        stringResource(R.string.sequence_sensor_angle),
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                    Text(
+                        stringResource(
+                            if (showFovOverlay && activeComputation?.mode == FovInstrumentMode.SENSOR) {
+                                R.string.sequence_sensor_angle_preview_active
+                            } else {
+                                R.string.sequence_sensor_angle_preview_hint
+                            }
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                target.name,
-                                style = MaterialTheme.typography.titleSmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                        OutlinedTextField(
+                            value = importAngleText,
+                            onValueChange = { importAngleText = it },
+                            suffix = { Text("°") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedButton(
+                            onClick = { adjustImportAngle(-1.0) },
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                            modifier = Modifier.defaultMinSize(minWidth = 0.dp)
+                        ) { Text("−1°") }
+                        OutlinedButton(
+                            onClick = { adjustImportAngle(1.0) },
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                            modifier = Modifier.defaultMinSize(minWidth = 0.dp)
+                        ) { Text("+1°") }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        listOf(0, 90, 180, 270).forEach { angle ->
+                            TextButton(
+                                onClick = { importAngleText = angle.toString() },
+                                contentPadding = PaddingValues(horizontal = 2.dp),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .clickable {
-                                        interaction = interaction.copy(targetExpanded = !interaction.targetExpanded)
-                                    }
-                                    .semantics {
-                                        contentDescription = context.getString(R.string.expand_target_details)
-                                    }
-                            )
-                            IconButton(onClick = { interaction = interaction.dismissTopLayer() }) {
-                                Icon(Icons.Default.Close, contentDescription = stringResource(R.string.close))
-                            }
+                                    .defaultMinSize(minWidth = 0.dp)
+                            ) { Text("$angle°", maxLines = 1) }
                         }
-                        val startPushTo = {
-                            onPushTo(target.copy(positionAngleDeg = normalizePositionAngle(importAngleText.toDoubleOrNull() ?: 0.0)))
-                        }
-                        if (mountConnected && mountPointingCapabilities.goto) {
-                            FilledTonalButton(onClick = startPushTo, modifier = Modifier.fillMaxWidth()) {
-                                Text(stringResource(R.string.push_to_title))
-                            }
-                        } else {
-                            Button(onClick = startPushTo, modifier = Modifier.fillMaxWidth()) {
-                                Text(stringResource(R.string.push_to_title))
-                            }
-                        }
-                        if (mountConnected && (mountPointingCapabilities.goto || mountPointingCapabilities.sync)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                if (mountPointingCapabilities.goto) Button(
-                                    enabled = canSlewMount,
-                                    onClick = {
-                                        overlaysVisible = true
-                                        gotoConfirmation = target
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .defaultMinSize(minWidth = 0.dp)
-                                ) {
-                                    Text(
-                                        stringResource(R.string.goto_label),
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Clip
-                                    )
-                                }
-                                if (mountPointingCapabilities.sync) FilledTonalButton(
-                                    enabled = canSyncMount,
-                                    onClick = {
-                                        overlaysVisible = true
-                                        syncConfirmation = target
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .defaultMinSize(minWidth = 0.dp)
-                                ) {
-                                    Text(
-                                        stringResource(R.string.sync_label),
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Clip
-                                    )
-                                }
-                            }
-                            if (mountPointingCapabilities.goto) OutlinedButton(
-                                enabled = canSlewMount,
-                                onClick = {
-                                    overlaysVisible = true
-                                    precisionConfirmation = target
-                                },
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(
-                                    stringResource(R.string.precision_goto_label),
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                        if (targetExpanded) {
-                            Text(
-                                stringResource(R.string.sequence_sensor_angle),
-                                style = MaterialTheme.typography.labelMedium
-                            )
-                            Text(
-                                stringResource(
-                                    if (showFovOverlay && activeComputation?.mode == FovInstrumentMode.SENSOR) {
-                                        R.string.sequence_sensor_angle_preview_active
-                                    } else {
-                                        R.string.sequence_sensor_angle_preview_hint
-                                    }
-                                ),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                OutlinedTextField(
-                                    value = importAngleText,
-                                    onValueChange = { importAngleText = it },
-                                    suffix = { Text("°") },
-                                    singleLine = true,
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                    modifier = Modifier.weight(1f)
-                                )
-                                OutlinedButton(
-                                    onClick = { adjustImportAngle(-1.0) },
-                                    contentPadding = PaddingValues(horizontal = 8.dp),
-                                    modifier = Modifier.defaultMinSize(minWidth = 0.dp)
-                                ) { Text("−1°") }
-                                OutlinedButton(
-                                    onClick = { adjustImportAngle(1.0) },
-                                    contentPadding = PaddingValues(horizontal = 8.dp),
-                                    modifier = Modifier.defaultMinSize(minWidth = 0.dp)
-                                ) { Text("+1°") }
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                listOf(0, 90, 180, 270).forEach { angle ->
-                                    TextButton(
-                                        onClick = { importAngleText = angle.toString() },
-                                        contentPadding = PaddingValues(horizontal = 2.dp),
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .defaultMinSize(minWidth = 0.dp)
-                                    ) { Text("$angle°", maxLines = 1) }
-                                }
-                            }
-                            lastSolvedPositionAngleDeg?.let { solvedAngle ->
-                                val plannedAngle = normalizePositionAngle(
-                                    importAngleText.toDoubleOrNull() ?: 0.0
-                                )
-                                val error = SensorAngleCalibration.angularError(plannedAngle, solvedAngle)
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        stringResource(
-                                            R.string.fov_solved_sensor_angle,
-                                            positionAngleText(solvedAngle)
-                                        ),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    TextButton(onClick = {
-                                        importAngleText = positionAngleText(solvedAngle)
-                                    }) {
-                                        Text(stringResource(R.string.fov_use_solved_angle))
-                                    }
-                                }
-                                if (rotatorConnected && error > 1.0) {
-                                    Text(
-                                        stringResource(R.string.fov_sensor_angle_error, error),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.error
-                                    )
-                                }
-                            }
-                            if (rotatorConnected) {
-                                val plannedAngle = normalizePositionAngle(
-                                    importAngleText.toDoubleOrNull() ?: 0.0
-                                )
-                                val targetMechanical = sensorAngleCalibration.mechanicalAngle(plannedAngle)
-                                Text(
-                                    stringResource(
-                                        R.string.fov_rotator_angle_summary,
-                                        rotatorMechanicalAngleDeg,
-                                        targetMechanical,
-                                        sensorAngleCalibration.offsetDeg
-                                    ),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    FilterChip(
-                                        selected = sensorAngleCalibration.reversed,
-                                        onClick = {
-                                            updateSensorAngleCalibration(
-                                                sensorAngleCalibration.copy(
-                                                    reversed = !sensorAngleCalibration.reversed
-                                                )
-                                            )
-                                        },
-                                        label = { Text(stringResource(R.string.fov_rotator_reverse_mapping)) }
-                                    )
-                                    TextButton(
-                                        enabled = lastSolvedPositionAngleDeg != null,
-                                        onClick = {
-                                            val solved = lastSolvedPositionAngleDeg ?: return@TextButton
-                                            updateSensorAngleCalibration(
-                                                sensorAngleCalibration.calibrated(
-                                                    solved,
-                                                    rotatorMechanicalAngleDeg
-                                                )
-                                            )
-                                        }
-                                    ) {
-                                        Text(stringResource(R.string.fov_calibrate_rotator_angle))
-                                    }
-                                }
-                                OutlinedButton(
-                                    onClick = { onMoveRotator(targetMechanical) },
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text(stringResource(R.string.fov_rotate_to_composition))
-                                }
-                            }
-                            if (showSequenceActions) {
-                                OutlinedButton(
-                                    onClick = {
-                                        overlaysVisible = true
-                                        sequenceImportPlan = sequenceMosaicPlan(target)
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text(
-                                        stringResource(R.string.sequence_add_from_star_map),
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                        }
-                        TextButton(
-                            onClick = { interaction = interaction.copy(targetExpanded = !interaction.targetExpanded) },
-                            modifier = Modifier.fillMaxWidth()
-                        ) { Text(stringResource(if (targetExpanded) R.string.wf_star_map_hide_details else R.string.wf_star_map_target_details)) }
-                        if (precisionGotoProgress.isActive ||
-                            precisionGotoProgress.phase == PrecisionGotoPhase.SUCCEEDED ||
-                            precisionGotoProgress.phase == PrecisionGotoPhase.CANCELLED ||
-                            precisionGotoProgress.phase == PrecisionGotoPhase.FAILED
+                    }
+                    lastSolvedPositionAngleDeg?.let { solvedAngle ->
+                        val plannedAngle = normalizePositionAngle(
+                            importAngleText.toDoubleOrNull() ?: 0.0
+                        )
+                        val error = SensorAngleCalibration.angularError(plannedAngle, solvedAngle)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                buildString {
-                                    append(precisionGotoProgress.message)
-                                    // Completed/check-pointing messages already include the measured error.
-                                    precisionGotoProgress.errorArcmin?.takeIf {
-                                        precisionGotoProgress.phase == PrecisionGotoPhase.CORRECTING ||
-                                            precisionGotoProgress.phase == PrecisionGotoPhase.SYNCING
-                                    }?.let {
-                                        append(" · ")
-                                        append(
-                                            context.getString(
-                                                R.string.precision_goto_error_arcmin,
-                                                it
-                                            )
+                                stringResource(
+                                    R.string.fov_solved_sensor_angle,
+                                    positionAngleText(solvedAngle)
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = {
+                                importAngleText = positionAngleText(solvedAngle)
+                            }) {
+                                Text(stringResource(R.string.fov_use_solved_angle))
+                            }
+                        }
+                        if (rotatorConnected && error > 1.0) {
+                            Text(
+                                stringResource(R.string.fov_sensor_angle_error, error),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
+                    if (rotatorConnected) {
+                        val plannedAngle = normalizePositionAngle(
+                            importAngleText.toDoubleOrNull() ?: 0.0
+                        )
+                        val targetMechanical = sensorAngleCalibration.mechanicalAngle(plannedAngle)
+                        Text(
+                            stringResource(
+                                R.string.fov_rotator_angle_summary,
+                                rotatorMechanicalAngleDeg,
+                                targetMechanical,
+                                sensorAngleCalibration.offsetDeg
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            FilterChip(
+                                selected = sensorAngleCalibration.reversed,
+                                onClick = {
+                                    updateSensorAngleCalibration(
+                                        sensorAngleCalibration.copy(
+                                            reversed = !sensorAngleCalibration.reversed
                                         )
-                                    }
+                                    )
                                 },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.primary,
-                                maxLines = 2
+                                label = { Text(stringResource(R.string.fov_rotator_reverse_mapping)) }
                             )
-                            TextButton(onClick = onPrecisionDetails) { Text(stringResource(R.string.solve_view_capture)) }
-                        }
-                        if (mountConnected && mountPointingCapabilities.goto && !mountPointingCapabilities.sync) {
-                            Text(
-                                stringResource(R.string.mount_sync_unsupported),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.outline
-                            )
-                        }
-                        if (!mountConnected && targetExpanded) {
-                            Text(
-                                stringResource(R.string.connect_mount_for_goto),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.outline
-                            )
-                        }
-                        if (targetExpanded) {
-                            Text(
-                                stringResource(R.string.star_map_visual_sync_hint),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.outline
-                            )
-                            Text(
-                                target.coordinatesText(),
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            TextButton(
+                                enabled = lastSolvedPositionAngleDeg != null,
+                                onClick = {
+                                    val solved = lastSolvedPositionAngleDeg ?: return@TextButton
+                                    updateSensorAngleCalibration(
+                                        sensorAngleCalibration.calibrated(
+                                            solved,
+                                            rotatorMechanicalAngleDeg
+                                        )
+                                    )
+                                }
                             ) {
-                                TextButton(
-                                    onClick = ::centerOnTarget,
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Text(stringResource(R.string.center_on_target))
+                                Text(stringResource(R.string.fov_calibrate_rotator_angle))
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = { onMoveRotator(targetMechanical) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(stringResource(R.string.fov_rotate_to_composition))
+                        }
+                    }
+                    if (showSequenceActions) {
+                        OutlinedButton(
+                            onClick = {
+                                overlaysVisible = true
+                                sequenceImportPlan = sequenceMosaicPlan(target)
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                stringResource(R.string.sequence_add_from_star_map),
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            },
+            targetProgressContent = {
+                if (precisionGotoProgress.isActive ||
+                    precisionGotoProgress.phase == PrecisionGotoPhase.SUCCEEDED ||
+                    precisionGotoProgress.phase == PrecisionGotoPhase.CANCELLED ||
+                    precisionGotoProgress.phase == PrecisionGotoPhase.FAILED
+                ) {
+                    Text(
+                        buildString {
+                            append(precisionGotoProgress.message)
+                            // Completed/check-pointing messages already include the measured error.
+                            precisionGotoProgress.errorArcmin?.takeIf {
+                                precisionGotoProgress.phase == PrecisionGotoPhase.CORRECTING ||
+                                    precisionGotoProgress.phase == PrecisionGotoPhase.SYNCING
+                            }?.let {
+                                append(" · ")
+                                append(
+                                    context.getString(
+                                        R.string.precision_goto_error_arcmin,
+                                        it
+                                    )
+                                )
+                            }
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 2
+                    )
+                    TextButton(onClick = onPrecisionDetails) {
+                        Text(stringResource(R.string.solve_view_capture))
+                    }
+                }
+            },
+            targetFooterContent = {
+                Text(
+                    stringResource(R.string.star_map_visual_sync_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.outline
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    TextButton(
+                        onClick = ::centerOnTarget,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(stringResource(R.string.center_on_target))
+                    }
+                    if (canReadCoordinates && mountCoordinates != null) {
+                        TextButton(
+                            onClick = ::centerOnMount,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(stringResource(R.string.center_on_mount))
+                        }
+                    }
+                }
+            },
+            topStatusContent = {
+                val ready = engineState is StarMapEngineState.Ready
+                if (ready && solvedFraming == null &&
+                    (showFovOverlay && activeComputation?.hasOverlay == true || followMount || followInterrupted)) {
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
+                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                    ) {
+                        Column {
+                            Text(
+                                pointingSourceCaption,
+                                Modifier.testTag("pointing-follow-source")
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                            if (followInterrupted) TextButton(onClick = {
+                                if (currentFollowSource.showCurrent && resolvedObserverSite != null) {
+                                    setFollowMountEnabled(true)
+                                } else {
+                                    refreshPointing()
                                 }
-                                if (canReadCoordinates && mountCoordinates != null) {
-                                    TextButton(
-                                        onClick = ::centerOnMount,
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        Text(stringResource(R.string.center_on_mount))
-                                    }
-                                }
+                            }) {
+                                Text(stringResource(when {
+                                    resolvedObserverSite == null -> R.string.wf_observer_site
+                                    currentFollowSource.showCurrent -> R.string.wf_follow_resume
+                                    else -> R.string.wf_follow_refresh
+                                }))
                             }
                         }
                     }
                 }
             }
-                }
-            }
-        }
-
-        if (showGlobalStop) {
-            val stopDetail = precisionGotoProgress.message.takeIf { precisionGotoProgress.isActive && it.isNotBlank() }
-            MountMotionStopBanner(
-                state = mountMotionState,
-                onStop = onStopMount,
-                detail = stopDetail,
-                onDetails = onPrecisionDetails.takeIf { precisionGotoProgress.isActive },
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .padding(12.dp)
-            )
-        }
-    }
-
-    }
-    Column(Modifier.fillMaxSize()) {
-        mapContent(Modifier.weight(1f).fillMaxWidth())
+        )
         if (solvedFraming != null) {
             Card(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)) {
                 Column(Modifier.padding(8.dp)) {
@@ -2418,129 +2261,38 @@ fun StarMapScreen(
     }
 
     if (searchDialogVisible) {
-        AlertDialog(
-            onDismissRequest = { searchDialogVisible = false },
-            title = { Text(stringResource(R.string.star_map_search)) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = { searchQuery = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        label = { Text(stringResource(R.string.star_map_search_hint)) }
-                    )
-                    if (searchResults.isEmpty()) {
-                        Text(
-                            stringResource(R.string.star_map_search_empty),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    } else {
-                        LazyColumn(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 280.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            items(searchResults, key = { it.id }) { obj ->
-                                TextButton(
-                                    onClick = { gotoSearchResult(obj) },
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Column(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalAlignment = Alignment.Start
-                                    ) {
-                                        Text(
-                                            obj.aliases.take(3).joinToString(" · "),
-                                            style = MaterialTheme.typography.bodyMedium
-                                        )
-                                        Text(
-                                            listOfNotNull(
-                                                obj.type.takeIf { it.isNotBlank() },
-                                                obj.magnitude?.let { "%.1f mag".format(Locale.US, it) }
-                                            ).joinToString(" · "),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { searchDialogVisible = false }) {
-                    Text(stringResource(R.string.cancel))
-                }
+        val searchItems = remember(searchResults) {
+            searchResults.map { obj ->
+                StarMapSearchItem(
+                    id = obj.id,
+                    title = obj.aliases.take(3).joinToString(" · "),
+                    detail = listOfNotNull(
+                        obj.type.takeIf { it.isNotBlank() },
+                        obj.magnitude?.let { "%.1f mag".format(Locale.US, it) }
+                    ).joinToString(" · ")
+                )
             }
+        }
+        StarMapSearchDialog(
+            query = searchQuery,
+            onQueryChange = { searchQuery = it },
+            results = searchItems,
+            onSelect = { item ->
+                searchResults.firstOrNull { it.id == item.id }?.let(::gotoSearchResult)
+            },
+            onDismiss = { searchDialogVisible = false }
         )
     }
 
     if (starMapTimeDialogVisible) {
-        AlertDialog(
-            onDismissRequest = { starMapTimeDialogVisible = false },
-            title = { Text(stringResource(R.string.star_map_time_title)) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        stringResource(R.string.star_map_time_hint),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    OutlinedTextField(
-                        value = starMapTimeText,
-                        onValueChange = {
-                            starMapTimeText = it
-                            starMapTimeError = false
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        isError = starMapTimeError,
-                        label = { Text(stringResource(R.string.star_map_time_label)) },
-                        supportingText = if (starMapTimeError) {
-                            { Text(stringResource(R.string.star_map_time_invalid)) }
-                        } else {
-                            null
-                        },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii)
-                    )
-                    TextButton(
-                        onClick = {
-                            val now = System.currentTimeMillis()
-                            applyStarMapTime(now, manual = false)
-                            starMapTimeText = formatStarMapTime(now)
-                            starMapTimeError = false
-                            starMapTimeDialogVisible = false
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(stringResource(R.string.star_map_time_use_current))
-                    }
-                }
+        StarMapTimeDialog(
+            initialText = formatStarMapTime(starMapEpochMillis),
+            nowMillis = { System.currentTimeMillis() },
+            onApply = { epochMillis, manual ->
+                applyStarMapTime(epochMillis, manual)
+                starMapTimeDialogVisible = false
             },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val parsed = parseStarMapTime(starMapTimeText)
-                        if (parsed == null) {
-                            starMapTimeError = true
-                        } else {
-                            applyStarMapTime(parsed, manual = true)
-                            starMapTimeDialogVisible = false
-                        }
-                    }
-                ) {
-                    Text(stringResource(R.string.set))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { starMapTimeDialogVisible = false }) {
-                    Text(stringResource(R.string.cancel))
-                }
-            }
+            onDismiss = { starMapTimeDialogVisible = false }
         )
     }
 

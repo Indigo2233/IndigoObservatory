@@ -19,7 +19,7 @@ internal data class ObservatorySkySelection(
     val designations: List<String> = emptyList()
 )
 
-internal data class ObservatorySkyStyle(
+data class ObservatorySkyStyle(
     val equatorialGrid: Boolean = false,
     val azimuthalGrid: Boolean = false,
     val meridian: Boolean = false,
@@ -30,7 +30,7 @@ internal data class ObservatorySkyStyle(
     val starHints: Boolean = true
 )
 
-internal data class ObservatoryMapCutout(
+data class ObservatoryMapCutout(
     val left: Float,
     val top: Float,
     val width: Float,
@@ -51,6 +51,13 @@ internal expect fun ObservatoryStellariumMapHost(
     visible: Boolean,
     focusRequest: Int,
     exposure: com.indigo.mobileobservatory.ui.model.ObservatoryExposureFrame? = null,
+    onlineSurveyEnabled: Boolean = false,
+    overlayRequest: StarMapOverlayRequest = StarMapOverlayRequest(),
+    phoneFollow: Boolean = false,
+    phoneOrientation: StarMapOrientationSample? = null,
+    onBlankTap: () -> Unit = {},
+    onFollowMountChanged: (Boolean) -> Unit = {},
+    onPhoneFollowChanged: (Boolean) -> Unit = {},
     onSelection: (ObservatorySkySelection) -> Unit,
     modifier: Modifier = Modifier
 )

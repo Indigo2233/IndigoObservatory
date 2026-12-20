@@ -1,0 +1,9 @@
+<resources>
+    <string name="post_stack_title">Post stacking</string>
+    <string name="post_stack_platform_unsupported_title">Not supported on this platform</string>
+    <string name="post_stack_platform_unsupported_body">Post stacking is not supported in this client.</string>
+    <string name="post_stack_disconnected_title">Host disconnected</string>
+    <string name="post_stack_disconnected_body">Reconnect to the Host before downloading this file.</string>
+    <string name="post_stack_control_required_title">Control required</string>
+    <string name="post_stack_control_required_body">Take control before downloading a Host file. Local files remain usable.</string>
+</resources>

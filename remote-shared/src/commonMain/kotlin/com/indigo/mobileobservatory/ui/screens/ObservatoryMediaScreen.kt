@@ -95,6 +95,20 @@ fun ObservatoryMediaScreen(
             actions.media.load(category, query)
         }
     }
+    // Revocation closes destructive confirmations immediately; the controller rejects late writes.
+    LaunchedEffect(state.canControl) {
+        if (!state.canControl) {
+            renameTarget = null
+            trashTarget = null
+            deleteTarget = null
+        }
+    }
+    val normalizedError = media.error?.takeIf(String::isNotBlank)?.let { raw ->
+        when (classifyMediaError(raw)) {
+            MediaProblem.TIMEOUT -> stringResource(Res.string.media_parity_preview_timeout)
+            else -> raw
+        }
+    }
 
     renameTarget?.let { item ->
         AlertDialog(
@@ -186,7 +200,7 @@ fun ObservatoryMediaScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            if (media.canImport) {
+            if (media.canImport && state.canControl) {
                 ObservatoryActionButton(
                     text = stringResource(Res.string.observatory_media_import),
                     onClick = actions.media::importMedia,
@@ -201,7 +215,7 @@ fun ObservatoryMediaScreen(
             )
         }
 
-        media.error?.takeIf(String::isNotBlank)?.let { error ->
+        normalizedError?.let { error ->
             ObservatoryNotice(
                 title = stringResource(Res.string.observatory_media_title),
                 body = error,
@@ -335,11 +349,13 @@ fun ObservatoryMediaScreen(
                         MediaRow(
                             item = item,
                             canControl = state.canControl,
-                            canDownload = media.canDownload,
-                            canShare = media.canShare,
-                            canEdit = media.canEdit,
-                            canPostStack = media.canPostStack,
-                            canPlateSolve = media.canPlateSolve,
+                            canDownload = state.canControl && media.canDownload,
+                            canShare = state.canControl && media.canShare,
+                            canEdit = state.canControl && media.canEdit &&
+                                mediaKindSupportsClientEdit(item.kind),
+                            canPostStack = state.canControl && media.canPostStack &&
+                                media.postStackKinds?.contains(item.kind.uppercase()) != false,
+                            canPlateSolve = state.canControl && media.canPlateSolve,
                             onOpen = { actions.media.openItem(item) },
                             onDownload = { actions.media.download(item) },
                             onRename = {
@@ -434,10 +450,13 @@ private fun MediaRow(
                         onClick = { menu = false; onShare() }
                     )
                 }
-                if (canEdit) {
+                if (canEdit && mediaKindSupportsClientEdit(item.kind)) {
                     DropdownMenuItem(
                         text = { Text(stringResource(Res.string.observatory_media_edit)) },
-                        onClick = { menu = false; onEdit() }
+                        onClick = {
+                            menu = false
+                            if (mediaKindSupportsClientEdit(item.kind)) onEdit()
+                        }
                     )
                 }
                 if (canPostStack) {

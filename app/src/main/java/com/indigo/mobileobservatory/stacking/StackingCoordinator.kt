@@ -25,7 +25,6 @@ import java.util.UUID
 import java.util.concurrent.Executors
 
 /** PLANETARY is the historic persisted name of the offline workflow; its target is separate. */
-enum class StackMode { LIVE, PLANETARY }
 enum class StackTaskPhase { EMPTY, READING, READY, REFERENCE_SELECTION, ANALYZING, ANALYZED, REGISTERING, STACKING, PROCESSING, EXPORTING, COMPLETE, CANCELLED, FAILED }
 
 internal fun planetaryEngineSystemBudget(

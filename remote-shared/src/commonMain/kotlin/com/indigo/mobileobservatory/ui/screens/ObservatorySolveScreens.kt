@@ -1,5 +1,6 @@
 package com.indigo.mobileobservatory.ui.screens
 
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.size
@@ -69,29 +70,29 @@ fun ObservatoryPlateSolveScreen(
 ) {
     val plate = state.plateSolve
     val hints = plate.hints
-    val focalText = remember(hints.focalLengthMm) {
+    val focalText = rememberSaveable(hints.focalLengthMm) {
         mutableStateOf(hints.focalLengthMm?.let { formatDecimal(it, 2) }.orEmpty())
     }
-    val pixelText = remember(hints.pixelSizeUm) {
+    val pixelText = rememberSaveable(hints.pixelSizeUm) {
         mutableStateOf(hints.pixelSizeUm?.let(::formatPixelSizeUm).orEmpty())
     }
-    var selectedSensorId by remember(hints.pixelSizeUm) {
+    var selectedSensorId by rememberSaveable(hints.pixelSizeUm) {
         mutableStateOf(
             OpticsEquipment.matchCatalogSensor(pixelSizeUm = hints.pixelSizeUm)?.id
                 ?: OpticsEquipment.CUSTOM_SENSOR_ID
         )
     }
-    var searchRadiusText by remember { mutableStateOf("30.0") }
-    var blindFallback by remember { mutableStateOf(false) }
-    var fileId by remember(initialFileId) { mutableStateOf(initialFileId) }
-    var fileName by remember(initialFileId) { mutableStateOf(initialFileName) }
-    var current by remember(initialFileId) { mutableStateOf(initialFileId == null && state.camera.connected) }
+    var searchRadiusText by rememberSaveable { mutableStateOf("30.0") }
+    var blindFallback by rememberSaveable { mutableStateOf(false) }
+    var fileId by rememberSaveable(initialFileId) { mutableStateOf(initialFileId) }
+    var fileName by rememberSaveable(initialFileId) { mutableStateOf(initialFileName) }
+    var current by rememberSaveable(initialFileId) { mutableStateOf(initialFileId == null && state.camera.connected) }
     var picking by remember(state.canControl) { mutableStateOf(false) }
     val coordinates = state.mount.let { mount ->
         if (mount.raHours != null && mount.decDegrees != null && mount.connected)
             "${formatRa(mount.raHours)}  ${formatDec(mount.decDegrees)}" else null
     }
-    var useHint by remember(coordinates != null) { mutableStateOf(coordinates != null) }
+    var useHint by rememberSaveable(coordinates != null) { mutableStateOf(coordinates != null) }
     val solving = plate.status == "SOLVING" || plate.status == "CAPTURING"
     val focal = focalText.value.toDoubleOrNull()?.takeIf { it > 0.0 }
     val pixel = pixelText.value.toDoubleOrNull()?.takeIf { it > 0.0 }

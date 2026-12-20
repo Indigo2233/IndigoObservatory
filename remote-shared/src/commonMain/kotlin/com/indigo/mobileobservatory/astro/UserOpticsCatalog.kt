@@ -1,6 +1,7 @@
 package com.indigo.mobileobservatory.astro
 
-import java.util.Locale
+import com.indigo.mobileobservatory.ui.components.formatDecimal
+
 
 /**
  * User-editable telescope, eyepiece and camera lists for the star-map FOV sheet.
@@ -273,10 +274,6 @@ object UserOpticsCatalog {
     }
 
     private fun formatNumber(value: Double): String {
-        return if (value == value.toLong().toDouble()) {
-            value.toLong().toString()
-        } else {
-            "%.4f".format(Locale.US, value).trimEnd('0').trimEnd('.')
-        }
+        return formatDecimal(value, 4).trimEnd('0').trimEnd('.')
     }
 }

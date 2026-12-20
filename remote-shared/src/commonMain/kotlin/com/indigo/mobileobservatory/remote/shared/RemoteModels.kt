@@ -30,7 +30,14 @@ data class RemoteHostInfo(
     val hotspotSsid: String? = null,
     val addresses: List<String> = emptyList(),
     val message: String? = null,
-    val virtualObservation: Boolean = false
+    val virtualObservation: Boolean = false,
+    val virtualObservationBusy: Boolean = false,
+    val virtualObservationMessage: String? = null,
+    val virtualPoleEastDeg: Double? = null,
+    val virtualPoleUpDeg: Double? = null,
+    val virtualStarsVisible: Boolean = true,
+    val virtualFailedSolvesRemaining: Int = 0,
+    val virtualDecBacklashMs: Int = 1800
 )
 
 data class RemotePowerInfo(
@@ -105,6 +112,7 @@ data class RemoteCameraInfo(
     val imagingHeight: Int = 0,
     val roi: RemoteRoiInfo = RemoteRoiInfo(),
     val supportsRoi: Boolean = false,
+    val solarRoiAvailable: Boolean = false,
     val roiMinWidth: Int = 8,
     val roiMinHeight: Int = 8,
     val roiWidthStep: Int = 8,
@@ -495,7 +503,9 @@ data class RemoteSnapshot(
     val plateSolve: RemotePlateSolveInfo = RemotePlateSolveInfo(),
     val solarScan: RemoteSolarScanInfo = RemoteSolarScanInfo(),
     val accessories: RemoteAccessoriesInfo = RemoteAccessoriesInfo(),
-    val devices: RemoteDevicesInfo = RemoteDevicesInfo()
+    val devices: RemoteDevicesInfo = RemoteDevicesInfo(),
+    /** Active-controller only. Viewers and idle control roles always receive null. */
+    val equipmentSettings: RemoteEquipmentSettingsProjection? = null
 ) {
     fun supports(capability: String): Boolean = capability in capabilities
 }
@@ -565,7 +575,9 @@ data class RemoteMediaPreview(
     val kind: String,
     val bitmap: ImageBitmap? = null,
     val loading: Boolean = false,
-    val error: String? = null
+    val error: String? = null,
+    val frameIndex: Int = 0,
+    val frameCount: Int = 1
 )
 
 data class RemoteUiState(

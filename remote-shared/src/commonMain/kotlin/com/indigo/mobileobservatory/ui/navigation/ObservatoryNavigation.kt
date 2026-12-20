@@ -87,6 +87,13 @@ data class ObservatoryNavigation(
         return sky.copy(pages = sky.pages + page, nextId = nextId + 1)
     }
 
+    /** A delayed tab change must never change the category of a different page. */
+    fun updateSolarTab(pageId: Int, tab: String): ObservatoryNavigation {
+        val page = pages.lastOrNull() ?: return this
+        if (page.id != pageId || page.destination != ObservatoryDestination.SOLAR_SCAN || page.category == tab) return this
+        return copy(pages = pages.dropLast(1) + page.copy(category = tab))
+    }
+
     fun viewSolvedFraming(): ObservatoryNavigation {
         val sky = select(ObservatoryWorkspace.STAR_MAP)
         val existing = sky.pages.indexOfLast { it.destination == ObservatoryDestination.SOLVED_FRAMING }

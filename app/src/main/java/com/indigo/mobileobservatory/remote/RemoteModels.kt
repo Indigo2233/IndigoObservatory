@@ -78,14 +78,18 @@ internal enum class RemoteCapability(val wireName: String) {
     SEQUENCE_SIMPLE("sequence.simple"),
     LIVE_STACK_CONTROL("stack.control"),
     SOLAR_SCAN("solar.scan"),
+    SOLAR_ROI("solar.roi"),
     SOLAR_RECONSTRUCTION("solar.reconstruct"),
     SOLAR_HISTORY("solar.history"),
+    VIRTUAL_OBSERVATION("camera.virtualObservation"),
     POLAR_SOLVE("polar.solve"),
     POLAR_AXIS("polar.axis"),
     POLAR_WORKFLOW("polar.workflow"),
     PLATE_SOLVE("plate.solve"),
     FILE_BROWSING("files.browse"),
     MEDIA_IMPORT("files.import"),
+    MEDIA_PREVIEW("files.preview"),
+    FOCUS_PREVIEW("camera.preview.focus"),
     MEDIA_TRASH("files.trash")
 }
 

@@ -2,6 +2,28 @@
 
 [研究索引](README.md) · 以现有 Host 为服务边界。保留 Android 原生客户端，浏览器通过同一 Host 获取静态资源和远程数据。
 
+## PR #50 合并后的文件传输
+
+2026-12-20 以 `9e0c2cb` 为基线。共享远程工作区支持流式导入；浏览器预览和原片下载使用不同路径，原片下载继续申请一次性票据。Host 对提前拒绝的 POST 请求限制剩余请求体的读取量，无法安全复用时关闭连接，防止残留数据影响下一次请求。
+
+### 本轮授权接口、能力与实测状态（2026-12-20）
+
+| 接口或能力 | 运行位置与权限 | 本轮行为 |
+|---|---|---|
+| `GET /api/v1/files/{id}/preview?frame=N` | Host；仅活动控制端 | 返回显示尺寸 JPEG 帧和 `X-Indigo-Frame-Count`。覆盖 JPEG、PNG、FITS、SER、PSER、MP4（实现同时支持 WebP）。一次只运行一个预览渲染，返回 404/409/403；渲染前后复验控制权。原片字节不通过此接口返回 |
+| `POST /api/v1/files/{id}/ticket` 与 `GET /api/v1/files/{id}` | Host；仅活动控制端或一次性票据 | 保持原片下载独立。票据绑定会话、文件、授权代次，60 秒有效且只能使用一次；浏览器长期控制凭据不进入 URL |
+| 能力 `files.preview` | Host 状态声明 | 客户端在有该能力且为活动控制端时调用帧预览接口。旧 Host 未声明时，静态图片（JPG/JPEG/PNG/WebP，大小受限）回退旧一次性票据字节预览，其余类型提示下载 |
+| `GET /api/v1/focus/preview?sequence=&target=&x=&y=&w=&h=` | Host；仅活动控制端 | 对指定序号主画面 JPEG 的 ROI 解码，调用 Rust `planetary_stack` 的 `FocusMeter` 路径测量，返回 `detail`、`brightness`、可选 `issue` JSON。序号不匹配返回 404，忙碌或授权变化返回 409；只返回读数，不要求下载 FITS/原片 |
+| 能力 `camera.preview.focus` | Host 状态声明 | 激活共享预览对焦辅助和边框叠加；旧 Host 未声明时客户端显示不可用或不显示测量。 |
+| `POST /api/v1/star-map/fov` | Host；仅活动控制端 | 要求同源 `Content-Type: application/json`，请求正文上限 8,192 字符；解析 `mode=EYEPIECE|SENSOR` 后调用 Rust `observatory_domain` 的 `optics.computeFov`，返回 `{ok,value}`。无独立能力名；旧 Host 无端点时客户端显示不可用。Android 本机使用同一 Rust 的 JNI，Web 和 Android 远程走此 Host 端点 |
+| 能力 `solar.roi` 与命令 `solarRoi.recommend` | Host；仅控制端 | Host Rust 路径推荐光谱 ROI；只读会话不显示写操作。 |
+| 能力 `camera.virtualObservation` 与 `virtualObservation.*` 命令 | Host；仅控制端 | 保留虚拟观测启停、极轴误差预设/步进、星点显示、模拟解算失败和 Dec 回差控制；状态按活动控制端裁剪。 |
+| 设备设置投影 | Host `/api/v1/state` | 活动控制端快照增加设备设置字段；非控制端和观看端不返回。保存仍提交 Host 校验和持久化。 |
+
+`/api/v1/focus/preview` 的 `sequence` 必须对应当前已下发主画面帧，Host 只使用与授权代次匹配的缓存帧。`POST /api/v1/star-map/fov` 在每次调用前验证活动控制权；Android 本机 FOV 由 JNI 计算，Android 远程与 Web 由 Host RPC 计算，Web 不包含 Rust Wasm 或 JS 数值回退。`review2.log` 已在提交 `bffa2ab6d300b283ffe3990a570b992ddce9e941` 上确认 `review1.log` 六项修复全部通过，无新发现。
+
+分项实测：`planetary_stack` 17/17、`observatory_domain` 42/42、共享模块 114 项 JVM 测试和 `instrument3.log` 15 项（星图面板 14 项、NINA 往返 1 项）通过；应用 JVM 与完整仪器测试未完成。旧包 S22 独立包 `v1.2.0-sequence` build 80（APK SHA-256 `986546F0A1DE3EA2D3C781E4266892C772D68CC5164A32A085B02EF363FD476E`，浏览器 Wasm `b50308c8275a411da63b.wasm`）的 `live6.log` 两次 JPEG 授权预览（每次 HTTP 200、8,409 字节）与返回、五个工作区、赤道仪详情和控制释放，以及旧包 `webS22.log` 11/12 组结果保留为历史；`media_frames` 连续步进在帧 98 超时失败，当前源码已修复待复测。新一轮构建最终结果、应用 JVM、AndroidTest、浏览器全量和真机结果待[验收](05-validation.md#合并后待验收)，当前不宣称最终通过。
+
 ## 1. 协议现状与共用方式
 
 [当前 HTTP 服务](../../app/src/main/java/com/indigo/mobileobservatory/remote/RemoteHttpServer.kt) 的 URL 仍使用 `/api/v1`，而 [应用协议](../../app/src/main/java/com/indigo/mobileobservatory/remote/RemoteSessionArchitecture.kt) 的版本和最低客户端版本均为 2。迁移时分别验证两者。
@@ -10,11 +32,13 @@
 |---|---|---|
 | GET /session | 令牌交换 HttpOnly、SameSite=Strict Cookie，重定向至根路径 | Android 保留链接解析与私网限制。浏览器同源导航并由浏览器管理 Cookie，业务代码不读 Cookie 或保存扫码令牌 |
 | GET /api/v1/state | 返回 role、protocol、control、设备和任务等 | 先判身份、版本、授权和功能能力，按会话权限接收精简或完整快照 |
-| GET /api/v1/frame/{kind}.jpg | main、stack、guide。帧号作为 ETag，缺帧 204，未变更 304 | 仅订阅可看通道，按序号拉取，丢弃迟到帧。切换 Host 时清空帧和 ETag |
+| GET /api/v1/frame/{kind}.jpg | main、stack、guide。帧号作为 ETag，缺帧 204，未变更 304 | 仅订阅可看通道，按序号拉取，丢弃迟到帧。切换 Host 时清空帧和 ETag。本轮起主画面帧序号缓存供 `focus/preview` 核对 |
 | POST /api/v1/command | JSON 命令，Host 校验角色、席位、请求类型和来源，按 commandId 去重 | HTTP 成功时还要判定正文 ok。接受请求和设备已完成分别呈现 |
-| GET /api/v1/files 及其下的文件 ID | 列表分页、查询与文件下载 | 限当前控制者。只使用主机下发的 ID，禁止用用户提供的本地路径定位 Host 文件 |
+| GET /api/v1/files 及其下的文件 ID | 列表分页、查询与文件下载；`/preview?frame=N` 返回授权 JPEG 帧 | 限当前控制者。只使用主机下发的 ID，禁止用用户提供的本地路径定位 Host 文件；预览帧和原片下载分别授权 |
+| GET /api/v1/focus/preview | 指定主画面序号和 ROI 的 Host Rust 对焦读数 | 仅活动控制端，序号不匹配不测量；旧 Host 缺少能力时客户端停用对焦辅助读数 |
+| POST /api/v1/star-map/fov | 活动控制端的星图 FOV 请求，Host 调用 Rust `optics.computeFov` | 仅活动控制端发送同源 JSON，请求上限 8,192 字符；Android 本机不用 Host RPC，Web 不另写本地数值实现 |
 
-### 先抽出可以独立验证的契约
+### 初期设计与验证建议
 
 [RemoteClientModels](../../app/src/main/java/com/indigo/mobileobservatory/remote/RemoteClientModels.kt) 中大部分状态为 Kotlin 数据。RemotePreviewFrame 依赖 Bitmap，反馈默认取 System.currentTimeMillis。建议先隔离位图与时钟。共用不可变快照、命令、反馈、协议协商和状态转换，传输返回数据或字节流，位图、File 和连接对象由平台管理。
 
@@ -32,9 +56,9 @@
 - 401 表示需要重新核验会话，403 表示访问被拒，409 表示控制冲突。业务失败还可能通过 HTTP 200 携带 `ok=false` 返回。前端应明确区分失联、无权和设备拒绝。
 - [单控制端](01-authority.md)引入显式申请和实例凭据后，建议用新协议能力和最低版本共同协商。旧客户端无法证明当前授权时，只开放兼容的查看路径或提示升级。禁止旧端绕过席位检查。迁移期回退只回退 UI，保留 Host 授权约束。
 
-## 2. 打包与服务
+## 2. 打包与服务评估（历史设计）
 
-当前 startServer 仅把 assets/remote/index.html 读为字符串，根路径直接返回。新的 Wasm 文件、脚本、字体和资源还没有对应服务。建议逐步实现下列构建链。
+以下为 2026-12-18 迁移前的部署评估；当前已实现生产 Wasm 分发与 Host 白名单静态服务，见 `实现记录（2026-12-19）` 和上方接口说明。保留当时的构建链要求作为历史记录。
 
 1. Android 和浏览器编译同一个共享模块。浏览器目标单独产出静态分发目录，以实际构建清单确定文件名。限制入口文件只负责启动、能力检测和加载错误。
 2. 通过 Gradle 任务依赖将生产分发目录同步至生成资源目录，纳入对应 APK 变体。每次校验资源清单，清除旧哈希文件，避免调试包、旧缓存及 source map 混入发布包。保留 [Build.ps1](../../Build.ps1) 和既有签名、发布流程。
@@ -44,7 +68,7 @@
 
 现有同源判断在 Origin 存在时与 HTTP Host 比较。若未来加入 TLS 需重新核对来源和 Cookie 策略。私有热点上的明文 HTTP 无传输保密，角色与界面限制无法抵御旁听或篡改。公众活动开放前，要求物理或网络隔离控制网络与公开出口，或部署经验证的加密方案。禁止将当前服务直接暴露到公网。
 
-## 3. 工具链与浏览器约束
+## 3. 工具链与浏览器约束（2026-12-18 评估）
 
 | 项目 | 当前证据 | 后续验证 |
 |---|---|---|
@@ -65,7 +89,13 @@
 2026-12-18 直接查阅上述发布方资料。平台文档会更新，版本选择需在实施时复核。
 
 
-## 实现记录（2026-12-19）
+## 实现记录（2026-12-20）
+
+- 本轮已实现 `POST /api/v1/star-map/fov`：`HostStarMapFovEndpoint` 只接受活动控制端、同源 `application/json` 且正文不超过 8,192 字符，调用 `optics.computeFov` 返回 FOV 值；客户端 `RemoteWorkspaceController.computeStarMapFov` 在调用前后核对授权。Android 本机使用 `observatory_domain` JNI，浏览器和 Android 远程使用 Host RPC，浏览器不编译 Rust Wasm。
+- `/api/v1/focus/preview` 的 Host 测量路径已统一到 Rust `planetary_stack`（`FocusMeter`/`RemoteFocusAssist`），Android 本机对焦也使用同一 JNI；预览对焦受 `camera.preview.focus` 门控并校验已下发主画面序号。
+- 文件预览、独立票据、设备设置分步回读、媒体类型过滤和后期叠加任务缓存已接入；`review2.log` 已确认 `review1.log` 六项修复通过且无新发现。共享模块 114 项测试、`instrument3.log` 15 项分项通过，应用 JVM 与完整仪器测试未完成；旧包 S22、Chromium 双开 JPEG、11/12 Web 业务组与 `media_frames` 待复测事实见顶部和[验证记录](05-validation.md#合并后待验收)。
+
+## 实现记录（2026-12-19，历史）
 
 - 工具链已采用 Kotlin 2.2.21、Compose Multiplatform 1.9.3、Compose 插件 2.2.21、Gradle 8.7、AGP 8.6.0、compileSdk 35；现有 Android 应用与 `remote-shared` 同时通过编译。
 - `RemoteHttpServer` 已优先在 `/` 返回 `AndroidRemoteWebAssetStore` 中的 Compose Web `index.html`，按白名单提供同源静态文件，并为 `.wasm`、脚本、字体和应用响应设置 MIME、缓存与包含 `'wasm-unsafe-eval'` 的 CSP。旧 `app/src/main/assets/remote/index.html` 仅在编译产物缺失时作为回退。

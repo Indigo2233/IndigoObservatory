@@ -614,7 +614,9 @@ data class ObservatoryMediaUi(
     val canImport: Boolean = false,
     val canShare: Boolean = false,
     val canEdit: Boolean = false,
+    val canPreviewFrames: Boolean = false,
     val canPostStack: Boolean = false,
+    val postStackKinds: Set<String>? = null,
     val canPlateSolve: Boolean = false,
     val canDownload: Boolean = false
 )
@@ -625,7 +627,9 @@ data class ObservatoryMediaPreviewUi(
     val kind: String,
     val bitmap: ImageBitmap? = null,
     val loading: Boolean = false,
-    val error: String? = null
+    val error: String? = null,
+    val frameIndex: Int = 0,
+    val frameCount: Int = 1
 )
 
 data class ObservatoryTargetUi(

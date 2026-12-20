@@ -27,6 +27,7 @@ import com.indigo.mobileobservatory.settings.FocuserDefaults
 import com.indigo.mobileobservatory.accessories.power.PowerInterfaceNames
 import com.indigo.mobileobservatory.ui.components.SettingsExitConfirmation
 import com.indigo.mobileobservatory.ui.components.SettingsExitState
+import com.indigo.mobileobservatory.ui.components.RegisterSettingsExitGuard
 import com.indigo.mobileobservatory.ui.components.rememberSettingsExitState
 import com.indigo.mobileobservatory.ui.devices.DeviceControlDestination
 import com.indigo.mobileobservatory.ui.settings.SettingsDraft
@@ -60,21 +61,61 @@ fun DeviceSettingsScreen(
     onBack: () -> Unit,
     exitState: SettingsExitState = rememberSettingsExitState()
 ) {
-    val requested = DeviceControlDestination.fromKey(deviceKey) ?: DeviceControlDestination.CAMERA
-    val destination = if (requested == DeviceControlDestination.COOLER) DeviceControlDestination.CAMERA else requested
-    val motion by cameraViewModel.mountMotionState.collectAsStateWithPageLifecycle()
+    val equipmentKey = remember(deviceKey) { sharedEquipmentKey(deviceKey) }
+    val mountMotion by cameraViewModel.mountMotionState.collectAsStateWithPageLifecycle()
     val stop = stringResource(R.string.stop_mount)
-    SideEffect { exitState.safetyAction = if (motion.showsGlobalStop) stop to cameraViewModel::stopMountMotion else null }
-    val presentation = deviceSettingsPresentation(cameraViewModel, destination)
-    val editor: SettingsDraftViewModel = viewModel(key = "device-settings-${destination.key}")
-    SettingsDraftEditor(presentation, editor, exitState, onBack, extraControls = { usable ->
-        if (destination == DeviceControlDestination.FOCUSER) FocuserZeroControl(cameraViewModel, usable)
-    }) { snapshot, success, failure ->
-        if (presentation.deviceKey != snapshot.deviceKey || !presentation.connected) {
-            failure("device_changed")
-        } else saveDeviceDraft(cameraViewModel, destination, snapshot, success, failure)
+    val host = rememberAndroidEquipmentSettingsHost(cameraViewModel)
+    val bridge = remember(equipmentKey, exitState) {
+        ObservatoryEquipmentSettingsExitBridge().apply {
+            onSync = { dirty, canSave, saving, saveError, _, _ ->
+                exitState.dirty = dirty
+                exitState.canSave = canSave
+                exitState.saving = saving
+                exitState.saveError = saveError
+            }
+        }
     }
+    val requestExit: () -> Unit = remember(exitState, equipmentKey) { { exitState.request("back") } }
+    val saveExit: () -> Unit = remember(bridge, exitState) { { bridge.save() } }
+    val clearExit: () -> Unit = remember(bridge, exitState) { { bridge.clearDraft() } }
+    val safetyAction = remember(mountMotion.showsGlobalStop, stop) {
+        if (mountMotion.showsGlobalStop) stop to cameraViewModel::stopMountMotion else null
+    }
+    RegisterSettingsExitGuard(exitState)
+    SideEffect {
+        exitState.register("back", onBack)
+        exitState.safetyAction = safetyAction
+        exitState.save = saveExit
+        exitState.clearDraft = clearExit
+    }
+    SettingsExitConfirmation(exitState)
+    ObservatoryEquipmentSettingsPage(
+        deviceKey = equipmentKey,
+        canControl = true,
+        mountMotion = mountMotion,
+        onStopMount = cameraViewModel::stopMountMotion,
+        host = host,
+        onBack = onBack,
+        externalExit = bridge,
+        requestExternalExit = requestExit,
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+    )
 }
+
+internal fun sharedEquipmentKey(deviceKey: String): String =
+    if (deviceKey in SHARED_EQUIPMENT_KEYS) {
+        deviceKey
+    } else {
+        when (DeviceControlDestination.fromKey(deviceKey)) {
+            null, DeviceControlDestination.CAMERA, DeviceControlDestination.COOLER -> "main_camera"
+            DeviceControlDestination.FILTER -> "filter_wheel"
+            DeviceControlDestination.POWER -> "power_box"
+            DeviceControlDestination.FOCUSER, DeviceControlDestination.COVER, DeviceControlDestination.ROTATOR -> deviceKey
+            else -> deviceKey
+        }
+    }
+
+private val SHARED_EQUIPMENT_KEYS = setOf("main_camera", "filter_wheel", "power_box")
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -180,131 +221,6 @@ internal fun SettingsDraftEditor(
     }
 }
 
-@Composable
-private fun FocuserZeroControl(vm: CameraViewModel, usable: Boolean) {
-    val moving by vm.eafMoving.collectAsStateWithPageLifecycle()
-    val mountMotion by vm.mountMotionState.collectAsStateWithPageLifecycle()
-    var confirm by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
-    TextButton(onClick = { confirm = true }, enabled = usable && !moving) { Text(stringResource(R.string.wf_focus_zero)) }
-    if (confirm) AlertDialog(onDismissRequest = { confirm = false },
-        title = { Text(stringResource(R.string.wf_focus_zero)) }, text = { Column {
-            Text(stringResource(R.string.wf_focus_zero_confirm))
-            if (mountMotion.showsGlobalStop) MountMotionStopBanner(mountMotion, vm::stopMountMotion)
-        } },
-        confirmButton = { TextButton(onClick = { vm.eafSetZero(); confirm = false }, enabled = usable && !moving) { Text(stringResource(R.string.wf_focus_zero)) } },
-        dismissButton = { TextButton(onClick = { confirm = false }) { Text(stringResource(R.string.cancel)) } })
-}
-
-private fun integerField(key: String, label: String, min: Int, max: Int = Int.MAX_VALUE, optional: Boolean = false) =
-    SettingsField(key, label, valid = { (optional && it.isBlank()) || it.toIntOrNull()?.let { n -> n in min..max } == true }, range = if (max == Int.MAX_VALUE) "≥$min" else "$min–$max")
-
-private fun floatField(key: String, label: String, min: Float, max: Float, optional: Boolean = false) =
-    SettingsField(key, label, valid = { (optional && it.isBlank()) || it.toFloatOrNull()?.let { n -> n.isFinite() && n in min..max } == true }, range = "$min–$max")
-
-@Composable
-private fun deviceSettingsPresentation(vm: CameraViewModel, destination: DeviceControlDestination): DeviceSettingsPresentation = when (destination) {
-    DeviceControlDestination.CAMERA, DeviceControlDestination.COOLER -> {
-        val connection by vm.connectionState.collectAsStateWithPageLifecycle()
-        val formats by vm.supportedPixelFormats.collectAsStateWithPageLifecycle()
-        val modes by vm.supportedReadoutModes.collectAsStateWithPageLifecycle()
-        val nativeModes by vm.nativeReadoutModes.collectAsStateWithPageLifecycle()
-        val nativeCurrent by vm.nativeReadoutModeId.collectAsStateWithPageLifecycle()
-        val currentMode by vm.readoutMode.collectAsStateWithPageLifecycle()
-        val currentFormat by vm.pixelFormat.collectAsStateWithPageLifecycle()
-        val gain by vm.gain.collectAsStateWithPageLifecycle()
-        val gainCapability by vm.gainCapability.collectAsStateWithPageLifecycle()
-        val offset by vm.offset.collectAsStateWithPageLifecycle()
-        val offsetRange by vm.offsetRange.collectAsStateWithPageLifecycle()
-        val offsetLabel by vm.offsetLabel.collectAsStateWithPageLifecycle()
-        val supportsOverscan by vm.supportsCameraOverscan.collectAsStateWithPageLifecycle()
-        val info = (connection as? ConnectionState.Connected)?.info
-        val defaults = vm.cameraDefaults()
-        val fields = buildList {
-            if (nativeModes.isNotEmpty()) add(SettingsField("native", stringResource(R.string.default_readout_mode),
-                choices = nativeModes.map { it.id to it.displayName }, valid = { key -> nativeModes.any { it.id == key } }))
-            else if (modes.isNotEmpty()) add(SettingsField("readout", stringResource(R.string.default_readout_mode),
-                choices = modes.map { it.name to it.displayName }, valid = { key -> modes.any { it.name == key } }))
-            gainCapability?.let { add(floatField("gain", it.label + it.unit?.let { unit -> " ($unit)" }.orEmpty(), it.min, it.max, optional = true)) }
-            if (formats.isNotEmpty()) add(SettingsField("format", stringResource(R.string.default_pixel_format),
-                choices = formats.map { it.name to it.displayName }, valid = { key -> formats.any { it.name == key } }))
-            offsetRange?.let { add(floatField("offset", offsetLabel, it.min, it.max, optional = true)) }
-            if (destination == DeviceControlDestination.CAMERA && supportsOverscan) {
-                add(SettingsField("overscan", stringResource(R.string.camera_include_overscan), toggle = true))
-            }
-        }
-        val values = mapOf("readout" to (defaults?.readoutMode ?: currentMode).name,
-            "native" to (defaults?.nativeReadoutModeId ?: nativeCurrent).orEmpty(),
-            "format" to (defaults?.pixelFormat ?: currentFormat).name,
-            "gain" to (defaults?.gain ?: gain).toString(), "offset" to (defaults?.offset ?: offset)?.toString().orEmpty(),
-            "overscan" to if (defaults?.includeOverscan == true) "1" else "0")
-        DeviceSettingsPresentation(cameraSettingsDeviceKey(vm), info?.name ?: stringResource(R.string.camera), info != null, values, fields)
-    }
-    DeviceControlDestination.FOCUSER -> {
-        val info by vm.eafInfo.collectAsStateWithPageLifecycle()
-        val connected by vm.eafConnected.collectAsStateWithPageLifecycle()
-        val id by vm.activeFocuserDeviceId.collectAsStateWithPageLifecycle()
-        val d = vm.focuserDefaults()
-        DeviceSettingsPresentation("focuser:$id:${info?.name}", info?.name ?: stringResource(R.string.focuser), connected && info != null,
-            focuserFields(d), listOf(
-                integerField("fine", stringResource(R.string.fine_step), 1), integerField("coarse", stringResource(R.string.coarse_step), 1),
-                integerField("max", stringResource(R.string.max_step), 1, optional = true), integerField("backlash", stringResource(R.string.overshoot_steps), 0),
-                SettingsField("direction", stringResource(R.string.focuser_reverse_direction), toggle = true),
-                SettingsField("backlashDirection", stringResource(R.string.backlash_direction), toggle = true)))
-    }
-    DeviceControlDestination.COVER -> {
-        val info by vm.coverDeviceInfo.collectAsStateWithPageLifecycle()
-        val connected by vm.coverConnected.collectAsStateWithPageLifecycle()
-        val id by vm.activeCoverDeviceId.collectAsStateWithPageLifecycle()
-        val maximum by vm.calibratorMaxBrightness.collectAsStateWithPageLifecycle()
-        val d = vm.coverDefaults()
-        DeviceSettingsPresentation("cover:$id:$info", info ?: stringResource(R.string.cover), connected,
-            coverFields(d), listOf(integerField("open", stringResource(R.string.cover_open_angle), 0, 360),
-                integerField("closed", stringResource(R.string.cover_closed_angle), 0, 360), integerField("working", stringResource(R.string.cover_working_angle), 0, 360),
-                integerField("brightness", stringResource(R.string.default_brightness), 0, maximum.coerceAtLeast(0), optional = true)),
-            hint = stringResource(R.string.cover_angle_capability_hint))
-    }
-    DeviceControlDestination.FILTER -> {
-        val info by vm.filterWheelInfo.collectAsStateWithPageLifecycle()
-        val connected by vm.filterWheelConnected.collectAsStateWithPageLifecycle()
-        val id by vm.activeFilterWheelDeviceId.collectAsStateWithPageLifecycle()
-        val names by vm.filterWheelSlotNames.collectAsStateWithPageLifecycle()
-        val bidirectional by vm.filterWheelBidirectional.collectAsStateWithPageLifecycle()
-        val values = mapOf("count" to (info?.slotCount ?: names.size).toString(), "bidirectional" to if (bidirectional) "1" else "0") + names.mapIndexed { i, name -> "name$i" to name }
-        DeviceSettingsPresentation("filter:$id:${info?.name}", info?.name ?: stringResource(R.string.filter_wheel), connected,
-            values, listOf(integerField("count", stringResource(R.string.slot_count), 1, 16), SettingsField("bidirectional", stringResource(R.string.bidirectional), toggle = true)) +
-                names.mapIndexed { i, _ -> SettingsField("name$i", stringResource(R.string.slot_n, i + 1), valid = { it.length <= 64 }, numeric = false) })
-    }
-    DeviceControlDestination.ROTATOR -> {
-        val info by vm.rotatorDeviceInfo.collectAsStateWithPageLifecycle()
-        val connected by vm.rotatorConnected.collectAsStateWithPageLifecycle()
-        val id by vm.activeRotatorDeviceId.collectAsStateWithPageLifecycle()
-        val scale by vm.rotatorStepsPerDegree.collectAsStateWithPageLifecycle()
-        val reversed by vm.rotatorReversed.collectAsStateWithPageLifecycle()
-        val hold by vm.rotatorHold.collectAsStateWithPageLifecycle()
-        val supportsHold by vm.rotatorSupportsHold.collectAsStateWithPageLifecycle()
-        DeviceSettingsPresentation("rotator:$id:$info", info ?: stringResource(R.string.motorized_caa), connected,
-            mapOf("scale" to scale.toString(), "reverse" to if (reversed) "1" else "0", "hold" to if (hold) "1" else "0"),
-            listOf(integerField("scale", stringResource(R.string.steps_per_degree), 1), SettingsField("reverse", stringResource(R.string.reverse), toggle = true)) +
-                if (supportsHold) listOf(SettingsField("hold", stringResource(R.string.motor_hold), toggle = true)) else emptyList())
-    }
-    DeviceControlDestination.POWER -> {
-        val connected by vm.powerBoxConnected.collectAsStateWithPageLifecycle()
-        val info by vm.powerBoxCapabilities.collectAsStateWithPageLifecycle()
-        val names by vm.powerBoxInterfaceNames.collectAsStateWithPageLifecycle()
-        val id by vm.activePowerBoxDeviceId.collectAsStateWithPageLifecycle()
-        val targets = buildList {
-            info?.dcOutputs?.forEach { add(PowerInterfaceNames.dc(it.commandAddress) to stringResource(R.string.dc_output_number, it.commandAddress)) }
-            info?.usbMasterOutput?.let { add(PowerInterfaceNames.usbMaster(it.commandAddress) to stringResource(R.string.usb_master_output)) }
-            info?.usbOutputs?.forEach { add(PowerInterfaceNames.usb(it.commandAddress) to stringResource(R.string.usb_output_number, it.index + 1)) }
-            info?.dewHeaters?.forEach { add(PowerInterfaceNames.dew(it.index + 1) to stringResource(R.string.dew_heater_number, it.index + 1)) }
-        }
-        DeviceSettingsPresentation("power:$id:${info?.identity}", info?.identity ?: stringResource(R.string.power_management), connected && info != null,
-            targets.associate { it.first to names[it.first].orEmpty() },
-            targets.map { SettingsField(it.first, it.second, valid = { value -> value.length <= PowerInterfaceNames.MAX_LENGTH }, numeric = false) })
-    }
-    else -> DeviceSettingsPresentation(destination.key, "", false, emptyMap(), emptyList())
-}
-
 private fun focuserFields(d: FocuserDefaults) = mapOf("fine" to d.fineStep.toString(), "coarse" to d.coarseStep.toString(),
     "max" to d.maxStep?.toString().orEmpty(), "direction" to d.direction.toString(), "backlash" to d.backlashSteps.toString(), "backlashDirection" to d.backlashDirection.toString())
 private fun coverFields(d: CoverDefaults) = mapOf("open" to d.openAngle.toString(), "closed" to d.closedAngle.toString(), "working" to d.workingAngle.toString(), "brightness" to d.brightness?.toString().orEmpty())
@@ -364,4 +280,262 @@ private fun saveDeviceDraft(vm: CameraViewModel, destination: DeviceControlDesti
             else -> failure("device_changed")
         }
     } catch (error: Throwable) { onFailure(error) }
+}
+
+@Composable
+internal fun rememberAndroidEquipmentSettingsHost(
+    viewModel: CameraViewModel
+): ObservatoryEquipmentSettingsHost = remember(viewModel) {
+    AndroidEquipmentSettingsHost(viewModel)
+}
+
+/**
+ * Binds the shared equipment-settings page to Android's local device store.
+ * Only local hardware settings cross this boundary; remote hosts use their own bridge.
+ */
+private class AndroidEquipmentSettingsHost(
+    private val viewModel: CameraViewModel
+) : ObservatoryEquipmentSettingsHost {
+    private var revision by mutableStateOf(0)
+
+    override fun isAvailable(deviceKey: String): Boolean = destinationFor(deviceKey) != null
+
+    @Composable
+    override fun rememberSnapshot(deviceKey: String): ObservatoryEquipmentSettingsSnapshot? =
+        androidEquipmentSettingsSnapshot(viewModel, deviceKey, revision)
+
+    override fun save(
+        deviceKey: String,
+        kind: ObservatoryEquipmentSettingsKind,
+        fields: Map<String, String>,
+        onApplied: (Map<String, String>) -> Unit,
+        onFailure: (ObservatoryEquipmentSettingsFailure) -> Unit
+    ) {
+        val destination = destinationForKey(kind)
+        if (destination == null) {
+            onFailure(ObservatoryEquipmentSettingsFailure.fromDetail("device_changed"))
+            return
+        }
+        val draft = SettingsDraft(deviceKey, fields, fields)
+        saveDeviceDraft(
+            vm = viewModel,
+            destination = destination,
+            draft = draft,
+            success = { applied ->
+                revision++
+                onApplied(applied)
+            },
+            failure = { detail ->
+                revision++
+                onFailure(ObservatoryEquipmentSettingsFailure.fromDetail(detail))
+            }
+        )
+    }
+
+    override fun resetFocuserZero(
+        deviceKey: String,
+        expectedDeviceKey: String,
+        onFailure: (ObservatoryEquipmentSettingsFailure) -> Unit
+    ) {
+        val focuser = viewModel.eafInfo.value
+        val currentKey = "focuser:${viewModel.activeFocuserDeviceId.value}:${focuser?.name}"
+        if (deviceKey == "focuser" && viewModel.eafConnected.value && focuser != null &&
+            currentKey == expectedDeviceKey
+        ) {
+            viewModel.eafSetZero()
+        } else {
+            onFailure(ObservatoryEquipmentSettingsFailure.fromDetail("device_changed"))
+        }
+    }
+
+    private fun destinationFor(deviceKey: String): DeviceControlDestination? = when (deviceKey) {
+        "main_camera" -> DeviceControlDestination.CAMERA
+        "focuser" -> DeviceControlDestination.FOCUSER
+        "cover" -> DeviceControlDestination.COVER
+        "filter_wheel" -> DeviceControlDestination.FILTER
+        "rotator" -> DeviceControlDestination.ROTATOR
+        "power_box" -> DeviceControlDestination.POWER
+        else -> null
+    }
+
+    private fun destinationForKey(kind: ObservatoryEquipmentSettingsKind): DeviceControlDestination? = when (kind) {
+        ObservatoryEquipmentSettingsKind.CAMERA -> DeviceControlDestination.CAMERA
+        ObservatoryEquipmentSettingsKind.FOCUSER -> DeviceControlDestination.FOCUSER
+        ObservatoryEquipmentSettingsKind.COVER -> DeviceControlDestination.COVER
+        ObservatoryEquipmentSettingsKind.FILTER_WHEEL -> DeviceControlDestination.FILTER
+        ObservatoryEquipmentSettingsKind.ROTATOR -> DeviceControlDestination.ROTATOR
+        ObservatoryEquipmentSettingsKind.POWER_BOX -> DeviceControlDestination.POWER
+    }
+}
+
+@Suppress("UNUSED_PARAMETER")
+@Composable
+private fun androidEquipmentSettingsSnapshot(
+    vm: CameraViewModel,
+    deviceKey: String,
+    refresh: Int
+): ObservatoryEquipmentSettingsSnapshot? = when (deviceKey) {
+    "main_camera" -> {
+        val connection by vm.connectionState.collectAsStateWithPageLifecycle()
+        val formats by vm.supportedPixelFormats.collectAsStateWithPageLifecycle()
+        val modes by vm.supportedReadoutModes.collectAsStateWithPageLifecycle()
+        val nativeModes by vm.nativeReadoutModes.collectAsStateWithPageLifecycle()
+        val nativeCurrent by vm.nativeReadoutModeId.collectAsStateWithPageLifecycle()
+        val currentMode by vm.readoutMode.collectAsStateWithPageLifecycle()
+        val currentFormat by vm.pixelFormat.collectAsStateWithPageLifecycle()
+        val gain by vm.gain.collectAsStateWithPageLifecycle()
+        val gainCapability by vm.gainCapability.collectAsStateWithPageLifecycle()
+        val offset by vm.offset.collectAsStateWithPageLifecycle()
+        val offsetRange by vm.offsetRange.collectAsStateWithPageLifecycle()
+        val offsetLabel by vm.offsetLabel.collectAsStateWithPageLifecycle()
+        val supportsOverscan by vm.supportsCameraOverscan.collectAsStateWithPageLifecycle()
+        val info = (connection as? ConnectionState.Connected)?.info
+        val defaults = vm.cameraDefaults()
+        ObservatoryEquipmentSettingsSnapshot(
+            deviceKey = cameraSettingsDeviceKey(vm),
+            kind = ObservatoryEquipmentSettingsKind.CAMERA,
+            title = info?.name.orEmpty(),
+            connected = info != null,
+            values = mapOf(
+                "readout" to (defaults?.readoutMode ?: currentMode).name,
+                "native" to (defaults?.nativeReadoutModeId ?: nativeCurrent).orEmpty(),
+                "format" to (defaults?.pixelFormat ?: currentFormat).name,
+                "gain" to (defaults?.gain ?: gain).toString(),
+                "offset" to (defaults?.offset ?: offset)?.toString().orEmpty(),
+                "overscan" to if (defaults?.includeOverscan == true) "1" else "0"
+            ),
+            camera = ObservatoryEquipmentCameraSettings(
+                nativeReadoutModes = nativeModes.map {
+                    ObservatoryEquipmentSettingsChoice(it.id, it.displayName)
+                },
+                readoutModes = modes.map {
+                    ObservatoryEquipmentSettingsChoice(it.name, it.displayName)
+                },
+                gain = gainCapability?.let {
+                    ObservatoryEquipmentSettingsRange(it.label, it.unit, it.min, it.max)
+                },
+                pixelFormats = formats.map {
+                    ObservatoryEquipmentSettingsChoice(it.name, it.displayName)
+                },
+                offset = offsetRange?.let {
+                    ObservatoryEquipmentSettingsRange(offsetLabel, null, it.min, it.max)
+                },
+                supportsOverscan = supportsOverscan
+            )
+        )
+    }
+    "focuser" -> {
+        val info by vm.eafInfo.collectAsStateWithPageLifecycle()
+        val connected by vm.eafConnected.collectAsStateWithPageLifecycle()
+        val id by vm.activeFocuserDeviceId.collectAsStateWithPageLifecycle()
+        val moving by vm.eafMoving.collectAsStateWithPageLifecycle()
+        val defaults = vm.focuserDefaults()
+        ObservatoryEquipmentSettingsSnapshot(
+            deviceKey = "focuser:$id:${info?.name}",
+            kind = ObservatoryEquipmentSettingsKind.FOCUSER,
+            title = info?.name.orEmpty(),
+            connected = connected && info != null,
+            values = focuserFields(defaults),
+            busy = moving
+        )
+    }
+    "cover" -> {
+        val info by vm.coverDeviceInfo.collectAsStateWithPageLifecycle()
+        val connected by vm.coverConnected.collectAsStateWithPageLifecycle()
+        val id by vm.activeCoverDeviceId.collectAsStateWithPageLifecycle()
+        val maximum by vm.calibratorMaxBrightness.collectAsStateWithPageLifecycle()
+        val defaults = vm.coverDefaults()
+        ObservatoryEquipmentSettingsSnapshot(
+            deviceKey = "cover:$id:$info",
+            kind = ObservatoryEquipmentSettingsKind.COVER,
+            title = info.orEmpty(),
+            connected = connected,
+            values = coverFields(defaults),
+            cover = ObservatoryEquipmentCoverSettings(maximum)
+        )
+    }
+    "filter_wheel" -> {
+        val info by vm.filterWheelInfo.collectAsStateWithPageLifecycle()
+        val connected by vm.filterWheelConnected.collectAsStateWithPageLifecycle()
+        val id by vm.activeFilterWheelDeviceId.collectAsStateWithPageLifecycle()
+        val names by vm.filterWheelSlotNames.collectAsStateWithPageLifecycle()
+        val bidirectional by vm.filterWheelBidirectional.collectAsStateWithPageLifecycle()
+        val values = buildMap {
+            put("count", (info?.slotCount ?: names.size).toString())
+            put("bidirectional", if (bidirectional) "1" else "0")
+            names.forEachIndexed { index, name -> put("name$index", name) }
+        }
+        ObservatoryEquipmentSettingsSnapshot(
+            deviceKey = "filter:$id:${info?.name}",
+            kind = ObservatoryEquipmentSettingsKind.FILTER_WHEEL,
+            title = info?.name.orEmpty(),
+            connected = connected,
+            values = values
+        )
+    }
+    "rotator" -> {
+        val info by vm.rotatorDeviceInfo.collectAsStateWithPageLifecycle()
+        val connected by vm.rotatorConnected.collectAsStateWithPageLifecycle()
+        val id by vm.activeRotatorDeviceId.collectAsStateWithPageLifecycle()
+        val scale by vm.rotatorStepsPerDegree.collectAsStateWithPageLifecycle()
+        val reversed by vm.rotatorReversed.collectAsStateWithPageLifecycle()
+        val hold by vm.rotatorHold.collectAsStateWithPageLifecycle()
+        val supportsHold by vm.rotatorSupportsHold.collectAsStateWithPageLifecycle()
+        ObservatoryEquipmentSettingsSnapshot(
+            deviceKey = "rotator:$id:$info",
+            kind = ObservatoryEquipmentSettingsKind.ROTATOR,
+            title = info.orEmpty(),
+            connected = connected,
+            values = mapOf(
+                "scale" to scale.toString(),
+                "reverse" to if (reversed) "1" else "0",
+                "hold" to if (hold) "1" else "0"
+            ),
+            rotatorSupportsHold = supportsHold
+        )
+    }
+    "power_box" -> {
+        val connected by vm.powerBoxConnected.collectAsStateWithPageLifecycle()
+        val info by vm.powerBoxCapabilities.collectAsStateWithPageLifecycle()
+        val names by vm.powerBoxInterfaceNames.collectAsStateWithPageLifecycle()
+        val id by vm.activePowerBoxDeviceId.collectAsStateWithPageLifecycle()
+        val targets = buildList {
+            info?.dcOutputs?.forEach {
+                add(ObservatoryEquipmentPowerTarget(
+                    key = PowerInterfaceNames.dc(it.commandAddress),
+                    kind = ObservatoryEquipmentPowerTargetKind.DC,
+                    number = it.commandAddress
+                ))
+            }
+            info?.usbMasterOutput?.let {
+                add(ObservatoryEquipmentPowerTarget(
+                    key = PowerInterfaceNames.usbMaster(it.commandAddress),
+                    kind = ObservatoryEquipmentPowerTargetKind.USB_MASTER
+                ))
+            }
+            info?.usbOutputs?.forEach {
+                add(ObservatoryEquipmentPowerTarget(
+                    key = PowerInterfaceNames.usb(it.commandAddress),
+                    kind = ObservatoryEquipmentPowerTargetKind.USB,
+                    number = it.index + 1
+                ))
+            }
+            info?.dewHeaters?.forEach {
+                add(ObservatoryEquipmentPowerTarget(
+                    key = PowerInterfaceNames.dew(it.index + 1),
+                    kind = ObservatoryEquipmentPowerTargetKind.DEW,
+                    number = it.index + 1
+                ))
+            }
+        }
+        ObservatoryEquipmentSettingsSnapshot(
+            deviceKey = "power:$id:${info?.identity}",
+            kind = ObservatoryEquipmentSettingsKind.POWER_BOX,
+            title = info?.identity.orEmpty(),
+            connected = connected && info != null,
+            values = targets.associate { it.key to names[it.key].orEmpty() },
+            powerTargets = targets
+        )
+    }
+    else -> null
 }

@@ -129,10 +129,32 @@ private external fun jsSetLandscape(visible: Boolean): Boolean
 private external fun jsSetAtmosphere(visible: Boolean): Boolean
 
 @JsFun(
-    "() => window.IndigoStellariumHost && " +
-        "window.IndigoStellariumHost.call('setOnlineSurveyEnabled', [false])"
+    "(enabled) => window.IndigoStellariumHost && " +
+        "window.IndigoStellariumHost.call('setOnlineSurveyEnabled', [enabled])"
 )
-private external fun jsDisableOnlineSurvey(): Boolean
+private external fun jsSetOnlineSurvey(enabled: Boolean): Boolean
+
+@JsFun("(epoch) => window.IndigoStellariumHost && window.IndigoStellariumHost.call('setTime', [epoch])")
+private external fun jsSetTime(epoch: Double): Boolean
+
+@JsFun("(enabled) => window.IndigoStellariumHost && window.IndigoStellariumHost.call('setFollowMount', [enabled])")
+private external fun jsSetFollowMount(enabled: Boolean): Boolean
+
+@JsFun("(enabled) => window.IndigoStellariumHost && window.IndigoStellariumHost.call('setPhoneFollow', [enabled])")
+private external fun jsSetPhoneFollow(enabled: Boolean): Boolean
+
+@JsFun(
+    "(azimuth, altitude, utc) => window.IndigoStellariumHost && " +
+        "window.IndigoStellariumHost.call('setPhoneOrientation', [azimuth, altitude, utc])"
+)
+private external fun jsSetPhoneOrientation(azimuth: Double, altitude: Double, utc: Double): Boolean
+
+@JsFun(
+    "(method, argsJson) => { const host = window.IndigoStellariumHost; " +
+        "if (!host) return false; try { host.call(method, JSON.parse(argsJson)); return true; } " +
+        "catch (_) { return false; } }"
+)
+private external fun jsHostCall(method: String, argsJson: String): Boolean
 
 @JsFun(
     "(equatorialGrid, azimuthalGrid, meridian, ecliptic, constellationLines, " +
@@ -166,6 +188,13 @@ internal actual fun ObservatoryStellariumMapHost(
     visible: Boolean,
     focusRequest: Int,
     exposure: com.indigo.mobileobservatory.ui.model.ObservatoryExposureFrame?,
+    onlineSurveyEnabled: Boolean,
+    overlayRequest: StarMapOverlayRequest,
+    phoneFollow: Boolean,
+    phoneOrientation: StarMapOrientationSample?,
+    onBlankTap: () -> Unit,
+    onFollowMountChanged: (Boolean) -> Unit,
+    onPhoneFollowChanged: (Boolean) -> Unit,
     onSelection: (ObservatorySkySelection) -> Unit,
     modifier: Modifier
 ) {
@@ -173,6 +202,9 @@ internal actual fun ObservatoryStellariumMapHost(
     val density = LocalDensity.current
     val scale = density.density.takeIf { it.isFinite() && it > 0f } ?: 1f
     val latestSelection = rememberUpdatedState(onSelection)
+    val latestBlankTap = rememberUpdatedState(onBlankTap)
+    val latestFollowMountChanged = rememberUpdatedState(onFollowMountChanged)
+    val latestPhoneFollowChanged = rememberUpdatedState(onPhoneFollowChanged)
     val loadingLabel = stringResource(Res.string.observatory_sky_loading)
     val unavailableLabel = stringResource(Res.string.observatory_sky_unavailable)
     var engineReady by remember { mutableStateOf(false) }
@@ -194,6 +226,9 @@ internal actual fun ObservatoryStellariumMapHost(
                 "onTargetSelected", "onTargetUpdated" -> {
                     parseObservatorySkySelection(value)?.let { latestSelection.value(it) }
                 }
+                "onBlankTapped" -> latestBlankTap.value()
+                "onFollowMountChanged" -> latestFollowMountChanged.value(value == "true")
+                "onPhoneFollowChanged" -> latestPhoneFollowChanged.value(value == "true")
             }
         }
         onDispose {
@@ -240,7 +275,7 @@ internal actual fun ObservatoryStellariumMapHost(
         if (!engineReady) return@LaunchedEffect
         jsSetLandscape(landscapeVisible)
         jsSetAtmosphere(atmosphereVisible)
-        jsDisableOnlineSurvey()
+        jsSetOnlineSurvey(onlineSurveyEnabled)
         jsApplySkyAppearance(
             skyStyle.equatorialGrid,
             skyStyle.azimuthalGrid,
@@ -271,6 +306,70 @@ internal actual fun ObservatoryStellariumMapHost(
         }
     }
 
+    LaunchedEffect(hostId, engineReady, timeEpochMillis) {
+        if (!engineReady) return@LaunchedEffect
+        jsSetTime((timeEpochMillis ?: jsNow().toLong()).toDouble())
+    }
+
+    LaunchedEffect(hostId, engineReady, onlineSurveyEnabled) {
+        if (!engineReady) return@LaunchedEffect
+        jsSetOnlineSurvey(onlineSurveyEnabled)
+    }
+
+    LaunchedEffect(hostId, engineReady, overlayRequest) {
+        if (!engineReady) return@LaunchedEffect
+        val request = overlayRequest
+        val computation = request.computation?.takeIf { request.show && it.hasOverlay }
+        if (computation == null) {
+            jsHostCall("clearCurrentFovOverlay", "[]")
+            jsHostCall("clearTargetFovOverlay", "[]")
+            return@LaunchedEffect
+        }
+        val current = request.currentAnchor
+        val currentArgs = current?.let { listOf(it.raHours, it.decDegrees, it.frame) }
+        when (computation.mode) {
+            com.indigo.mobileobservatory.astro.FovInstrumentMode.EYEPIECE -> {
+                if (currentArgs == null) jsHostCall("clearCurrentFovOverlay", "[]")
+                else jsHostCall("setCurrentCircleFovOverlay",
+                    "[${computation.circleDeg ?: 0.0},false,${jsonString(request.currentLabel)}," +
+                        "${currentArgs[0]},${currentArgs[1]},${jsonString(currentArgs[2].toString())}]")
+                val target = request.targetAnchor
+                jsHostCall("setTargetCircleFovOverlay",
+                    "[${computation.circleDeg ?: 0.0},${jsonString(request.targetLabel)}," +
+                        "${nullableAnchor(target, 0)},${nullableAnchor(target, 1)},${nullableFrame(target)}]")
+            }
+            com.indigo.mobileobservatory.astro.FovInstrumentMode.SENSOR -> {
+                if (currentArgs == null) jsHostCall("clearCurrentFovOverlay", "[]")
+                else jsHostCall("setCurrentRectFovOverlay",
+                    "[${computation.rectWidthDeg ?: 0.0},${computation.rectHeightDeg ?: 0.0},false," +
+                        "${jsonString(request.currentLabel)},${currentArgs[0]},${currentArgs[1]}," +
+                        "${jsonString(currentArgs[2].toString())},${request.positionAngleDeg}]")
+                val target = request.targetAnchor
+                jsHostCall("setTargetRectFovOverlay",
+                    "[${computation.rectWidthDeg ?: 0.0},${computation.rectHeightDeg ?: 0.0}," +
+                        "${jsonString(request.targetLabel)},${nullableAnchor(target, 0)}," +
+                        "${nullableAnchor(target, 1)},${nullableFrame(target)}]")
+                val mosaic = request.mosaic.normalized()
+                jsHostCall("setTargetFovRotation", "[${request.positionAngleDeg}]")
+                jsHostCall("setTargetFovMosaic",
+                    "[${mosaic.rows},${mosaic.columns},${mosaic.overlapPercent}," +
+                        "${mosaic.showPanelNumbers},${jsonString(mosaic.traversal.name)}," +
+                        "${jsonString(mosaic.startCorner.name)},${request.zoomTarget}]")
+            }
+        }
+    }
+
+    LaunchedEffect(hostId, engineReady, phoneFollow) {
+        if (!engineReady) return@LaunchedEffect
+        jsSetPhoneFollow(phoneFollow)
+    }
+
+    LaunchedEffect(hostId, engineReady, phoneFollow, phoneOrientation) {
+        if (!engineReady || !phoneFollow) return@LaunchedEffect
+        val sample = phoneOrientation ?: return@LaunchedEffect
+        jsSetPhoneOrientation(sample.azimuthDeg, sample.altitudeDeg, sample.utcMillis.toDouble())
+    }
+
     LaunchedEffect(
         hostId,
         engineReady,
@@ -280,6 +379,7 @@ internal actual fun ObservatoryStellariumMapHost(
         mountFocusRequest
     ) {
         if (!engineReady) return@LaunchedEffect
+        jsSetFollowMount(followMount)
         val ra = mount.raHours
         val dec = mount.decDegrees
         if (ra != null && dec != null) {
@@ -361,3 +461,12 @@ internal actual fun ObservatoryStellariumMapHost(
         }
     }
 }
+
+private fun nullableAnchor(anchor: ObservatoryOverlayAnchor?, index: Int): String =
+    anchor?.let { if (index == 0) it.raHours.toString() else it.decDegrees.toString() } ?: "null"
+
+private fun nullableFrame(anchor: ObservatoryOverlayAnchor?): String =
+    anchor?.let { jsonString(it.jsFrame()) } ?: "null"
+
+private fun jsonString(value: String): String =
+    "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", " ") + "\""

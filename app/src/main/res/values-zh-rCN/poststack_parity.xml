@@ -1,0 +1,13 @@
+<resources>
+    <string name="remote_post_stack_title">后期叠加</string>
+    <string name="remote_post_stack_preparing_title">正在准备本机副本</string>
+    <string name="remote_post_stack_download_progress">%1$s / %2$s MiB</string>
+    <string name="remote_post_stack_download_failed_title">下载失败</string>
+    <string name="remote_post_stack_download_failed_body">下载失败，请重试或选择本机文件。</string>
+    <string name="remote_post_stack_refresh">刷新</string>
+    <string name="remote_post_stack_select_local">选择本机文件</string>
+    <string name="remote_post_stack_type_title">不支持该文件</string>
+    <string name="remote_post_stack_type_body">请选择 SER 或 PSER 录像。</string>
+    <string name="remote_post_stack_reopen_title">请重新打开</string>
+    <string name="remote_post_stack_reopen_body">请从媒体列表重新进入后期叠加。</string>
+</resources>

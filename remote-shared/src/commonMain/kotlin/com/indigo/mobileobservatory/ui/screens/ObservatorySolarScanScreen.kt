@@ -37,6 +37,8 @@ fun ObservatorySolarScanScreen(
     actions: ObservatoryActions,
     modifier: Modifier = Modifier,
     hasPreview: Boolean = state.preview != null,
+    selectedTab: SolarTab = SolarTab.HARDWARE,
+    onTabSelected: (SolarTab) -> Unit = {},
     onSelectPreview: (Boolean?) -> Unit = {},
     preview: @Composable () -> ImageBitmap? = { state.preview }
 ) {
@@ -63,7 +65,11 @@ fun ObservatorySolarScanScreen(
     // All private IDs and modal state expire with the control grant.
     key(mount.sessionId, mount.controlEpoch) {
         val tabs = SolarTab.entries.filter { it != SolarTab.HISTORY || solar.supportsHistory }
-        var selected by remember { mutableStateOf(SolarTab.HARDWARE) }
+        var selected by remember(selectedTab) { mutableStateOf(selectedTab) }
+        fun selectTab(next: SolarTab) {
+            selected = next
+            onTabSelected(next)
+        }
         var demo by remember { mutableStateOf<SolarDemoPhase?>(null) }
         var sourceId by remember { mutableStateOf<String?>(null) }
         var sourceName by remember { mutableStateOf<String?>(null) }
@@ -73,9 +79,9 @@ fun ObservatorySolarScanScreen(
         val tabStates = rememberSaveableStateHolder()
         val locked = solar.hardwareActive || solar.manualTrialPreparing
         val tab = if (locked || selected !in tabs) SolarTab.HARDWARE else selected
-        LaunchedEffect(locked) {
+        LaunchedEffect(locked, selectedTab) {
             if (locked) {
-                selected = SolarTab.HARDWARE
+                selectTab(SolarTab.HARDWARE)
                 demo = null
             }
         }
@@ -85,6 +91,7 @@ fun ObservatorySolarScanScreen(
             demo != null -> ({ demo = if (demo == SolarDemoPhase.READY) null else SolarDemoPhase.READY })
             else -> actions.navigation::closePage
         }
+        ObservatoryPopupBackHandler(enabled = locked || demo != null, onBack = leave)
         Column(modifier.fillMaxSize()) {
             ObservatorySubpageHeader(
                 title = stringResource(Res.string.observatory_tool_solar_scan), onBack = leave,
@@ -97,7 +104,7 @@ fun ObservatorySolarScanScreen(
             )
             SharedSolarTabs(tab, tabs, locked) {
                 if (it != SolarTab.HARDWARE) demo = null
-                selected = it
+                selectTab(it)
             }
             tabStates.SaveableStateProvider(tab.name) {
                 when (tab) {
@@ -145,12 +152,12 @@ fun ObservatorySolarScanScreen(
                                 onRepeat = tasks::solarStartReciprocating,
                                 onLeavePreparation = tasks::solarLeaveManualPreparation,
                                 onToggleDemo = { demo = SolarDemoPhase.READY },
-                                onHistory = if (solar.supportsHistory) ({ selected = SolarTab.HISTORY }) else null,
+                                onHistory = if (solar.supportsHistory) ({ selectTab(SolarTab.HISTORY) }) else null,
                                 onReconstruct = solar.lastManualTrialFileId?.takeIf { solar.supportsReconstruct }?.let { id ->
                                     {
                                         sourceId = id
                                         sourceName = solar.lastManualTrialName ?: "solar-trial.ser"
-                                        selected = SolarTab.RECONSTRUCT
+                                        selectTab(SolarTab.RECONSTRUCT)
                                     }
                                 }
                             ),

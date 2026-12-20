@@ -95,6 +95,7 @@ internal fun parseStateResponse(body: String): RemoteSnapshot {
         else -> RemoteWorkspaceRole.UNKNOWN
     }
     val control = root.obj("control")
+    val activeController = role == RemoteWorkspaceRole.CONTROL && control?.bool("isController") == true
     val hostObject = root.obj("host")
     val powerObject = root.obj("power")
     val cameraObject = root.obj("camera")
@@ -128,7 +129,23 @@ internal fun parseStateResponse(body: String): RemoteSnapshot {
             hotspotSsid = hostObject?.nonEmptyString("hotspotSsid"),
             addresses = hostObject?.stringList("addresses").orEmpty(),
             message = hostObject?.nonEmptyString("message"),
-            virtualObservation = hostObject?.bool("virtualObservation") ?: false
+            virtualObservation = hostObject?.bool("virtualObservation") ?: false,
+            virtualObservationBusy = activeController &&
+                (hostObject?.bool("virtualObservationBusy") ?: false),
+            virtualObservationMessage = if (activeController) {
+                hostObject?.nonEmptyString("virtualObservationMessage")
+            } else null,
+            virtualPoleEastDeg = if (activeController) hostObject?.dbl("virtualPoleEastDeg") else null,
+            virtualPoleUpDeg = if (activeController) hostObject?.dbl("virtualPoleUpDeg") else null,
+            virtualStarsVisible = if (activeController) {
+                hostObject?.bool("virtualStarsVisible") ?: true
+            } else true,
+            virtualFailedSolvesRemaining = if (activeController) {
+                hostObject?.integer("virtualFailedSolvesRemaining") ?: 0
+            } else 0,
+            virtualDecBacklashMs = if (activeController) {
+                hostObject?.integer("virtualDecBacklashMs") ?: 1800
+            } else 1800
         ),
         power = RemotePowerInfo(
             batteryPercent = powerObject?.integer("batteryPercent"),
@@ -137,12 +154,12 @@ internal fun parseStateResponse(body: String): RemoteSnapshot {
             thermalStatus = powerObject?.integer("thermalStatus") ?: 0,
             imageFps = powerObject?.dbl("imageFps") ?: 0.0
         ),
-        camera = parseCamera(cameraObject, captureObject),
-        planet = if (role == RemoteWorkspaceRole.CONTROL && control?.bool("isController") == true)
+        camera = parseCamera(cameraObject, captureObject, activeController),
+        planet = if (activeController)
             parsePlanetPanel(root.obj("planetTracking")) else null,
         mount = parseMount(mountObject),
         focuser = parseFocuser(focuserObject),
-        guide = if (role == RemoteWorkspaceRole.CONTROL && control?.bool("isController") == true)
+        guide = if (activeController)
             parseGuide(guideObject) else RemoteGuideInfo(),
         sequence = parseSequence(sequenceObject),
         stack = parseStack(stackObject),
@@ -175,7 +192,8 @@ internal fun parseStateResponse(body: String): RemoteSnapshot {
         plateSolve = parsePlateSolve(plateSolveObject),
         solarScan = parseSolarScan(solarScanObject, mountObject?.bool("canSolarSweep") == true),
         accessories = parseAccessories(accessoriesObject),
-        devices = parseDevices(root.obj("devices"))
+        devices = parseDevices(root.obj("devices")),
+        equipmentSettings = if (activeController) parseRemoteEquipmentSettingsProjection(root) else null
     )
 }
 
@@ -248,7 +266,7 @@ private fun parseCameraHistogram(source: JsonObject?): RemoteCameraHistogram? {
     )
 }
 
-private fun parseCamera(camera: JsonObject?, capture: JsonObject?): RemoteCameraInfo {
+private fun parseCamera(camera: JsonObject?, capture: JsonObject?, activeController: Boolean = false): RemoteCameraInfo {
     val gainCapabilityObject = camera?.obj("gainCapability")
     val gainCapability = parseGainCapability(gainCapabilityObject)
     val coolingInfo = camera?.obj("coolingInfo")
@@ -302,6 +320,7 @@ private fun parseCamera(camera: JsonObject?, capture: JsonObject?): RemoteCamera
             height = roiObject?.integer("height") ?: 0
         ),
         supportsRoi = camera?.bool("supportsHostRoi") ?: false,
+        solarRoiAvailable = activeController && (camera?.bool("solarRoiAvailable") ?: false),
         roiMinWidth = camera?.integer("roiMinWidth") ?: 8,
         roiMinHeight = camera?.integer("roiMinHeight") ?: 8,
         roiWidthStep = camera?.integer("roiWidthStep") ?: 8,

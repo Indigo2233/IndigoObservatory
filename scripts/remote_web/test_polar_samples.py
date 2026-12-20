@@ -85,6 +85,10 @@ def run(page, host, report):
     page.wait_for_target(LABELS_CLAIM, exact=False)
     click(page, LABELS_CLAIM, exact=False)
     page.wait_for_target(LABELS_RELEASE, exact=False)
+    # Claiming control rebuilds the authority-scoped workspace at Capture.
+    # Re-enter the polar tool to verify the new seat has no old samples.
+    click(page, ("Tools", "工具"))
+    click(page, ("Polar alignment", "极轴校准"), exact=False)
     page.wait_for_target(("Clear samples", "清空测量点"), exact=False)
     assert not page.find_target(first), "a new seat inherited the previous capture"
     assert [event.command_type for event in host.state.snapshot_commands()] == [

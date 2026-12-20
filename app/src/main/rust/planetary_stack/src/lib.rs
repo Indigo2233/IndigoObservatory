@@ -5,7 +5,8 @@ use jni::sys::{jboolean, jint, jlong, jshort};
 use jni::JNIEnv;
 
 mod point_selection;
-mod quality;
+mod focus;
+pub(crate) mod quality;
 mod registration;
 
 use point_selection::{AlignmentPoint, SelectionSession};

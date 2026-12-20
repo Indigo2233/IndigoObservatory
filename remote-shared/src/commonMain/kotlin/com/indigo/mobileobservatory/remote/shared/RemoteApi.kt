@@ -1,5 +1,11 @@
 package com.indigo.mobileobservatory.remote.shared
 
+import com.indigo.mobileobservatory.astro.FovComputation
+import com.indigo.mobileobservatory.astro.StarMapHostFovRpc
+import com.indigo.mobileobservatory.astro.parseStarMapFovResponse
+import com.indigo.mobileobservatory.ui.components.PreviewFocusSelection
+import com.indigo.mobileobservatory.ui.components.PreviewFocusReading
+import com.indigo.mobileobservatory.ui.components.PreviewFocusIssue
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.request.HttpRequestBuilder
@@ -63,10 +69,26 @@ class RemoteApi(
         return parseStateResponse(body)
     }
 
-    suspend fun fetchFrame(kind: String, controlCredential: String? = null): ByteArray? {
+    internal suspend fun measureFocus(
+        sequence: Long, selection: PreviewFocusSelection, credential: String
+    ): PreviewFocusReading? {
+        val roi = selection.region
+        val response = get("/api/v1/focus/preview?sequence=$sequence&target=${selection.target.name}" +
+            "&x=${roi.x}&y=${roi.y}&w=${roi.width}&h=${roi.height}", credential)
+        if (response.status.value != 200) return null
+        val json = remoteJson.parseToJsonElement(response.bodyAsText()).jsonObject
+        return PreviewFocusReading(json.str("detail")?.toFloatOrNull(), json.str("brightness")?.toFloatOrNull(),
+            PreviewFocusIssue.entries.firstOrNull { it.name == json.str("issue") })
+    }
+
+    suspend fun fetchFrame(kind: String, controlCredential: String? = null,
+                           onSequence: (Long) -> Unit = {}): ByteArray? {
         val response = get("/api/v1/frame/${kind.encodeURLParameter()}.jpg", controlCredential)
         return when (response.status.value) {
-            200 -> response.readRawBytes()
+            200 -> {
+                response.headers[HttpHeaders.ETag]?.trim('"')?.toLongOrNull()?.let(onSequence)
+                response.readRawBytes()
+            }
             204, 304 -> null
             else -> {
                 val body = response.bodyAsText()
@@ -96,6 +118,20 @@ class RemoteApi(
         }
         val replayed = response.headers["X-Indigo-Command-Replayed"]?.equals("true", ignoreCase = true) ?: false
         return parseCommandResponse(body, replayed)
+    }
+
+    suspend fun computeStarMapFov(
+        requestJson: String,
+        controlCredential: String?
+    ): FovComputation? {
+        val response = httpClient.post("$rootUrl${StarMapHostFovRpc.PATH}") {
+            applySessionHeaders(controlCredential)
+            contentType(ContentType.Application.Json)
+            setBody(requestJson)
+        }
+        val body = response.bodyAsText()
+        checkResponse(response, body)
+        return parseStarMapFovResponse(body)
     }
 
     suspend fun listFiles(
@@ -134,6 +170,15 @@ class RemoteApi(
         val url = root.str("url")?.takeIf(String::isNotBlank)
             ?: throw RemoteProtocolException("主机未返回下载地址")
         return validateDownloadTicketUrl(rootUrl, fileId, url)
+    }
+
+    internal suspend fun fetchFileFrame(fileId: String, index: Int, credential: String): Pair<ByteArray, Int> {
+        require(index >= 0)
+        val response = get("/api/v1/files/${fileId.encodeURLParameter()}/preview?frame=$index", credential)
+        if (response.status.value != 200) checkResponse(response, response.bodyAsText())
+        val count = response.headers["X-Indigo-Frame-Count"]?.toIntOrNull()?.takeIf { it > index }
+            ?: throw RemoteProtocolException("无效的预览帧")
+        return response.readRawBytes() to count
     }
 
     suspend fun fetchFileBytes(

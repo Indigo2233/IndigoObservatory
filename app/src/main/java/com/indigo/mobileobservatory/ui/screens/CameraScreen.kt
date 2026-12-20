@@ -149,7 +149,10 @@ internal fun CaptureWorkspaceScreen(
     var showMountPad by rememberSaveable(mountRevision.connection) { mutableStateOf(true) }
     val mountPadVisible = mountConnected && showMountPad
     val virtualSession by viewModel.virtualObservation.collectAsStateWithPageLifecycle()
-    val virtualInMenu = virtualSession != null && focusAssistEnabled && mountPadVisible && connectionState is ConnectionState.Connected
+    val captureActions = rememberAndroidCaptureActions(viewModel)
+    val virtualBinding = rememberAndroidVirtualObservation(viewModel)
+    val virtualInMenu = virtualBinding != null && canControl && focusAssistEnabled && mountPadVisible &&
+        connectionState is ConnectionState.Connected
     val virtualExpansion = remember(virtualSession, virtualInMenu, LocalObservatoryPageVisible.current,
         connectionState is ConnectionState.Connected) { mutableStateOf(false) }
     val mountPadWidth = if (LocalDensity.current.fontScale >= 1.5f) 168.dp else 144.dp
@@ -292,7 +295,7 @@ internal fun CaptureWorkspaceScreen(
     fun applyDraftRoi() {
         viewModel.setRoi(draftRoi)
     }
-    val hasSpectralRoi = if (remoteState.isRemoteActive) {
+    val hasSpectralRoi = canControl && if (remoteState.isRemoteActive) {
         connectionState is ConnectionState.Connected && supportsHostRoi &&
             remoteCamera.solarRoiAvailable &&
             !remoteCamera.pixelFormat.isNullOrBlank() &&
@@ -327,7 +330,7 @@ internal fun CaptureWorkspaceScreen(
         )
     }
     fun findSolarRoi() {
-        if (!hasSpectralRoi || findingSolarRoi) return
+        if (!hasSpectralRoi || !canControl || findingSolarRoi) return
         portraitDetails = false
         solarRoiFeedback = when {
             roiBusy -> R.string.solar_capture_roi_busy
@@ -390,18 +393,16 @@ internal fun CaptureWorkspaceScreen(
             onContinueWithoutLimit = viewModel::continueLiveStackAfterCaptureLimit
         )
     }
-    Column(Modifier.fillMaxSize()) {
-        if (simulated && portrait) Surface(color = MaterialTheme.colorScheme.tertiaryContainer) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(stringResource(R.string.sim_camera_badge), modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
-                TextButton(onClick = viewModel::stopSimulatedCamera) { Text(stringResource(R.string.sim_camera_stop)) }
-            }
-        }
-        // Main content area
-        CapturePreviewLayout(portrait = portrait, showControls = showPanel && connectionState is ConnectionState.Connected,
-            previewAspectRatio = if (connectionState is ConnectionState.Connected && roi.width > 0 && roi.height > 0)
-                if (rotation == 90 || rotation == 270) roi.height.toFloat() / roi.width else roi.width.toFloat() / roi.height else null,
-            modifier = Modifier.weight(1f), preview = {
+    ObservatoryCapturePage(
+        portrait = portrait,
+        simulated = simulated,
+        connected = connectionState is ConnectionState.Connected,
+        showControls = showPanel,
+        previewAspectRatio = if (connectionState is ConnectionState.Connected && roi.width > 0 && roi.height > 0)
+            if (rotation == 90 || rotation == 270) roi.height.toFloat() / roi.width else roi.width.toFloat() / roi.height else null,
+        simulateStopEnabled = true,
+        onStopSimulated = viewModel::stopSimulatedCamera,
+        preview = {
             // Preview area
             BoxWithConstraints(
                 modifier = Modifier
@@ -678,7 +679,13 @@ internal fun CaptureWorkspaceScreen(
                     mountConnected = mountConnected,
                     showMountPad = showMountPad,
                     onToggleMountPad = { showMountPad = !showMountPad },
-                    virtualControls = if (virtualInMenu) ({ VirtualObservationMenu(viewModel) }) else null,
+                    virtualControls = if (virtualInMenu && virtualBinding != null) ({
+                        CaptureVirtualObservationMenu(
+                            virtual = virtualBinding.state,
+                            canControl = canControl,
+                            actions = captureActions
+                        )
+                    }) else null,
                     modifier = Modifier.align(Alignment.TopEnd)
                 )
 
@@ -764,7 +771,7 @@ internal fun CaptureWorkspaceScreen(
                             coolingPowerPct = coolingPowerPct.toDouble(),
                             rampStatus = rampStatus,
                         ),
-                        actions = rememberAndroidCaptureActions(viewModel),
+                        actions = captureActions,
                         canControl = canControl,
                         fillWidth = true,
                         captureSettingsOnly = portrait,
@@ -792,8 +799,10 @@ internal fun CaptureWorkspaceScreen(
                     )
                 }
             }
-        }, landscapeCapture = if (!portrait && connectionState is ConnectionState.Connected) recordControls else null)
-
+        },
+        landscapeCapture = if (!portrait && connectionState is ConnectionState.Connected) recordControls else null,
+        portraitCapture = recordControls,
+        feedback = {
         if (hasSpectralRoi && (findingSolarRoi || solarRoiFeedback != null || hasSolarDraft)) {
             Surface(color = MaterialTheme.colorScheme.surfaceVariant) {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
@@ -839,9 +848,8 @@ internal fun CaptureWorkspaceScreen(
                 }
             }
         }
-
-        if (portrait && connectionState is ConnectionState.Connected) recordControls()
-    }
+        }
+    )
 
     if (showFocalLengthDialog) AlertDialog(
         onDismissRequest = { showFocalLengthDialog = false },

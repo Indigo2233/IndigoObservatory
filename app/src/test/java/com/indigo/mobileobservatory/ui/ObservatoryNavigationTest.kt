@@ -263,4 +263,15 @@ class ObservatoryNavigationTest {
         val legacy = listOf("STAR_MAP", "2", "1", "POLAR_ALIGNMENT", "", "")
         assertEquals(POLAR_ALIGNMENT, ObservatoryNavigation.restore(legacy).current)
     }
+
+    @Test fun solarTabChangeOnlyUpdatesTheMatchingOpenSolarPage() {
+        val solar = ObservatoryNavigation().select(TOOLS).open(SOLAR_SCAN, category = "HARDWARE")
+        val page = solar.pages.single()
+        assertEquals(solar, solar.updateSolarTab(page.id + 1, "RECONSTRUCT"))
+        assertEquals(solar, solar.updateSolarTab(page.id, "HARDWARE"))
+        val updated = solar.updateSolarTab(page.id, "RECONSTRUCT")
+        assertEquals(page.copy(category = "RECONSTRUCT"), updated.pages.single())
+        val guided = updated.open(GUIDE)
+        assertEquals(guided, guided.updateSolarTab(page.id, "HISTORY"))
+    }
 }

@@ -318,20 +318,13 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
     CompositionLocalProvider(LocalSettingsExitRegistry provides settingsExits, LocalObservatoryImmersion provides immersion,
         LocalPushCaptureCovered provides (quickDevice != null || (irisEnabled && irisExpanded) ||
             (updateState.promptVisible && updateState.manifest != null))) {
-    BoxWithConstraints(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).testTag("observatory-shell")) {
-        // Classify the capture workspace and the shell from the same measured window on rotation.
-        val portrait = maxWidth < maxHeight
-        // A full-screen picture covers the navigation as well, the rail included.
-        val rail = !immersion.active && !immersion.pictureFullScreen &&
-            (maxWidth >= 600.dp || (maxWidth >= 520.dp && maxWidth > maxHeight))
-        val railLabels = maxWidth >= 600.dp
-        val entries = observatoryNavigationEntries()
-        val selectKey: (String) -> Unit = { select(ObservatoryWorkspace.valueOf(it)) }
-        Row(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Vertical))) {
-            if (rail) ObservatoryNavRail(entries, navigation.workspace.name, selectKey, showLabels = railLabels,
-                contentInsets = WindowInsets.displayCutout.only(WindowInsetsSides.Start))
-            Column(Modifier.weight(1f).fillMaxSize().windowInsetsPadding(WindowInsets.displayCutout.only(
-                if (rail) WindowInsetsSides.End else WindowInsetsSides.Horizontal))) {
+    ObservatoryWorkspaceFrame(
+        workspace = navigation.workspace,
+        onSelect = select,
+        modifier = Modifier.background(MaterialTheme.colorScheme.background).testTag("observatory-shell"),
+        showNavigation = !immersion.active && !immersion.pictureFullScreen,
+        insets = WindowInsets.displayCutout
+    ) { portrait, _, workspaceLabel ->
                 // A full-screen picture covers the whole screen, the device bar
                 // included. The picture has no settings entry of its own.
                 if (!immersion.pictureFullScreen) {
@@ -390,12 +383,7 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
                                             requestOpen(ObservatoryDestination.PLATE_SOLVE, argument, category)
                                         },
                                         onSolarTabSelected = { tab ->
-                                            val current = navigation.pages.lastOrNull()
-                                            if (current != null && current.id == page?.id) {
-                                                navigation = navigation.copy(
-                                                    pages = navigation.pages.dropLast(1) + current.copy(category = tab.name)
-                                                )
-                                            }
+                                            page?.let { navigation = navigation.updateSolarTab(it.id, tab.name) }
                                         },
                                         onCurrentFrameSolve = { file ->
                                             performOpen(ObservatoryDestination.PLATE_SOLVE, file?.absolutePath, "current-frame")
@@ -438,7 +426,7 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
                             stillEnabled = { irisStore.enabled.value },
                             onOpen = { performOpen(ObservatoryDestination.SEQUENCE, null, null) }) else null
                         IrisAssistantOverlay(tools = tools,
-                            screen = entries.first { it.key == navigation.workspace.name }.label,
+                            screen = workspaceLabel,
                             stateContext = {
                                 buildString {
                                     append(irisObservatoryContext(navigation, viewModel, solarScanViewModel))
@@ -504,11 +492,6 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
                             })
                     }
                 }
-                if (!immersion.active && !immersion.pictureFullScreen && !rail) {
-                    ObservatoryBottomBar(entries, navigation.workspace.name, selectKey)
-                }
-            }
-        }
     }
     // Keep emergency motion control above every full-screen task and device sheet.
     if (!(showRoot && navigation.workspace == ObservatoryWorkspace.STAR_MAP && useWebMap) ||

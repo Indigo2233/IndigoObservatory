@@ -4,10 +4,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -24,7 +22,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.staticCompositionLocalOf
+import com.indigo.mobileobservatory.ui.model.ObservatoryMediaItem
+import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -33,28 +35,27 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.indigo.mobileobservatory.remote.shared.resources.*
+import com.indigo.mobileobservatory.ui.components.LocalPreviewFocusMeter
 import com.indigo.mobileobservatory.ui.components.CameraCoolingChart
 import com.indigo.mobileobservatory.ui.components.HistogramChart
-import com.indigo.mobileobservatory.ui.components.NoticeTone
 import com.indigo.mobileobservatory.ui.components.ObservatoryActionButton
-import com.indigo.mobileobservatory.ui.components.ObservatoryBottomBar
+import com.indigo.mobileobservatory.ui.components.ObservatoryWorkspaceFrame
 import com.indigo.mobileobservatory.ui.components.ObservatoryButtonTone
 import com.indigo.mobileobservatory.ui.components.ObservatoryCard
 import com.indigo.mobileobservatory.ui.components.ObservatoryFullscreenImageViewer
-import com.indigo.mobileobservatory.ui.components.ObservatoryNavRail
-import com.indigo.mobileobservatory.ui.components.ObservatoryNotice
 import com.indigo.mobileobservatory.ui.components.ObservatoryPopupBackHandler
 import com.indigo.mobileobservatory.ui.components.ObservatoryStatusBar
 import com.indigo.mobileobservatory.ui.components.ObservatoryStatusChip
 import com.indigo.mobileobservatory.ui.components.ObservatorySubpageHeader
 import com.indigo.mobileobservatory.ui.components.observatoryDeviceStatuses
-import com.indigo.mobileobservatory.ui.components.observatoryNavigationEntries
 import com.indigo.mobileobservatory.ui.model.ObservatoryActions
-import com.indigo.mobileobservatory.ui.model.ObservatoryNavigationActions
-import com.indigo.mobileobservatory.ui.model.ObservatorySessionPhase
 import com.indigo.mobileobservatory.ui.model.ObservatorySessionUi
 import com.indigo.mobileobservatory.ui.navigation.ObservatoryWorkspace
+import com.indigo.mobileobservatory.ui.navigation.ObservatoryDestination
+import com.indigo.mobileobservatory.ui.screens.SolarTab
+import com.indigo.mobileobservatory.stacking.StackMode
 import com.indigo.mobileobservatory.ui.screens.ObservatoryCaptureScreen
+import com.indigo.mobileobservatory.ui.screens.ObservatoryEquipmentSettingsHost
 import com.indigo.mobileobservatory.ui.screens.ObservatoryEquipmentScreen
 import com.indigo.mobileobservatory.ui.screens.ObservatoryGuideScreen
 import com.indigo.mobileobservatory.ui.screens.ObservatoryMediaDetailScreen
@@ -67,25 +68,16 @@ import com.indigo.mobileobservatory.ui.screens.ObservatorySequenceScreen
 import com.indigo.mobileobservatory.ui.screens.ObservatorySolarScanScreen
 import com.indigo.mobileobservatory.ui.screens.ObservatoryStackScreen
 import com.indigo.mobileobservatory.ui.screens.ObservatoryStarMapScreen
+import com.indigo.mobileobservatory.ui.screens.starMapConnectedOptics
+import com.indigo.mobileobservatory.ui.screens.ObservatoryTargetLibraryDialog
 import com.indigo.mobileobservatory.ui.screens.ObservatoryToolsScreen
 import com.indigo.mobileobservatory.ui.theme.MobileObservatoryTheme
 import com.indigo.mobileobservatory.ui.theme.ObservatoryTheme
 import kotlinx.coroutines.delay
 import org.jetbrains.compose.resources.stringResource
 
-private enum class RemoteToolPage {
-    SEQUENCE,
-    GUIDE,
-    STACK,
-    PLATE_SOLVE,
-    POLAR_SOLVE,
-    SOLAR_SCAN
-}
-
-private enum class RemoteOverlayPage {
-    PREPARATION,
-    POINTING_CALIBRATION
-}
+typealias RemoteEditorSlot = @Composable (RemoteWorkspaceController, ObservatoryMediaItem, () -> Unit) -> Unit
+val LocalRemoteEditorSlot = staticCompositionLocalOf<RemoteEditorSlot?> { null }
 
 @Composable
 fun RemoteWorkspaceApp(
@@ -145,330 +137,246 @@ private fun RemoteWorkspaceContent(
     onToggleRedNight: (Boolean) -> Unit
 ) {
     val state by controller.state.collectWorkspaceInput()
-    val session = remember(state) { state.toObservatorySessionUi(includePreviews = false) }
+    val postStackAvailable = LocalRemotePostStackSlot.current != null
+    val editor = LocalRemoteEditorSlot.current
+    val session = remember(state, postStackAvailable, editor != null) {
+        val model = state.toObservatorySessionUi(includePreviews = false)
+        model.copy(media = model.media.copy(
+            canPostStack = postStackAvailable && state.canControl,
+            canEdit = editor != null && state.canControl,
+            postStackKinds = setOf("SER", "PSER")
+        ))
+    }
     val authority = state.snapshot?.control?.epoch
-    var workspaceName by rememberSaveable { mutableStateOf(ObservatoryWorkspace.CAPTURE.name) }
-    var showSettings by rememberSaveable { mutableStateOf(false) }
-    var toolName by rememberSaveable { mutableStateOf<String?>(null) }
-    var overlayName by rememberSaveable { mutableStateOf<String?>(null) }
-    var toolOrigin by rememberSaveable { mutableStateOf<String?>(null) }
-    var exposure by remember(state.connectedAtMs, authority, state.isController) {
-        mutableStateOf<com.indigo.mobileobservatory.ui.model.ObservatoryExposureFrame?>(null)
-    }
-    var plateFile by remember(state.connectedAtMs, authority, state.isController) {
-        mutableStateOf<Pair<String, String>?>(null)
-    }
-    var equipmentDeviceKey by rememberSaveable { mutableStateOf<String?>(null) }
-    var selectedMediaItem by remember(state.connectedAtMs, authority, state.isController) { mutableStateOf<com.indigo.mobileobservatory.ui.model.ObservatoryMediaItem?>(null) }
-    var fullscreenPreview by remember(state.connectedAtMs, authority, state.isController) { mutableStateOf<ImageBitmap?>(null) }
-    val workspace = ObservatoryWorkspace.entries.firstOrNull { it.name == workspaceName }
-        ?: ObservatoryWorkspace.CAPTURE
-    val tool = toolName?.let { name -> RemoteToolPage.entries.firstOrNull { it.name == name } }
-    val overlay = overlayName?.let { name -> RemoteOverlayPage.entries.firstOrNull { it.name == name } }
-    val entries = observatoryNavigationEntries()
-
-    fun clearTransientPages() {
-        showSettings = false
-        toolName = null
-        overlayName = null
-        selectedMediaItem = null
-        fullscreenPreview = null
-        toolOrigin = null
-        plateFile = null
-        exposure = null
-        equipmentDeviceKey = null
-    }
-
-    fun selectWorkspace(next: ObservatoryWorkspace) {
-        clearTransientPages()
-        workspaceName = next.name
-    }
-
-    fun openTool(page: RemoteToolPage) {
-        // Keep the actual caller (including a media detail selection) until Back.
-        if (toolName == null) toolOrigin = workspaceName
-        showSettings = false
-        fullscreenPreview = null
-        plateFile = null
-        exposure = null
-        workspaceName = ObservatoryWorkspace.TOOLS.name
-        toolName = page.name
-    }
-
-    val navigation = remember(controller, state.connectedAtMs, authority, state.isController, workspace) {
-        object : ObservatoryNavigationActions {
-            override fun openStarMap() = selectWorkspace(ObservatoryWorkspace.STAR_MAP)
-            override fun openCapture() = selectWorkspace(ObservatoryWorkspace.CAPTURE)
-            override fun openMedia() = selectWorkspace(ObservatoryWorkspace.MEDIA)
-            override fun openEquipment() = selectWorkspace(ObservatoryWorkspace.EQUIPMENT)
-            override fun openTools() = selectWorkspace(ObservatoryWorkspace.TOOLS)
-            override fun openTargetLibrary() = selectWorkspace(ObservatoryWorkspace.STAR_MAP)
-            override fun openPreparation() {
-                selectWorkspace(ObservatoryWorkspace.STAR_MAP)
-                overlayName = RemoteOverlayPage.PREPARATION.name
-            }
-            override fun openPointingCalibration() {
-                selectWorkspace(ObservatoryWorkspace.STAR_MAP)
-                overlayName = RemoteOverlayPage.POINTING_CALIBRATION.name
-            }
-            override fun openPlateSolve() = openTool(RemoteToolPage.PLATE_SOLVE)
-            override fun openPlateSolveFile(fileId: String, name: String) {
-                openTool(RemoteToolPage.PLATE_SOLVE)
-                plateFile = fileId to name
-            }
-            override fun openPolarSolve() = openTool(RemoteToolPage.POLAR_SOLVE)
-            override fun openGuide() = openTool(RemoteToolPage.GUIDE)
-            override fun openSequence() = openTool(RemoteToolPage.SEQUENCE)
-            override fun openLiveStack() = openTool(RemoteToolPage.STACK)
-            override fun openPostStack() = openTool(RemoteToolPage.STACK)
-            override fun openSolarScan() = openTool(RemoteToolPage.SOLAR_SCAN)
-            override fun openMediaItem(item: com.indigo.mobileobservatory.ui.model.ObservatoryMediaItem) {
-                selectWorkspace(ObservatoryWorkspace.MEDIA)
-                selectedMediaItem = item
-            }
-            override fun closePage() {
-                when {
-                    fullscreenPreview != null -> fullscreenPreview = null
-                    showSettings -> showSettings = false
-                    exposure != null -> exposure = null
-                    toolName != null -> {
-                        workspaceName = toolOrigin ?: ObservatoryWorkspace.TOOLS.name
-                        toolName = null
-                        toolOrigin = null
-                        plateFile = null
-                    }
-                    selectedMediaItem != null -> selectedMediaItem = null
-                    overlayName != null -> overlayName = null
-                    workspace != ObservatoryWorkspace.CAPTURE -> selectWorkspace(ObservatoryWorkspace.CAPTURE)
-                }
-            }
+    // The state holder is scoped to a single grant, outside Android saved instance state.
+    key(controller, state.connectedAtMs, authority, state.isController) {
+        val focusMeter = controller.focusMeter.takeIf {
+            state.canControl && state.snapshot?.supports("camera.preview.focus") == true
         }
-    }
-
-    val actions = remember(controller, navigation) {
-        remoteObservatoryActions(controller, navigation)
-    }
-    ObservatoryPopupBackHandler(
-        enabled = fullscreenPreview != null || selectedMediaItem != null ||
-            showSettings || toolName != null || overlayName != null
-    ) {
-        navigation.closePage()
-    }
-
-    BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-    ) {
-        val rail = maxWidth >= 600.dp || (maxWidth >= 520.dp && maxWidth > maxHeight)
-        val railLabels = maxWidth >= 600.dp
-        val wideLayout = maxWidth >= 600.dp
-        val portrait = !rail && maxHeight >= maxWidth
-        val devices = observatoryDeviceStatuses(session)
-        Column(Modifier.fillMaxSize()) {
-            ObservatoryStatusBar(
-                devices = devices,
-                redNightMode = redNightMode,
-                onToggleRedNight = onToggleRedNight,
-                onOpenSettings = {
-                    if (state.snapshot != null) {
-                        showSettings = !showSettings
-                    }
-                },
-                onDeviceClick = { status ->
-                    when (status.key) {
-                        "camera", "guide", "cooler" -> selectWorkspace(ObservatoryWorkspace.CAPTURE)
-                        "mount" -> {
-                            selectWorkspace(ObservatoryWorkspace.EQUIPMENT)
-                            equipmentDeviceKey = "mount"
-                        }
-                        else -> selectWorkspace(ObservatoryWorkspace.EQUIPMENT)
-                    }
-                }
-            )
-            if (state.snapshot != null) {
-                ConnectionStrip(
-                    state = state,
-                    session = session,
-                    controller = controller,
-                    onClose = onClose
+        val equipmentSettingsHost = rememberRemoteEquipmentSettingsHost(controller)
+        CompositionLocalProvider(LocalSaveableStateRegistry provides null, LocalPreviewFocusMeter provides focusMeter) {
+            val savedPages = rememberSaveableStateHolder()
+            val navigation = remember {
+                RemoteWorkspaceNavigation(
+                    discardPage = { savedPages.removeState("page-$it") },
+                    leavePage = controller::releaseHeldMotion
                 )
             }
-            if (state.phase == RemoteConnectionPhase.RECONNECTING) {
-                Surface(color = MaterialTheme.colorScheme.tertiaryContainer) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            controller.state.collectRemote { it.message }.value ?: stringResource(Res.string.observatory_connection_reconnecting),
-                            color = MaterialTheme.colorScheme.onTertiaryContainer,
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.weight(1f)
-                        )
-                        ObservatoryActionButton(
-                            text = stringResource(Res.string.observatory_retry),
-                            onClick = actions.control::reconnect,
-                            modifier = Modifier.width(84.dp)
+            val actions = remember(navigation) { remoteObservatoryActions(controller, navigation) }
+            val stack = navigation.stack
+            val page = stack.pages.lastOrNull()
+            val screenKey = if (stack.current == null) "workspace-${stack.workspace.name}" else "page-${page?.id}"
+            ObservatoryPopupBackHandler(
+                enabled = navigation.fullscreen != null || stack.canGoBack,
+                onBack = navigation::closePage
+            )
+            Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+                ObservatoryWorkspaceFrame(
+                    workspace = stack.workspace,
+                    onSelect = navigation::select,
+                    showNavigation = state.snapshot != null
+                ) { portrait, wideLayout, _ ->
+                    ObservatoryStatusBar(
+                        devices = observatoryDeviceStatuses(session),
+                        redNightMode = redNightMode,
+                        onToggleRedNight = onToggleRedNight,
+                        onOpenSettings = { if (state.snapshot != null) navigation.toggleSettings() },
+                        onDeviceClick = { status ->
+                            when (status.key) {
+                                "guide" -> navigation.openGuide()
+                                "camera", "cooler" -> navigation.openCapture()
+                                else -> navigation.openDevice(remoteEquipmentDeviceKey(status.key))
+                            }
+                        }
+                    )
+                    if (state.snapshot != null) {
+                        ConnectionStrip(
+                            state = state,
+                            session = session,
+                            controller = controller,
+                            onClose = onClose
                         )
                     }
-                }
-            }
+                    if (state.phase == RemoteConnectionPhase.RECONNECTING) {
+                        Surface(color = MaterialTheme.colorScheme.tertiaryContainer) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    controller.state.collectRemote { it.message }.value ?: stringResource(Res.string.observatory_connection_reconnecting),
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                ObservatoryActionButton(
+                                    text = stringResource(Res.string.observatory_retry),
+                                    onClick = actions.control::reconnect,
+                                    modifier = Modifier.width(84.dp)
+                                )
+                            }
+                        }
+                    }
 
-            Row(Modifier.weight(1f).fillMaxWidth()) {
-                if (rail && state.snapshot != null) {
-                    ObservatoryNavRail(
-                        entries = entries,
-                        selectedKey = workspace.name,
-                        onSelect = { key ->
-                            ObservatoryWorkspace.entries.firstOrNull { it.name == key }?.let(::selectWorkspace)
-                        },
-                        showLabels = railLabels
-                    )
-                }
-                Column(Modifier.weight(1f).fillMaxHeight()) {
                     Box(Modifier.weight(1f).fillMaxWidth()) {
-                        when {
-                            state.snapshot == null -> RemoteDisconnectedContent(
-                                state = state,
-                                controller = controller,
-                                showConnectionControls = showConnectionControls,
-                                onClose = onClose
-                            )
-                            showSettings -> ScrollablePage {
-                                RemoteHostSettingsPanel(
+                        savedPages.SaveableStateProvider(screenKey) {
+                            val destination = stack.current
+                            when {
+                                state.snapshot == null -> RemoteDisconnectedContent(
                                     state = state,
-                                    snapshot = state.snapshot!!,
-                                    session = session,
                                     controller = controller,
-                                    onBack = { showSettings = false }
+                                    showConnectionControls = showConnectionControls,
+                                    onClose = onClose
                                 )
-                            }
-                            selectedMediaItem != null && workspace == ObservatoryWorkspace.MEDIA -> ScrollablePage {
-                                val preview by controller.state.collectRemote { it.mediaPreview }
-                                ObservatoryMediaDetailScreen(
-                                    state = session.copy(mediaPreview = preview?.toMediaPreviewUi()),
-                                    item = selectedMediaItem!!,
-                                    actions = actions,
-                                    onOpenFullscreen = { fullscreenPreview = it }
-                                )
-                            }
-                            overlay != null && tool == null -> ScrollablePage {
-                                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    ObservatorySubpageHeader(
-                                        title = when (overlay) {
-                                            RemoteOverlayPage.PREPARATION ->
-                                                stringResource(Res.string.observatory_sky_prepare)
-                                            RemoteOverlayPage.POINTING_CALIBRATION ->
-                                                stringResource(Res.string.observatory_sky_calibration)
-                                        },
-                                        onBack = { overlayName = null }
-                                    )
-                                    when (overlay) {
-                                        RemoteOverlayPage.PREPARATION -> ObservatoryPreparationScreen(
-                                            state = session,
-                                            actions = actions
-                                        )
-                                        RemoteOverlayPage.POINTING_CALIBRATION ->
-                                            ObservatoryPointingCalibrationScreen(
-                                                state = session,
-                                                actions = actions
-                                            )
-                                    }
-                                }
-                            }
-                            workspace == ObservatoryWorkspace.TOOLS && tool == RemoteToolPage.POLAR_SOLVE ->
-                                ObservatoryPolarSolveScreen(
-                                    state = session, actions = actions, onSelectPreview = controller::selectStackPreview,
-                                    preview = { controller.state.collectRemote { it.preview?.takeIf { frame -> frame.kind == "main" }?.bitmap }.value }
-                                )
-                            workspace == ObservatoryWorkspace.TOOLS && tool == RemoteToolPage.GUIDE ->
-                                ObservatoryGuideScreen(
-                                    state = session, actions = actions, portrait = portrait,
-                                    preview = { controller.state.collectRemote { it.guidePreview?.bitmap }.value },
-                                    visuals = {
-                                        controller.state.collectRemote {
-                                            if (it.canControl) it.snapshot?.guide?.visuals else null
-                                        }.value
-                                    }
-                                )
-                            workspace == ObservatoryWorkspace.TOOLS && tool == RemoteToolPage.SOLAR_SCAN ->
-                                ObservatorySolarScanScreen(
-                                    state = session, actions = actions,
-                                    hasPreview = controller.state.collectRemote { it.preview?.kind == "main" }.value,
-                                    onSelectPreview = controller::selectStackPreview,
-                                    preview = { controller.state.collectRemote { it.preview?.takeIf { frame -> frame.kind == "main" }?.bitmap }.value }
-                                )
-                            workspace == ObservatoryWorkspace.TOOLS && tool != null -> ScrollablePage {
-                                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    ObservatorySubpageHeader(
-                                        title = remoteToolTitle(tool),
+                                destination == ObservatoryDestination.SETTINGS -> ScrollablePage {
+                                    RemoteHostSettingsPanel(
+                                        state = state,
+                                        snapshot = state.snapshot!!,
+                                        session = session,
+                                        controller = controller,
                                         onBack = navigation::closePage
                                     )
-                                    RemoteToolPageContent(
-                                        page = tool,
-                                        state = session,
+                                }
+                                destination == ObservatoryDestination.TARGETS ->
+                                    ObservatoryTargetLibraryDialog(
+                                        targets = session.targets.catalog,
+                                        selectedId = session.targets.selected?.id,
+                                        showSequenceActions = session.canControl && session.capabilities.sequence,
+                                        onSelect = { target ->
+                                            if (session.canControl) actions.mount.selectTarget(target)
+                                            navigation.closePage()
+                                        },
+                                        onAddToSequence = actions.tasks::addToSequence,
+                                        onDismiss = navigation::closePage
+                                    )
+                                destination == ObservatoryDestination.PLAYER && page?.category == "edit" &&
+                                    editor != null -> editor(controller, checkNotNull(navigation.item), navigation::closePage)
+                                destination == ObservatoryDestination.PLAYER -> ScrollablePage {
+                                    DisposableEffect(page?.id) { onDispose { controller.clearMediaPreview() } }
+                                    val preview by controller.state.collectRemote { it.mediaPreview }
+                                    ObservatoryMediaDetailScreen(
+                                        state = session.copy(mediaPreview = preview?.toMediaPreviewUi()),
+                                        item = checkNotNull(navigation.item),
                                         actions = actions,
-                                        portrait = portrait,
-                                        plateFile = plateFile,
-                                        onOpenFrame = { exposure = it },
-                                        onFullscreen = { fullscreenPreview = it },
-                                        controller = controller
+                                        onOpenFullscreen = { navigation.fullscreen = it }
                                     )
                                 }
-                            }
-                            else -> WorkspaceRoot(
-                                workspace = workspace,
-                                state = session,
-                                actions = actions,
-                                portrait = portrait,
-                                wideLayout = wideLayout,
-                                controller = controller,
-                                initialEquipmentDevice = equipmentDeviceKey,
-                                onEquipmentDeviceHandled = { equipmentDeviceKey = null },
-                                onOpenFullscreen = { fullscreenPreview = it },
-                                onSelectTool = { openTool(it) }
-                            )
-                        }
-                        // Keep the file, edited optics and scroll position alive underneath the map.
-                        if (!showSettings && tool == RemoteToolPage.PLATE_SOLVE && state.isController) {
-                            exposure?.let { frame ->
-                                Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-                                    ObservatorySubpageHeader(title = stringResource(Res.string.solved_framing_frame),
-                                        onBack = { exposure = null })
-                                    ObservatoryStarMapScreen(session, actions, Modifier.weight(1f), exposure = frame)
+                                destination == ObservatoryDestination.PREPARATION ||
+                                    destination == ObservatoryDestination.POINTING_SETUP -> ScrollablePage {
+                                    val preparation = destination == ObservatoryDestination.PREPARATION
+                                    ObservatorySubpageHeader(
+                                        title = stringResource(if (preparation) Res.string.observatory_sky_prepare
+                                            else Res.string.observatory_sky_calibration),
+                                        onBack = navigation::closePage
+                                    )
+                                    if (preparation) ObservatoryPreparationScreen(session, actions)
+                                    else ObservatoryPointingCalibrationScreen(session, actions)
                                 }
+                                destination == ObservatoryDestination.SOLVED_FRAMING -> Column(Modifier.fillMaxSize()) {
+                                    ObservatorySubpageHeader(title = stringResource(Res.string.solved_framing_frame),
+                                        onBack = navigation::closePage)
+                                    ObservatoryStarMapScreen(
+                                        state = session,
+                                        actions = actions,
+                                        modifier = Modifier.weight(1f),
+                                        exposure = navigation.exposure,
+                                        optics = session.starMapConnectedOptics(
+                                            stringResource(Res.string.connected_camera_sensor)
+                                        )
+                                    )
+                                }
+                                destination == ObservatoryDestination.POLAR_ALIGNMENT ->
+                                    ObservatoryPolarSolveScreen(
+                                        state = session, actions = actions, onSelectPreview = controller::selectStackPreview,
+                                        preview = { controller.state.collectRemote { it.preview?.takeIf { frame -> frame.kind == "main" }?.bitmap }.value }
+                                    )
+                                destination == ObservatoryDestination.GUIDE ->
+                                    ObservatoryGuideScreen(
+                                        state = session, actions = actions, portrait = portrait,
+                                        preview = { controller.state.collectRemote { it.guidePreview?.bitmap }.value },
+                                        visuals = {
+                                            controller.state.collectRemote {
+                                                if (it.canControl) it.snapshot?.guide?.visuals else null
+                                            }.value
+                                        }
+                                    )
+                                destination == ObservatoryDestination.SOLAR_SCAN ->
+                                    ObservatorySolarScanScreen(
+                                        selectedTab = SolarTab.entries.firstOrNull { it.name == page?.category } ?: SolarTab.HARDWARE,
+                                        onTabSelected = { tab -> page?.let { navigation.selectSolarTab(it.id, tab) } },
+                                        state = session, actions = actions,
+                                        hasPreview = controller.state.collectRemote { it.preview?.kind == "main" }.value,
+                                        onSelectPreview = controller::selectStackPreview,
+                                        preview = { controller.state.collectRemote { it.preview?.takeIf { frame -> frame.kind == "main" }?.bitmap }.value }
+                                    )
+                                destination == ObservatoryDestination.STACK &&
+                                    page?.argument == StackMode.PLANETARY.name -> {
+                                    val source = navigation.item
+                                    key(source?.id) {
+                                        RemotePostStackEntry(
+                                            controller = controller, state = session, onBack = navigation::closePage,
+                                            sourceFileId = source?.id, sourceName = source?.name, sourceItem = source,
+                                            origin = when {
+                                                source == null -> RemotePostStackOrigin.TOOL
+                                                stack.pages.dropLast(1).lastOrNull()?.destination == ObservatoryDestination.PLAYER ->
+                                                    RemotePostStackOrigin.MEDIA_DETAIL
+                                                else -> RemotePostStackOrigin.MEDIA
+                                            }
+                                        )
+                                    }
+                                }
+                                destination != null -> ScrollablePage {
+                                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                        ObservatorySubpageHeader(
+                                            title = remoteToolTitle(destination),
+                                            onBack = navigation::closePage
+                                        )
+                                        RemoteToolPageContent(
+                                            page = destination,
+                                            state = session,
+                                            actions = actions,
+                                            plateFile = page?.argument?.let { it to page.category.orEmpty() },
+                                            onOpenFrame = navigation::showFraming,
+                                            onFullscreen = { navigation.fullscreen = it },
+                                            controller = controller
+                                        )
+                                    }
+                                }
+                                else -> WorkspaceRoot(
+                                    workspace = stack.workspace,
+                                    state = session,
+                                    actions = actions,
+                                    portrait = portrait,
+                                    wideLayout = wideLayout,
+                                    controller = controller,
+                                    equipmentSettingsHost = equipmentSettingsHost,
+                                    initialEquipmentDevice = navigation.equipmentKey,
+                                    onEquipmentDeviceHandled = { navigation.equipmentKey = null },
+                                    onOpenFullscreen = { navigation.fullscreen = it },
+                                    onOpenSolarReconstruction = navigation::openSolarReconstruction
+                                )
                             }
                         }
-                    }
-                    if (!rail && state.snapshot != null) {
-                        ObservatoryBottomBar(
-                            entries = entries,
-                            selectedKey = workspace.name,
-                            onSelect = { key ->
-                                ObservatoryWorkspace.entries.firstOrNull { it.name == key }?.let(::selectWorkspace)
-                            }
-                        )
                     }
                 }
+                RemoteFeedbackOverlay(
+                    controller,
+                    Modifier.align(Alignment.TopCenter).fillMaxWidth()
+                        .padding(top = 56.dp, start = 12.dp, end = 12.dp).zIndex(3f)
+                )
+                navigation.fullscreen?.let { image ->
+                    ObservatoryFullscreenImageViewer(
+                        image = image,
+                        onDismiss = { navigation.fullscreen = null },
+                        rotateDescription = stringResource(Res.string.observatory_rotate),
+                        closeDescription = stringResource(Res.string.observatory_close),
+                        modifier = Modifier.fillMaxSize().zIndex(2f)
+                    )
+                }
             }
-        }
-        RemoteFeedbackOverlay(
-            controller,
-            Modifier.align(Alignment.TopCenter).fillMaxWidth()
-                .padding(top = 56.dp, start = 12.dp, end = 12.dp).zIndex(3f)
-        )
-        fullscreenPreview?.let { image ->
-            ObservatoryFullscreenImageViewer(
-                image = image,
-                onDismiss = { fullscreenPreview = null },
-                rotateDescription = stringResource(Res.string.observatory_rotate),
-                closeDescription = stringResource(Res.string.observatory_close),
-                modifier = Modifier.fillMaxSize().zIndex(2f)
-            )
         }
     }
 }
@@ -495,16 +403,20 @@ private fun WorkspaceRoot(
     portrait: Boolean,
     wideLayout: Boolean,
     controller: RemoteWorkspaceController,
+    equipmentSettingsHost: ObservatoryEquipmentSettingsHost,
     initialEquipmentDevice: String?,
     onEquipmentDeviceHandled: () -> Unit,
     onOpenFullscreen: (ImageBitmap) -> Unit,
-    onSelectTool: (RemoteToolPage) -> Unit
+    onOpenSolarReconstruction: () -> Unit
 ) {
     if (workspace == ObservatoryWorkspace.STAR_MAP) {
         ObservatoryStarMapScreen(
             state = state,
             actions = actions,
-            modifier = Modifier.fillMaxSize().testTag("star-map-workspace")
+            modifier = Modifier.fillMaxSize().testTag("star-map-workspace"),
+            optics = state.starMapConnectedOptics(
+                stringResource(Res.string.connected_camera_sensor)
+            )
         )
         return
     }
@@ -536,6 +448,7 @@ private fun WorkspaceRoot(
                     CameraCoolingChart(history)
                 },
                 onOpenFullscreen = onOpenFullscreen,
+                onOpenSolarReconstruction = onOpenSolarReconstruction,
                 modifier = Modifier.fillMaxSize()
             )
         } else {
@@ -551,12 +464,15 @@ private fun WorkspaceRoot(
                     ObservatoryWorkspace.EQUIPMENT -> ObservatoryEquipmentScreen(
                         state = state,
                         actions = actions,
+                        deviceSettingsHost = equipmentSettingsHost,
                         initialDeviceKey = initialEquipmentDevice,
                         onInitialDeviceKeyConsumed = onEquipmentDeviceHandled,
                         modifier = Modifier.fillMaxWidth()
                     )
                     ObservatoryWorkspace.TOOLS -> {
                         val unavailable = buildSet {
+                            // The Tools route carries no Host file, so only the local slot is required.
+                            if (LocalRemotePostStackSlot.current == null) add("post_stack")
                             if (!state.capabilities.liveStack) add("live_stack")
                             if (!state.capabilities.sequence) add("sequence")
                             if (!state.capabilities.solarScan) add("solar_scan")
@@ -565,15 +481,15 @@ private fun WorkspaceRoot(
                             if (!state.capabilities.guide) add("guide")
                         }
                         ObservatoryToolsScreen(
-                            onOpenPlateSolve = { onSelectTool(RemoteToolPage.PLATE_SOLVE) },
-                            onOpenPolarAlignment = { onSelectTool(RemoteToolPage.POLAR_SOLVE) },
-                            onOpenGuide = { onSelectTool(RemoteToolPage.GUIDE) },
+                            onOpenPlateSolve = actions.navigation::openPlateSolve,
+                            onOpenPolarAlignment = actions.navigation::openPolarSolve,
+                            onOpenGuide = actions.navigation::openGuide,
                             onOpenPlayer = actions.navigation::openMedia,
                             showSequenceEntry = state.capabilities.sequence,
-                            onOpenSequence = { onSelectTool(RemoteToolPage.SEQUENCE) },
-                            onOpenStacking = { onSelectTool(RemoteToolPage.STACK) },
-                            onOpenLiveStacking = { onSelectTool(RemoteToolPage.STACK) },
-                            onOpenSolarScan = { onSelectTool(RemoteToolPage.SOLAR_SCAN) },
+                            onOpenSequence = actions.navigation::openSequence,
+                            onOpenStacking = actions.navigation::openPostStack,
+                            onOpenLiveStacking = actions.navigation::openLiveStack,
+                            onOpenSolarScan = actions.navigation::openSolarScan,
                             unavailableKeys = unavailable,
                             wideLayout = wideLayout,
                             showTitle = true,
@@ -595,19 +511,17 @@ private fun WorkspaceRoot(
 
 @Composable
 private fun RemoteToolPageContent(
-    page: RemoteToolPage,
+    page: ObservatoryDestination,
     state: ObservatorySessionUi,
     actions: ObservatoryActions,
-    portrait: Boolean,
     plateFile: Pair<String, String>?,
     onOpenFrame: (com.indigo.mobileobservatory.ui.model.ObservatoryExposureFrame) -> Unit,
     onFullscreen: (ImageBitmap) -> Unit,
     controller: RemoteWorkspaceController
 ) {
     when (page) {
-        RemoteToolPage.SEQUENCE -> ObservatorySequenceScreen(state = state, actions = actions)
-        RemoteToolPage.GUIDE -> Unit // The guide workbench owns its viewport and back action.
-        RemoteToolPage.STACK -> ObservatoryStackScreen(
+        ObservatoryDestination.SEQUENCE -> ObservatorySequenceScreen(state = state, actions = actions)
+        ObservatoryDestination.STACK -> ObservatoryStackScreen(
             state = state,
             actions = actions,
             onSelectPreview = controller::selectStackPreview,
@@ -617,27 +531,27 @@ private fun RemoteToolPageContent(
             },
             preview = { controller.state.collectRemote { it.preview?.bitmap }.value }
         )
-        RemoteToolPage.PLATE_SOLVE -> ObservatoryPlateSolveScreen(
+        ObservatoryDestination.PLATE_SOLVE -> ObservatoryPlateSolveScreen(
             state = state,
             actions = actions,
             initialFileId = plateFile?.first,
             initialFileName = plateFile?.second,
             onOpenFrame = onOpenFrame
         )
-        RemoteToolPage.POLAR_SOLVE -> Unit // Full-height workbench above
-        RemoteToolPage.SOLAR_SCAN -> Unit // Hardware preview and controls own their scroll state.
+        else -> error("Unsupported tool: $page")
     }
 }
 
 @Composable
-private fun remoteToolTitle(page: RemoteToolPage): String = stringResource(
+private fun remoteToolTitle(page: ObservatoryDestination): String = stringResource(
     when (page) {
-        RemoteToolPage.SEQUENCE -> Res.string.observatory_tool_sequence
-        RemoteToolPage.GUIDE -> Res.string.observatory_tool_guiding
-        RemoteToolPage.STACK -> Res.string.observatory_tool_live_stack
-        RemoteToolPage.PLATE_SOLVE -> Res.string.observatory_tool_plate_solve
-        RemoteToolPage.POLAR_SOLVE -> Res.string.observatory_tool_polar_alignment
-        RemoteToolPage.SOLAR_SCAN -> Res.string.observatory_tool_solar_scan
+        ObservatoryDestination.SEQUENCE -> Res.string.observatory_tool_sequence
+        ObservatoryDestination.GUIDE -> Res.string.observatory_tool_guiding
+        ObservatoryDestination.STACK -> Res.string.observatory_tool_live_stack
+        ObservatoryDestination.PLATE_SOLVE -> Res.string.observatory_tool_plate_solve
+        ObservatoryDestination.POLAR_ALIGNMENT -> Res.string.observatory_tool_polar_alignment
+        ObservatoryDestination.SOLAR_SCAN -> Res.string.observatory_tool_solar_scan
+        else -> error("Unsupported tool: $page")
     }
 )
 

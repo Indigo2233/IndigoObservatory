@@ -140,22 +140,28 @@ class ObservingUiWiringTest {
             "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/StarMapHud.kt"
         )
         val sheet = read(
-            "src/main/java/com/indigo/mobileobservatory/ui/screens/StarMapFovSheet.kt"
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/StarMapFovSheet.kt"
         )
         val camera = read(
             "src/main/java/com/indigo/mobileobservatory/ui/screens/StarMapScreen.kt"
         )
+        val opticsSheet = read(
+            "src/main/java/com/indigo/mobileobservatory/ui/screens/PointingOpticsConfigurationSheet.kt"
+        )
+        assertFalse(File("src/main/java/com/indigo/mobileobservatory/ui/screens/StarMapFovSheet.kt").exists())
+        assertTrue(camera.contains("StarMapFovSheet("))
+        assertTrue(opticsSheet.contains("StarMapFovSheet("))
         assertTrue(hud.contains("Res.string.star_map_train_primary"))
         assertTrue(hud.contains("Res.string.star_map_train_secondary"))
         assertTrue(hud.contains("onActiveTrainChange"))
         assertTrue(sheet.contains("onEditingTrainChange"))
-        assertTrue(sheet.contains("R.string.star_map_train_primary"))
-        assertTrue(sheet.contains("R.string.star_map_train_secondary"))
-        assertTrue(sheet.contains("R.string.fov_equipment_name"))
-        assertTrue(sheet.contains("R.string.fov_named_telescope"))
-        assertTrue(sheet.contains("R.string.fov_named_eyepiece"))
-        assertTrue(sheet.contains("R.string.fov_add_equipment"))
-        assertTrue(sheet.contains("R.string.fov_delete_equipment"))
+        assertTrue(sheet.contains("Res.string.star_map_train_primary"))
+        assertTrue(sheet.contains("Res.string.star_map_train_secondary"))
+        assertTrue(sheet.contains("Res.string.fov_equipment_name"))
+        assertTrue(sheet.contains("Res.string.fov_named_telescope"))
+        assertTrue(sheet.contains("Res.string.fov_named_eyepiece"))
+        assertTrue(sheet.contains("Res.string.fov_add_equipment"))
+        assertTrue(sheet.contains("Res.string.fov_delete_equipment"))
         assertTrue(sheet.contains("onTelescopesChange"))
         assertTrue(sheet.contains("onEyepiecesChange"))
         assertTrue(sheet.contains("onCamerasChange"))
@@ -169,6 +175,42 @@ class ObservingUiWiringTest {
         assertTrue(camera.contains("maybeWritePlateFocalLength("))
         assertTrue(camera.contains("StarMapOpticsPrefs.loadPrimary"))
         assertTrue(camera.contains("star_map_secondary_fov_mode"))
+    }
+
+    @Test
+    fun starMapTimeAndPlatformAdapterUseSharedImplementations() {
+        val native = read("src/main/java/com/indigo/mobileobservatory/ui/screens/StarMapScreen.kt")
+        val shared = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/ObservatoryStarMapScreen.kt"
+        )
+        val timeDialog = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/StarMapTimeDialog.kt"
+        )
+        val adapter = read(
+            "src/main/java/com/indigo/mobileobservatory/ui/screens/AndroidStarMapPlatformAdapter.kt"
+        )
+        val searchDialog = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/StarMapSearchDialog.kt"
+        )
+        val targetCard = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/StarMapTargetCard.kt"
+        )
+        val mainActivity = read("src/main/java/com/indigo/mobileobservatory/MainActivity.kt")
+        assertTrue(timeDialog.contains("fun StarMapTimeDialog("))
+        assertTrue(native.contains("StarMapTimeDialog("))
+        assertTrue(shared.contains("StarMapTimeDialog("))
+        assertTrue(shared.contains("StarMapFovSheet("))
+        assertTrue(searchDialog.contains("fun StarMapSearchDialog("))
+        assertTrue(native.contains("StarMapSearchDialog("))
+        assertTrue(shared.contains("StarMapSearchDialog("))
+        assertTrue(targetCard.contains("fun StarMapTargetCard("))
+        assertTrue(native.contains("StarMapPage("))
+        assertTrue(shared.contains("StarMapPage("))
+        assertTrue(adapter.contains("StarMapPhoneOrientation"))
+        assertTrue(adapter.contains("fun ProvideAndroidStarMapPlatform("))
+        assertTrue(adapter.contains("LocalContext.current.applicationContext"))
+        assertFalse(adapter.contains("private val activity"))
+        assertTrue(mainActivity.contains("ProvideAndroidStarMapPlatform {"))
     }
 
     @Test
@@ -193,13 +235,18 @@ class ObservingUiWiringTest {
         val hud = read(
             "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/StarMapHud.kt"
         )
-        assertTrue(starMap.contains("StarMapCornerControls("))
-        assertTrue(starMap.contains("StarMapCornerPanel.NONE"))
+        val page = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/StarMapPage.kt"
+        )
+        assertTrue(starMap.contains("StarMapPage("))
+        assertTrue(page.contains("StarMapCornerControls("))
+        assertTrue(page.contains("StarMapCornerPanel.NONE"))
         assertTrue(starMap.contains("if (!overlaysVisible) interaction = interaction.copy(panel = StarMapCornerPanel.NONE)"))
-        assertTrue(starMap.contains("BoxWithConstraints("))
-        assertTrue(starMap.contains("Arrangement.SpaceBetween"))
-        assertTrue(starMap.contains("val panelMax = minOf(360.dp, maxWidth - 16.dp)"))
-        assertTrue(starMap.contains("val showTargetCard = target != null && interaction.targetCardVisible"))
+        assertTrue(page.contains("BoxWithConstraints("))
+        assertTrue(page.contains("Arrangement.SpaceBetween"))
+        assertTrue(page.contains("val panelMax = minOf(360.dp, maxWidth - 16.dp)"))
+        assertTrue(page.contains("selection.target?.takeIf"))
+        assertTrue(page.contains("selection.cardVisible && selection.panel == StarMapCornerPanel.NONE"))
         assertTrue(starMap.contains("interaction.dismissTopLayer()"))
         assertTrue(starMap.contains("onBlankTap = { latestOnBlankTap() }"))
         assertTrue(!starMap.contains("StarMapBackButton("))
@@ -230,6 +277,9 @@ class ObservingUiWiringTest {
         val hud = read(
             "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/StarMapHud.kt"
         )
+        val page = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/StarMapPage.kt"
+        )
         val camera = read(
             "src/main/java/com/indigo/mobileobservatory/ui/screens/CameraScreen.kt"
         )
@@ -253,8 +303,8 @@ class ObservingUiWiringTest {
         assertTrue(camera.contains("MountMotionStopBanner("))
         assertTrue(hud.contains("fun MountMotionStopBanner"))
         assertTrue(starMap.contains("mountMotionState.showsGlobalStop"))
-        assertTrue(starMap.contains("MountMotionStopBanner("))
-        assertTrue(starMap.contains("!showGlobalStop"))
+        assertTrue(page.contains("MountMotionStopBanner("))
+        assertTrue(page.contains("!layout.showGlobalStop"))
         assertTrue(motion.contains("MountMotionType.MANUAL -> false"))
         assertTrue(motion.contains("holdStop || slewing"))
     }
@@ -542,6 +592,9 @@ class ObservingUiWiringTest {
         val starMap = read(
             "src/main/java/com/indigo/mobileobservatory/ui/screens/StarMapScreen.kt"
         )
+        val targetCard = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/StarMapTargetCard.kt"
+        )
         val camera = read(
             "src/main/java/com/indigo/mobileobservatory/ui/screens/SkyWorkspaceScreen.kt"
         )
@@ -551,15 +604,15 @@ class ObservingUiWiringTest {
         val mount = read(
             "src/main/java/com/indigo/mobileobservatory/mount/MountModule.kt"
         )
-        val gotoIndex = starMap.indexOf("R.string.goto_label")
-        val syncIndex = starMap.indexOf("R.string.sync_label")
-        val expandedIndex = starMap.indexOf("if (targetExpanded)")
+        val gotoIndex = targetCard.indexOf("Res.string.goto_label")
+        val syncIndex = targetCard.indexOf("Res.string.sync_label")
+        val expandedIndex = targetCard.indexOf("if (showDetails)")
         assertTrue(gotoIndex >= 0)
         assertTrue(syncIndex >= 0)
         assertTrue(expandedIndex >= 0)
         assertTrue(syncIndex < expandedIndex)
-        assertTrue(starMap.contains("defaultMinSize(minWidth = 0.dp)"))
-        assertTrue(starMap.contains("softWrap = false"))
+        assertTrue(targetCard.contains("defaultMinSize(minWidth = 0.dp)"))
+        assertTrue(targetCard.contains("softWrap = false"))
         assertTrue(starMap.contains("val canSync = mountConnected && mountPointingCapabilities.sync && !mountBusy"))
         assertTrue(starMap.contains("syncConfirmation = target"))
         assertTrue(starMap.contains("R.string.star_map_visual_sync_hint"))
@@ -753,15 +806,19 @@ class ObservingUiWiringTest {
         val shell = read(
             "src/main/java/com/indigo/mobileobservatory/ui/screens/ObservatoryShell.kt"
         )
-        // The wide layout keeps the navigation in a rail. The full-screen
-        // picture has to take the rail away as well.
-        val railStatement = shell.substring(
-            shell.indexOf("val rail ="),
-            shell.indexOf("val railLabels =")
+        val frame = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/components/ObservatoryWorkspaceFrame.kt"
         )
-        assertTrue(railStatement.contains("!immersion.pictureFullScreen"))
-        // The bottom bar already steps aside for the full-screen picture.
-        assertTrue(shell.contains("!immersion.pictureFullScreen && !rail"))
+        // The shell hides workspace navigation for a full-screen picture, and the
+        // shared frame pulls both the rail and the bottom bar with that flag.
+        assertTrue(shell.contains("showNavigation = !immersion.active && !immersion.pictureFullScreen"))
+        val railStatement = frame.substring(
+            frame.indexOf("val rail ="),
+            frame.indexOf("val entries =")
+        )
+        assertTrue(railStatement.contains("showNavigation"))
+        assertTrue(frame.contains("if (rail) ObservatoryNavRail("))
+        assertTrue(frame.contains("if (showNavigation && !rail) ObservatoryBottomBar("))
     }
 
     @Test

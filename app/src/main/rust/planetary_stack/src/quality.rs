@@ -8,25 +8,25 @@ const NATIVE_PANIC: jint = -2;
 const CANCELLED: jint = -3;
 
 #[derive(Clone, Copy)]
-struct QualityRequest {
-    width: usize,
-    height: usize,
-    channels: usize,
-    left: usize,
-    top: usize,
-    roi_width: usize,
-    roi_height: usize,
-    edges: [bool; 4],
+pub(crate) struct QualityRequest {
+    pub(crate) width: usize,
+    pub(crate) height: usize,
+    pub(crate) channels: usize,
+    pub(crate) left: usize,
+    pub(crate) top: usize,
+    pub(crate) roi_width: usize,
+    pub(crate) roi_height: usize,
+    pub(crate) edges: [bool; 4],
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Quality {
-    score: f64,
-    sharpness: f64,
-    noise: f64,
-    contrast: f64,
-    target_fraction: f64,
-    rejection: i32,
+pub(crate) struct Quality {
+    pub(crate) score: f64,
+    pub(crate) sharpness: f64,
+    pub(crate) noise: f64,
+    pub(crate) contrast: f64,
+    pub(crate) target_fraction: f64,
+    pub(crate) rejection: i32,
 }
 
 impl Quality {
@@ -80,7 +80,7 @@ fn quantile(histogram: &[i32], count: usize, fraction: f64) -> f64 {
     0.0
 }
 
-fn measure_quality(
+pub(crate) fn measure_quality(
     samples: &[f32],
     request: QualityRequest,
     mut cancelled: impl FnMut() -> bool,

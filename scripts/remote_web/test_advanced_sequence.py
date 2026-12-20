@@ -46,6 +46,12 @@ def run(dist, artifacts, chrome, *, portrait=False):
 
         def tap(*labels, scroll=False):
             target = find(*labels, scroll=scroll)
+            # A navigation transition may expose the new label before its
+            # final hit box settles. Re-read the target before pointer input.
+            time.sleep(0.25)
+            current = page.find_target(labels, exact=True)
+            if current is not None:
+                target = current
             page.click(target.x, target.y)
             time.sleep(0.25)
 
