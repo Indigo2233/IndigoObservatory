@@ -51,14 +51,14 @@
 | 机制 | 当前行为 | 边界或待验证 |
 |---|---|---|
 | 会话与控制实例 | Cookie 会话 + 内存实例凭据 + 30 秒租约；同 Cookie 多标签凭实例标识区分 | 页面重载、关闭或断网不保存凭据，等待租约到期或显式接管；真实设备长时行为待现场验证 |
-| 公开 Live 会话 | 独立 `indigo_live` Cookie；15 秒活跃、30 分钟保留、256 条保留、20 活跃观众；公开来源与白名单；换码/停止后旧 Cookie 401 | 直接访问受限资源和私有接口拒绝；暂停 409、满员 503；Final10 S22 Live 端到端 27 PASS 0 FAIL（`out/parity/s22-final10.log`），覆盖 20 并发、换码、暂停/恢复、停止与清理；Android 模拟器 r12 通过（`out/parity/r12-emulator-summary.txt`） |
+| 公开 Live 会话 | 独立 `indigo_live` Cookie；15 秒活跃、30 分钟保留、256 条保留、20 活跃观众；公开来源与白名单；换码/停止后旧 Cookie 401 | 直接访问受限资源和私有接口拒绝；暂停 409、满员 503；历史 Final10（提交 21bb802e）S22 Live 端到端 27 PASS 0 FAIL（本轮未重跑；`out/parity/s22-final10.log`），覆盖 20 并发、换码、暂停/恢复、停止与清理；Android 模拟器最终通过（`out/parity/mergeFinalHorizon-emulator-final-summary.txt`） |
 | 续租与交接 | 显式 `heartbeat` 延长期限；`claim` 在空闲或过期时成功；`takeover` 显式替换；`release` 主动释放 | 依赖单调时钟判定过期；长时间休眠、热点切换和真实停机时限待真机测量 |
 | 命令与幂等 | 每次命令校验当前实例凭据和授权代次；同会话、代次和命令 ID 的重复请求有缓存，同 ID 不同正文返回 409 | 执行中的硬件操作按设备安全策略收尾；换机或重启后不能复用旧幂等记录 |
 | 状态投影 | 活动控制端获得完整受权字段；观看端只获得公开白名单；设备设置、精确观测地点、导星画面、模板和文件接口受控 | 公开范围可继续收紧；旧 Host 能力缺失时界面显示不可用或按兼容路径降级 |
 | 画面与文件 | `main`/`stack` 对有效会话开放，`guide` 仅活动控制端；直接请求建立 5 秒需求，共享客户端 2 秒条件续期，同通道单在途与来源缓存；Live 使用独立 Cookie 和公开来源；授权预览与一次性票据下载分离 | 公开画面或 Live 帧下发后无法收回；需求过期、撤权与换码需取消编码；大文件在途取消和弱网恢复需现场验证 |
 | 共享页面权限 | `GuideWorkspace`、`SequenceWorkspace`、`ObservatoryEquipmentScreen`、`ObservatoryMediaDetailScreen`、`ObservatoryTargetLibraryPage`、`StarMapPage`、`RemoteLivePage` 等按 `canControl`/能力门控；序列确认绑定会话和修订，遥测与只读高度按权限，地点与时间面板保持内联语义 | 界面门控与 Host 校验同时存在；断线与席位交接行为由设备和浏览器验收确认 |
 
-最终代码为 `HEAD 21bb802e469e3e1dc023f2b31df4bcb1bcfda0a5`，第三轮复审 `cr-20261221-052904-a06795` 为 `completed`、`findings=[]`。Final10 增量验证：`BUILD SUCCESSFUL in 11m 28s`，`remote-shared` 197 项与 `app` 2309 项 JVM 测试 0 失败、0 跳过；生产 Wasm 未重建，仍为 `19078f42e84980ce5643.wasm`（12,271,963 字节，SHA-256 `32b4ef2d4f0facae966a1aaa76bab1169581641b595defa68b23e9f0583d0f6a`）；严格 CSP Chromium 15/15（`out/parity/uFinal5Web.log`）；Playwright WebKit 26.0 smoke 2/2（`out/parity/final4-webkit-smoke.log`）；S22 Live 端到端 27 PASS 0 FAIL（`out/parity/s22-final10.log`）；Android 模拟器 r12 通过（Extra 76/76、Star 15/15、Rest 117/117、Push 31/31，执行 239 次、唯一 238 项全部通过，0 失败、0 跳过、0 负状态码；`out/parity/r12-emulator-summary.txt`）。详见[验证顺序](05-validation.md)。Windows Playwright WebKit 26.0 只提供近似证据。真实 iPhone、iPad Safari 18.2+、真实相机/赤道仪/导星/旋转器/太阳器材、USB Hub 供电、真实器材下 10～20 观众长时 Live 负载和 6～8 小时息屏稳定性仍属独立现场验收。
+最终代码为 `HEAD 8b67033f69c0a29cdaef056b2bef1eac0d46bf1d`，第三轮复审 `cr-20261221-150216-b1214b` 为 `completed`、`findings=[]`。最终验收：`BUILD SUCCESSFUL in 9m 31s`，`remote-shared` 与 `app` JVM 测试通过；生产 Wasm 构建为 `49f8c4114284a83ae13a.wasm`（12,298,361 字节，SHA-256 `14ca74bbc330461590586f4c805036b022aaa2b8e447417d3b114f1ca8d2eb6e`）；严格 CSP Chromium 15/15（`out/parity/mergeHorizon2-strict-csp.log`）；Playwright WebKit 26.0 smoke 2/2（`out/parity/mergeHorizon-webkit-smoke.log`）；S22 正式包安装与浏览器远控验收 PASS（`out/parity/s22-final-browser.log`、`out/parity/s22-final-scan.log`）；Android 模拟器最终通过（Extra 76/76、Star 15/15、Rest 117/117、Push 31/31，执行 239 次、唯一 238 项全部通过，0 失败、0 跳过、0 负状态码；`out/parity/mergeFinalHorizon-emulator-final-summary.txt`）。详见[验证顺序](05-validation.md)。Windows Playwright WebKit 26.0 只提供近似证据。真实 iPhone、iPad Safari 18.2+、真实相机/赤道仪/导星/旋转器/太阳器材、USB Hub 供电、真实器材下 10～20 观众长时 Live 负载和 6～8 小时息屏稳定性仍属独立现场验收。
 
 ## 交接规则
 

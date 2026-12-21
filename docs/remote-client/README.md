@@ -1,6 +1,6 @@
 # 靛空台远程客户端架构与三端共用界面
 
-Android 本机、Android 远程和 Web 远程使用同一组 `remote-shared/src/commonMain` Compose 页面、状态接口和动作契约。差异通过会话状态绑定、能力声明、平台服务和少量槽位接入。Host 始终是设备控制、权限、任务、文件与观测计算的权威来源。最终代码为 `HEAD 21bb802e469e3e1dc023f2b31df4bcb1bcfda0a5`，第三轮复审 `cr-20261221-052904-a06795` 为 `completed`、`findings=[]`。Final10 增量验证与 r12 结果见[验证顺序](05-validation.md)：`remote-shared` 197 项与 `app` 2309 项 JVM 测试 0 失败，严格 CSP Chromium 15/15（含 `live_public` 隐藏超过 15 秒后恢复），Playwright WebKit 26.0 smoke 2/2，S22 Live 端到端 27 PASS 0 FAIL，Android 模拟器 r12 通过（Extra 76/76、Star 15/15、Rest 117/117、Push 31/31，执行 239 次、唯一 238 项全部通过，0 失败、0 跳过、0 负状态码；`out/parity/r12-emulator-summary.txt`），Node `remote-legacy-frame-demand` PASS。
+Android 本机、Android 远程和 Web 远程使用同一组 `remote-shared/src/commonMain` Compose 页面、状态接口和动作契约。差异通过会话状态绑定、能力声明、平台服务和少量槽位接入。Host 始终是设备控制、权限、任务、文件与观测计算的权威来源。最终代码为 `HEAD 8b67033f69c0a29cdaef056b2bef1eac0d46bf1d`，第三轮复审 `cr-20261221-150216-b1214b` 为 `completed`、`findings=[]`。最终验收结果见[验证顺序](05-validation.md)：Rust `observatory_domain` 62 项通过，`remote-shared` 与 `app` JVM 测试通过，严格 CSP Chromium 15/15、Playwright WebKit smoke 2/2，Android 模拟器 Extra 76/76、Rest 117/117、Push 31/31、Star 15/15，导航/生命周期 52 项 51 通过、1 项预期跳过、0 失败，S22 正式包安装与浏览器远控验收 PASS。最终签名 Release 包 60,589,928 字节，SHA-256 `da6878266a790a39077513d8460a246033e6206c113fbd7ea1f739d7a05a26a8`。
 
 | 层次 | 共用入口 | Android 本机 | Android 远程 | Web 远程 |
 |---|---|---|---|---|
@@ -58,10 +58,10 @@ Android 本机、Android 远程和 Web 远程使用同一组 `remote-shared/src/
 - 远程查看端默认不显示私有器材、导星画面、精确观测地点、设备设置投影和原片文件；页面只读约束与 Host 授权同时生效。
 - 旧 Host 缺少 `files.preview`、`files.import`、`camera.preview.focus`、`camera.environment`、序列遥测、星图 FOV POST 或设备设置投影时，共享页按能力显示不可用、空值或受限兼容路径，不把降级视为完全等价。客户端低于 `minimumClientVersion` 时显示升级提示。
 - 真实相机、赤道仪、导星相机、旋转器、太阳器材、USB Hub 供电、弱网大文件、6～8 小时息屏与热稳定、真实 iPhone/iPad Safari 18.2+ 和真实控制权交接属于独立现场验收。Windows Playwright WebKit 26.0 smoke 只提供近似 WebKit 自动化证据。
-- 最终代码与复审：`HEAD 21bb802e469e3e1dc023f2b31df4bcb1bcfda0a5`；reviewId `cr-20261221-052904-a06795`，turn 3，状态 `completed`，`findings=[]`，见 `out/parity/wasmPlanReview3.log`。
-- Final10 增量编译 `BUILD SUCCESSFUL in 11m 28s`，`remote-shared` 197 项与 `app` 2309 项 JVM 测试均 0 失败、0 跳过；生产 Wasm 未重建，仍为 `19078f42e84980ce5643.wasm`（12,271,963 字节，2026-12-21 06:20:40，SHA-256 `32b4ef2d4f0facae966a1aaa76bab1169581641b595defa68b23e9f0583d0f6a`）。
-- 最终手机测试包 73,955,431 字节、SHA-256 `0a398a22e693bcf715bc3f315229b1cc3ce732aa5d379df9bef94692a5a6db53`；r12 模拟器应用 85,891,945 字节、SHA-256 `8c9e0c18fda97ab2ce289ea4406b167b8e106fe5c5d84f25800167907a994c6f`；r12 仪器测试 APK 6,736,773 字节、SHA-256 `c1ace9520847524b411518d9b59d5e7461666c8c6390ec3d614b267ba43df901`；生产、r12 与手机包 71 个运行时文件一致。
-- 严格 CSP Chromium 15/15（`out/parity/uFinal5Web.log`，含 `live_public` 隐藏超过 15 秒后恢复）；Playwright WebKit 26.0 smoke 2/2（`out/parity/final4-webkit-smoke.log`）；S22 真机 Live 端到端 27 PASS 0 FAIL（`out/parity/s22-final10.log`）；Node 旧版帧需求回归 PASS。Android 模拟器 r12 通过：`r12Extra` 76/76、`r12Star` 15/15、`r12Rest` 117/117、`r12Push` 31/31，执行 239 次、唯一 238 项全部通过，0 失败、0 跳过、0 负状态码（`out/parity/r12-emulator-summary.txt`）。详见[验证顺序](05-validation.md)。
+- 最终代码与复审：`HEAD 8b67033f69c0a29cdaef056b2bef1eac0d46bf1d`；reviewId `cr-20261221-150216-b1214b`，turn 3，状态 `completed`，`findings=[]`，见 `out/parity/mergeHorizonReview3.log`。
+- 最终签名 Release 构建 `BUILD SUCCESSFUL in 9m 31s`，生成 `out/parity/final-release/IndigoObservatory_android_v1.2.0-build80.apk`（60,589,928 字节，SHA-256 `da6878266a790a39077513d8460a246033e6206c113fbd7ea1f739d7a05a26a8`）；生产 Wasm 为 `49f8c4114284a83ae13a.wasm`（12,298,361 字节，SHA-256 `14ca74bbc330461590586f4c805036b022aaa2b8e447417d3b114f1ca8d2eb6e`）与 `bccfa839aa4b38489c76.wasm`（8,405,319 字节，SHA-256 `09ee5d3dcae24a6c90a811999dcc1287e8a669e2deed14e23c7ebd2068e8f73d`）。
+- 模拟器最终应用 APK 90,527,040 字节（SHA-256 `b1090aaa08fe8048b567fbd428817b82a2007cbacb89ff049dfb688443550e67`）；最终仪器测试 APK 6,782,435 字节（SHA-256 `8a264f43781baf99a4e6ff9a5fc1996d4ce77463c8e7365357efb115c596bf63`）；生产与模拟器应用包 71 个运行时文件一致。
+- 严格 CSP Chromium 15/15（`out/parity/mergeHorizon2-strict-csp.log`，含 `live_public` 隐藏超过 15 秒后恢复）；Playwright WebKit 26.0 smoke 2/2（`out/parity/mergeHorizon-webkit-smoke.log`）；S22 正式包安装与浏览器远控验收 PASS（`out/parity/s22-final-browser.log`、`out/parity/s22-final-scan.log`）；Android 模拟器最终通过：Extra 76/76、Rest 117/117、Push 31/31、Star 15/15、导航 52 项 51 通过 + 1 预期跳过、0 失败（`out/parity/mergeFinalHorizon-emulator-final-summary.txt`）；Node 旧版帧需求回归 PASS。详见[验证顺序](05-validation.md)。
 
 ## 阅读顺序
 
