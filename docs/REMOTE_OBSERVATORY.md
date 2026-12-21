@@ -2,7 +2,7 @@
 
 后续产品设计、Client 工作区、控制权和分阶段验收目标见[远程观测设计与发展目标](REMOTE_OBSERVATORY_ROADMAP.md)。
 
-实现以共享 Compose 业务页面、Host 权威边界和只读隔离为基线。架构与平台限制见[远程客户端架构](remote-client/README.md)，验证范围与 Final9 结果见[验证记录](remote-client/05-validation.md)。`remote-shared` 194 项与 `app` 2309 项 JVM 测试 0 失败、0 跳过，生产 Wasm `19078f42e84980ce5643.wasm`，严格 CSP Chromium 15/15（含 `live_public` 隐藏超过 15 秒后恢复），Playwright WebKit 26.0 smoke 2/2，S22 Live 端到端 27 PASS 0 FAIL，Android 模拟器 r11 通过，Node `remote-legacy-frame-demand` PASS。
+实现以共享 Compose 业务页面、Host 权威边界和只读隔离为基线。架构与平台限制见[远程客户端架构](remote-client/README.md)，验证范围与 Final10 结果见[验证记录](remote-client/05-validation.md)。最终代码为 `HEAD 21bb802e469e3e1dc023f2b31df4bcb1bcfda0a5`，第三轮复审 `cr-20261221-052904-a06795` 为 `completed`、`findings=[]`。Final10 增量验证已确认，`remote-shared` 197 项与 `app` 2309 项 JVM 测试 0 失败、0 跳过，生产 Wasm 仍为 `19078f42e84980ce5643.wasm`，严格 CSP Chromium 15/15（`out/parity/uFinal5Web.log`，含 `live_public` 隐藏超过 15 秒后恢复），Playwright WebKit 26.0 smoke 2/2（`out/parity/final4-webkit-smoke.log`），S22 Live 端到端 27 PASS 0 FAIL（`out/parity/s22-final10.log`），Android 模拟器 r12 通过（Extra 76/76、Star 15/15、Rest 117/117、Push 31/31，执行 239 次、唯一 238 项全部通过，0 失败、0 跳过、0 负状态码；`out/parity/r12-emulator-summary.txt`），Node `remote-legacy-frame-demand` PASS。
 
 ## 共享远程工作区
 
@@ -147,7 +147,7 @@ Android 共享远程工作区和浏览器的赤道仪点动均请求 1.2 秒运�
 
 ## 验收边界
 
-Final9 最终结果：全量编译 `BUILD SUCCESSFUL in 17m 43s`，`remote-shared` 194 项、`app` 2309 项 JVM 测试 0 失败、0 跳过；生产 Wasm `19078f42e84980ce5643.wasm`（12,271,963 字节，2026-12-21 06:20:40，SHA-256 `32b4ef2d4f0facae966a1aaa76bab1169581641b595defa68b23e9f0583d0f6a`）；手机测试包 73,952,555 字节、SHA-256 `6c52bb1b54c96cc3aea5860e92c463d51a013eaa5ef7eaa6801646b341f3e9d0`；严格 CSP Chromium 15/15（含 `live_public` 隐藏超过 15 秒后恢复）；Playwright WebKit 26.0 smoke 2/2；S22 真机 Live 端到端 27 PASS 0 FAIL，覆盖 20 并发、换码、暂停/恢复、停止与清理；Android 模拟器 r11 通过（执行 239 次、唯一 238 项全部通过，0 失败、0 跳过、0 负状态码）；Node `remote-legacy-frame-demand` PASS。详见[验证记录](remote-client/05-validation.md)。以下为独立现场验收边界，Windows Playwright WebKit 26.0 仅为近似证据，模拟器、短时网络检查不替代真实器材、真 iPhone/iPad Safari 18.2+ 与长时证据。
+最终代码、复审与 Final10 结果：`HEAD 21bb802e469e3e1dc023f2b31df4bcb1bcfda0a5`；reviewId `cr-20261221-052904-a06795` turn 3 状态 `completed`、`findings=[]`；Final10 增量编译 `BUILD SUCCESSFUL in 11m 28s`，`remote-shared` 197 项、`app` 2309 项 JVM 测试 0 失败、0 跳过；生产 Wasm 未重建，仍为 `19078f42e84980ce5643.wasm`（12,271,963 字节，2026-12-21 06:20:40，SHA-256 `32b4ef2d4f0facae966a1aaa76bab1169581641b595defa68b23e9f0583d0f6a`）；最终手机测试包 73,955,431 字节、SHA-256 `0a398a22e693bcf715bc3f315229b1cc3ce732aa5d379df9bef94692a5a6db53`；r12 模拟器应用 85,891,945 字节、SHA-256 `8c9e0c18fda97ab2ce289ea4406b167b8e106fe5c5d84f25800167907a994c6f`；严格 CSP Chromium 15/15（`out/parity/uFinal5Web.log`，含 `live_public` 隐藏超过 15 秒后恢复）；Playwright WebKit 26.0 smoke 2/2（`out/parity/final4-webkit-smoke.log`）；S22 真机 Live 端到端 27 PASS 0 FAIL（`out/parity/s22-final10.log`，覆盖 20 并发、换码、暂停/恢复、停止与清理）；Android 模拟器 r12 通过（r12Extra 76/76、r12Star 15/15、r12Rest 117/117、r12Push 31/31，执行 239 次、唯一 238 项全部通过，0 失败、0 跳过、0 负状态码；`out/parity/r12-emulator-summary.txt`）；Node `remote-legacy-frame-demand` PASS。详见[验证记录](remote-client/05-validation.md)。以下为独立现场验收边界，Windows Playwright WebKit 26.0 仅为近似证据，模拟器、短时网络检查不替代真实器材、真 iPhone/iPad Safari 18.2+ 与长时证据。
 
 1. Host 息屏运行 6～8 小时，相机、导星、序列和网络服务不中断。
 2. USB 相机与供电 Hub 并发运行，手机保持供电。

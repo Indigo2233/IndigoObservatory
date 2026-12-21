@@ -44,12 +44,12 @@
 2. `:app:prepareRemoteWebAssets` 把生产文件复制到 APK 的 `assets/remote/compiled/`；Host `RemoteHttpServer` 优先提供这些静态文件，旧 `app/src/main/assets/remote/index.html` 只作分发文件缺失时的回退。
 3. Host 按白名单提供 JS、Wasm、字体、图片和样式，设置正确 MIME、缓存和 CSP，`/api/v1` 动态响应保持同源会话/权限校验。资源分发不触发控制租约。
 4. 浏览器的同源判断、Cookie 域和 CSP 变更需重新验证。局域网纯 HTTP 不提供传输保密，禁止直接暴露到公网；热点控制网络与公开出口应保持隔离。
-5. `.github/workflows/wasm-web.yml` 保留 Kotlin/Wasm 构建、共享与应用 JVM 测试、`scripts/verify_remote_web_bundle.py` 生产 bundle 与 APK 资源哈希校验、15 组严格 CSP Chromium 套件和 Playwright WebKit 26.0 smoke 的自动化入口。Final9 本地构建与验证结果：`wasmFinal9.log` 17 分 43 秒成功，`remote-shared` 194 项与 `app` 2309 项 JVM 测试 0 失败、0 跳过，生产与手机包 71 个运行时文件一致、0 差异，严格 CSP Chromium 15/15，Playwright WebKit 26.0 smoke 2/2。
+5. `.github/workflows/wasm-web.yml` 保留 Kotlin/Wasm 构建、共享与应用 JVM 测试、`scripts/verify_remote_web_bundle.py` 生产 bundle 与 APK 资源哈希校验、15 组严格 CSP Chromium 套件和 Playwright WebKit 26.0 smoke 的自动化入口。最终代码为 `HEAD 21bb802e469e3e1dc023f2b31df4bcb1bcfda0a5`，第三轮复审 `cr-20261221-052904-a06795` 为 `completed`、`findings=[]`。Final10 增量验证：`wasmFinal10.log` 11 分 28 秒成功，`remote-shared` 197 项与 `app` 2309 项 JVM 测试 0 失败、0 跳过，生产、r12 与手机包 71 个运行时文件一致、0 差异，严格 CSP Chromium 15/15，Playwright WebKit 26.0 smoke 2/2。
 
 ## 工具链与浏览器约束
 
 - 工程使用 Kotlin 2.2.21、Compose Multiplatform 1.9.3、Gradle 8.7、AGP 8.6.0、compileSdk 35；具体以构建文件为准。
-- Kotlin/Wasm 使用 Compose Web/Skiko 运行时。浏览器需支持 WasmGC；Final9 严格 CSP Chromium 15/15，Playwright WebKit 26.0 smoke 2/2。Windows Playwright WebKit 26.0 是近似 WebKit，不是 iPhone/iPad Safari；真 iPhone、iPad Safari 18.2+、触摸、软键盘和离线资源仍按现场验收记录。
+- Kotlin/Wasm 使用 Compose Web/Skiko 运行时。浏览器需支持 WasmGC；Final10 严格 CSP Chromium 15/15（`out/parity/uFinal5Web.log`），Playwright WebKit 26.0 smoke 2/2（`out/parity/final4-webkit-smoke.log`）。Windows Playwright WebKit 26.0 是近似 WebKit，不是 iPhone/iPad Safari；真 iPhone、iPad Safari 18.2+、触摸、软键盘和离线资源仍按现场验收记录。
 - `StarMapPlatform.wasmJs` 不提供手机方向传感器、在线巡天和本地影像缓存。Android 远程通过 `ProvideAndroidStarMapPlatform` 与 `StarMapPhoneOrientation` 接入方向传感器与 WebView，Android 本机保留本机 WebView/星图实现；浏览器使用同源 iframe 宿主。
 - 浏览器不编译 Rust Wasm，也不在 JS/Kotlin 侧复制 FOV、旋转器角度、对焦、解析、导星、叠加或太阳重建算法。编辑与后期叠加在缺少平台槽位时隐藏；Android 远程槽位受控制权和授权副本约束。Host 对非法预览帧参数返回 400，客户端按 Host 返回的帧数范围请求。
-- 生产 Wasm 资源只由 Host 白名单静态路由提供，CSP、同源、缓存和 `index.html` 回退边界见前述部署步骤。Final9 生产 Wasm 为 `19078f42e84980ce5643.wasm`，12,271,963 字节，2026-12-21 06:20:40，SHA-256 `32b4ef2d4f0facae966a1aaa76bab1169581641b595defa68b23e9f0583d0f6a`；严格 CSP Chromium 15/15，Playwright WebKit 26.0 smoke 2/2 并实际加载 19078...，Android 模拟器 r11 通过。详见[验证顺序](05-validation.md)。
+- 生产 Wasm 资源只由 Host 白名单静态路由提供，CSP、同源、缓存和 `index.html` 回退边界见前述部署步骤。Final10 增量构建未重建生产 Wasm，仍为 `19078f42e84980ce5643.wasm`，12,271,963 字节，2026-12-21 06:20:40，SHA-256 `32b4ef2d4f0facae966a1aaa76bab1169581641b595defa68b23e9f0583d0f6a`；严格 CSP Chromium 15/15，Playwright WebKit 26.0 smoke 2/2 并实际加载 19078...，Android 模拟器 r12 通过（`out/parity/r12-emulator-summary.txt`）。详见[验证顺序](05-validation.md)。
