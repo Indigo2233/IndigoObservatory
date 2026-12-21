@@ -1,0 +1,124 @@
+name: Android Nightly
+
+on:
+  schedule:
+    - cron: "0 18 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-nightly
+  cancel-in-progress: false
+
+jobs:
+  build-nightly:
+    if: github.repository == 'Indigo2233/IndigoObservatory' && github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 90
+    environment: release
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+        with:
+          submodules: recursive
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android,i686-linux-android
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --version 4.1.2 --locked
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Decode release keystore
+        shell: pwsh
+        env:
+          ANDROID_RELEASE_KEYSTORE_BASE64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:ANDROID_RELEASE_KEYSTORE_BASE64)) {
+            throw "ANDROID_RELEASE_KEYSTORE_BASE64 is not configured in the release environment."
+          }
+          $signingDir = Join-Path $env:RUNNER_TEMP "indigo-signing"
+          New-Item -ItemType Directory -Force -Path $signingDir | Out-Null
+          [IO.File]::WriteAllBytes(
+            (Join-Path $signingDir "indigo-release.jks"),
+            [Convert]::FromBase64String($env:ANDROID_RELEASE_KEYSTORE_BASE64)
+          )
+
+      - name: Decode legacy release keystore
+        shell: pwsh
+        env:
+          ANDROID_RELEASE_OLD_KEYSTORE_BASE64: ${{ secrets.ANDROID_RELEASE_OLD_KEYSTORE_BASE64 }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:ANDROID_RELEASE_OLD_KEYSTORE_BASE64)) {
+            throw "ANDROID_RELEASE_OLD_KEYSTORE_BASE64 is not configured in the release environment."
+          }
+          $signingDir = Join-Path $env:RUNNER_TEMP "indigo-signing"
+          New-Item -ItemType Directory -Force -Path $signingDir | Out-Null
+          [IO.File]::WriteAllBytes(
+            (Join-Path $signingDir "indigo-release-legacy.jks"),
+            [Convert]::FromBase64String($env:ANDROID_RELEASE_OLD_KEYSTORE_BASE64)
+          )
+
+      - name: Build signed nightly
+        shell: pwsh
+        env:
+          ANDROID_RELEASE_KEYSTORE: ${{ runner.temp }}\indigo-signing\indigo-release.jks
+          ANDROID_RELEASE_STORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_STORE_PASSWORD }}
+          ANDROID_RELEASE_KEY_ALIAS: ${{ secrets.ANDROID_RELEASE_KEY_ALIAS }}
+          ANDROID_RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEY_PASSWORD }}
+          ANDROID_RELEASE_OLD_KEYSTORE: ${{ runner.temp }}\indigo-signing\indigo-release-legacy.jks
+          ANDROID_RELEASE_OLD_STORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_OLD_STORE_PASSWORD }}
+          ANDROID_RELEASE_OLD_KEY_ALIAS: ${{ secrets.ANDROID_RELEASE_OLD_KEY_ALIAS }}
+          ANDROID_RELEASE_OLD_KEY_PASSWORD: ${{ secrets.ANDROID_RELEASE_OLD_KEY_PASSWORD }}
+        run: .\Build.ps1 -Release -NonCommercial -InstallerDirectory "$env:RUNNER_TEMP\indigo-nightly"
+
+      - name: Remove temporary signing files
+        if: always()
+        shell: pwsh
+        run: Remove-Item -LiteralPath (Join-Path $env:RUNNER_TEMP "indigo-signing") -Recurse -Force -ErrorAction SilentlyContinue
+
+      - name: Write nightly metadata
+        shell: pwsh
+        run: |
+          $lines = @(
+            "workflow=$($env:GITHUB_WORKFLOW)"
+            "runId=$($env:GITHUB_RUN_ID)"
+            "runNumber=$($env:GITHUB_RUN_NUMBER)"
+            "commit=$($env:GITHUB_SHA)"
+            "ref=$($env:GITHUB_REF)"
+            "generatedAtUtc=$([DateTime]::UtcNow.ToString('o'))"
+          )
+          [IO.File]::WriteAllLines(
+            (Join-Path $env:RUNNER_TEMP "indigo-nightly\nightly-info.txt"),
+            $lines,
+            [Text.UTF8Encoding]::new($false)
+          )
+          Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY `
+            -Value "Android Nightly run $env:GITHUB_RUN_NUMBER for commit $env:GITHUB_SHA. Artifact retained for 14 days."
+
+      - name: Upload nightly build
+        uses: actions/upload-artifact@v4
+        with:
+          name: indigo-observatory-nightly-${{ github.run_number }}-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/indigo-nightly/IndigoObservatory_android.apk
+            ${{ runner.temp }}/indigo-nightly/IndigoObservatory_android_v*-build*.apk
+            ${{ runner.temp }}/indigo-nightly/IndigoObservatory_android_v*-build*.apk.sha256
+            ${{ runner.temp }}/indigo-nightly/IndigoObservatory_android_v*-build*.build-info.txt
+            ${{ runner.temp }}/indigo-nightly/nightly-info.txt
+          if-no-files-found: error
+          retention-days: 14

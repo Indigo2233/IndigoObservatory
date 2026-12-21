@@ -135,6 +135,24 @@ The optional `Android Release Candidate` workflow uploads a 14-day candidate
 artifact and does not publish a GitHub Release. Publication remains a separate
 go/no-go decision after validation.
 
+## Nightly builds
+
+`.github/workflows/android-nightly.yml` runs every day at 18:00 UTC (02:00
+Asia/Shanghai) and can be dispatched manually from `main`. It builds the current
+`main` as a release-signed nightly using the protected `release` environment
+credentials and uploads these files as a GitHub Actions artifact:
+
+- the versioned `IndigoObservatory_android_v<versionName>-build<versionCode>.apk`;
+- the latest-name `IndigoObservatory_android.apk`;
+- the matching `.sha256` checksum and `.build-info.txt`;
+- `nightly-info.txt` with the workflow run number, source commit and generation time.
+
+Artifacts are retained for 14 days. Nightly builds do not create or modify a
+GitHub Release and are not exposed by `/releases/latest` or `update.json`.
+Download a build from the corresponding workflow run on the repository Actions
+page. The source commit and signing fingerprints are recorded in the build
+information file.
+
 ## Publish a release
 
 After the go/no-go gates pass, run `scripts/Write-UpdateManifest.ps1` against the

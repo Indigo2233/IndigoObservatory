@@ -58,6 +58,11 @@ A release tag does not start a GitHub build when its commit includes the
 manual-only workflow configuration. See `docs/RELEASE_PROCESS.md` for local
 signing configuration and release checks.
 
+Artifacts produced by the `Android Nightly` workflow are test builds stored in
+GitHub Actions. They do not create a GitHub Release and are excluded from
+`/releases/latest` and the in-app update feed. Only a full GitHub Release with
+attached `update.json` triggers in-app updates.
+
 ## Verification
 
 Before the installer launches, the application:

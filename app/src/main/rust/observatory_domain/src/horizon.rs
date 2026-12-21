@@ -2143,7 +2143,12 @@ mod tests {
             "points": points,
         }))
         .expect("format without marker");
-        assert!(!omitted["text"].as_str().unwrap().contains("NorthCalibrated"));
+        assert!(
+            !omitted["text"]
+                .as_str()
+                .unwrap()
+                .contains("NorthCalibrated")
+        );
     }
 
     #[test]

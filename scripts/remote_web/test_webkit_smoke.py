@@ -883,6 +883,9 @@ def _run_workspace(
                     "赤道仪 已连接",
                     "Main camera: not connected",
                     "Guide camera: not connected",
+                    "Main camera Disconnected",
+                    "Guide camera Disconnected",
+                    "Mount Connected",
                 ),
                 ("此连接为只读观看", "只读观看", "Read-only", "View-only"),
             ),
@@ -906,7 +909,7 @@ def _run_workspace(
             page,
             (
                 ("工具台", "Tool bench", "实时叠加", "Live stacking"),
-                ("后期叠加", "Post-processing"),
+                ("后期叠加", "Post stacking", "Post-processing"),
             ),
             timeout=timeout,
             description="read-only tools page",

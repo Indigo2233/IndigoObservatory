@@ -16,7 +16,7 @@ concurrency:
 jobs:
   build-and-unit:
     name: Wasm build, unit tests, and bundle verification
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     timeout-minutes: 60
 
     steps:
@@ -119,7 +119,7 @@ jobs:
   browser-strict-csp:
     name: Strict CSP Chromium (15 groups) and WebKit smoke
     needs: build-and-unit
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     timeout-minutes: 45
 
     steps:

@@ -4,8 +4,8 @@ use jni::objects::{
 use jni::sys::{jboolean, jint, jlong, jshort};
 use jni::JNIEnv;
 
-mod point_selection;
 mod focus;
+mod point_selection;
 pub(crate) mod quality;
 mod registration;
 

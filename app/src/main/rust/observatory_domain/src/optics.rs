@@ -286,7 +286,14 @@ mod tests {
         assert!((result["normalizedSkyPositionAngleDeg"].as_f64().unwrap() - 87.0).abs() < 1e-12);
         assert!((result["targetMechanicalAngleDeg"].as_f64().unwrap() - 87.0).abs() < 1e-12);
         assert!((result["skyPositionAngleDeg"].as_f64().unwrap() - 12.0).abs() < 1e-12);
-        assert!((result["normalizedSolvedSkyPositionAngleDeg"].as_f64().unwrap() - 87.0).abs() < 1e-12);
+        assert!(
+            (result["normalizedSolvedSkyPositionAngleDeg"]
+                .as_f64()
+                .unwrap()
+                - 87.0)
+                .abs()
+                < 1e-12
+        );
         assert!((result["angularErrorDeg"].as_f64().unwrap()).abs() < 1e-12);
         assert!((result["calibratedOffsetDeg"].as_f64().unwrap() - 75.0).abs() < 1e-12);
     }
@@ -301,7 +308,14 @@ mod tests {
         }))
         .unwrap();
         assert!((calibration["calibratedOffsetDeg"].as_f64().unwrap() - 19.0).abs() < 1e-12);
-        assert!((calibration["normalizedSolvedSkyPositionAngleDeg"].as_f64().unwrap() - 7.0).abs() < 1e-12);
+        assert!(
+            (calibration["normalizedSolvedSkyPositionAngleDeg"]
+                .as_f64()
+                .unwrap()
+                - 7.0)
+                .abs()
+                < 1e-12
+        );
 
         let evaluation = compute_sensor_angle(&json!({
             "action": "evaluate",
