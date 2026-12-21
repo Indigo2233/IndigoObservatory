@@ -480,15 +480,22 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
                     if (irisEnabled && !immersion.pictureFullScreen && quickDevice == null) {
                         val locales = LocalConfiguration.current.locales.toLanguageTags()
                         val tools = remember(context, viewModel, irisPage, locales) {
-                            IrisTools(context, readState = { scope ->
-                                withContext(Dispatchers.Main.immediate) {
-                                    val state = irisObservatoryContext(navigation, viewModel, solarScanViewModel, scope)
-                                    if (scope == IrisStateScope.PAGE) {
-                                        val detail = irisPage?.snapshot().orEmpty()
-                                        if (detail.isEmpty()) state else "$state\nPage while chat is open: $detail"
-                                    } else state
-                                }
-                            }) {
+                            IrisTools(
+                                context = context,
+                                readState = { scope ->
+                                    withContext(Dispatchers.Main.immediate) {
+                                        val state = irisObservatoryContext(
+                                            navigation, viewModel, solarScanViewModel, scope,
+                                            activeHorizonName = viewModel.horizonRepository.activeProfile.value?.name
+                                        )
+                                        if (scope == IrisStateScope.PAGE) {
+                                            val detail = irisPage?.snapshot().orEmpty()
+                                            if (detail.isEmpty()) state else "$state\nPage while chat is open: $detail"
+                                        } else state
+                                    }
+                                },
+                                activeHorizonProvider = { viewModel.horizonRepository.activeProfile.value }
+                            ) {
                                 com.indigo.mobileobservatory.pointing.PhoneSiteProvider.savedSite(context)?.site
                                     ?: viewModel.mountSite.value?.let {
                                         com.indigo.mobileobservatory.astro.ObserverSite(it.latitudeDeg, it.longitudeDeg)
@@ -502,7 +509,12 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
                             screen = workspaceLabel,
                             stateContext = {
                                 buildString {
-                                    append(irisObservatoryContext(navigation, viewModel, solarScanViewModel))
+                                    append(
+                                        irisObservatoryContext(
+                                            navigation, viewModel, solarScanViewModel,
+                                            activeHorizonName = viewModel.horizonRepository.activeProfile.value?.name
+                                        )
+                                    )
                                     if (workspace == ObservatoryWorkspace.STAR_MAP && navigation.current == null) {
                                         target?.let { append(" selectedSkyTarget=").append(org.json.JSONObject.quote(it.name.singleLineTarget())) }
                                     }
@@ -706,6 +718,7 @@ private fun ObservatoryContent(
                     onTargets = { routeActions.openTargetLibrary() },
                     onPreparation = { routeActions.openPreparation() }, onPushTo = pushTo,
                     onOpenPushTo = { routeActions.openPushTo() },
+                    onOpenHorizonProfile = { open(ObservatoryDestination.HORIZON_PROFILE) },
                     onTargetSelected = chooseTarget, onBack = back, pointingSources = pointingSources,
                     solvedFraming = solvedFraming,
                     onReturnToCameraPreview = { select(ObservatoryWorkspace.CAPTURE) },
@@ -724,6 +737,8 @@ private fun ObservatoryContent(
                     },
                     onPostStackFile = mediaStackAction(vm) { open(ObservatoryDestination.STACK) },
                     onPlateSolveFile = { file -> openPlateSolve(file.absolutePath, null) },
+                    onPostStack = { openStack(StackMode.PLANETARY) },
+                    onPlateSolve = { routeActions.openPlateSolve() },
                     onOpenCamera = visitCamera,
                     onBack = back
                 )
@@ -733,6 +748,7 @@ private fun ObservatoryContent(
                     navigation = routeActions
                 )
                 ObservatoryWorkspace.TOOLS -> BoxWithConstraints(Modifier.fillMaxSize()) {
+                    val activeHorizon by vm.horizonRepository.activeProfile.collectAsStateWithPageLifecycle()
                     ToolsScreen(
                         onOpenPlateSolve = { routeActions.openPlateSolve() },
                         onOpenPolarAlignment = { routeActions.openPolarSolve() },
@@ -743,6 +759,8 @@ private fun ObservatoryContent(
                         onOpenStacking = { openStack(StackMode.PLANETARY) },
                         onOpenLiveStacking = { openStack(StackMode.LIVE) },
                         onOpenSolarScan = { routeActions.openSolarScan() },
+                        onOpenHorizonProfile = { open(ObservatoryDestination.HORIZON_PROFILE) },
+                        horizonStatus = activeHorizon?.name,
                         wideLayout = maxWidth >= 600.dp
                     )
                 }
@@ -793,7 +811,13 @@ private fun ObservatoryContent(
 
         @Composable
         override fun preparation(route: ObservatoryResolvedRoute, onBack: () -> Unit) {
-            NativePreparationRoute(vm, solarScanViewModel, routeActions, onBack)
+            NativePreparationRoute(
+                viewModel = vm,
+                solarScanViewModel = solarScanViewModel,
+                navigation = routeActions,
+                onBack = onBack,
+                onOpenHorizonProfile = { open(ObservatoryDestination.HORIZON_PROFILE) }
+            )
         }
 
         @Composable
@@ -912,7 +936,6 @@ private fun ObservatoryContent(
                 }
             }
         }
-
         @Composable
         override fun plateSolve(route: ObservatoryResolvedRoute, onBack: () -> Unit) {
             val remotePlateState by vm.remoteClient.state.collectAsStateWithPageLifecycle()
@@ -1047,6 +1070,20 @@ private fun ObservatoryContent(
         }
 
         @Composable
+        override fun horizonProfile(route: ObservatoryResolvedRoute, onBack: () -> Unit) {
+            val savedSite = rememberSavedObserverSite()?.site
+            val mountSite by vm.mountSite.collectAsStateWithPageLifecycle()
+            val site = savedSite ?: mountSite?.let {
+                com.indigo.mobileobservatory.astro.ObserverSite(it.latitudeDeg, it.longitudeDeg)
+            }
+            HorizonProfileScreen(
+                onBack = onBack,
+                observerSite = site,
+                repository = vm.horizonRepository
+            )
+        }
+
+        @Composable
         override fun phoneDebug(route: ObservatoryResolvedRoute, onBack: () -> Unit) {
             PhoneCameraDebugScreen(onBack)
         }
@@ -1059,7 +1096,8 @@ private fun NativePreparationRoute(
     viewModel: CameraViewModel,
     solarScanViewModel: com.indigo.mobileobservatory.ui.viewmodel.SolarScanViewModel,
     navigation: ObservatoryNavigationActions,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onOpenHorizonProfile: (() -> Unit)? = null
 ) {
     val session = rememberAndroidObservatorySession(
         viewModel = viewModel,
@@ -1071,7 +1109,11 @@ private fun NativePreparationRoute(
             title = stringResource(R.string.wf_preparation),
             onBack = onBack
         )
-        ObservatoryPreparationScreen(state = session.state, actions = session.actions)
+        ObservatoryPreparationScreen(
+            state = session.state,
+            actions = session.actions,
+            onOpenHorizonProfile = onOpenHorizonProfile
+        )
     }
 }
 

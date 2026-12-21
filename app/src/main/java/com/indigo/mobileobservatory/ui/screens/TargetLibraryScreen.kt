@@ -2,6 +2,7 @@ package com.indigo.mobileobservatory.ui.screens
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -129,7 +130,13 @@ private fun rememberTargetLibraryBinding(
     val context = LocalContext.current
     val catalog = remember { AssetDeepSkyCatalog(context.applicationContext) }
     var site by remember { mutableStateOf<ObserverSite?>(null) }
+    val activeHorizon by remember {
+        com.indigo.mobileobservatory.horizon.HorizonProfileRepository.shared(context)
+    }.activeProfile.collectAsState()
     var results by remember { mutableStateOf<List<CatalogObject>?>(null) }
+    var horizonById by remember {
+        mutableStateOf<Map<String, com.indigo.mobileobservatory.horizon.HorizonRankedTarget>>(emptyMap())
+    }
     val isSolar = state.filter == ObservatoryTargetLibraryFilter.SOLAR
     val query = state.query
     val solarNames = remember(hasSolarTab, onGuideSolarSystemTarget) {
@@ -165,20 +172,69 @@ private fun rememberTargetLibraryBinding(
             withContext(Dispatchers.Default) { PhoneSiteProvider.currentSite(context) }
         }.getOrNull()
     }
-    LaunchedEffect(state.catalogQuery, state.filter, site) {
+    LaunchedEffect(state.catalogQuery, state.filter, site, activeHorizon) {
         val category = state.filter.toCatalogBrowseFilter() ?: return@LaunchedEffect
-        results = withContext(Dispatchers.Default) {
+        val resolvedSite = site
+        val profile = activeHorizon?.takeIf { it.points.isNotEmpty() }
+        val computed = withContext(Dispatchers.Default) {
             if (query.isBlank()) {
-                catalog.suggest(site, Instant.now(), filter = category)
+                if (resolvedSite != null && profile != null) {
+                    val ranked = com.indigo.mobileobservatory.catalog.VisibilityRanker.suggestWithHorizon(
+                        objects = catalog.all(),
+                        site = resolvedSite,
+                        horizonProfile = profile,
+                        instant = Instant.now(),
+                        filter = category
+                    )
+                    ranked.map { it.catalogObject } to ranked.associate { it.catalogObject.id to it.visibility }
+                } else {
+                    catalog.suggest(resolvedSite, Instant.now(), filter = category, horizonProfile = profile) to emptyMap()
+                }
             } else {
-                catalog.search(query, category)
+                val matched = catalog.search(query, category)
+                val map = if (resolvedSite != null && profile != null && matched.isNotEmpty()) {
+                    runCatching {
+                        com.indigo.mobileobservatory.catalog.VisibilityRanker.suggestWithHorizon(
+                            objects = matched,
+                            site = resolvedSite,
+                            horizonProfile = profile,
+                            instant = Instant.now(),
+                            limit = matched.size,
+                            includeAll = true
+                        ).associate { it.catalogObject.id to it.visibility }
+                    }.getOrDefault(emptyMap())
+                } else emptyMap()
+                matched to map
             }
         }
+        results = computed.first
+        horizonById = computed.second
     }
     val objectsById = remember(results) { results.orEmpty().associateBy { it.id } }
-    val deepEntries = remember(results, captureTargetName) {
+    val deepEntries = remember(results, horizonById, captureTargetName) {
+        val zone = java.time.ZoneId.systemDefault()
+        val fmt = java.time.format.DateTimeFormatter.ofPattern("HH:mm")
+        fun fmtEpoch(ms: Long): String = Instant.ofEpochMilli(ms).atZone(zone).format(fmt)
         results.orEmpty().map { obj ->
             val title = "${obj.id} · ${obj.name}"
+            val rank = horizonById[obj.id]
+            val summary = rank?.let { r ->
+                val clearance = kotlin.math.round(r.clearanceDeg).toInt()
+                val horizonDeg = kotlin.math.round(r.horizonAltitudeDeg).toInt()
+                val startMs = r.nextWindowStartMillis
+                val endMs = r.nextWindowEndMillis
+                when {
+                    r.isVisibleNow && startMs != null && endMs != null ->
+                        context.getString(R.string.horizon_target_clear_window, fmtEpoch(startMs), fmtEpoch(endMs), clearance)
+                    r.isVisibleNow ->
+                        context.getString(R.string.horizon_target_clear_now, clearance)
+                    startMs != null ->
+                        context.getString(R.string.horizon_target_blocked_until, horizonDeg, fmtEpoch(startMs))
+                    r.isObstructedNow ->
+                        context.getString(R.string.horizon_target_blocked_tonight, horizonDeg)
+                    else -> null
+                }
+            }
             ObservatoryTargetLibraryEntry(
                 id = obj.id,
                 title = title,
@@ -188,7 +244,9 @@ private fun rememberTargetLibraryBinding(
                 magnitude = obj.magnitude,
                 solarSystem = false,
                 searchText = (listOf(obj.id, obj.name, obj.type) + obj.aliases).joinToString(" "),
-                selected = captureTargetName == title
+                selected = captureTargetName == title,
+                visibilitySummary = summary,
+                isObstructedNow = rank?.isObstructedNow == true
             )
         }
     }

@@ -34,6 +34,7 @@ private fun decodeDraft(sequence: JsonObject) = SimpleSequenceDraft(
     endStopTracking = sequence.bool("endStopTracking") ?: false,
     endGoHome = sequence.bool("endGoHome") ?: false,
     endCloseCover = sequence.bool("endCloseCover") ?: false,
+    respectSiteHorizon = sequence.bool("respectSiteHorizon") ?: false,
     rows = requireNotNull(sequence.arr("rows")).map { decodeRow(requireNotNull(it as? JsonObject)) },
     targets = sequence.arr("targets").orEmpty().map { decodeTarget(requireNotNull(it as? JsonObject)) }
 )
@@ -95,6 +96,7 @@ internal fun encodeSimpleDraft(draft: SimpleSequenceDraft, expectedRevision: Int
     put("endStopTracking", draft.endStopTracking)
     put("endGoHome", draft.endGoHome)
     put("endCloseCover", draft.endCloseCover)
+    put("respectSiteHorizon", draft.respectSiteHorizon)
     put("rows", JsonArray(draft.rows.map(::encodeRow)))
     put("targets", JsonArray(draft.targets.map(::encodeTarget)))
 }

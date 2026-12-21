@@ -63,18 +63,29 @@ private data class NavLabel(val text: String, val style: TextStyle)
 private fun navLabels(entries: List<ObservatoryNavEntry>, width: Dp, rail: Boolean): List<NavLabel>? {
     val measurer = rememberTextMeasurer()
     val normal = MaterialTheme.typography.labelSmall
-    val available = with(LocalDensity.current) { width.toPx().toInt() }
-    return remember(entries, available, rail, normal, measurer) {
-        val preferred = if (rail) normal.copy(fontSize = 13.sp, lineHeight = 16.sp) else normal
-        fun fits(text: String, style: TextStyle) = measurer.measure(text, style, maxLines = 1).size.width <= available
-        val full = entries.map { it.label }
-        when {
-            full.all { fits(it, preferred) } -> full.map { NavLabel(it, preferred) }
-            rail && full.all { fits(it, normal) } -> full.map { NavLabel(it, normal) }
-            else -> {
-                val compact = normal.copy(letterSpacing = 0.sp)
-                val names = entries.map { if (fits(it.label, compact)) it.label else it.shortLabel }
-                if (names.all { fits(it, compact) }) names.map { NavLabel(it, compact) } else null
+    val density = LocalDensity.current
+    val available = with(density) { width.toPx().toInt() }
+    val largeText = density.fontScale > 1.5f
+    return remember(entries, available, rail, normal, measurer, density.fontScale) {
+        fun fits(text: String, style: TextStyle) =
+            measurer.measure(text, style, maxLines = 1, density = density).size.width <= available
+        val compact = normal.copy(letterSpacing = 0.sp)
+        if (largeText) {
+            val largeCompact = normal.copy(fontSize = 10.sp, lineHeight = 16.sp, letterSpacing = 0.sp)
+            val names = entries.map { it.shortLabel }
+            if (names.all { fits(it, largeCompact) }) names.map { NavLabel(it, largeCompact) }
+            else if (names.all { fits(it, compact) }) names.map { NavLabel(it, compact) }
+            else null
+        } else {
+            val preferred = if (rail) normal.copy(fontSize = 13.sp, lineHeight = 16.sp) else normal
+            val full = entries.map { it.label }
+            when {
+                full.all { fits(it, preferred) } -> full.map { NavLabel(it, preferred) }
+                rail && full.all { fits(it, normal) } -> full.map { NavLabel(it, normal) }
+                else -> {
+                    val names = entries.map { if (fits(it.label, compact)) it.label else it.shortLabel }
+                    if (names.all { fits(it, compact) }) names.map { NavLabel(it, compact) } else null
+                }
             }
         }
     }
@@ -94,7 +105,8 @@ fun ObservatoryBottomBar(
     ) {
         Column {
             DividerLine()
-            BoxWithConstraints(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 4.dp)) {
+            val height = if (LocalDensity.current.fontScale > 1.5f) 64.dp else 56.dp
+            BoxWithConstraints(Modifier.fillMaxWidth().height(height).padding(horizontal = 4.dp)) {
                 val labels = navLabels(entries, maxWidth / entries.size.coerceAtLeast(1), rail = false)
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     entries.forEachIndexed { index, entry ->
@@ -156,6 +168,7 @@ private fun BottomBarItem(
         }
         if (label != null) Text(
             text = label.text,
+            modifier = Modifier.fillMaxWidth(),
             style = label.style,
             color = if (selected) MaterialTheme.colorScheme.onSurface
             else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -259,6 +272,7 @@ private fun RailItem(
         if (label != null) {
             Text(
                 text = label.text,
+                modifier = Modifier.fillMaxWidth(),
                 style = label.style,
                 color = if (selected) MaterialTheme.colorScheme.onSurface
                 else MaterialTheme.colorScheme.onSurfaceVariant,

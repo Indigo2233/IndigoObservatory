@@ -107,7 +107,8 @@ data class SequenceAdvancedActions(
     val discard: () -> Unit = {},
     val readPointing: ((String) -> Unit)? = null,
     val readAltitude: ((Double, Double, (List<Double>) -> Unit) -> Unit)? = null,
-    val altitudeCurve: (Double, Double) -> List<Double> = { _, _ -> emptyList() }
+    val altitudeCurve: (Double, Double) -> List<Double> = { _, _ -> emptyList() },
+    val horizonCurve: (Double, Double) -> List<Double> = { _, _ -> emptyList() }
 )
 
 sealed class SequenceStartDecision {
@@ -243,6 +244,7 @@ data class SequenceWorkspaceUi(
     val autofocus: List<AutofocusRun> = emptyList(),
     val autofocusProgress: ObservatoryAutofocusProgressUi? = null,
     val altitudeCurve: List<Double> = emptyList(),
+    val horizonCurve: List<Double> = emptyList(),
     val virtualStatus: SequenceVirtualStatusUi? = null,
     val remainingDraft: SimpleSequenceDraft? = null,
     val unconfirmedExposure: Boolean = false,
@@ -674,13 +676,18 @@ private fun ColumnScope.SequenceWorkspaceContent(
                     onOpenAccessories = actions.openAccessories,
                     accessoriesLabel = stringResource(Res.string.tab_accessories)
                 )
-                if (state.altitudeCurve.isNotEmpty() ||
+                if (state.altitudeCurve.isNotEmpty() || state.horizonCurve.isNotEmpty() ||
                     (state.siteLatitudeDeg != null && state.siteLongitudeDeg != null)
                 ) {
                     Card(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(12.dp)) {
                             Text(stringResource(Res.string.sequence_target_altitude))
-                            SequenceMetricChart(state.altitudeCurve, chartColor, Modifier.fillMaxWidth().height(120.dp))
+                            SequenceMetricChart(
+                                values = state.altitudeCurve,
+                                color = chartColor,
+                                modifier = Modifier.fillMaxWidth().height(120.dp),
+                                horizonValues = state.horizonCurve
+                            )
                         }
                     }
                 }
@@ -1109,6 +1116,7 @@ fun SequenceAdvancedEditorHost(
             enabled = enabled,
             hardware = hardware,
             altitudeCurve = actions.altitudeCurve,
+            horizonCurve = actions.horizonCurve,
             readAltitude = actions.readAltitude,
             readPointing = actions.readPointing,
             chartColor = chartColor,
@@ -1270,18 +1278,60 @@ private fun autofocusProgressLine(progress: ObservatoryAutofocusProgressUi): Str
 }
 
 @Composable
-private fun SequenceMetricChart(values: List<Double?>, color: Color, modifier: Modifier) {
+private fun SequenceMetricChart(
+    values: List<Double?>,
+    color: Color,
+    modifier: Modifier,
+    horizonValues: List<Double?> = emptyList()
+) {
     val points = values.mapIndexedNotNull { index, value -> value?.let { index to it } }
-    SequenceMetricChart(points, values.size, color, modifier)
+    val horizonPoints = if (horizonValues.size == values.size) {
+        horizonValues.mapIndexedNotNull { index, value -> value?.let { index to it } }
+    } else {
+        emptyList()
+    }
+    SequenceMetricChart(points, values.size, color, modifier, horizonPoints)
 }
 
 @Composable
-private fun SequenceMetricChart(points: List<Pair<Int, Double>>, sampleCount: Int, color: Color, modifier: Modifier) {
+private fun SequenceMetricChart(
+    points: List<Pair<Int, Double>>,
+    sampleCount: Int,
+    color: Color,
+    modifier: Modifier,
+    horizonPoints: List<Pair<Int, Double>> = emptyList()
+) {
     Canvas(modifier) {
         if (points.size < 2) return@Canvas
-        val min = points.minOf { it.second }
-        val max = points.maxOf { it.second }
+        val allValues = points.map { it.second } + horizonPoints.map { it.second }
+        val min = allValues.min()
+        val max = allValues.max()
         val span = (max - min).takeIf { it > 1e-6 } ?: 1.0
+        if (horizonPoints.size >= 2) {
+            val fillPath = Path()
+            val ridgePath = Path()
+            var firstX = 0f
+            var lastX = 0f
+            horizonPoints.forEachIndexed { drawn, (index, value) ->
+                val x = size.width * index / (sampleCount - 1).coerceAtLeast(1)
+                val y = size.height - ((value - min) / span).toFloat() * size.height
+                if (drawn == 0) {
+                    firstX = x
+                    fillPath.moveTo(x, size.height)
+                    fillPath.lineTo(x, y)
+                    ridgePath.moveTo(x, y)
+                } else {
+                    fillPath.lineTo(x, y)
+                    ridgePath.lineTo(x, y)
+                }
+                lastX = x
+            }
+            fillPath.lineTo(lastX, size.height)
+            fillPath.lineTo(firstX, size.height)
+            fillPath.close()
+            drawPath(fillPath, Color(0x55E65100))
+            drawPath(ridgePath, Color(0xCCFF9800), style = Stroke(width = 2f))
+        }
         val path = Path()
         points.forEachIndexed { drawn, (index, value) ->
             val x = size.width * index / (sampleCount - 1).coerceAtLeast(1)

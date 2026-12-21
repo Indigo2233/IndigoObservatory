@@ -106,7 +106,10 @@ fun ObserverSiteDialog(
     canWriteMountSite: Boolean = false,
     mountBusy: Boolean = false,
     onReadMountSite: (() -> Unit)? = null,
-    onWriteMountSite: ((StarMapObserverSite) -> Unit)? = null
+    onWriteMountSite: ((StarMapObserverSite) -> Unit)? = null,
+    horizonSummary: String? = null,
+    horizonActionLabel: String? = null,
+    onOpenHorizonProfile: (() -> Unit)? = null
 ) {
     var manual by rememberSaveable { mutableStateOf(false) }
     var latitude by rememberSaveable { mutableStateOf(initial?.latitudeDeg?.toString().orEmpty()) }
@@ -274,6 +277,31 @@ fun ObserverSiteDialog(
                 }
                 error?.let {
                     Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                }
+                val summary = horizonSummary?.takeIf(String::isNotBlank)
+                val actionLabel = horizonActionLabel?.takeIf(String::isNotBlank)
+                val openHorizonProfile = onOpenHorizonProfile
+                if (summary != null || (actionLabel != null && openHorizonProfile != null)) {
+                    HorizontalDivider()
+                    summary?.let {
+                        Text(
+                            it,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (actionLabel != null && openHorizonProfile != null) {
+                        TextButton(
+                            enabled = !phoneBusy && !mountBusy,
+                            onClick = {
+                                onDismiss()
+                                openHorizonProfile()
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(actionLabel)
+                        }
+                    }
                 }
             }
         },

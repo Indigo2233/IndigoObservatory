@@ -5,7 +5,8 @@ import androidx.compose.runtime.Composable
 /** Platform-independent classification of the active navigation entry. */
 enum class ObservatoryRouteKind {
     WORKSPACE, SETTINGS, TARGETS, PLAYER, PREPARATION, POINTING_CALIBRATION, PUSH_TO,
-    PLATE_SOLVE, SOLVED_FRAMING, POLAR_ALIGNMENT, GUIDE, SOLAR_SCAN, SEQUENCE, STACK, PHONE_DEBUG
+    PLATE_SOLVE, SOLVED_FRAMING, POLAR_ALIGNMENT, GUIDE, SOLAR_SCAN, SEQUENCE, STACK, HORIZON_PROFILE,
+    PHONE_DEBUG
 }
 
 data class ObservatoryResolvedRoute(
@@ -32,6 +33,7 @@ fun ObservatoryNavigation.resolveRoute(): ObservatoryResolvedRoute {
         ObservatoryDestination.SOLAR_SCAN -> ObservatoryRouteKind.SOLAR_SCAN
         ObservatoryDestination.SEQUENCE -> ObservatoryRouteKind.SEQUENCE
         ObservatoryDestination.STACK -> ObservatoryRouteKind.STACK
+        ObservatoryDestination.HORIZON_PROFILE -> ObservatoryRouteKind.HORIZON_PROFILE
         ObservatoryDestination.PHONE_DEBUG -> ObservatoryRouteKind.PHONE_DEBUG
     }
     return ObservatoryResolvedRoute(this, workspace, pages.lastOrNull(), kind)
@@ -53,6 +55,7 @@ interface ObservatoryPageBindings {
     @Composable fun solarScan(route: ObservatoryResolvedRoute, onBack: () -> Unit)
     @Composable fun sequence(route: ObservatoryResolvedRoute, onBack: () -> Unit)
     @Composable fun stack(route: ObservatoryResolvedRoute, onBack: () -> Unit)
+    @Composable fun horizonProfile(route: ObservatoryResolvedRoute, onBack: () -> Unit)
     @Composable fun phoneDebug(route: ObservatoryResolvedRoute, onBack: () -> Unit)
 }
 
@@ -78,6 +81,7 @@ fun ObservatoryWorkspaceRouteHost(
         ObservatoryRouteKind.SOLAR_SCAN -> bindings.solarScan(route, onBack)
         ObservatoryRouteKind.SEQUENCE -> bindings.sequence(route, onBack)
         ObservatoryRouteKind.STACK -> bindings.stack(route, onBack)
+        ObservatoryRouteKind.HORIZON_PROFILE -> bindings.horizonProfile(route, onBack)
         ObservatoryRouteKind.PHONE_DEBUG -> bindings.phoneDebug(route, onBack)
     }
 }

@@ -15,11 +15,15 @@ import com.indigo.mobileobservatory.ui.viewmodel.SolarScanViewModel
 /** Only called on request. Read the same state as the controls, without opening devices or observing frames. */
 internal fun irisObservatoryContext(
     navigation: ObservatoryNavigation, viewModel: CameraViewModel, solarScanViewModel: SolarScanViewModel,
-    scope: IrisStateScope? = null
+    scope: IrisStateScope? = null,
+    activeHorizonName: String? = null
 ): String = buildString {
     val isPage = scope == null || scope == IrisStateScope.PAGE
     if (isPage) append("workspace=${navigation.workspace.name} page=${navigation.current?.name ?: "root"}")
     if (viewModel.virtualObservation.value != null) append(" simulation=true")
+    activeHorizonName?.takeIf { it.isNotBlank() }?.let {
+        append(" horizonProfile=").append(org.json.JSONObject.quote(it))
+    }
     val domain = if (!isPage) scope else when (navigation.current) {
         ObservatoryDestination.GUIDE -> IrisStateScope.GUIDING
         ObservatoryDestination.SEQUENCE -> IrisStateScope.SEQUENCE

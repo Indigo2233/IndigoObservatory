@@ -2,6 +2,7 @@ package com.indigo.mobileobservatory.catalog
 
 import android.content.Context
 import com.indigo.mobileobservatory.astro.ObserverSite
+import com.indigo.mobileobservatory.horizon.HorizonProfile
 import java.io.InputStream
 import java.time.Instant
 
@@ -46,8 +47,9 @@ class AssetDeepSkyCatalog(private val context: Context) : DeepSkyCatalog {
         site: ObserverSite?,
         instant: Instant,
         limit: Int,
-        filter: CatalogBrowseFilter
-    ): List<CatalogObject> = VisibilityRanker.suggest(entries, site, instant, limit, filter)
+        filter: CatalogBrowseFilter,
+        horizonProfile: HorizonProfile?
+    ): List<CatalogObject> = VisibilityRanker.suggest(entries, site, instant, limit, filter, horizonProfile)
 
     companion object {
         const val ASSET_PATH = "catalog/deepsky.csv"

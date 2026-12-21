@@ -56,6 +56,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -86,7 +87,9 @@ data class ObservatoryTargetLibraryEntry(
     val magnitude: Double? = null,
     val solarSystem: Boolean = false,
     val searchText: String = "",
-    val selected: Boolean = false
+    val selected: Boolean = false,
+    val visibilitySummary: String? = null,
+    val isObstructedNow: Boolean = false
 )
 
 @Composable
@@ -226,6 +229,8 @@ fun ObservatoryTargetLibraryContent(
                                 formatDecimal(entry.decDegrees, 1)
                             ),
                             selected = entry.selected,
+                            visibilitySummary = entry.visibilitySummary,
+                            isObstructedNow = entry.isObstructedNow,
                             onClick = {
                                 if (onSelectTarget != null) onSelectTarget(entry)
                                 else onGuideTo?.invoke(entry)
@@ -482,6 +487,8 @@ private fun TargetResultCard(
     type: String,
     details: String? = null,
     selected: Boolean,
+    visibilitySummary: String? = null,
+    isObstructedNow: Boolean = false,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     actions: @Composable () -> Unit = {}
@@ -526,6 +533,30 @@ private fun TargetResultCard(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+                if (!visibilitySummary.isNullOrBlank()) {
+                    val pillBg = if (isObstructedNow) {
+                        Color(0x29FFB74D)
+                    } else {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                    }
+                    val pillInk = if (isObstructedNow) {
+                        Color(0xFFFFB74D)
+                    } else {
+                        MaterialTheme.colorScheme.primary
+                    }
+                    Surface(
+                        color = pillBg,
+                        shape = MaterialTheme.shapes.small,
+                        modifier = Modifier.padding(top = 4.dp).testTag("target-visibility-pill")
+                    ) {
+                        Text(
+                            text = visibilitySummary,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = pillInk,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
                 }
             }
             actions()

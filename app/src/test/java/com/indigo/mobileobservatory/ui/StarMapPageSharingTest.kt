@@ -94,6 +94,42 @@ class StarMapPageSharingTest {
     }
 
     @Test
+    fun emptyActiveHorizonStillExposesConfiguredHorizonEntry() {
+        val androidSite = read(
+            "src/main/java/com/indigo/mobileobservatory/ui/screens/AndroidObserverSiteDialog.kt"
+        )
+        val commonSite = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/ObserverSiteDialog.kt"
+        )
+        val horizonAdapter = androidSite
+            .substringAfter("val activeHorizonProfile =")
+            .substringBefore("var pendingPhone")
+
+        assertTrue(
+            "Missing active profile must still report zero obstruction",
+            horizonAdapter.contains("?: context.getString(R.string.horizon_site_summary_open)")
+        )
+        assertTrue(
+            "Configured horizon callback must remain wired without an active profile",
+            horizonAdapter.contains("val horizonAction = onOpenHorizonProfile")
+        )
+        assertTrue(horizonAdapter.contains("val horizonActionLabel = horizonAction?.let"))
+        assertTrue(horizonAdapter.contains("R.string.horizon_manage_action"))
+        assertTrue(horizonAdapter.contains("R.string.horizon_scan_action"))
+        assertFalse(horizonAdapter.contains("val horizonAction = if (activeHorizonProfile != null)"))
+
+        val actionBlock = commonSite
+            .substringAfter("if (actionLabel != null && openHorizonProfile != null)")
+            .substringBefore("modifier = Modifier")
+        val dismissIndex = actionBlock.indexOf("onDismiss()")
+        val openIndex = actionBlock.indexOf("openHorizonProfile()")
+        assertTrue(
+            "Shared dialog must dismiss before navigating to the horizon page",
+            dismissIndex >= 0 && openIndex > dismissIndex
+        )
+    }
+
+    @Test
     fun remoteStarMapWiresPushToSiteAndFovConfirmation() {
         val remote = read(
             "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/ObservatoryStarMapScreen.kt"

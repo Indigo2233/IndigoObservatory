@@ -64,13 +64,15 @@ class SystemBackGestureInstrumentedTest {
 
     @Test fun edgeBackDismissesTheImeBeforeLeavingTheTaskAndPreservesTheInput() {
         openPolar()
-        val latitude = hasSetTextAction() and hasText(app.getString(R.string.latitude_deg))
+        expandPolarParameters()
+        val latitude = hasTestTag("polar-latitude")
         compose.onNode(latitude).performScrollTo().performClick().performTextReplacement("31.234")
         compose.waitUntil(5000) { imeVisible() }
         gestures.perform(commit = true)
         compose.waitUntil(5000) { !imeVisible() }
         compose.onNodeWithText(app.getString(R.string.three_point_polar_alignment)).assertIsDisplayed()
-        compose.onNode(latitude).assertTextContains("31.234")
+        expandPolarParameters()
+        compose.onNode(latitude).performScrollTo().assertTextContains("31.234")
         assertFalse(compose.activity.isFinishing)
         gestures.perform(commit = true)
         compose.waitUntil(5000) { compose.onAllNodesWithText(app.getString(R.string.wf_preparation)).fetchSemanticsNodes().isNotEmpty() }
@@ -78,6 +80,16 @@ class SystemBackGestureInstrumentedTest {
     }
 
     private fun imeVisible() = ViewCompat.getRootWindowInsets(compose.activity.window.decorView)?.isVisible(WindowInsetsCompat.Type.ime()) == true
+
+    private fun expandPolarParameters() {
+        if (compose.onAllNodesWithTag("polar-latitude").fetchSemanticsNodes().isEmpty()) {
+            compose.onNodeWithTag("polar-parameters-toggle").performScrollTo().performClick()
+            compose.waitUntil(5_000) {
+                compose.onAllNodesWithTag("polar-latitude").fetchSemanticsNodes().isNotEmpty()
+            }
+        }
+    }
+
     private fun openPolar() {
         compose.onNodeWithTag("workspace-STAR_MAP").performClick()
         compose.onNodeWithText(app.getString(if (BuildConfig.STELLARIUM_ENABLED) R.string.wf_star_map_preparation else R.string.wf_preparation)).performClick()

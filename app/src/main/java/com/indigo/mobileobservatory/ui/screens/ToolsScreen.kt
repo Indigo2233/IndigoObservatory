@@ -14,6 +14,7 @@ fun ToolsScreen(
     onOpenStacking: () -> Unit = {},
     onOpenLiveStacking: () -> Unit = {},
     onOpenSolarScan: () -> Unit = {},
+    onOpenHorizonProfile: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     wideLayout: Boolean = false,
     plateSolveStatus: String? = null,
@@ -21,6 +22,7 @@ fun ToolsScreen(
     guideStatus: String? = null,
     playerStatus: String? = null,
     sequenceStatus: String? = null,
+    horizonStatus: String? = null,
 ) {
     ObservatoryToolsScreen(
         onOpenPlateSolve = onOpenPlateSolve,
@@ -32,12 +34,14 @@ fun ToolsScreen(
         onOpenStacking = onOpenStacking,
         onOpenLiveStacking = onOpenLiveStacking,
         onOpenSolarScan = onOpenSolarScan,
+        onOpenHorizonProfile = onOpenHorizonProfile,
         modifier = modifier,
         wideLayout = wideLayout,
         plateSolveStatus = plateSolveStatus,
         polarStatus = polarStatus,
         guideStatus = guideStatus,
         playerStatus = playerStatus,
-        sequenceStatus = sequenceStatus
+        sequenceStatus = sequenceStatus,
+        horizonStatus = horizonStatus
     )
 }

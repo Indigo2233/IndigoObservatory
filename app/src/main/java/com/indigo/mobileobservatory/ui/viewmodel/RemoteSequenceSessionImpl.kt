@@ -252,6 +252,7 @@ internal fun remoteSequenceConfigureCommand(
         endStopTracking = draft.endStopTracking,
         endGoHome = draft.endGoHome,
         endCloseCover = draft.endCloseCover,
+        respectSiteHorizon = draft.respectSiteHorizon,
         targets = draft.targets.map { target ->
             RemoteSequenceTargetSpec(
                 name = target.name,

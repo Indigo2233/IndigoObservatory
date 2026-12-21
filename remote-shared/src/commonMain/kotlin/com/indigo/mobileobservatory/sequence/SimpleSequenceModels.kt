@@ -51,8 +51,11 @@ data class SimpleSequenceDraft(
     val endStopTracking: Boolean = false,
     val endGoHome: Boolean = false,
     val endCloseCover: Boolean = false,
-    val targets: List<SimpleSequenceTarget> = emptyList()
-)
+    val targets: List<SimpleSequenceTarget> = emptyList(),
+    val respectSiteHorizon: Boolean = false
+) {
+    companion object
+}
 
 data class SequenceSkyTarget(
     val name: String,

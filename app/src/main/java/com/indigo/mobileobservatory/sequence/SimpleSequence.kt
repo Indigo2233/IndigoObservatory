@@ -2,6 +2,9 @@ package com.indigo.mobileobservatory.sequence
 
 import kotlin.math.abs
 
+fun SimpleSequenceDraft.Companion.fromNina(root: NinaNode): SimpleSequenceDraft? =
+    parseSimpleSequenceFromNina(root)
+
 /** A time or sky condition without an iteration limit has no fixed frame count. */
 fun NinaNode.plannedFrames(): Int? {
     fun count(node: NinaNode): Long? {
@@ -91,16 +94,23 @@ private fun deepSkyTarget(
         ids,
         "NINA.Sequencer.Utility.ExposureInfo, NINA.Sequencer"
     )
-    draft.altitudeEndDeg?.let { offset ->
-        val condition = altitudeCondition(ids, offset)
-        condition.fields["Parent"] = NinaValue.Ref(checkNotNull(target.id))
-        // The exposure rows define the batch size. Altitude can end it early.
+    val conditions = buildList {
+        draft.altitudeEndDeg?.let { offset ->
+            add(altitudeCondition(ids, offset))
+        }
+        if (draft.respectSiteHorizon) {
+            add(aboveHorizonCondition(ids, 0.0))
+        }
+    }
+    if (conditions.isNotEmpty()) {
+        // The exposure rows define the batch size. Altitude/horizon conditions can end it early.
         val singlePass = loopCondition(ids, 1)
-        singlePass.fields["Parent"] = NinaValue.Ref(checkNotNull(target.id))
+        val allConditions = conditions + singlePass
+        allConditions.forEach { it.fields["Parent"] = NinaValue.Ref(checkNotNull(target.id)) }
         target.fields["Conditions"] = itemCollection(
             ids,
             "NINA.Sequencer.Conditions.ISequenceCondition, NINA.Sequencer",
-            listOf(condition, singlePass)
+            allConditions
         )
     }
     draft.ditherEvery?.let { every ->
@@ -199,6 +209,19 @@ private fun altitudeCondition(ids: NinaIds, offset: Double): NinaNode {
     return instruction(
         ids,
         "NINA.Sequencer.Conditions.AltitudeCondition",
+        linkedMapOf("Data" to NinaValue.Obj(data))
+    )
+}
+
+private fun aboveHorizonCondition(ids: NinaIds, offset: Double = 0.0): NinaNode {
+    val data = node(
+        ids,
+        "NINA.Sequencer.Utility.WaitLoopData, NINA.Sequencer",
+        linkedMapOf("Offset" to NinaValue.Num(offset, integral = offset % 1.0 == 0.0))
+    )
+    return instruction(
+        ids,
+        "NINA.Sequencer.Conditions.AboveHorizonCondition",
         linkedMapOf("Data" to NinaValue.Obj(data))
     )
 }
@@ -372,3 +395,120 @@ private fun node(ids: NinaIds, type: String, fields: LinkedHashMap<String, NinaV
 
 private fun observableCollectionType(elementType: String): String =
     "System.Collections.ObjectModel.ObservableCollection`1[[$elementType]], System.ObjectModel"
+
+private fun parseSimpleSequenceFromNina(root: NinaNode): SimpleSequenceDraft? {
+    val areas = root.childItems()
+    val startArea = areas.firstOrNull { it.className == "StartAreaContainer" }
+    val targetArea = areas.firstOrNull { it.className == "TargetAreaContainer" } ?: return null
+    val endArea = areas.firstOrNull { it.className == "EndAreaContainer" }
+    val targetContainers = targetArea.childItems().filter { it.className == "DeepSkyObjectContainer" }
+    if (targetContainers.isEmpty()) return null
+
+    val parsedTargets = targetContainers.mapNotNull { container ->
+        val ra = dsoRaHours(container) ?: return@mapNotNull null
+        val dec = dsoDecDegrees(container) ?: return@mapNotNull null
+        val name = dsoTargetName(container) ?: container.textField("Name") ?: return@mapNotNull null
+        SimpleSequenceTarget(
+            name = name,
+            raHours = ra,
+            decDegrees = dec,
+            positionAngleDeg = dsoPositionAngle(container) ?: 0.0,
+            enabled = !sequenceNodeDisabled(container),
+            panelNumber = container.intField("MosaicPanelNumber"),
+            panelRow = container.intField("MosaicRow"),
+            panelColumn = container.intField("MosaicColumn"),
+            mosaicRows = container.intField("MosaicRows"),
+            mosaicColumns = container.intField("MosaicColumns"),
+            overlapPercent = container.intField("MosaicOverlapPercent"),
+            mosaicPlanName = container.textField("MosaicPlanName"),
+            mosaicTraversal = container.textField("MosaicTraversal"),
+            mosaicStartCorner = container.textField("MosaicStartCorner"),
+            mosaicCenterRaHours = container.doubleField("MosaicCenterRaHours"),
+            mosaicCenterDecDeg = container.doubleField("MosaicCenterDecDeg")
+        )
+    }
+    if (parsedTargets.isEmpty()) return null
+
+    val primaryContainer = targetContainers.first()
+    val primaryTarget = parsedTargets.first()
+    val rows = primaryContainer.childItems().mapNotNull(::parseSimpleExposureRow)
+    if (rows.isEmpty()) return null
+
+    val startItems = startArea?.childItems().orEmpty()
+    val setupItems = startItems + primaryContainer.childItems()
+    val endItems = endArea?.childItems().orEmpty()
+
+    val coolToC = startItems.firstOrNull { it.className == "CoolCamera" }
+        ?.let { expressionNumber(it, "Temperature") }
+    val slewBefore = setupItems.any { it.className == "SlewScopeToRaDec" }
+    val rotateBefore = setupItems.any { it.className == "CenterAndRotate" }
+    val centerBefore = rotateBefore || setupItems.any { it.className == "Center" }
+    val guideBefore = setupItems.any { it.className == "StartGuiding" }
+    val autofocusBefore = setupItems.any { it.className == "RunAutofocus" }
+    val ditherEvery = primaryContainer.collectionNodes("Triggers")
+        .firstOrNull { it.className == "DitherAfterExposures" && !sequenceNodeDisabled(it) }
+        ?.let { expressionNumber(it, "AfterExposures")?.toInt() }
+    val targetConditions = targetContainers.flatMap { it.collectionNodes("Conditions") }
+        .filterNot(::sequenceNodeDisabled)
+    val altitudeEndDeg = targetConditions
+        .firstOrNull { it.className == "AltitudeCondition" }
+        ?.let(::altitudeOffset)
+    val respectSiteHorizon = targetConditions.any { it.className == "AboveHorizonCondition" } ||
+        targetContainers.any { container ->
+            container.childItems().any { it.className == "WaitUntilAboveHorizon" && !sequenceNodeDisabled(it) }
+        }
+
+    val endStopGuide = endItems.any { it.className == "StopGuiding" }
+    val endWarm = endItems.any { it.className == "WarmCamera" }
+    val endStopTracking = endItems.any { it.className == "SetTracking" && it.intField("TrackingMode") == 5 }
+    val endGoHome = endItems.any { it.className == "FindHome" }
+    val endCloseCover = endItems.any { it.className == "CloseCover" }
+
+    val hasExplicitMultiTargets = parsedTargets.size > 1 ||
+        parsedTargets.any { it.panelNumber != null || !it.enabled }
+    val title = root.textField("Name")?.takeIf { it.isNotBlank() } ?: primaryTarget.name
+    return SimpleSequenceDraft(
+        title = title,
+        raHours = primaryTarget.raHours,
+        decDegrees = primaryTarget.decDegrees,
+        rows = rows,
+        positionAngleDeg = primaryTarget.positionAngleDeg,
+        coolToC = coolToC,
+        slewBefore = slewBefore,
+        centerBefore = centerBefore,
+        guideBefore = guideBefore,
+        autofocusBefore = autofocusBefore,
+        rotateBefore = rotateBefore,
+        ditherEvery = ditherEvery,
+        altitudeEndDeg = altitudeEndDeg,
+        endStopGuide = endStopGuide,
+        endWarm = endWarm,
+        endStopTracking = endStopTracking,
+        endGoHome = endGoHome,
+        endCloseCover = endCloseCover,
+        targets = if (hasExplicitMultiTargets) parsedTargets else emptyList(),
+        respectSiteHorizon = respectSiteHorizon
+    )
+}
+
+private fun parseSimpleExposureRow(loop: NinaNode): SimpleExposureRow? {
+    if (loop.className != "SequentialContainer") return null
+    val condition = loop.collectionNodes("Conditions")
+        .firstOrNull { it.className == "LoopCondition" } ?: return null
+    val count = (expressionNumber(condition, "Iterations") ?: return null).toInt().takeIf { it > 0 } ?: return null
+    val items = loop.childItems()
+    val exposure = items.lastOrNull()?.takeIf { it.className == "TakeExposure" } ?: return null
+    val filter = items.firstOrNull { it.className == "SwitchFilter" }?.textField("ComboBoxText")
+    val bin = (exposure.fields["Binning"] as? NinaValue.Obj)?.node
+    return SimpleExposureRow(
+        filterName = filter,
+        exposureSeconds = expressionNumber(exposure, "ExposureTime") ?: return null,
+        gain = (expressionNumber(exposure, "Gain") ?: exposure.intField("Gain")?.toDouble() ?: -1.0).toInt(),
+        offset = (expressionNumber(exposure, "Offset") ?: exposure.intField("Offset")?.toDouble() ?: -1.0).toInt(),
+        count = count,
+        binX = bin?.intField("X") ?: 1,
+        binY = bin?.intField("Y") ?: 1,
+        enabled = !sequenceNodeDisabled(loop),
+        imageType = exposure.textField("ImageType") ?: "LIGHT"
+    )
+}

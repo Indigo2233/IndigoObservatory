@@ -3,10 +3,17 @@ package com.indigo.mobileobservatory.sequence
 import com.indigo.mobileobservatory.astro.CoordinateTransform
 import com.indigo.mobileobservatory.astro.EquatorialCoordinates
 import com.indigo.mobileobservatory.astro.ObserverSite
+import com.indigo.mobileobservatory.horizon.HorizonDomainBridge
+import com.indigo.mobileobservatory.horizon.HorizonProfile
 import java.time.Instant
 import java.time.ZoneId
 
-data class AltitudeSample(val epochMillis: Long, val altitudeDeg: Double)
+data class AltitudeSample(
+    val epochMillis: Long,
+    val altitudeDeg: Double,
+    val azimuthDeg: Double? = null,
+    val horizonAltitudeDeg: Double? = null
+)
 
 fun targetAltitudeCurve(
     raHours: Double,
@@ -15,7 +22,8 @@ fun targetAltitudeCurve(
     longitudeDeg: Double,
     from: Instant,
     until: Instant,
-    stepMinutes: Long = 10
+    stepMinutes: Long = 10,
+    horizonProfile: HorizonProfile? = null
 ): List<AltitudeSample> {
     if (!until.isAfter(from)) return emptyList()
     val site = ObserverSite(latitudeDeg, longitudeDeg)
@@ -25,16 +33,27 @@ fun targetAltitudeCurve(
     var cursor = from.toEpochMilli()
     val end = until.toEpochMilli()
     while (cursor <= end) {
-        val altitude = CoordinateTransform.j2000ToTopocentric(
+        val horizontal = CoordinateTransform.j2000ToTopocentric(
             coordinates = equatorial,
             instant = Instant.ofEpochMilli(cursor),
             site = site,
             refraction = null
-        ).altitudeDeg
-        samples += AltitudeSample(cursor, altitude)
+        )
+        samples += AltitudeSample(
+            epochMillis = cursor,
+            altitudeDeg = horizontal.altitudeDeg,
+            azimuthDeg = horizontal.azimuthDeg
+        )
         cursor += stepMillis
     }
-    return samples
+    val points = horizonProfile?.points?.takeIf { it.isNotEmpty() } ?: return samples
+    val azimuths = samples.mapNotNull { it.azimuthDeg }
+    if (azimuths.size != samples.size) return samples
+    val horizonSamples = HorizonDomainBridge.sampleProfile(points, azimuths)
+    if (horizonSamples.size != samples.size) return samples
+    return samples.mapIndexed { index, sample ->
+        sample.copy(horizonAltitudeDeg = horizonSamples[index].altitudeDeg)
+    }
 }
 
 fun tonightWindow(

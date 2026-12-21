@@ -62,6 +62,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -389,6 +390,7 @@ fun StarMapScreen(
     onOpenTargets: () -> Unit = {},
     onOpenPreparation: () -> Unit = {},
     onOpenPushTo: () -> Unit = {},
+    onOpenHorizonProfile: () -> Unit = {},
     onPushTo: (StarMapTarget) -> Unit = {},
     onSlewRateChange: (MountSlewRate) -> Unit = {},
     onManualMoveStart: (MountDirection) -> Unit = {},
@@ -465,6 +467,17 @@ fun StarMapScreen(
     }
     var landscapeVisible by remember {
         mutableStateOf(prefs.getBoolean("star_map_simulated_landscape", true))
+    }
+    val activeHorizon by remember {
+        com.indigo.mobileobservatory.horizon.HorizonProfileRepository.shared(context)
+    }.activeProfile.collectAsStateWithPageLifecycle()
+    var showCustomHorizon by remember {
+        mutableStateOf(prefs.getBoolean("star_map_custom_horizon_visible", true))
+    }
+    val horizonProfileJson = remember(activeHorizon) {
+        activeHorizon?.points?.takeIf { it.isNotEmpty() }?.let {
+            com.indigo.mobileobservatory.horizon.HorizonDomainBridge.toStarMapJson(it)
+        }
     }
     var followPhone by remember {
         mutableStateOf(prefs.getBoolean("star_map_follow_phone", false))
@@ -1509,6 +1522,13 @@ fun StarMapScreen(
         evalStarMap("window.MercStarMap && window.MercStarMap.setLandscapeVisible($landscapeVisible);")
     }
 
+    LaunchedEffect(webView, horizonProfileJson, showCustomHorizon, engineState) {
+        if (engineState !is StarMapEngineState.Ready) return@LaunchedEffect
+        val payload = org.json.JSONObject.quote(horizonProfileJson.orEmpty())
+        val visible = showCustomHorizon && horizonProfileJson != null
+        evalStarMap("window.MercStarMap && window.MercStarMap.setHorizonProfile($payload, $visible);")
+    }
+
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(phoneOrientation, lifecycleOwner, foreground, followPhone, engineState, webView, resolvedObserverSite, solvedFraming) {
         var registered = false
@@ -1752,7 +1772,18 @@ fun StarMapScreen(
         )
     } else null
     Column(Modifier.fillMaxSize()) {
-        StarMapPage(
+        CompositionLocalProvider(
+            LocalStarMapHorizonControls provides StarMapHorizonControls(
+                hasCustomHorizon = activeHorizon != null && horizonProfileJson != null,
+                showCustomHorizon = showCustomHorizon,
+                onShowCustomHorizonChange = { visible ->
+                    showCustomHorizon = visible
+                    prefs.edit().putBoolean("star_map_custom_horizon_visible", visible).apply()
+                },
+                onOpenHorizonProfile = onOpenHorizonProfile
+            )
+        ) {
+            StarMapPage(
             modifier = Modifier.weight(1f).fillMaxWidth(),
             sensorAngle = sensorAngle,
             mapContent = { mapModifier, _ -> mapContent(mapModifier) },
@@ -2056,6 +2087,7 @@ fun StarMapScreen(
                 }
             }
         )
+        }
         if (solvedFraming != null) {
             Card(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)) {
                 Column(Modifier.padding(8.dp)) {

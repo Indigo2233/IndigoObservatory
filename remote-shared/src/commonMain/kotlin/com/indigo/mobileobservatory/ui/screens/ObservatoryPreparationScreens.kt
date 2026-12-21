@@ -92,6 +92,7 @@ fun ObservatoryCalibrationBlockerList(
 fun ObservatoryPreparationScreen(
     state: ObservatorySessionUi,
     actions: ObservatoryActions,
+    onOpenHorizonProfile: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -122,6 +123,13 @@ fun ObservatoryPreparationScreen(
                 onClick = actions.navigation::openPointingCalibration,
                 modifier = Modifier.fillMaxWidth()
             )
+            onOpenHorizonProfile?.let { openHorizon ->
+                ObservatoryActionButton(
+                    text = stringResource(Res.string.observatory_tool_horizon_profile),
+                    onClick = openHorizon,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
         }
         ObservatoryCard(title = stringResource(Res.string.observatory_mount)) {
             ObservatoryItemLine(

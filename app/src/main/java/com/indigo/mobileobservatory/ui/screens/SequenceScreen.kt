@@ -16,6 +16,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -33,6 +34,7 @@ import com.indigo.mobileobservatory.R
 import com.indigo.mobileobservatory.astro.EquatorialCoordinates
 import com.indigo.mobileobservatory.astro.EquatorialEpoch
 import com.indigo.mobileobservatory.camera.ConnectionState
+import com.indigo.mobileobservatory.horizon.HorizonProfileRepository
 import com.indigo.mobileobservatory.mount.MountConnectionState
 import com.indigo.mobileobservatory.mount.MountCoordinates
 import com.indigo.mobileobservatory.remote.RemoteClientPhase
@@ -44,7 +46,6 @@ import com.indigo.mobileobservatory.sequence.catalog.SequenceCatalog
 import com.indigo.mobileobservatory.sequence.catalog.SequenceHardwareSnapshot
 import com.indigo.mobileobservatory.sequence.catalog.validateSequence
 import com.indigo.mobileobservatory.sequence.plannedFrames
-import com.indigo.mobileobservatory.sequence.targetAltitudeCurve
 import com.indigo.mobileobservatory.sequence.textField
 import com.indigo.mobileobservatory.sequence.toNinaSequence
 import com.indigo.mobileobservatory.sequence.tonightWindow
@@ -266,18 +267,28 @@ fun SequenceScreen(
             }
         }
     }
-    val altitudeCurve = remember(draft.raHours, draft.decDegrees, site?.latitudeDeg, site?.longitudeDeg) {
+    val activeHorizon by remember(context) {
+        HorizonProfileRepository.shared(context)
+    }.activeProfile.collectAsState()
+    val altitudeCurves = remember(
+        draft.raHours,
+        draft.decDegrees,
+        site?.latitudeDeg,
+        site?.longitudeDeg,
+        activeHorizon
+    ) {
         if (site != null) {
-            val window = tonightWindow(Instant.now())
-            targetAltitudeCurve(
+            sequenceAltitudeCurves(
                 raHours = draft.raHours,
-                decDeg = draft.decDegrees,
+                decDegrees = draft.decDegrees,
                 latitudeDeg = site!!.latitudeDeg,
                 longitudeDeg = site!!.longitudeDeg,
-                from = window.first,
-                until = window.second
-            ).map { it.altitudeDeg }
-        } else emptyList()
+                horizonProfile = activeHorizon,
+                window = tonightWindow(Instant.now())
+            )
+        } else {
+            SequenceAltitudeCurves()
+        }
     }
     val advancedBinding = rememberRuntimeAdvancedBinding(
         runtime = runtime,
@@ -354,7 +365,8 @@ fun SequenceScreen(
         pointingDecDeg = pointing?.decDeg,
         frames = frames,
         autofocus = autofocus,
-        altitudeCurve = altitudeCurve,
+        altitudeCurve = altitudeCurves.altitude,
+        horizonCurve = altitudeCurves.horizon,
         virtualStatus = virtualUi,
         remainingDraft = remainingDraft,
         unconfirmedExposure = unconfirmedExposure,

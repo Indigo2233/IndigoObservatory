@@ -77,6 +77,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -110,6 +111,17 @@ import com.indigo.mobileobservatory.mount.MountSlewRate
 import org.jetbrains.compose.resources.StringResource
 
 enum class StarMapCornerPanel { NONE, OBSERVING, SKY }
+
+private val DEFAULT_HORIZON_PROFILE_ACTION: () -> Unit = {}
+
+data class StarMapHorizonControls(
+    val hasCustomHorizon: Boolean = false,
+    val showCustomHorizon: Boolean = true,
+    val onShowCustomHorizonChange: (Boolean) -> Unit = {},
+    val onOpenHorizonProfile: (() -> Unit)? = null
+)
+
+val LocalStarMapHorizonControls = compositionLocalOf { StarMapHorizonControls() }
 
 /** Both sets of map actions remain directly accessible at high font scales. */
 @Composable
@@ -211,8 +223,25 @@ fun StarMapCornerControls(
     showImageryTools: Boolean = true,
     showOverlayLock: Boolean = true,
     onlineSurveyAvailable: Boolean = true,
-    imageryCacheAvailable: Boolean = true
+    imageryCacheAvailable: Boolean = true,
+    hasCustomHorizon: Boolean = false,
+    showCustomHorizon: Boolean = true,
+    onShowCustomHorizonChange: (Boolean) -> Unit = {},
+    onOpenHorizonProfile: () -> Unit = DEFAULT_HORIZON_PROFILE_ACTION
 ) {
+    val horizonControls = LocalStarMapHorizonControls.current
+    val resolvedHasCustomHorizon = hasCustomHorizon || horizonControls.hasCustomHorizon
+    val resolvedShowCustomHorizon =
+        if (hasCustomHorizon) showCustomHorizon else horizonControls.showCustomHorizon
+    val resolvedOnShowCustomHorizonChange =
+        if (hasCustomHorizon) onShowCustomHorizonChange else horizonControls.onShowCustomHorizonChange
+    val resolvedOnOpenHorizonProfile =
+        if (onOpenHorizonProfile !== DEFAULT_HORIZON_PROFILE_ACTION) {
+            onOpenHorizonProfile
+        } else {
+            horizonControls.onOpenHorizonProfile ?: DEFAULT_HORIZON_PROFILE_ACTION
+        }
+
     fun toggle(target: StarMapCornerPanel) {
         onPanelChange(if (panel == target) StarMapCornerPanel.NONE else target)
     }
@@ -336,6 +365,24 @@ fun StarMapCornerControls(
                     SkyLayer(Icons.Outlined.Landscape, stringResource(Res.string.sky_simulated_landscape),
                         landscapeVisible, onLandscapeChange, "sky-landscape")
                 )
+                if (resolvedHasCustomHorizon) {
+                    PanelSwitch(
+                        icon = Icons.Outlined.Landscape,
+                        label = stringResource(Res.string.sky_custom_horizon),
+                        checked = resolvedShowCustomHorizon,
+                        modifier = Modifier.testTag("sky-custom-horizon"),
+                        onCheckedChange = resolvedOnShowCustomHorizonChange
+                    )
+                }
+                if (resolvedOnOpenHorizonProfile !== DEFAULT_HORIZON_PROFILE_ACTION) {
+                    PanelAction(
+                        icon = Icons.Outlined.CenterFocusStrong,
+                        label = stringResource(
+                            if (resolvedHasCustomHorizon) Res.string.sky_manage_horizon else Res.string.sky_scan_horizon
+                        ),
+                        onClick = resolvedOnOpenHorizonProfile
+                    )
+                }
                 val openObserverSite = onSetObserverSite
                 if (!hasObserverSite && openObserverSite != null) {
                     PanelAction(Icons.Outlined.LocationOn, stringResource(Res.string.sky_layers_location), openObserverSite)

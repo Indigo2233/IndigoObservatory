@@ -3,6 +3,7 @@ package com.indigo.mobileobservatory.ui.screens
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.Landscape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -44,6 +45,7 @@ internal fun SkyWorkspaceScreen(viewModel: CameraViewModel, selectedTarget: Star
     redNightMode: Boolean, useWebMap: Boolean, setWebMap: (Boolean) -> Unit,
     onTargets: () -> Unit, onPreparation: () -> Unit, onPushTo: (StarMapTarget) -> Unit,
     onOpenPushTo: () -> Unit,
+    onOpenHorizonProfile: () -> Unit = {},
     onTargetSelected: (StarMapTarget) -> Unit, onBack: () -> Unit,
     pointingSources: List<FovPointingCandidate> = emptyList(),
     solvedFraming: SolvedFrameFraming? = null,
@@ -204,6 +206,7 @@ internal fun SkyWorkspaceScreen(viewModel: CameraViewModel, selectedTarget: Star
                         onOpenTargets = onTargets,
                         onOpenPreparation = onPreparation,
                         onOpenPushTo = onOpenPushTo,
+                        onOpenHorizonProfile = onOpenHorizonProfile,
                         onPushTo = onPushTo,
                         selectedObservationTarget = selectedTarget,
                         pointingSources = pointingSources,
@@ -249,6 +252,7 @@ internal fun SkyWorkspaceScreen(viewModel: CameraViewModel, selectedTarget: Star
                     onPrepare = onPreparation,
                     onOptics = { showOptics = true },
                     onLocation = { siteDialog = true },
+                    onHorizonProfile = onOpenHorizonProfile,
                     onReload = if (BuildConfig.STELLARIUM_ENABLED) ({ setWebMap(true) }) else null
                 )
                 val canGoto = selectedTarget != null && mountCapabilities.goto &&
@@ -328,7 +332,8 @@ internal fun SkyWorkspaceScreen(viewModel: CameraViewModel, selectedTarget: Star
                 if (mountConnected && mountCapabilities.writeSite && !mountBusy) {
                     viewModel.syncPhoneSiteToMount(site.latitudeDeg, site.longitudeDeg)
                 }
-            }
+            },
+            onOpenHorizonProfile = onOpenHorizonProfile
         )
     }
     androidx.activity.compose.BackHandler(enabled = pageForeground && siteDialog) { siteDialog = false }
@@ -343,6 +348,7 @@ private fun NativeSkyToolbar(
     onPrepare: () -> Unit,
     onOptics: () -> Unit,
     onLocation: () -> Unit,
+    onHorizonProfile: () -> Unit,
     onReload: (() -> Unit)?,
 ) {
     val foreground = rememberPageForeground()
@@ -406,6 +412,11 @@ private fun NativeSkyToolbar(
                         text = { Text(siteLabel) },
                         leadingIcon = { Icon(Icons.Default.LocationOn, null) },
                         onClick = { expanded = false; onLocation() }
+                    )
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.horizon_manage_action)) },
+                        leadingIcon = { Icon(Icons.Outlined.Landscape, null) },
+                        onClick = { expanded = false; onHorizonProfile() }
                     )
                     if (onReload != null) {
                         Divider()

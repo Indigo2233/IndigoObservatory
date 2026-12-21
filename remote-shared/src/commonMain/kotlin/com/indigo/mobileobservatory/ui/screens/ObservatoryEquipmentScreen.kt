@@ -69,6 +69,7 @@ fun ObservatoryEquipmentScreen(
     onDeviceSettingsExitRequest: (() -> Unit)? = null,
     initialDeviceKey: String? = null,
     onInitialDeviceKeyConsumed: () -> Unit = {},
+    onBackFromDetail: (() -> Unit)? = null,
     onDeviceSettingsVisibleChanged: (Boolean) -> Unit = {},
     cameraExtras: (@Composable () -> Unit)? = null
 ) {
@@ -104,7 +105,7 @@ fun ObservatoryEquipmentScreen(
         return
     }
     ObservatoryPopupBackHandler(enabled = selectedKey != null) {
-        selectedKey = null
+        if (onBackFromDetail != null) onBackFromDetail() else selectedKey = null
     }
     Column(
         modifier = modifier.fillMaxWidth(),

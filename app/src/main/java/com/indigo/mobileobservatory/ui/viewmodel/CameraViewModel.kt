@@ -1495,6 +1495,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             },
             world = virtualSequenceHardware ?: object : SequenceWorld {
                 override fun altitudeDeg(target: Pair<Double, Double>?): Double? = sequenceTargetAltitude(target)
+                override fun azimuthDeg(target: Pair<Double, Double>?): Double? = sequenceTargetTopocentric(target)?.azimuthDeg
+                override fun horizonAltitudeDeg(azimuthDeg: Double): Double? =
+                    horizonRepository.activeProfile.value?.points?.takeIf { it.isNotEmpty() }?.let {
+                        com.indigo.mobileobservatory.horizon.HorizonDomainBridge.horizonAltitudeAt(it, azimuthDeg)
+                    }
                 override fun altitudeRising(target: Pair<Double, Double>?): Boolean? {
                     val now = Instant.now()
                     val altitude = sequenceTargetAltitude(target, now) ?: return null
@@ -8147,7 +8152,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
-    private fun sequenceTargetAltitude(coordinates: Pair<Double, Double>?, instant: Instant = Instant.now()): Double? {
+    val horizonRepository: com.indigo.mobileobservatory.horizon.HorizonProfileRepository by lazy {
+        com.indigo.mobileobservatory.horizon.HorizonProfileRepository.shared(app)
+    }
+
+    private fun sequenceTargetTopocentric(
+        coordinates: Pair<Double, Double>?,
+        instant: Instant = Instant.now()
+    ): com.indigo.mobileobservatory.astro.TopocentricCoordinates? {
         val site = mountSite.value ?: return null
         val target = coordinates ?: return null
         return CoordinateTransform.j2000ToTopocentric(
@@ -8155,8 +8167,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             instant = instant,
             site = ObserverSite(site.latitudeDeg, site.longitudeDeg),
             refraction = null
-        ).altitudeDeg
+        )
     }
+
+    private fun sequenceTargetAltitude(coordinates: Pair<Double, Double>?, instant: Instant = Instant.now()): Double? =
+        sequenceTargetTopocentric(coordinates, instant)?.altitudeDeg
 
     private fun sequenceMinutesToMeridian(coordinates: Pair<Double, Double>?): Double? {
         val site = mountSite.value ?: return null

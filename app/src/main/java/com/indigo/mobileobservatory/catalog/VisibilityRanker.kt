@@ -3,8 +3,15 @@ package com.indigo.mobileobservatory.catalog
 import com.indigo.mobileobservatory.astro.CoordinateTransform
 import com.indigo.mobileobservatory.astro.EquatorialCoordinates
 import com.indigo.mobileobservatory.astro.ObserverSite
+import com.indigo.mobileobservatory.horizon.HorizonDomainBridge
+import com.indigo.mobileobservatory.horizon.HorizonProfile
+import com.indigo.mobileobservatory.horizon.HorizonRankedTarget
 import java.time.Instant
 
+data class HorizonCatalogSuggestion(
+    val catalogObject: CatalogObject,
+    val visibility: HorizonRankedTarget
+)
 enum class CatalogBrowseFilter {
     ALL,
     STAR,
@@ -45,8 +52,10 @@ object VisibilityRanker {
         site: ObserverSite?,
         instant: Instant = Instant.now(),
         limit: Int = 40,
-        filter: CatalogBrowseFilter = CatalogBrowseFilter.ALL
+        filter: CatalogBrowseFilter = CatalogBrowseFilter.ALL,
+        horizonProfile: HorizonProfile? = null
     ): List<CatalogObject> {
+        if (limit <= 0) return emptyList()
         val pool = objects.filter { isVisualCandidate(it) && filter.matches(it) }
         if (pool.isEmpty()) return emptyList()
         if (site == null) {
@@ -57,6 +66,17 @@ object VisibilityRanker {
             val rest = pool.sortedWith(compareBy({ it.magnitude ?: FAINTEST }, { it.id }))
                 .filter { candidate -> showpiece.none { it.id == candidate.id } }
             return (showpiece + rest).take(limit)
+        }
+        if (horizonProfile != null && horizonProfile.points.isNotEmpty()) {
+            return suggestWithHorizon(
+                objects = pool,
+                site = site,
+                horizonProfile = horizonProfile,
+                instant = instant,
+                limit = limit,
+                filter = CatalogBrowseFilter.ALL,
+                preFiltered = true
+            ).map { it.catalogObject }
         }
         val horizontal = CoordinateTransform.projectField(
             pool.map { EquatorialCoordinates(it.raHours * 15.0, it.decDeg) },
@@ -71,6 +91,74 @@ object VisibilityRanker {
             .sortedWith(compareBy({ it.first }, { it.second }, { it.third.id }))
             .take(limit)
             .map { it.third }
+    }
+
+    fun suggestWithHorizon(
+        objects: List<CatalogObject>,
+        site: ObserverSite,
+        horizonProfile: HorizonProfile,
+        instant: Instant = Instant.now(),
+        limit: Int = 40,
+        filter: CatalogBrowseFilter = CatalogBrowseFilter.ALL,
+        windowMinutes: Long = 480L,
+        stepMinutes: Long = 15L,
+        minAltitudeDeg: Double = MIN_ALTITUDE_DEG,
+        marginDeg: Double = 0.0,
+        includeAll: Boolean = false
+    ): List<HorizonCatalogSuggestion> = suggestWithHorizon(
+        objects = objects,
+        site = site,
+        horizonProfile = horizonProfile,
+        instant = instant,
+        limit = limit,
+        filter = filter,
+        windowMinutes = windowMinutes,
+        stepMinutes = stepMinutes,
+        minAltitudeDeg = minAltitudeDeg,
+        marginDeg = marginDeg,
+        includeAll = includeAll,
+        preFiltered = false
+    )
+
+    private fun suggestWithHorizon(
+        objects: List<CatalogObject>,
+        site: ObserverSite,
+        horizonProfile: HorizonProfile,
+        instant: Instant,
+        limit: Int,
+        filter: CatalogBrowseFilter,
+        windowMinutes: Long = 480L,
+        stepMinutes: Long = 15L,
+        minAltitudeDeg: Double = MIN_ALTITUDE_DEG,
+        marginDeg: Double = 0.0,
+        includeAll: Boolean = false,
+        preFiltered: Boolean
+    ): List<HorizonCatalogSuggestion> {
+        if (limit <= 0 || horizonProfile.points.isEmpty()) return emptyList()
+        val pool = if (preFiltered) objects else objects.filter { isVisualCandidate(it) && filter.matches(it) }
+        if (pool.isEmpty()) return emptyList()
+        val uniqueById = LinkedHashMap<String, CatalogObject>(pool.size)
+        for (obj in pool) {
+            uniqueById.putIfAbsent(obj.id, obj)
+        }
+        val candidates = uniqueById.values.toList()
+        val ranked = HorizonDomainBridge.rankTargets(
+            site = site,
+            epochMillis = instant.toEpochMilli(),
+            points = horizonProfile.points,
+            targets = candidates.map { Triple(it.id, it.raHours * 15.0, it.decDeg) },
+            magnitudes = candidates.associate { it.id to it.magnitude },
+            windowMinutes = windowMinutes,
+            stepMinutes = stepMinutes,
+            minAltitudeDeg = minAltitudeDeg,
+            marginDeg = marginDeg,
+            limit = limit,
+            includeAll = includeAll
+        )
+        return ranked.mapNotNull { row ->
+            val obj = uniqueById[row.id] ?: return@mapNotNull null
+            HorizonCatalogSuggestion(obj, row)
+        }
     }
 
     internal fun isVisualCandidate(obj: CatalogObject): Boolean {

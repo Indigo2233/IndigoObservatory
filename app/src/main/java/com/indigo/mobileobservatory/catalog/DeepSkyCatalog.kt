@@ -1,6 +1,7 @@
 package com.indigo.mobileobservatory.catalog
 
 import com.indigo.mobileobservatory.astro.ObserverSite
+import com.indigo.mobileobservatory.horizon.HorizonProfile
 import java.time.Instant
 import java.util.Locale
 
@@ -45,8 +46,9 @@ interface DeepSkyCatalog {
         site: ObserverSite? = null,
         instant: Instant = Instant.now(),
         limit: Int = 40,
-        filter: CatalogBrowseFilter = CatalogBrowseFilter.ALL
-    ): List<CatalogObject> = VisibilityRanker.suggest(all(), site, instant, limit, filter)
+        filter: CatalogBrowseFilter = CatalogBrowseFilter.ALL,
+        horizonProfile: HorizonProfile? = null
+    ): List<CatalogObject> = VisibilityRanker.suggest(all(), site, instant, limit, filter, horizonProfile)
 }
 
 /** Strip whitespace so "M 42" / "m42" match the same catalog id. */

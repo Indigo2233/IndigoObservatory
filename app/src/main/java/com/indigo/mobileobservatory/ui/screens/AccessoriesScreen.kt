@@ -205,6 +205,7 @@ fun DeviceQuickControlSheet(
                     deviceSettingsHost = settingsHost,
                     deviceSettingsExitBridge = settingsBridge,
                     initialDeviceKey = initialKey,
+                    onBackFromDetail = { exit.request("close") },
                     cameraExtras = { CameraEnvironmentControls(viewModel) },
                     onDeviceSettingsVisibleChanged = { visible ->
                         if (!visible && settingsWasVisible) {

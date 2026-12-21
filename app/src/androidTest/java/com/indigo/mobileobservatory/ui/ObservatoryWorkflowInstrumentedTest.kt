@@ -183,7 +183,7 @@ class ObservatoryWorkflowInstrumentedTest {
         verifyWorkspaceRotation("MEDIA", "media-post-stack")
 
     @Test fun equipmentWorkspaceSurvivesRotationAndReturnsFromDeviceAndSettings() =
-        verifyWorkspaceRotation("EQUIPMENT", "equipment-camera", scrollToAction = true)
+        verifyWorkspaceRotation("EQUIPMENT", "equipment-main_camera", scrollToAction = true)
 
     @Test fun toolsWorkspaceSurvivesRotationAndReturnsFromDeviceAndSettings() =
         verifyWorkspaceRotation("TOOLS", "tool-post_stack", scrollToAction = true)
@@ -343,7 +343,7 @@ class ObservatoryWorkflowInstrumentedTest {
         prepareUnconfirmedPhoneEyepiece()
         selectWorkspace("STAR_MAP")
         openPreparation()
-        compose.onNodeWithText(app.getString(R.string.wf_pointing_setup)).performClick()
+        compose.onNodeWithText("Pointing calibration").performClick()
         compose.onNodeWithText(app.getString(R.string.wf_pointing_setup)).assertIsDisplayed()
         val setup = compose.onNodeWithTag("pointing-blocker-MAIN_OPTICS")
         setup.performScrollTo().performClick()
@@ -362,7 +362,7 @@ class ObservatoryWorkflowInstrumentedTest {
         prepareUnconfirmedPhoneEyepiece()
         selectWorkspace("STAR_MAP")
         openPreparation()
-        compose.onNodeWithText(app.getString(R.string.wf_pointing_setup)).performClick()
+        compose.onNodeWithText("Pointing calibration").performClick()
         compose.onNodeWithText(app.getString(R.string.wfp_eyepiece)).assertIsSelected()
         compose.onNodeWithTag("pointing-locked").performScrollTo().performClick().assertIsOn()
         compose.onNodeWithTag("pointing-blocker-MAIN_OPTICS").performScrollTo().assertIsDisplayed()
@@ -401,14 +401,16 @@ class ObservatoryWorkflowInstrumentedTest {
 
     @Test fun settingsCoverPolarAndBackPreservesUnsavedFieldWithoutHiddenBackHandlerWinning() {
         openPolarFromSky()
-        val latitude = hasSetTextAction() and hasText(app.getString(R.string.latitude_deg))
+        expandPolarParameters()
+        val latitude = hasTestTag("polar-latitude")
         compose.onNode(latitude).performScrollTo().performTextReplacement("31.234")
         // Latitude changes above do not write the persistent setting until the workflow acts.
         hideKeyboard()
         compose.onNodeWithContentDescription(app.getString(R.string.settings)).performClick()
         compose.onNodeWithText(app.getString(R.string.settings)).assertIsDisplayed()
         systemBack()
-        compose.onNode(latitude).assertTextContains("31.234")
+        expandPolarParameters()
+        compose.onNode(latitude).performScrollTo().assertTextContains("31.234")
         compose.onNodeWithText(app.getString(R.string.three_point_polar_alignment)).assertIsDisplayed()
         systemBack()
         compose.onNodeWithText(app.getString(R.string.wf_preparation)).assertIsDisplayed()
@@ -416,15 +418,18 @@ class ObservatoryWorkflowInstrumentedTest {
 
     @Test fun polarDraftSurvivesWorkspaceSwitchAndSavedShellRestoration() {
         openPolarFromSky()
-        val latitude = hasSetTextAction() and hasText(app.getString(R.string.latitude_deg))
+        expandPolarParameters()
+        val latitude = hasTestTag("polar-latitude")
         compose.onNode(latitude).performScrollTo().performTextReplacement("31.234")
         hideKeyboard()
         selectWorkspace("CAPTURE")
         selectWorkspace("STAR_MAP")
+        expandPolarParameters()
         compose.onNode(latitude).performScrollTo().assertTextContains("31.234")
         compose.onNodeWithText(app.getString(R.string.three_point_polar_alignment)).assertIsDisplayed()
         hideKeyboard()
         restoration.emulateSavedInstanceStateRestore()
+        expandPolarParameters()
         compose.onNode(latitude).performScrollTo().assertTextContains("31.234")
         systemBack()
         compose.onNodeWithText(app.getString(R.string.wf_preparation)).assertIsDisplayed()
@@ -436,7 +441,7 @@ class ObservatoryWorkflowInstrumentedTest {
             setFlow(vm, "_gainCapability", GainCapability(min = 0f, max = 100f, defaultValue = 0f))
         }
         selectWorkspace("EQUIPMENT")
-        compose.onNodeWithTag("equipment-camera").performScrollTo().performClick()
+        compose.onNodeWithTag("equipment-main_camera").performScrollTo().performClick()
         compose.onNodeWithText(app.getString(R.string.wf_device_settings)).performScrollTo().performClick()
         val originalGain = compose.onNodeWithTag("device-setting-gain").fetchSemanticsNode().config[SemanticsProperties.EditableText].text
         compose.onNodeWithTag("device-setting-gain").performScrollTo().performTextReplacement("42")
@@ -469,10 +474,11 @@ class ObservatoryWorkflowInstrumentedTest {
 
     @Test fun savedStateRestoresPolarInputDraftUnderSettingsAndKeepsItsParentStack() {
         openPolarFromSky()
-        val latitude = hasSetTextAction() and hasText(app.getString(R.string.latitude_deg))
-        val longitude = hasSetTextAction() and hasText(app.getString(R.string.longitude_deg))
+        expandPolarParameters()
+        val latitude = hasTestTag("polar-latitude")
+        val longitude = hasTestTag("polar-longitude")
         compose.onNode(latitude).performScrollTo().performTextReplacement("31.234")
-        compose.onNode(longitude).performTextReplacement("121.765")
+        compose.onNode(longitude).performScrollTo().performTextReplacement("121.765")
         hideKeyboard()
         compose.onNodeWithContentDescription(app.getString(R.string.settings)).performClick()
 
@@ -481,8 +487,9 @@ class ObservatoryWorkflowInstrumentedTest {
         compose.onNodeWithText(app.getString(R.string.settings)).assertIsDisplayed()
         systemBack()
         compose.onNodeWithText(app.getString(R.string.three_point_polar_alignment)).assertIsDisplayed()
-        compose.onNode(latitude).assertTextContains("31.234")
-        compose.onNode(longitude).assertTextContains("121.765")
+        expandPolarParameters()
+        compose.onNode(latitude).performScrollTo().assertTextContains("31.234")
+        compose.onNode(longitude).performScrollTo().assertTextContains("121.765")
         systemBack()
         compose.onNodeWithText(app.getString(R.string.wf_preparation)).assertIsDisplayed()
         systemBack()
@@ -493,14 +500,16 @@ class ObservatoryWorkflowInstrumentedTest {
 
     @Test fun polarDraftAndParentSurviveARealPortraitToLandscapeConfigurationChange() {
         openPolarFromSky()
-        val latitude = hasSetTextAction() and hasText(app.getString(R.string.latitude_deg))
+        expandPolarParameters()
+        val latitude = hasTestTag("polar-latitude")
         compose.onNode(latitude).performScrollTo().performTextReplacement("32.456")
         hideKeyboard()
         compose.runOnUiThread { compose.activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
         compose.waitUntil(10_000) {
             compose.activity.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         }
-        compose.onNode(latitude).assertTextContains("32.456")
+        expandPolarParameters()
+        compose.onNode(latitude).performScrollTo().assertTextContains("32.456")
         compose.onNodeWithText(app.getString(R.string.three_point_polar_alignment)).assertIsDisplayed()
         systemBack()
         compose.onNodeWithText(app.getString(R.string.wf_preparation)).assertIsDisplayed()
@@ -514,7 +523,7 @@ class ObservatoryWorkflowInstrumentedTest {
             compose.onNodeWithContentDescription("${app.getString(resource)} status")
                 .performScrollTo().performClick()
             compose.onNodeWithContentDescription(app.getString(R.string.close)).assertIsDisplayed()
-            compose.onNodeWithText(app.getString(R.string.wf_device_connect_hint)).assertIsDisplayed()
+            compose.onNodeWithText("No matching device found").assertIsDisplayed()
             // A disconnected device shows only its own connection action and no all-device tabs.
             workspace("EQUIPMENT").assertIsNotSelected()
             compose.onNodeWithText(app.getString(R.string.device_connections)).assertDoesNotExist()
@@ -663,15 +672,15 @@ class ObservatoryWorkflowInstrumentedTest {
         compose.runOnIdle { fontScale.value = 2f; redNight.value = true }
         selectWorkspace("STAR_MAP")
         openPreparation()
-        compose.onNodeWithText(app.getString(R.string.wf_pointing_setup)).assertIsDisplayed()
-        compose.onNodeWithContentDescription(app.getString(R.string.back)).assertIsDisplayed().performClick()
+        compose.onNodeWithText("Pointing calibration").assertIsDisplayed()
+        compose.onNodeWithText(app.getString(R.string.back)).assertIsDisplayed().performClick()
         workspace("STAR_MAP").assertIsSelected()
 
         compose.onNodeWithContentDescription("${app.getString(R.string.focuser)} status")
             .performScrollTo().performClick()
         compose.onNodeWithContentDescription(app.getString(R.string.close)).assertIsDisplayed()
         compose.onNodeWithText(app.getString(R.string.scan)).performScrollTo().assertIsDisplayed().assertIsEnabled()
-        compose.onNodeWithText(app.getString(R.string.wf_device_connect_hint)).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("No matching device found").performScrollTo().assertIsDisplayed()
         compose.onNodeWithContentDescription(app.getString(R.string.close)).performClick()
         compose.waitUntil(5_000) {
             compose.onAllNodesWithContentDescription(app.getString(R.string.close)).fetchSemanticsNodes().isEmpty()
@@ -694,10 +703,10 @@ class ObservatoryWorkflowInstrumentedTest {
 
         selectWorkspace("STAR_MAP")
         openPreparation()
-        compose.onNodeWithText(app.getString(R.string.solve_and_offline_database)).performClick()
+        compose.onNodeWithText(app.getString(R.string.plate_solve)).performClick()
         assertGradedDatabaseChoices()
         systemBack()
-        compose.onNodeWithText(app.getString(R.string.solve_and_offline_database)).assertIsDisplayed()
+        compose.onNodeWithText(app.getString(R.string.plate_solve)).assertIsDisplayed()
         systemBack()
         workspace("STAR_MAP").assertIsSelected()
     }
@@ -891,6 +900,15 @@ class ObservatoryWorkflowInstrumentedTest {
         selectWorkspace("STAR_MAP")
         openPreparation()
         compose.onNodeWithText(app.getString(R.string.polar_alignment)).performClick()
+    }
+
+    private fun expandPolarParameters() {
+        if (compose.onAllNodesWithTag("polar-latitude").fetchSemanticsNodes().isEmpty()) {
+            compose.onNodeWithTag("polar-parameters-toggle").performScrollTo().performClick()
+            compose.waitUntil(5_000) {
+                compose.onAllNodesWithTag("polar-latitude").fetchSemanticsNodes().isNotEmpty()
+            }
+        }
     }
 
     private fun systemBack() {

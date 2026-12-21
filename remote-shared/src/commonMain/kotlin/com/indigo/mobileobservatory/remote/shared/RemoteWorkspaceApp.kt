@@ -501,6 +501,14 @@ private fun RemoteWorkspaceContent(
                                     }
 
                                     @Composable
+                                    override fun horizonProfile(route: ObservatoryResolvedRoute, onBack: () -> Unit) {
+                                        RemoteUnavailableRoute(
+                                            title = stringResource(Res.string.observatory_tool_horizon_profile),
+                                            onBack = onBack
+                                        )
+                                    }
+
+                                    @Composable
                                     override fun phoneDebug(route: ObservatoryResolvedRoute, onBack: () -> Unit) {
                                         RemoteUnavailableRoute(
                                             title = stringResource(Res.string.observatory_tool_unavailable),

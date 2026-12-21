@@ -33,6 +33,19 @@ internal object ObservatoryDomainNative {
         bytesPerPixel: Int,
         mono8: Boolean
     ): FloatArray
+
+    @JvmStatic
+    external fun extractHorizonRidge(
+        luma: ByteArray,
+        blueChroma: ByteArray?,
+        width: Int,
+        height: Int,
+        pitchDeg: Double,
+        rollDeg: Double,
+        relativeAzimuthDeg: Double,
+        hfovDeg: Double,
+        vfovDeg: Double
+    ): String
 }
 
 internal fun callObservatoryDomain(operation: String, input: JSONObject): Any? {
@@ -103,6 +116,45 @@ internal fun callObservatoryDomainFrameToFloatPixels(
     }
 }
 
+internal fun callObservatoryDomainHorizonRidge(
+    luma: ByteArray,
+    blueChroma: ByteArray?,
+    width: Int,
+    height: Int,
+    pitchDeg: Double,
+    rollDeg: Double,
+    relativeAzimuthDeg: Double,
+    hfovDeg: Double,
+    vfovDeg: Double
+): JSONObject {
+    check(ObservatoryDomainNative.available) {
+        "Observatory domain Rust library is unavailable"
+    }
+    val response = try {
+        JSONObject(
+            ObservatoryDomainNative.extractHorizonRidge(
+                luma,
+                blueChroma,
+                width,
+                height,
+                pitchDeg,
+                rollDeg,
+                relativeAzimuthDeg,
+                hfovDeg,
+                vfovDeg
+            )
+        )
+    } catch (failure: LinkageError) {
+        throw IllegalStateException("Observatory domain Rust library is unavailable", failure)
+    }
+    if (!response.optBoolean("ok", false)) {
+        throw IllegalArgumentException(
+            response.optString("error", "Observatory horizon ridge extraction failed")
+        )
+    }
+    return requireNotNull(response.optJSONObject("value"))
+}
+
 internal fun ByteArray.toObservatoryJson(): JSONArray = JSONArray().also { array ->
     forEach { array.put(it.toInt() and 0xFF) }
 }
@@ -124,6 +176,9 @@ internal fun Any?.observatoryString(): String? =
 
 internal fun Any?.observatoryInt(): Int? =
     (takeUnless { it == null || it == JSONObject.NULL } as? Number)?.toInt()
+
+internal fun Any?.observatoryLong(): Long? =
+    (takeUnless { it == null || it == JSONObject.NULL } as? Number)?.toLong()
 
 internal fun Any?.observatoryDouble(): Double? =
     (takeUnless { it == null || it == JSONObject.NULL } as? Number)?.toDouble()

@@ -6,6 +6,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -14,6 +15,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import com.indigo.mobileobservatory.R
 import com.indigo.mobileobservatory.astro.ObserverSite
+import com.indigo.mobileobservatory.horizon.HorizonProfileRepository
 import com.indigo.mobileobservatory.mount.MountSite
 import com.indigo.mobileobservatory.pointing.PhoneSiteProvider
 import kotlinx.coroutines.CancellationException
@@ -76,10 +78,25 @@ internal fun ObserverSiteDialog(
     mountBusy: Boolean = false,
     onReadMountSite: (() -> Unit)? = null,
     onWriteMountSite: ((ObserverSite) -> Unit)? = null,
+    onOpenHorizonProfile: (() -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val activeHorizon by remember {
+        HorizonProfileRepository.shared(context)
+    }.activeProfile.collectAsState()
+    val activeHorizonProfile = activeHorizon?.takeIf { it.points.isNotEmpty() }
+    val horizonSummary = activeHorizonProfile?.let {
+        context.getString(R.string.horizon_site_summary_active, it.name)
+    } ?: context.getString(R.string.horizon_site_summary_open)
+    val horizonAction = onOpenHorizonProfile
+    val horizonActionLabel = horizonAction?.let {
+        context.getString(
+            if (activeHorizonProfile != null) R.string.horizon_manage_action
+            else R.string.horizon_scan_action
+        )
+    }
     var pendingPhone by remember {
         mutableStateOf<((StarMapObserverSite?, String?) -> Unit)?>(null)
     }
@@ -150,6 +167,9 @@ internal fun ObserverSiteDialog(
             { site ->
                 callback(ObserverSite(site.latitudeDeg, site.longitudeDeg, site.elevationMeters))
             }
-        }
+        },
+        horizonSummary = horizonSummary,
+        horizonActionLabel = horizonActionLabel,
+        onOpenHorizonProfile = horizonAction
     )
 }

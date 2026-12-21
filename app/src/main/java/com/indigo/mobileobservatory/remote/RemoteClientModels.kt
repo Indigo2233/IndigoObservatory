@@ -534,6 +534,7 @@ data class RemoteSequenceTelemetry(
     val endStopTracking: Boolean = false,
     val endGoHome: Boolean = false,
     val endCloseCover: Boolean = false,
+    val respectSiteHorizon: Boolean = false,
     val targets: List<RemoteSequenceTargetTelemetry> = emptyList(),
     val templates: List<String> = emptyList(),
     val setTemplates: List<String> = emptyList(),

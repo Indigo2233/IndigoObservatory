@@ -907,6 +907,7 @@ class RemoteObservatoryController internal constructor(
             .put("endStopTracking", draft.endStopTracking)
             .put("endGoHome", draft.endGoHome)
             .put("endCloseCover", draft.endCloseCover)
+            .put("respectSiteHorizon", draft.respectSiteHorizon)
         firstRow?.let { row ->
             sequenceObject.put("exposureSeconds", row.exposureSeconds)
                 .put("gain", row.gain)
@@ -2262,6 +2263,7 @@ class RemoteObservatoryController internal constructor(
                 endStopTracking = command.endStopTracking,
                 endGoHome = command.endGoHome,
                 endCloseCover = command.endCloseCover,
+                respectSiteHorizon = command.respectSiteHorizon,
                 targets = command.targets.map { target ->
                     SimpleSequenceTarget(
                         name = target.name,

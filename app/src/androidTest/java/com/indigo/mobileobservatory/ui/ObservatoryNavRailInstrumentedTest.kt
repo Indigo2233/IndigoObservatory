@@ -95,7 +95,11 @@ class ObservatoryNavRailInstrumentedTest {
                 val results = mutableListOf<TextLayoutResult>()
                 target.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(results) }
                 val label = results.single()
-                assertTrue("Expected complete label on ${entry.label}", !label.hasVisualOverflow &&
+                val detail = "rail=$side, text=${label.layoutInput.text.text}, " +
+                    "hasVisualOverflow=${label.hasVisualOverflow}, lineCount=${label.lineCount}, " +
+                    "width=${label.size.width}, height=${label.size.height}, " +
+                    "constraints=${label.layoutInput.constraints}, style=${label.layoutInput.style}"
+                assertTrue("Expected complete label on ${entry.label}. $detail", !label.hasVisualOverflow &&
                     label.lineCount == 1 && label.layoutInput.text.text in listOf(entry.label, entry.shortLabel))
             }
             compose.onNodeWithTag("workspace-TOOLS").performClick().assertIsSelected()
