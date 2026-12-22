@@ -9,8 +9,58 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.abs
 import kotlin.math.sqrt
+import org.junit.Assert.assertNull
 
 class SolarCenterSearchTest {
+    private fun lit(center: Double = 999.5, halfWidth: Double = 700.0) =
+        SolarSlitSample(center - halfWidth, center + halfWidth, null) to 2_000
+
+    private val unstable = SolarSlitSample(null, null, SolarSlitIssue.UNSTABLE) to 2_000
+    private val low = SolarSlitSample(null, null, SolarSlitIssue.LOW_SIGNAL) to 2_000
+
+    @Test fun transientUnstableOrLowFramesAreResampled() = runTest {
+        val frames = ArrayDeque(listOf(lit(), unstable, lit(), low, lit(center = 999.8), lit(center = 999.8)))
+        var calls = 0
+        val result = stableSolarChord { frames.removeFirst().also { calls++ } }
+        assertEquals(6, calls)
+        assertEquals(999.8, result.first.center!!, 0.0)
+    }
+
+    @Test fun oneLowFrameDoesNotTurnALitChordDark() = runTest {
+        val frames = ArrayDeque(listOf(lit(), low, lit(center = 999.4), lit(center = 999.4)))
+        val result = stableSolarChord { frames.removeFirst() }
+        assertNull(result.first.issue)
+        assertTrue(result.first.center != null)
+    }
+
+    @Test fun twoConsecutiveLowFramesIdentifyADarkChord() = runTest {
+        var calls = 0
+        val result = stableSolarChord { calls++; low }
+        assertEquals(SolarSlitIssue.LOW_SIGNAL, result.first.issue)
+        assertEquals(2, calls)
+    }
+
+    @Test fun inconsistentOrPersistentlyUnstableFramesHaveABoundedRetry() = runTest {
+        val drifting = ArrayDeque(listOf(lit(center = 1_000.0), lit(center = 1_020.0), lit(center = 1_020.2)))
+        var calls = 0
+        val result = stableSolarChord { drifting.removeFirst().also { calls++ } }
+        assertEquals(3, calls)
+        assertEquals(1_020.2, result.first.center!!, 0.0)
+
+        var unstableCalls = 0
+        val failure = runCatching { stableSolarChord { unstableCalls++; unstable } }.exceptionOrNull() as SolarSweepFailure
+        assertEquals(R.string.solar_center_unstable, failure.messageRes)
+        assertEquals(8, unstableCalls)
+    }
+
+    @Test fun clippedSpectrumStillFailsWithoutRetrying() = runTest {
+        var calls = 0
+        val clipped = SolarSlitSample(null, null, SolarSlitIssue.CLIPPED) to 2_000
+        val failure = runCatching { stableSolarChord { calls++; clipped } }.exceptionOrNull() as SolarSweepFailure
+        assertEquals(R.string.solar_center_clipped, failure.messageRes)
+        assertEquals(1, calls)
+    }
+
     @Test fun findsTheLongestChordAndCentersDeclinationInBothOpticalOrientations() = runTest {
         for (orientation in listOf(-1, 1)) {
             var position = SolarPoint(0.0, 0.0)

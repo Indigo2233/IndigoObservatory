@@ -20,6 +20,7 @@ import com.indigo.mobileobservatory.recording.SERReader
 import com.indigo.mobileobservatory.recording.VideoFileInfo
 import com.indigo.mobileobservatory.sequence.SequenceEphemeris
 import com.indigo.mobileobservatory.solar.SolarOutputProduct
+import com.indigo.mobileobservatory.solar.SolarCenterAxisMotion
 import com.indigo.mobileobservatory.solar.SolarLineSeed
 import com.indigo.mobileobservatory.solar.SolarBandingAxis
 import com.indigo.mobileobservatory.solar.SolarCorrectionReport
@@ -279,48 +280,38 @@ class SolarScanViewModel(application: Application) : AndroidViewModel(applicatio
                         if (abs(it.west) > 2_650 || abs(it.north) > 750)
                             throw SolarSweepFailure(R.string.solar_center_limit)
                     }
-                    val speed = mutableMapOf<MountDirection, Double>()
                     val positioning = mount.copy(start = mount.startPositioning)
-                    val located = withTimeoutOrNull(240_000) {
-                        findSolarCenter(::offset, move = { direction, distance ->
-                            val ra = direction == MountDirection.WEST || direction == MountDirection.EAST
-                            val sign = if (direction == MountDirection.WEST || direction == MountDirection.NORTH) 1 else -1
-                            fun axis(point: SolarPoint) = if (ra) point.west else point.north
-                            val start = axis(offset())
-                            var remaining = distance
-                            for (attempt in 0..9) {
-                                if (abs(remaining) <= 12.0) break
-                                check(camera.solarCaptureKey() == key)
-                                val actualDirection = if (remaining > 0) direction else when (direction) {
-                                    MountDirection.EAST -> MountDirection.WEST
-                                    MountDirection.WEST -> MountDirection.EAST
-                                    MountDirection.NORTH -> MountDirection.SOUTH
-                                    MountDirection.SOUTH -> MountDirection.NORTH
+                    val centerMotion = SolarCenterAxisMotion(
+                        read = ::offset,
+                        pulse = { direction, durationMs ->
+                            check(camera.solarCaptureKey() == key)
+                            runTimedSolarSweep(
+                                positioning, direction, durationMs.toLong(), null,
+                                SystemClock::elapsedRealtime, { app.getString(it) },
+                                beforeStart = { check(camera.solarCaptureKey() == key) },
+                                onMoving = {},
+                                monitorMotion = {
+                                    while (true) {
+                                        offset()
+                                        delay(100)
+                                    }
                                 }
-                                val before = axis(offset())
-                                val estimate = speed[actualDirection]
-                                val ms = (abs(remaining) / (estimate ?: 0.35)).roundToInt()
-                                    .coerceIn(30, if (estimate == null) 240 else 1_600)
-                                val elapsed = runTimedSolarSweep(positioning, actualDirection, ms.toLong(), null,
-                                    SystemClock::elapsedRealtime, { app.getString(it) }, {}, {},
-                                    monitorMotion = {
-                                        while (true) {
-                                            offset()
-                                            delay(100)
-                                        }
-                                    })
-                                check(awaitSolarMountStop(mount)) { app.getString(R.string.solar_trial_stop_unconfirmed) }
-                                val after = axis(offset())
-                                val moved = (after - before) * sign * if (remaining > 0) 1 else -1
-                                if (moved < -8.0 || (attempt >= 2 && moved < 1.0))
-                                    throw SolarSweepFailure(R.string.solar_center_no_motion)
-                                if (moved >= 3.0) speed[actualDirection] = moved / elapsed.coerceAtLeast(1)
-                                remaining = distance - (after - start) * sign
+                            )
+                        },
+                        awaitStopped = {
+                            check(awaitSolarMountStop(mount)) { app.getString(R.string.solar_trial_stop_unconfirmed) }
+                        },
+                        onDiagnostic = { FileLogger.i("SolarScan", it) }
+                    )
+                    val located = withTimeoutOrNull(240_000) {
+                        findSolarCenter(
+                            read = ::offset,
+                            move = centerMotion::move,
+                            sample = { camera.readSolarChord(key, source) },
+                            onDeclination = {
+                                _state.update { it.copy(message = app.getString(R.string.solar_center_find_dec)) }
                             }
-                            if (abs(remaining) > 20.0) throw SolarSweepFailure(R.string.solar_center_no_motion)
-                        }, sample = { camera.readSolarChord(key, source) }, onDeclination = {
-                            _state.update { it.copy(message = app.getString(R.string.solar_center_find_dec)) }
-                        })
+                        )
                         true
                     }
                     if (located != true) throw SolarSweepFailure(R.string.solar_center_limit)
