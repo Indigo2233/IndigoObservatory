@@ -76,6 +76,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
@@ -132,10 +133,12 @@ import com.indigo.mobileobservatory.horizon.HorizonSummary
 import com.indigo.mobileobservatory.horizon.LoopClosureMatch
 import com.indigo.mobileobservatory.permissions.CameraPermissionPolicy
 import com.indigo.mobileobservatory.pointing.PhoneSiteProvider
+import com.indigo.mobileobservatory.ui.components.RegisterSettingsExitGuard
+import com.indigo.mobileobservatory.ui.components.ReportObservatoryImmersion
+import com.indigo.mobileobservatory.ui.components.SettingsExitState
 import java.time.LocalDate
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.asin
@@ -150,11 +153,62 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private enum class ArScannerPhase {
+internal enum class ArScannerPhase {
     READY,
     SCANNING,
     FINALIZING,
     REVIEW
+}
+
+/**
+ * Main-thread transitions. A camera worker captures [frames] once before running Rust and
+ * checks its identity before publishing. An in-flight frame can only write to its own sweep.
+ */
+internal class HorizonScanSession {
+    class Frames(val sweep: HorizonScanAccumulator? = null)
+
+    @Volatile
+    var frames: Frames? = null
+        private set
+    var phase by mutableStateOf(ArScannerPhase.READY)
+        private set
+
+    fun resume() {
+        if (phase == ArScannerPhase.READY && frames == null) frames = Frames()
+    }
+
+    fun start(imu: HorizonImuState, cameraReady: Boolean, lockOrigin: () -> Double): HorizonScanAccumulator? {
+        if (phase != ArScannerPhase.READY || frames == null || !cameraReady || !imu.canScan) return null
+        val sweep = HorizonScanAccumulator(lockOrigin())
+        frames = Frames(sweep)
+        phase = ArScannerPhase.SCANNING
+        return sweep
+    }
+
+    /** Interrupt only a live sweep. A completed snapshot no longer depends on the IMU. */
+    fun pause(): Boolean {
+        frames = null
+        if (phase != ArScannerPhase.SCANNING) return false
+        phase = ArScannerPhase.READY
+        return true
+    }
+
+    fun beginFinalize(): HorizonScanAccumulator? {
+        val sweep = frames?.sweep ?: return null
+        if (sweep.snapshotSectors().sampleCount == 0) return null
+        frames = null
+        phase = ArScannerPhase.FINALIZING
+        return sweep
+    }
+
+    fun review() {
+        phase = ArScannerPhase.REVIEW
+    }
+
+    fun reset() {
+        frames = null
+        phase = ArScannerPhase.READY
+    }
 }
 
 private const val RING_SECTOR_COUNT = 72 // 5 deg per sector
@@ -164,7 +218,7 @@ private const val MAX_AUTO_SCAN_SAMPLES = 12_000
 private const val AUTO_SAMPLE_MIN_INTERVAL_MS = 110L
 private const val AUTO_SAMPLE_MIN_YAW_STEP_DEG = 0.8
 
-private data class SectorSnapshot(
+internal data class SectorSnapshot(
     val states: IntArray,
     val coveredCount: Int,
     val sampleCount: Int
@@ -174,7 +228,7 @@ private data class SectorSnapshot(
  * Thread-safe accumulator collecting Rust Viterbi samples and user finger-trace samples
  * across the 360-degree sweep without dropping manual overrides.
  */
-private class HorizonScanAccumulator {
+internal class HorizonScanAccumulator(val originHeadingDeg: Double) {
     private val lock = Any()
     private val autoSamples = ArrayList<HorizonScanSample>(2048)
     private val manualSamples = ArrayList<HorizonScanSample>(512)
@@ -182,28 +236,11 @@ private class HorizonScanAccumulator {
 
     private var startSignature: DoubleArray? = null
     private var startRidgeSignature: DoubleArray? = null
-    private var originHeadingDeg: Double = 0.0
     private var lastAutoMs: Long = 0L
     private var lastAutoYawDeg: Double = Double.NaN
     private var consecutiveMatches: Int = 0
     private var bestLoopMatch: LoopClosureMatch? = null
     private var autoWriteCursor: Int = 0
-
-    fun reset(northHeadingDeg: Double) = synchronized(lock) {
-        autoSamples.clear()
-        manualSamples.clear()
-        sectors.fill(0)
-        startSignature = null
-        startRidgeSignature = null
-        originHeadingDeg = northHeadingDeg
-        lastAutoMs = 0L
-        lastAutoYawDeg = Double.NaN
-        consecutiveMatches = 0
-        bestLoopMatch = null
-        autoWriteCursor = 0
-    }
-
-    fun originNorthOffsetDeg(): Double = synchronized(lock) { originHeadingDeg }
 
     fun ensureStartSignatures(sig: DoubleArray, ridgeSig: DoubleArray) = synchronized(lock) {
         if (startSignature == null && sig.size >= 16 && ridgeSig.size == sig.size) {
@@ -330,9 +367,10 @@ fun ArHorizonScannerScreen(
         hasCameraPermission = CameraPermissionPolicy.isGranted(granted) || isCameraPermissionGranted(context)
     }
 
-    var phase by remember { mutableStateOf(ArScannerPhase.READY) }
-    val phaseRef = remember { AtomicReference(ArScannerPhase.READY) }
-    val finalizeGuard = remember { AtomicBoolean(false) }
+    val scan = remember { HorizonScanSession() }
+    val phase = scan.phase
+    val exit = remember { SettingsExitState() }
+    var scanInterrupted by remember { mutableStateOf(false) }
 
     var fingerTraceMode by remember { mutableStateOf(false) }
     val fingerDraggingRef = remember { AtomicBoolean(false) }
@@ -341,6 +379,7 @@ fun ArHorizonScannerScreen(
     var availableLenses by remember { mutableStateOf<List<PhoneCameraCapability>>(emptyList()) }
     var activeLens by remember { mutableStateOf<PhoneCameraCapability?>(null) }
     var cameraError by remember { mutableStateOf<String?>(null) }
+    var cameraReady by remember { mutableStateOf(false) }
 
     var latestRidge by remember { mutableStateOf<HorizonRidgeFrame?>(null) }
     var latestRidgeTimestampMs by remember { mutableStateOf(0L) }
@@ -360,45 +399,52 @@ fun ArHorizonScannerScreen(
         mutableStateOf(defaultScanProfileName(context))
     }
     var savingProfile by remember { mutableStateOf(false) }
-    var showDiscardDialog by remember { mutableStateOf(false) }
     var screenResumeCounter by remember { mutableIntStateOf(0) }
 
     val snackbarHostState = remember { SnackbarHostState() }
-    val accumulator = remember { HorizonScanAccumulator() }
     val imuTracker = remember(context) { HorizonImuTracker(context) }
     val imuState by imuTracker.state.collectAsState()
-
-    LaunchedEffect(phase) {
-        phaseRef.set(phase)
-    }
 
     LaunchedEffect(resolvedSite) {
         imuTracker.updateObserverSite(resolvedSite)
     }
 
+    fun clearViewfinder() {
+        latestRidge = null
+        latestRidgeTimestampMs = 0L
+        cameraReady = false
+        startGhostBitmap = null
+        liveLoopMatch = null
+        fingerDraggingRef.set(false)
+        activeTraceStroke = emptyList()
+        sectorSnapshot = SectorSnapshot(IntArray(RING_SECTOR_COUNT), 0, 0)
+    }
+
+    fun resetToReady() {
+        val viewfinderStillRunning = cameraReady
+        scan.reset()
+        clearViewfinder()
+        if (viewfinderStillRunning) {
+            scan.resume()
+            cameraReady = true
+        }
+        scanInterrupted = false
+        finalizeResult = null
+        reviewedPoints = emptyList()
+        reviewedSummary = null
+        northCalibrated = false
+        northAppliedDeltaDeg = null
+    }
+
     fun triggerFinalize(explicitLoopDeg: Double?) {
-        if (!finalizeGuard.compareAndSet(false, true)) return
-        phaseRef.set(ArScannerPhase.FINALIZING)
-        phase = ArScannerPhase.FINALIZING
+        val accumulator = scan.beginFinalize() ?: return
         val collected = accumulator.snapshotSamples()
-        val northOffset = accumulator.originNorthOffsetDeg()
+        val northOffset = accumulator.originHeadingDeg
         scope.launch {
             val finalized = withContext(Dispatchers.Default) {
                 runCatching {
-                    val safeSamples = if (collected.isNotEmpty()) {
-                        collected
-                    } else {
-                        listOf(
-                            HorizonScanSample(
-                                relativeAzimuthDeg = 0.0,
-                                altitudeDeg = imuTracker.currentSnapshot().pitchDeg.coerceIn(0.0, 89.0),
-                                confidence = 0.5,
-                                manual = false
-                            )
-                        )
-                    }
                     HorizonDomainBridge.finalizeScan(
-                        samples = safeSamples,
+                        samples = collected,
                         measuredLoopDeg = explicitLoopDeg,
                         northOffsetDeg = northOffset,
                         binStepDeg = 2.0,
@@ -406,6 +452,7 @@ fun ArHorizonScannerScreen(
                     )
                 }
             }
+            if (scan.phase != ArScannerPhase.FINALIZING) return@launch
             finalized.onSuccess { res ->
                 finalizeResult = res
                 reviewedPoints = res.points
@@ -416,12 +463,10 @@ fun ArHorizonScannerScreen(
                 if (profileName.isBlank()) {
                     profileName = defaultScanProfileName(context)
                 }
-                phaseRef.set(ArScannerPhase.REVIEW)
-                phase = ArScannerPhase.REVIEW
+                scan.review()
             }.onFailure { err ->
-                finalizeGuard.set(false)
-                phaseRef.set(ArScannerPhase.SCANNING)
-                phase = ArScannerPhase.SCANNING
+                // The IMU was stopped during finalization. Its origin no longer exists.
+                resetToReady()
                 snackbarHostState.showSnackbar(err.message ?: "Scan finalize failed")
             }
         }
@@ -432,11 +477,10 @@ fun ArHorizonScannerScreen(
         session = HorizonCameraSession(
             context = context,
             onFrame = { frame ->
-                val currentPhase = phaseRef.get()
-                if (currentPhase != ArScannerPhase.READY && currentPhase != ArScannerPhase.SCANNING) {
-                    return@HorizonCameraSession
-                }
+                val frames = scan.frames ?: return@HorizonCameraSession
+                val accumulator = frames.sweep
                 val imu = imuTracker.currentSnapshot()
+                if (!imu.canScan) return@HorizonCameraSession
                 val ridge = runCatching {
                     HorizonDomainBridge.extractHorizonRidge(
                         luma = frame.luma,
@@ -455,7 +499,8 @@ fun ArHorizonScannerScreen(
                 var updatedMatch: LoopClosureMatch? = null
                 var autoCloseLoopDeg: Double? = null
 
-                if (currentPhase == ArScannerPhase.SCANNING) {
+                if (frames !== scan.frames) return@HorizonCameraSession
+                if (accumulator != null) {
                     accumulator.ensureStartSignatures(ridge.signature, ridge.ridgeSignature)
                     if (!fingerDraggingRef.get()) {
                         updatedSectors = accumulator.recordAutoFrame(
@@ -503,6 +548,7 @@ fun ArHorizonScannerScreen(
                 }
 
                 mainHandler.post {
+                    if (frames !== scan.frames) return@post
                     latestRidge = ridge
                     latestRidgeTimestampMs = frame.timestampMs
                     currentFov = frame.hfovDeg to frame.vfovDeg
@@ -511,22 +557,32 @@ fun ArHorizonScannerScreen(
                     }
                     if (updatedMatch != null) {
                         liveLoopMatch = updatedMatch
-                    } else if (phase == ArScannerPhase.SCANNING &&
+                    } else if (accumulator != null &&
                         abs(imu.relativeYawDeg) !in GHOST_ZONE_MIN_DEG..GHOST_ZONE_MAX_DEG
                     ) {
                         liveLoopMatch = null
                     }
-                    if (autoCloseLoopDeg != null && phase == ArScannerPhase.SCANNING) {
+                    if (autoCloseLoopDeg != null && accumulator != null) {
                         triggerFinalize(autoCloseLoopDeg)
                     }
                 }
             },
             onError = { err ->
-                mainHandler.post { cameraError = err }
+                val frames = scan.frames
+                mainHandler.post {
+                    if (frames != null && frames === scan.frames) {
+                        cameraReady = false
+                        cameraError = err
+                    }
+                }
             },
             onActiveLensChanged = { lens ->
+                val frames = scan.frames
                 mainHandler.post {
+                    if (frames == null || frames !== scan.frames) return@post
                     activeLens = lens
+                    cameraReady = true
+                    cameraError = null
                     session?.currentFovDegrees()?.let { currentFov = it }
                 }
             }
@@ -536,6 +592,7 @@ fun ArHorizonScannerScreen(
 
     val cameraActive = hasCameraPermission &&
         (phase == ArScannerPhase.READY || phase == ArScannerPhase.SCANNING)
+    ReportObservatoryImmersion(cameraActive)
 
     // Keep display rotation synced across orientation changes.
     LaunchedEffect(configuration.orientation, screenResumeCounter) {
@@ -546,6 +603,15 @@ fun ArHorizonScannerScreen(
 
     // Re-check camera permission and pause/resume hardware with lifecycle.
     DisposableEffect(lifecycleOwner, cameraActive) {
+        fun stopViewfinder() {
+            if (scan.pause()) {
+                scanInterrupted = true
+                exit.keepEditing()
+            }
+            clearViewfinder()
+            cameraSession.stop()
+            imuTracker.stop()
+        }
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_RESUME -> {
@@ -555,55 +621,43 @@ fun ArHorizonScannerScreen(
                     imuTracker.updateDisplayRotation(rot)
                     cameraSession.updateDisplayRotation(rot)
                     if (cameraActive && hasCameraPermission) {
+                        scan.resume()
+                        cameraError = null
                         availableLenses = cameraSession.enumerateLenses()
                         activeLens = cameraSession.currentLens()
                         imuTracker.start()
                         cameraSession.start()
                     }
                 }
-                Lifecycle.Event.ON_PAUSE -> {
-                    cameraSession.stop()
-                    imuTracker.stop()
-                }
+                Lifecycle.Event.ON_PAUSE -> stopViewfinder()
                 else -> Unit
             }
         }
+        // addObserver delivers ON_RESUME if already resumed. Never start a hidden page.
         lifecycleOwner.lifecycle.addObserver(observer)
-        if (cameraActive) {
-            val rot = context.currentSurfaceRotation()
-            imuTracker.updateDisplayRotation(rot)
-            cameraSession.updateDisplayRotation(rot)
-            availableLenses = cameraSession.enumerateLenses()
-            activeLens = cameraSession.currentLens()
-            imuTracker.start()
-            cameraSession.start()
-        } else {
-            cameraSession.stop()
-            imuTracker.stop()
-        }
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            cameraSession.stop()
-            imuTracker.stop()
+            if (cameraActive) stopViewfinder()
         }
     }
 
     // Keep screen awake during active scanning viewfinder.
-    DisposableEffect(context, cameraActive) {
+    val foreground = rememberPageForeground()
+    DisposableEffect(context, cameraActive, foreground) {
         val window = context.findActivityWindow()
-        if (cameraActive) {
+        if (cameraActive && foreground) {
             window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
         onDispose {
-            window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            if (cameraActive && foreground) window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
     }
 
     fun startNewScan() {
-        finalizeGuard.set(false)
-        val preLockRelYaw = imuTracker.currentSnapshot().relativeYawDeg
-        val originHeading = imuTracker.lockScanOrigin()
-        accumulator.reset(originHeading)
+        val imu = imuTracker.currentSnapshot()
+        val accumulator = scan.start(imu, cameraReady, imuTracker::lockScanOrigin) ?: return
+        scanInterrupted = false
+        val preLockRelYaw = imu.relativeYawDeg
         startGhostBitmap = cameraSession.captureViewportBitmap(maxWidth = 360)?.asImageBitmap()
         liveLoopMatch = null
         activeTraceStroke = emptyList()
@@ -619,53 +673,28 @@ fun ArHorizonScannerScreen(
         } else {
             sectorSnapshot = accumulator.snapshotSectors()
         }
-        phaseRef.set(ArScannerPhase.SCANNING)
-        phase = ArScannerPhase.SCANNING
     }
 
-    fun resetToReady() {
-        finalizeGuard.set(false)
-        accumulator.reset(0.0)
-        startGhostBitmap = null
-        liveLoopMatch = null
-        activeTraceStroke = emptyList()
-        finalizeResult = null
-        reviewedPoints = emptyList()
-        reviewedSummary = null
-        northCalibrated = false
-        northAppliedDeltaDeg = null
-        sectorSnapshot = SectorSnapshot(IntArray(RING_SECTOR_COUNT), 0, 0)
-        phaseRef.set(ArScannerPhase.READY)
-        phase = ArScannerPhase.READY
+    RegisterSettingsExitGuard(exit)
+    SideEffect {
+        exit.register("horizon-scanner-back", onBack)
+        exit.dirty = phase != ArScannerPhase.READY
+        exit.saving = savingProfile
+        exit.clearDraft = { if (scan.phase != ArScannerPhase.READY) resetToReady() }
     }
 
-    val hasUnsavedWork = phase == ArScannerPhase.SCANNING ||
-        phase == ArScannerPhase.FINALIZING ||
-        phase == ArScannerPhase.REVIEW
+    fun handleBackPress() = exit.request("horizon-scanner-back")
+    BackHandler(enabled = foreground) { handleBackPress() }
 
-    fun handleBackPress() {
-        if (hasUnsavedWork) {
-            showDiscardDialog = true
-        } else {
-            onBack()
-        }
-    }
-
-    BackHandler(enabled = true) {
-        handleBackPress()
-    }
-
-    if (showDiscardDialog) {
+    val pendingExit = exit.pendingExit
+    if (pendingExit != null && !exit.awaitingSave) {
         AlertDialog(
-            onDismissRequest = { showDiscardDialog = false },
+            onDismissRequest = exit::keepEditing,
             title = { Text(stringResource(R.string.horizon_discard_title)) },
             text = { Text(stringResource(R.string.horizon_discard_body)) },
             confirmButton = {
                 TextButton(
-                    onClick = {
-                        showDiscardDialog = false
-                        onBack()
-                    }
+                    onClick = { exit.perform(pendingExit) }
                 ) {
                     Text(
                         text = stringResource(R.string.horizon_discard),
@@ -674,14 +703,14 @@ fun ArHorizonScannerScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showDiscardDialog = false }) {
+                TextButton(onClick = exit::keepEditing) {
                     Text(stringResource(R.string.horizon_keep_scanning))
                 }
             }
         )
     }
 
-    if (!hasCameraPermission) {
+    if (!hasCameraPermission && phase == ArScannerPhase.READY) {
         CameraPermissionGate(
             onBack = onBack,
             onRequestPermission = {
@@ -778,8 +807,11 @@ fun ArHorizonScannerScreen(
                     }
                     savingProfile = false
                     savedResult.onSuccess { saved ->
+                        val requested = exit.pendingExit
                         onSaved(saved)
+                        if (requested != null && requested != "horizon-scanner-back") exit.perform(requested)
                     }.onFailure { err ->
+                        exit.keepEditing()
                         snackbarHostState.showSnackbar(err.message ?: "Failed to save profile")
                     }
                 }
@@ -789,6 +821,7 @@ fun ArHorizonScannerScreen(
     }
 
     // Live AR Camera2 Viewfinder + Skyline Overlay + Ghost Loop Closure + Finger Trace
+    val canScan = imuState.canScan && cameraReady
     val absSweepDeg = abs(imuState.relativeYawDeg)
     val inGhostZone = phase == ArScannerPhase.SCANNING && absSweepDeg in GHOST_ZONE_MIN_DEG..GHOST_ZONE_MAX_DEG
     val coveragePct = ((sectorSnapshot.coveredCount * 100.0) / RING_SECTOR_COUNT).roundToInt().coerceIn(0, 100)
@@ -846,12 +879,12 @@ fun ArHorizonScannerScreen(
             vfovDeg = currentFov.second,
             fingerTraceMode = fingerTraceMode,
             activeTraceStroke = activeTraceStroke,
-            canDirectDrag = phase == ArScannerPhase.SCANNING || fingerTraceMode,
+            canDirectDrag = canScan && (phase == ArScannerPhase.SCANNING || fingerTraceMode),
             onTouchStart = { offset, canvasSize ->
-                if (phase == ArScannerPhase.READY && fingerTraceMode) {
+                if (scan.phase == ArScannerPhase.READY && fingerTraceMode) {
                     startNewScan()
                 }
-                if (phaseRef.get() == ArScannerPhase.SCANNING) {
+                scan.frames?.sweep?.let { accumulator ->
                     fingerDraggingRef.set(true)
                     activeTraceStroke = listOf(offset)
                     val sample = projectTouchOffsetToSample(
@@ -865,7 +898,7 @@ fun ArHorizonScannerScreen(
                 }
             },
             onTouchDrag = { prevOffset, curOffset, canvasSize ->
-                if (phaseRef.get() == ArScannerPhase.SCANNING) {
+                scan.frames?.sweep?.let { accumulator ->
                     activeTraceStroke = (activeTraceStroke + curOffset).takeLast(96)
                     val samples = interpolateTouchSamples(
                         start = prevOffset,
@@ -958,7 +991,13 @@ fun ArHorizonScannerScreen(
                                 else -> stringResource(R.string.horizon_lens_main)
                             }
                             Surface(
-                                onClick = { cameraSession.selectLens(lens) },
+                                onClick = {
+                                    if (!selected || !cameraReady) {
+                                        cameraReady = false
+                                        latestRidge = null
+                                        cameraSession.selectLens(lens)
+                                    }
+                                },
                                 shape = RoundedCornerShape(11.dp),
                                 color = if (selected) Color(0xFF1F6FEB) else Color.Transparent
                             ) {
@@ -996,7 +1035,7 @@ fun ArHorizonScannerScreen(
                     text = stringResource(R.string.horizon_low_light_banner),
                     containerColor = Color(0xCC5C3D0A),
                     contentColor = Color(0xFFFFE5A3),
-                    onClick = { fingerTraceMode = true }
+                    onClick = if (canScan) ({ fingerTraceMode = true }) else null
                 )
             }
 
@@ -1044,7 +1083,9 @@ fun ArHorizonScannerScreen(
                     color = Color(0xB807111F)
                 ) {
                     Text(
-                        text = stringResource(R.string.horizon_parallax_tip),
+                        text = stringResource(
+                            if (scanInterrupted) R.string.horizon_scan_interrupted else R.string.horizon_parallax_tip
+                        ),
                         style = MaterialTheme.typography.bodySmall,
                         color = Color(0xFFD6E8FF),
                         textAlign = TextAlign.Center,
@@ -1099,6 +1140,7 @@ fun ArHorizonScannerScreen(
                         ) {
                             FilterChip(
                                 selected = fingerTraceMode,
+                                enabled = canScan,
                                 onClick = { fingerTraceMode = !fingerTraceMode },
                                 label = {
                                     Text(
@@ -1127,7 +1169,7 @@ fun ArHorizonScannerScreen(
                             if (phase == ArScannerPhase.SCANNING && sectorSnapshot.sampleCount > 0 && !inGhostZone) {
                                 OutlinedButton(
                                     onClick = {
-                                        triggerFinalize(accumulator.bestMatchedLoopDeg())
+                                        triggerFinalize(scan.frames?.sweep?.bestMatchedLoopDeg())
                                     },
                                     modifier = Modifier.weight(1f)
                                 ) {
@@ -1144,7 +1186,7 @@ fun ArHorizonScannerScreen(
                         if (phase == ArScannerPhase.READY) {
                             Button(
                                 onClick = { startNewScan() },
-                                enabled = imuState.sensorAvailable,
+                                enabled = canScan,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("ar-horizon-start-scan")
@@ -1159,6 +1201,7 @@ fun ArHorizonScannerScreen(
                             }
                         } else if (inGhostZone) {
                             Button(
+                                enabled = sectorSnapshot.sampleCount > 0,
                                 onClick = {
                                     val manualLoopDeg = liveLoopMatch?.measuredLoopDeg
                                         ?.takeIf { it in 320.0..400.0 }

@@ -266,6 +266,9 @@ private fun RemoteWorkspaceContent(
                                             initialEquipmentDevice = navigation.equipmentKey,
                                             onEquipmentDeviceHandled = { navigation.equipmentKey = null },
                                             onOpenFullscreen = { navigation.fullscreen = it },
+                                            onOpenHorizonProfile = if (state.activeHorizonRevision != null) {
+                                                navigation::openHorizonProfile
+                                            } else null,
                                             onOpenSolarReconstruction = navigation::openSolarReconstruction
                                         )
                                     }
@@ -385,6 +388,7 @@ private fun RemoteWorkspaceContent(
                                                 actions = actions,
                                                 modifier = Modifier.weight(1f),
                                                 exposure = navigation.exposure,
+                                                horizonProfileJson = rememberRemoteHorizon(controller)?.pointsJson,
                                                 optics = session.starMapConnectedOptics(
                                                     stringResource(Res.string.connected_camera_sensor)
                                                 )
@@ -502,10 +506,7 @@ private fun RemoteWorkspaceContent(
 
                                     @Composable
                                     override fun horizonProfile(route: ObservatoryResolvedRoute, onBack: () -> Unit) {
-                                        RemoteUnavailableRoute(
-                                            title = stringResource(Res.string.observatory_tool_horizon_profile),
-                                            onBack = onBack
-                                        )
+                                        RemoteHorizonPage(controller, onBack)
                                     }
 
                                     @Composable
@@ -668,6 +669,7 @@ private fun WorkspaceRoot(
     initialEquipmentDevice: String?,
     onEquipmentDeviceHandled: () -> Unit,
     onOpenFullscreen: (ImageBitmap) -> Unit,
+    onOpenHorizonProfile: (() -> Unit)?,
     onOpenSolarReconstruction: () -> Unit
 ) {
     if (workspace == ObservatoryWorkspace.STAR_MAP) {
@@ -675,6 +677,7 @@ private fun WorkspaceRoot(
             state = state,
             actions = actions,
             modifier = Modifier.fillMaxSize().testTag("star-map-workspace"),
+            horizonProfileJson = rememberRemoteHorizon(controller)?.pointsJson,
             optics = state.starMapConnectedOptics(
                 stringResource(Res.string.connected_camera_sensor)
             )
@@ -752,6 +755,8 @@ private fun WorkspaceRoot(
                             onOpenStacking = actions.navigation::openPostStack,
                             onOpenLiveStacking = actions.navigation::openLiveStack,
                             onOpenSolarScan = actions.navigation::openSolarScan,
+                            onOpenHorizonProfile = onOpenHorizonProfile,
+                            horizonStatus = stringResource(Res.string.remote_horizon_view),
                             unavailableKeys = unavailable,
                             wideLayout = wideLayout,
                             showTitle = true,

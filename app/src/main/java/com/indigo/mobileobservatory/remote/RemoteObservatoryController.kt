@@ -376,6 +376,9 @@ class RemoteObservatoryController internal constructor(
     }
 
     private val sequenceRevision = RemoteSequenceRevision()
+    private val horizon = RemoteHorizonProjection { viewModel.horizonRepository.activeProfile.value }
+
+    override fun horizonJson(): String? = horizon.current()?.json
 
     override fun statusJson(context: RemoteRequestContext, clients: Int): String {
         val role = context.role
@@ -1072,6 +1075,11 @@ class RemoteObservatoryController internal constructor(
             .put("focuser", focuserObject)
             .put("guide", guideObject)
             .put("mount", mountObject)
+            .apply {
+                if (role == RemoteSessionRole.CONTROL && context.control.isController) {
+                    horizon.current()?.let { put("horizonRevision", it.revision) }
+                }
+            }
             .put("sequence", sequenceObject)
             .put("stack", stackObject)
             .put("accessories", accessories)

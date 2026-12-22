@@ -100,16 +100,26 @@ fun ObservatoryStarMapScreen(
     modifier: Modifier = Modifier,
     exposure: com.indigo.mobileobservatory.ui.model.ObservatoryExposureFrame? = null,
     platform: StarMapPlatform? = null,
-    optics: StarMapConnectedOptics = StarMapConnectedOptics()
+    optics: StarMapConnectedOptics = StarMapConnectedOptics(),
+    horizonProfileJson: String? = null
 ) {
-    Box(modifier = modifier.fillMaxSize()) {
-        ObservatoryStarMapContent(
-            state = state,
-            actions = actions,
-            exposure = exposure,
-            platform = platform,
-            optics = optics
-        )
+    var showHorizon by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(true) }
+    val controls = StarMapHorizonControls(
+        hasCustomHorizon = horizonProfileJson != null,
+        showCustomHorizon = showHorizon,
+        onShowCustomHorizonChange = { showHorizon = it }
+    )
+    androidx.compose.runtime.CompositionLocalProvider(LocalStarMapHorizonControls provides controls) {
+        Box(modifier = modifier.fillMaxSize()) {
+            ObservatoryStarMapContent(
+                state = state,
+                actions = actions,
+                exposure = exposure,
+                platform = platform,
+                optics = optics,
+                horizonProfileJson = horizonProfileJson
+            )
+        }
     }
 }
 
@@ -119,7 +129,8 @@ private fun ObservatoryStarMapContent(
     actions: ObservatoryActions,
     exposure: com.indigo.mobileobservatory.ui.model.ObservatoryExposureFrame? = null,
     platform: StarMapPlatform? = null,
-    optics: StarMapConnectedOptics = StarMapConnectedOptics()
+    optics: StarMapConnectedOptics = StarMapConnectedOptics(),
+    horizonProfileJson: String? = null
 ) {
     val mount = state.mount
     val catalog = state.targets.catalog
@@ -693,6 +704,8 @@ private fun ObservatoryStarMapContent(
                     skyStyle = skyStyle,
                     atmosphereVisible = atmosphereVisible,
                     landscapeVisible = landscapeVisible,
+                    horizonProfileJson = horizonProfileJson,
+                    showHorizonProfile = horizonProfileJson != null && LocalStarMapHorizonControls.current.showCustomHorizon,
                     timeEpochMillis = starMapEpochMillis,
                     followMount = followMount,
                     mountFocusRequest = mountFocusRequest,

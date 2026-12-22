@@ -6,12 +6,7 @@ import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -67,6 +62,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
@@ -77,15 +73,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -106,6 +94,9 @@ import com.indigo.mobileobservatory.horizon.HorizonSource
 import com.indigo.mobileobservatory.horizon.HorizonSummary
 import com.indigo.mobileobservatory.pointing.PhoneBrightStarCatalog
 import com.indigo.mobileobservatory.pointing.PhoneSiteProvider
+import com.indigo.mobileobservatory.ui.components.RegisterSettingsExitGuard
+import com.indigo.mobileobservatory.ui.components.SettingsExitConfirmation
+import com.indigo.mobileobservatory.ui.components.rememberSettingsExitState
 import io.github.cosinekitty.astronomy.Aberration
 import io.github.cosinekitty.astronomy.Body
 import io.github.cosinekitty.astronomy.EquatorEpoch
@@ -168,6 +159,9 @@ fun HorizonProfileScreen(
     var editingActiveRidge by remember { mutableStateOf(false) }
     val editSession = remember { HorizonProfileEditSession() }
     var editPoints by remember { mutableStateOf<List<HorizonPoint>>(emptyList()) }
+    var initialPoints by remember { mutableStateOf<List<HorizonPoint>>(emptyList()) }
+    val exit = rememberSettingsExitState()
+    var creating by remember { mutableStateOf(false) }
     var activeSummary by remember { mutableStateOf<HorizonSummary?>(null) }
     var displayPoints by remember { mutableStateOf<List<HorizonPoint>>(emptyList()) }
 
@@ -184,27 +178,20 @@ fun HorizonProfileScreen(
             editingActiveRidge = false
         }
         val current = activeProfile
-        if (current == null || current.points.isEmpty()) {
-            displayPoints = emptyList()
-            activeSummary = null
-        } else {
+        displayPoints = emptyList()
+        if (current != null && current.points.isNotEmpty()) {
             val sampled = withContext(Dispatchers.Default) {
                 runCatching { HorizonDomainBridge.sampleUniform(current.points, 2.0) }
                     .getOrDefault(current.points)
             }
-            val summary = withContext(Dispatchers.Default) {
-                runCatching { HorizonDomainBridge.summarizeProfile(current.points) }.getOrNull()
-            }
             displayPoints = sampled
-            activeSummary = summary
         }
     }
 
-    LaunchedEffect(editingActiveRidge, editPoints) {
-        if (editingActiveRidge && editPoints.isNotEmpty()) {
-            activeSummary = withContext(Dispatchers.Default) {
-                runCatching { HorizonDomainBridge.summarizeProfile(editPoints) }.getOrNull()
-            }
+    val summaryPoints = if (editingActiveRidge) editPoints else activeProfile?.points.orEmpty()
+    LaunchedEffect(summaryPoints) {
+        activeSummary = if (summaryPoints.isEmpty()) null else withContext(Dispatchers.Default) {
+            runCatching { HorizonDomainBridge.summarizeProfile(summaryPoints) }.getOrNull()
         }
     }
 
@@ -283,13 +270,45 @@ fun HorizonProfileScreen(
         return
     }
 
-    BackHandler(enabled = true) {
-        if (editingActiveRidge) {
-            editingActiveRidge = false
-        } else {
-            onBack()
+    fun saveRidge() {
+        val current = activeProfile ?: return
+        if (exit.saving || !editingActiveRidge) return
+        val points = editPoints
+        exit.saving = true
+        exit.saveError = null
+        scope.launch {
+            try {
+                val updated = withContext(Dispatchers.IO) {
+                    checkNotNull(repo.updatePoints(current.id, points))
+                }
+                editingActiveRidge = false
+                exit.dirty = false
+                onActiveProfileChanged(updated)
+            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                val error = context.getString(R.string.wf_edit_failed)
+                exit.saveError = error
+                scope.launch { snackbarHostState.showSnackbar(error) }
+            } finally {
+                exit.saving = false
+            }
         }
     }
+
+    RegisterSettingsExitGuard(exit)
+    SideEffect {
+        exit.dirty = editingActiveRidge && editPoints != initialPoints
+        exit.canSave = editingActiveRidge && activeProfile != null && editPoints.isNotEmpty()
+        exit.save = ::saveRidge
+        exit.clearDraft = { editingActiveRidge = false }
+        exit.register("end-ridge-edit") { editingActiveRidge = false }
+        exit.register("close-horizon", onBack)
+    }
+    val back = { exit.request(if (editingActiveRidge) "end-ridge-edit" else "close-horizon") }
+    BackHandler(enabled = rememberPageForeground(), onBack = back)
+    SettingsExitConfirmation(exit)
+    val canSwitchProfile = !editingActiveRidge && !exit.saving && !creating
 
     fun launchScanner() {
         if (onOpenScanner != null) {
@@ -313,12 +332,13 @@ fun HorizonProfileScreen(
             TopAppBar(
                 title = { Text(stringResource(R.string.horizon_profiles_title)) },
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(onClick = back) {
                         Icon(Icons.Default.ArrowBack, contentDescription = stringResource(R.string.horizon_back))
                     }
                 },
                 actions = {
                     IconButton(
+                        enabled = canSwitchProfile,
                         onClick = { importLauncher.launch(arrayOf("text/*", "application/octet-stream", "*/*")) }
                     ) {
                         Icon(
@@ -346,6 +366,7 @@ fun HorizonProfileScreen(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Button(
+                    enabled = canSwitchProfile,
                     onClick = ::launchScanner,
                     modifier = Modifier.testTag("horizon-scan-button")
                 ) {
@@ -354,6 +375,7 @@ fun HorizonProfileScreen(
                     Text(stringResource(R.string.horizon_scan_action))
                 }
                 OutlinedButton(
+                    enabled = canSwitchProfile,
                     onClick = { importLauncher.launch(arrayOf("text/*", "application/octet-stream", "*/*")) },
                     modifier = Modifier.testTag("horizon-import-button")
                 ) {
@@ -362,7 +384,10 @@ fun HorizonProfileScreen(
                     Text(stringResource(R.string.horizon_import_hrz))
                 }
                 OutlinedButton(
+                    enabled = canSwitchProfile,
+                    modifier = Modifier.testTag("horizon-create-manual"),
                     onClick = {
+                        creating = true
                         val flat = List(180) { i -> HorizonPoint(i * 2.0, 10.0) }
                         val newProfileId = UUID.randomUUID().toString()
                         editSession.beginManualProfileCreation(newProfileId)
@@ -383,15 +408,18 @@ fun HorizonProfileScreen(
                                     )
                                 }
                             }
-                            val created = saved.getOrElse { failure ->
+                            creating = false
+                            val created = saved.getOrElse {
                                 editSession.cancelPendingManualCreation()
-                                throw failure
+                                snackbarHostState.showSnackbar(context.getString(R.string.horizon_create_failed))
+                                return@launch
                             }
-                            if (repo.activeProfile()?.id == created.id) {
+                            if (repo.activeProfile.value?.id == created.id) {
+                                initialPoints = flat
                                 editPoints = flat
                                 editingActiveRidge = true
+                                onActiveProfileChanged(created)
                             }
-                            onActiveProfileChanged(created)
                         }
                     }
                 ) {
@@ -502,7 +530,7 @@ fun HorizonProfileScreen(
 
                         HorizonPanoramaChart(
                             points = if (editingActiveRidge) editPoints else displayPoints,
-                            editable = editingActiveRidge,
+                            editable = editingActiveRidge && !exit.saving,
                             onEditSegment = { azStart, altStart, azEnd, altEnd ->
                                 editPoints = applyPanoramaEditSegment(editPoints, azStart, altStart, azEnd, altEnd)
                             },
@@ -566,16 +594,8 @@ fun HorizonProfileScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Button(
-                                    onClick = {
-                                        val updatedPoints = editPoints
-                                        scope.launch {
-                                            val updated = withContext(Dispatchers.IO) {
-                                                repo.updatePoints(current.id, updatedPoints)
-                                            }
-                                            editingActiveRidge = false
-                                            onActiveProfileChanged(updated)
-                                        }
-                                    },
+                                    enabled = !exit.saving,
+                                    onClick = ::saveRidge,
                                     modifier = Modifier.weight(1f)
                                 ) {
                                     Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -583,7 +603,8 @@ fun HorizonProfileScreen(
                                     Text(stringResource(R.string.horizon_save_edits))
                                 }
                                 OutlinedButton(
-                                    onClick = { editingActiveRidge = false },
+                                    enabled = !exit.saving,
+                                    onClick = back,
                                     modifier = Modifier.weight(1f)
                                 ) {
                                     Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -598,10 +619,10 @@ fun HorizonProfileScreen(
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 FilledTonalButton(
+                                    enabled = displayPoints.isNotEmpty() && canSwitchProfile,
                                     onClick = {
-                                        editPoints = displayPoints.ifEmpty {
-                                            List(180) { i -> HorizonPoint(i * 2.0, 0.0) }
-                                        }
+                                        initialPoints = displayPoints
+                                        editPoints = displayPoints
                                         editingActiveRidge = true
                                     }
                                 ) {
@@ -649,7 +670,7 @@ fun HorizonProfileScreen(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable {
+                                    .clickable(enabled = canSwitchProfile) {
                                         editSession.cancelPendingManualCreation()
                                         editingActiveRidge = false
                                         scope.launch {
@@ -693,6 +714,7 @@ fun HorizonProfileScreen(
                                     )
                                 }
                                 IconButton(
+                                    enabled = canSwitchProfile,
                                     onClick = {
                                         renamingProfile = profile
                                         renameText = profile.name
@@ -711,7 +733,7 @@ fun HorizonProfileScreen(
                                         modifier = Modifier.size(20.dp)
                                     )
                                 }
-                                IconButton(onClick = { deletingProfile = profile }) {
+                                IconButton(enabled = canSwitchProfile, onClick = { deletingProfile = profile }) {
                                     Icon(
                                         Icons.Default.Delete,
                                         contentDescription = stringResource(R.string.horizon_delete),
@@ -1163,139 +1185,6 @@ internal fun TrueNorthCalibrationSection(
                     Spacer(Modifier.width(6.dp))
                     Text(stringResource(R.string.horizon_north_apply))
                 }
-            }
-        }
-    }
-}
-
-@Composable
-internal fun HorizonPanoramaChart(
-    points: List<HorizonPoint>,
-    modifier: Modifier = Modifier,
-    editable: Boolean = false,
-    anchorAzimuthDeg: Double? = null,
-    onEditSegment: ((azStart: Double, altStart: Double, azEnd: Double, altEnd: Double) -> Unit)? = null
-) {
-    val sorted = remember(points) { points.sortedBy { it.azimuthDeg } }
-    var lastDragPos by remember { mutableStateOf<Pair<Double, Double>?>(null) }
-
-    val borderColor = if (editable) MaterialTheme.colorScheme.primary else Color(0xFF284261)
-
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(Color(0xFF0A1424))
-            .border(1.dp, borderColor, RoundedCornerShape(12.dp))
-    ) {
-        Canvas(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-                .then(
-                    if (editable && onEditSegment != null) {
-                        Modifier
-                            .pointerInput(Unit) {
-                                detectTapGestures { offset ->
-                                    val az = ((offset.x / size.width.coerceAtLeast(1)) * 360.0).coerceIn(0.0, 359.9)
-                                    val alt = ((1.0 - offset.y / size.height.coerceAtLeast(1)) * 90.0).coerceIn(0.0, 89.0)
-                                    onEditSegment(az, alt, az, alt)
-                                }
-                            }
-                            .pointerInput(Unit) {
-                                detectDragGestures(
-                                    onDragStart = { offset ->
-                                        val az = ((offset.x / size.width.coerceAtLeast(1)) * 360.0).coerceIn(0.0, 359.9)
-                                        val alt = ((1.0 - offset.y / size.height.coerceAtLeast(1)) * 90.0).coerceIn(0.0, 89.0)
-                                        lastDragPos = az to alt
-                                        onEditSegment(az, alt, az, alt)
-                                    },
-                                    onDragEnd = { lastDragPos = null },
-                                    onDragCancel = { lastDragPos = null }
-                                ) { change, _ ->
-                                    change.consume()
-                                    val pos = change.position
-                                    val az = ((pos.x / size.width.coerceAtLeast(1)) * 360.0).coerceIn(0.0, 359.9)
-                                    val alt = ((1.0 - pos.y / size.height.coerceAtLeast(1)) * 90.0).coerceIn(0.0, 89.0)
-                                    val prev = lastDragPos ?: (az to alt)
-                                    onEditSegment(prev.first, prev.second, az, alt)
-                                    lastDragPos = az to alt
-                                }
-                            }
-                    } else {
-                        Modifier
-                    }
-                )
-        ) {
-            val w = size.width
-            val h = size.height
-            if (w <= 1f || h <= 1f) return@Canvas
-
-            val gridColor = Color.White.copy(alpha = 0.10f)
-            // Altitude lines at 30° and 60°
-            listOf(30.0, 60.0).forEach { alt ->
-                val y = (1.0 - alt / 90.0).toFloat() * h
-                drawLine(gridColor, Offset(0f, y), Offset(w, y), strokeWidth = 1f)
-            }
-            // Cardinal lines at E (90°), S (180°), W (270°)
-            listOf(90.0, 180.0, 270.0).forEach { az ->
-                val x = (az / 360.0).toFloat() * w
-                drawLine(gridColor, Offset(x, 0f), Offset(x, h), strokeWidth = 1f)
-            }
-
-            if (sorted.size >= 2) {
-                val fillPath = Path()
-                val strokePath = Path()
-                sorted.forEachIndexed { idx, pt ->
-                    val x = (pt.azimuthDeg.coerceIn(0.0, 360.0) / 360.0).toFloat() * w
-                    val y = (1.0 - pt.altitudeDeg.coerceIn(0.0, 90.0) / 90.0).toFloat() * h
-                    if (idx == 0) {
-                        fillPath.moveTo(0f, h)
-                        fillPath.lineTo(x, y)
-                        strokePath.moveTo(x, y)
-                    } else {
-                        fillPath.lineTo(x, y)
-                        strokePath.lineTo(x, y)
-                    }
-                }
-                val firstAlt = sorted.first().altitudeDeg.coerceIn(0.0, 90.0)
-                val endY = (1.0 - firstAlt / 90.0).toFloat() * h
-                fillPath.lineTo(w, endY)
-                fillPath.lineTo(w, h)
-                fillPath.close()
-                strokePath.lineTo(w, endY)
-
-                drawPath(fillPath, color = Color(0xFF1B3454).copy(alpha = 0.72f))
-                drawPath(
-                    strokePath,
-                    color = if (editable) Color(0xFF9DF0FF) else Color(0xFF67D2FF),
-                    style = Stroke(width = 2.4f, cap = StrokeCap.Round, join = StrokeJoin.Round)
-                )
-            }
-
-            if (anchorAzimuthDeg != null) {
-                val ax = (((anchorAzimuthDeg % 360.0) + 360.0) % 360.0 / 360.0).toFloat() * w
-                drawLine(
-                    color = Color(0xFFFFC857),
-                    start = Offset(ax, 0f),
-                    end = Offset(ax, h),
-                    strokeWidth = 2.5f,
-                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 6f))
-                )
-            }
-        }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(Color(0xFF0E1B30))
-                .padding(horizontal = 8.dp, vertical = 3.dp),
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            listOf("N 0°", "E 90°", "S 180°", "W 270°", "N 360°").forEach { label ->
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color(0xFF9FB8D8)
-                )
             }
         }
     }

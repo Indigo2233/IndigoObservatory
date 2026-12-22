@@ -4,9 +4,12 @@ import com.indigo.mobileobservatory.horizon.HorizonDomainBridge
 import com.indigo.mobileobservatory.horizon.HorizonPoint
 import com.indigo.mobileobservatory.horizon.HorizonProfile
 import com.indigo.mobileobservatory.horizon.HorizonSource
+import com.indigo.mobileobservatory.sequence.catalog.SequenceCatalog
+import com.indigo.mobileobservatory.sequence.catalog.attachChildren
 import java.io.File
 import java.nio.file.Files
 import java.time.Instant
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -16,6 +19,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class SequenceHorizonTest {
 
     @Test
@@ -148,6 +152,108 @@ class SequenceHorizonTest {
 
         assertEquals(SequencePhase.Completed, settingState.phase)
         assertEquals(listOf(20.0), settingPort.exposures)
+    }
+
+    @Test
+    fun nestedWaitSurvivesMonitoringAndOnlyThenAdmitsTheExposure() = runTest {
+        val port = WaitingPort()
+        val nested = group("SequentialContainer", group("SequentialContainer", port.wait), port.exposure)
+        val engine = SequenceEngine(port, world = port)
+        val job = launch { engine.run(guardedSequence(nested)) }
+        testScheduler.advanceTimeBy(1_500)
+        assertEquals(listOf("WaitUntilAboveHorizon"), port.calls)
+        assertTrue(job.isActive)
+        port.altitude = 50.0
+        job.join()
+        assertEquals(listOf("WaitUntilAboveHorizon", "TakeExposure"), port.calls)
+        assertEquals(1, engine.state.framesDone)
+    }
+
+    @Test
+    fun mixedParallelGroupDefersAnEarlierSiblingAndRechecksTheHorizonAfterWaiting() = runTest {
+        for (clearsHorizon in listOf(false, true)) {
+            val port = WaitingPort()
+            val parallel = group("ParallelContainer", port.exposure, group("SequentialContainer", port.wait))
+            val engine = SequenceEngine(port, world = port)
+            val job = launch { engine.run(guardedSequence(parallel)) }
+            testScheduler.advanceTimeBy(1_500)
+            assertTrue(job.isActive)
+            assertEquals(listOf("WaitUntilAboveHorizon"), port.calls)
+            // A shorter wait offset or a user skip may leave the parent condition false.
+            if (clearsHorizon) port.altitude = 50.0 else engine.control.requestSkip()
+            job.join()
+            assertEquals(SequencePhase.Completed, engine.state.phase)
+            assertEquals(if (clearsHorizon) 1 else 0, engine.state.framesDone)
+            assertEquals(if (clearsHorizon) "FINISHED" else "SKIPPED", engine.state.nodeStatus[port.exposure.id])
+        }
+    }
+
+    @Test
+    fun clearHorizonPreservesConcurrentDispatchInParallelGroup() = runTest {
+        val port = WaitingPort().apply { altitude = 50.0 }
+        val parallel = group("ParallelContainer", port.wait, port.exposure)
+        val engine = SequenceEngine(port, world = port)
+        val job = launch { engine.run(guardedSequence(parallel)) }
+        testScheduler.runCurrent()
+        assertTrue(job.isActive)
+        assertEquals(setOf("WaitUntilAboveHorizon", "TakeExposure"), port.calls.toSet())
+        job.join()
+        assertEquals(1, engine.state.framesDone)
+    }
+
+    @Test
+    fun parallelWaitCannotBypassAnIndependentDeadline() = runTest {
+        val port = WaitingPort { testScheduler.currentTime }
+        val parallel = group("ParallelContainer", port.wait, port.exposure)
+        val deadline = NinaNode("Conditions.TimeSpanCondition", "deadline", linkedMapOf(
+            "Seconds" to NinaValue.Num(1.0, true)
+        ))
+        attachChildren(parallel, "Conditions", listOf(deadline))
+        val state = SequenceEngine(port, world = port).run(guardedSequence(parallel))
+        assertEquals(listOf("WaitUntilAboveHorizon"), port.calls)
+        assertEquals("SKIPPED", state.nodeStatus[port.wait.id])
+        assertEquals(1_000L, testScheduler.currentTime)
+        assertEquals(0, state.framesDone)
+    }
+
+    @Test
+    fun laterOrDisabledWaitDoesNotOpenTheHorizonGate() = runTest {
+        for (disabled in listOf(false, true)) {
+            val port = WaitingPort()
+            if (disabled) port.wait.fields["Status"] = NinaValue.Num(SEQUENCE_STATUS_DISABLED.toDouble(), true)
+            val branch = group(if (disabled) "ParallelContainer" else "SequentialContainer", port.exposure, port.wait)
+            val state = SequenceEngine(port, world = port).run(guardedSequence(branch))
+            assertTrue(port.calls.isEmpty())
+            assertEquals("SKIPPED", state.nodeStatus[branch.id])
+        }
+    }
+
+    private class WaitingPort(private val clock: () -> Long = { 0L }) : SequenceWorld, SequenceDevicePort {
+        val wait = SequenceCatalog.create("WaitUntilAboveHorizon")
+        val exposure = SequenceCatalog.create("TakeExposure")
+        val calls = mutableListOf<String>()
+        var altitude = 40.0
+        override fun nowMillis() = clock()
+        override fun altitudeDeg() = altitude
+        override fun azimuthDeg() = 180.0
+        override fun horizonAltitudeDeg(azimuthDeg: Double) = 45.0
+        override suspend fun execute(instruction: NinaNode, className: String) {
+            calls += className
+            if (instruction === wait) delay(2_000)
+        }
+    }
+
+    private fun group(type: String, vararg items: NinaNode) = SequenceCatalog.create(type).also {
+        attachChildren(it, "Items", items.toList())
+    }
+
+    private fun guardedSequence(item: NinaNode): NinaNode {
+        val root = emptyAdvancedSequence("Horizon")
+        val outer = group("SequentialContainer", item)
+        val once = NinaNode("Conditions.LoopCondition", "once", linkedMapOf("Iterations" to NinaValue.Num(1.0, true)))
+        attachChildren(outer, "Conditions", listOf(once, SequenceCatalog.create("AboveHorizonCondition")))
+        attachChildren(root.childItems().first(), "Items", listOf(outer))
+        return root
     }
 
     @Test

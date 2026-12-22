@@ -1,7 +1,5 @@
 package com.indigo.mobileobservatory.horizon
 
-data class HorizonPoint(val azimuthDeg: Double, val altitudeDeg: Double)
-
 enum class HorizonSource(val wireValue: String) {
     AR_SCAN("ar_scan"),
     IMPORTED_HRZ("imported_hrz"),

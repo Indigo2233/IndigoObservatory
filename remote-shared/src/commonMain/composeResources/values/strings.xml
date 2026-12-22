@@ -712,6 +712,9 @@
     <string name="lp750_link_failed">Unable to open the link. Check that a browser is available.</string>
     <string name="observatory_tool_horizon_profile">Site horizon</string>
     <string name="observatory_tool_horizon_profile_hint">Scan or edit local sky obstructions</string>
+    <string name="remote_horizon_view">View the current horizon from the host</string>
+    <string name="remote_horizon_host">Scan or edit on the host phone.</string>
+    <string name="remote_horizon_unavailable">Site horizon not available yet.</string>
     <string name="sky_custom_horizon">Site horizon</string>
     <string name="sky_manage_horizon">Manage site horizon</string>
     <string name="sky_scan_horizon">Scan site horizon</string>

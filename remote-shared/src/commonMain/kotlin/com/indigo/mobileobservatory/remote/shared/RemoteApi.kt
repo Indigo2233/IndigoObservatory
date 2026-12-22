@@ -175,6 +175,15 @@ class RemoteApi(
         }
     }
 
+    internal suspend fun readHorizon(credential: String): String {
+        val response = httpClient.get("$rootUrl/api/v1/horizon") {
+            applySessionHeaders(credential)
+        }
+        val body = response.bodyAsText()
+        checkResponse(response, body)
+        return body
+    }
+
     suspend fun computeStarMapFov(
         requestJson: String,
         controlCredential: String?

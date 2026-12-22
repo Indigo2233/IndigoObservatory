@@ -28,6 +28,7 @@ import android.util.Size
 import android.view.Surface
 import android.view.TextureView
 import androidx.core.content.ContextCompat
+import com.indigo.mobileobservatory.R
 import com.indigo.mobileobservatory.camera.PhoneCameraCapability
 import com.indigo.mobileobservatory.camera.PhoneLensRole
 import java.util.concurrent.Executor
@@ -37,6 +38,34 @@ import kotlin.math.abs
 import kotlin.math.atan
 import kotlin.math.roundToInt
 import kotlin.math.tan
+
+internal data class HorizonStreamSize(val width: Int, val height: Int) {
+    val longSide get() = maxOf(width, height)
+    val shortSide get() = minOf(width, height)
+}
+
+internal data class HorizonStreamPair(val analysis: HorizonStreamSize, val preview: HorizonStreamSize)
+
+/** Camera2 output negotiation. Only same-aspect streams can share one normalized viewport crop. */
+internal fun selectHorizonStreams(
+    analysisSizes: List<HorizonStreamSize>,
+    previewSizes: List<HorizonStreamSize>
+): HorizonStreamPair? = analysisSizes.asSequence()
+    .filter { it.width >= 160 && it.height >= 120 }
+    .flatMap { analysis ->
+        previewSizes.asSequence()
+            .filter { preview ->
+                preview.width > 0 && preview.height > 0 &&
+                    preview.width.toLong() * analysis.height == preview.height.toLong() * analysis.width
+            }
+            .map { preview -> HorizonStreamPair(analysis, preview) }
+    }
+    .minWithOrNull(
+        compareBy<HorizonStreamPair> { it.preview.longSide !in 640..1920 }
+            .thenBy { it.analysis.shortSide !in 180..480 || it.analysis.longSide !in 240..640 }
+            .thenBy { abs(it.analysis.longSide - 320) }
+            .thenBy { abs(it.preview.longSide - 1280) }
+    )
 
 internal data class HorizonTextureAttachmentDecision(
     val viewChanged: Boolean,
@@ -310,8 +339,18 @@ class HorizonCameraSession(
         }
 
         val handler = synchronized(lock) { cameraHandler } ?: return
-        val analysisSize = chooseAnalysisSize(lens)
-        val previewSize = choosePreviewSize(lens, analysisSize)
+        val streams = chooseStreams(lens)
+        if (!isGenerationActive(generation)) return
+        if (streams == null) {
+            if (allowFallbackToMain && trySwitchToFallbackMainLens(lens)) {
+                openSelectedLensLockedOnHandler(generation, allowFallbackToMain = false)
+            } else {
+                onError(appContext.getString(R.string.horizon_camera_no_matching_streams))
+            }
+            return
+        }
+        val analysisSize = Size(streams.analysis.width, streams.analysis.height)
+        val previewSize = Size(streams.preview.width, streams.preview.height)
         synchronized(lock) {
             activeAnalysisSize = analysisSize
             activePreviewSize = previewSize
@@ -327,7 +366,7 @@ class HorizonCameraSession(
         reader.setOnImageAvailableListener({ r ->
             val image = runCatching { r.acquireLatestImage() }.getOrNull() ?: return@setOnImageAvailableListener
             try {
-                handleAnalysisImage(image)
+                if (isGenerationActive(generation)) handleAnalysisImage(image, generation)
             } finally {
                 image.close()
             }
@@ -361,6 +400,7 @@ class HorizonCameraSession(
 
                     override fun onError(device: CameraDevice, error: Int) {
                         device.close()
+                        if (!isGenerationActive(generation)) return
                         synchronized(lock) {
                             if (cameraDevice === device) cameraDevice = null
                         }
@@ -437,6 +477,7 @@ class HorizonCameraSession(
             }
 
             override fun onConfigureFailed(session: CameraCaptureSession) {
+                if (!isGenerationActive(generation)) return
                 Log.w(TAG, "CaptureSession configure failed for ${lens.displayLabel}")
                 if (allowFallbackToMain && trySwitchToFallbackMainLens(lens)) {
                     openSelectedLensLockedOnHandler(generation, allowFallbackToMain = false)
@@ -488,7 +529,7 @@ class HorizonCameraSession(
         }
     }
 
-    private fun handleAnalysisImage(image: Image) {
+    private fun handleAnalysisImage(image: Image, generation: Int) {
         val nowMs = SystemClock.elapsedRealtime()
         if (nowMs - lastFrameDispatchMs < MIN_ANALYSIS_INTERVAL_MS) return
         if (!processingFrame.compareAndSet(false, true)) return
@@ -496,7 +537,7 @@ class HorizonCameraSession(
 
         try {
             val frame = extractCroppedDisplayFrame(image, nowMs)
-            if (frame != null) {
+            if (frame != null && isGenerationActive(generation)) {
                 onFrame(frame)
             }
         } catch (t: Throwable) {
@@ -751,41 +792,16 @@ class HorizonCameraSession(
         return matrix
     }
 
-    private fun chooseAnalysisSize(lens: PhoneCameraCapability): Size {
-        val sizes = lens.yuvOutputSizes.filter { it.width >= 160 && it.height >= 120 }
-        if (sizes.isEmpty()) return Size(320, 240)
-        val ideal = sizes.filter {
-            val shortSide = minOf(it.width, it.height)
-            val longSide = maxOf(it.width, it.height)
-            shortSide in 180..480 && longSide in 240..640
-        }
-        return ideal.minByOrNull { abs(maxOf(it.width, it.height) - 320) }
-            ?: sizes.minByOrNull { it.width * it.height }
-            ?: Size(320, 240)
-    }
-
-    private fun choosePreviewSize(lens: PhoneCameraCapability, analysisSize: Size): Size {
-        val targetAspect = analysisSize.width.toDouble() / analysisSize.height.toDouble().coerceAtLeast(1.0)
+    private fun chooseStreams(lens: PhoneCameraCapability): HorizonStreamPair? {
         val previewSizes = runCatching {
             val chars = cameraManager.getCameraCharacteristics(lens.cameraId)
             val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
             map?.getOutputSizes(SurfaceTexture::class.java)?.toList().orEmpty()
-        }.getOrDefault(emptyList()).ifEmpty { lens.yuvOutputSizes }
-
-        val candidates = previewSizes.filter {
-            val longSide = maxOf(it.width, it.height)
-            longSide in 640..1920
-        }.ifEmpty { previewSizes }
-
-        return candidates.minWithOrNull(
-            compareBy<Size> { size ->
-                val aspect = size.width.toDouble() / size.height.toDouble().coerceAtLeast(1.0)
-                val diff = abs(aspect - targetAspect)
-                if (diff < 0.03) 0 else 1
-            }.thenBy { size ->
-                abs(maxOf(size.width, size.height) - 1280)
-            }
-        ) ?: Size(1280, 960)
+        }.getOrDefault(emptyList())
+        return selectHorizonStreams(
+            analysisSizes = lens.yuvOutputSizes.map { HorizonStreamSize(it.width, it.height) },
+            previewSizes = previewSizes.map { HorizonStreamSize(it.width, it.height) }
+        )
     }
 
     private fun closeCameraOnly() {

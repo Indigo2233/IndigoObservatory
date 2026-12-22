@@ -377,6 +377,28 @@ private fun LiveStage(
                         modifier = Modifier.padding(16.dp).testTag("live-waiting"),
                     )
                 }
+                // Transient feedback must not move the source buttons under a pointer.
+                if (saveOutcome != null) {
+                    Text(
+                        text = stringResource(
+                            if (saveOutcome) Res.string.live_public_save_started
+                            else Res.string.live_public_save_failed
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (saveOutcome) {
+                            ObservatoryTheme.colors.status.ready
+                        } else {
+                            MaterialTheme.colorScheme.error
+                        },
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(8.dp)
+                            .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(8.dp))
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                            .semantics { liveRegion = LiveRegionMode.Polite }
+                            .testTag("live-save-status"),
+                    )
+                }
             }
             Surface(color = MaterialTheme.colorScheme.surfaceVariant) {
                 Column(
@@ -421,10 +443,12 @@ private fun LiveStage(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        if (preview != null) {
+                        // Keep the action row in place while the new source's first frame loads.
+                        if (preview != null || state.compareEnabled) {
                             ObservatoryActionButton(
                                 text = stringResource(Res.string.live_public_fullscreen),
                                 onClick = onOpenFullscreen,
+                                enabled = preview != null,
                                 modifier = Modifier.testTag("live-fullscreen"),
                             )
                         }
@@ -448,23 +472,6 @@ private fun LiveStage(
                                 modifier = Modifier.testTag("live-frame-time"),
                             )
                         }
-                    }
-                    if (saveOutcome != null) {
-                        Text(
-                            text = stringResource(
-                                if (saveOutcome) Res.string.live_public_save_started
-                                else Res.string.live_public_save_failed
-                            ),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (saveOutcome) {
-                                ObservatoryTheme.colors.status.ready
-                            } else {
-                                MaterialTheme.colorScheme.error
-                            },
-                            modifier = Modifier
-                                .semantics { liveRegion = LiveRegionMode.Polite }
-                                .testTag("live-save-status"),
-                        )
                     }
                 }
             }

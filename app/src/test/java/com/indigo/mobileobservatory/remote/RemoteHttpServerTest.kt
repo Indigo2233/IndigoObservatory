@@ -1,5 +1,7 @@
 package com.indigo.mobileobservatory.remote
 
+import com.indigo.mobileobservatory.horizon.HorizonPoint
+import com.indigo.mobileobservatory.horizon.HorizonProfile
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
@@ -590,6 +592,70 @@ class RemoteHttpServerTest {
             val json = JSONObject(response.second.body)
             assertFalse(json.getJSONObject("control").getBoolean("isController"))
             assertFalse(json.toString().contains("private-"))
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test
+    fun horizonRequiresActiveLeaseAndRechecksItAfterReadingTheCurve() {
+        val authority = RemoteControlAuthority()
+        var profile: HorizonProfile? =
+            HorizonProfile(
+                id = "private-id", name = "private-name", latitudeDeg = 47.1234, longitudeDeg = 12.4321,
+                points = listOf(HorizonPoint(0.0, -8.0), HorizonPoint(180.0, 22.0))
+            )
+        val horizon = RemoteHorizonProjection { profile }
+        val initial = checkNotNull(horizon.current())
+        assertEquals(initial.revision, horizon.current()?.revision)
+        profile = profile?.copy(points = listOf(HorizonPoint(0.0, -9.0), HorizonPoint(180.0, 12.0)))
+        val revised = checkNotNull(horizon.current())
+        assertFalse(initial.revision == revised.revision)
+        val reads = java.util.concurrent.atomic.AtomicInteger()
+        val host = object : RemoteHostPort {
+            override fun statusJson(context: RemoteRequestContext, clients: Int) =
+                JSONObject().put("horizonRevision", revised.revision).toString()
+            override fun horizonJson(): String {
+                if (reads.incrementAndGet() == 2) authority.revoke()
+                return revised.json
+            }
+            override fun frame(kind: String): EncodedRemoteFrame? = null
+            override fun execute(context: RemoteRequestContext, command: RemoteCommandEnvelope) =
+                error("unexpected command")
+            override fun clientsChanged(clients: Int) = Unit
+        }
+        val server = RemoteHttpServer(0, RemoteCredentials("control", "view"), host, "", controlAuthority = authority)
+        server.start(3_000, true)
+        try {
+            val base = "http://127.0.0.1:${server.listeningPort}"
+            fun session(token: String) = request("$base/session?token=$token", followRedirects = false)
+                .second["Set-Cookie"]!!.single()
+            val view = session("view")
+            val control = session("control")
+            val url = "$base/api/v1/horizon"
+            assertEquals(403, request(url, cookie = view).first)
+            assertEquals(409, request(url, cookie = control).first)
+            assertEquals(0, reads.get())
+            for (cookie in listOf(view, control)) {
+                assertFalse(JSONObject(request("$base/api/v1/state", cookie = cookie).second.body).has("horizonRevision"))
+            }
+            val key = claimCredential(base, control, "horizon-test")
+            val headers = mapOf("X-Indigo-Instance" to "horizon-test", "X-Indigo-Control" to key)
+            val response = request(url, cookie = control, headers = headers)
+            assertEquals(200, response.first)
+            assertTrue(response.second["Cache-Control"]!!.any { it.contains("no-store") })
+            val obj = JSONObject(response.second.body)
+            assertEquals(setOf("revision", "points"), jsonKeys(obj))
+            assertEquals(revised.revision, obj.getString("revision"))
+            val points = obj.getJSONArray("points")
+            assertEquals(180, points.length())
+            assertEquals(setOf("azimuthDeg", "altitudeDeg"), jsonKeys(points.getJSONObject(0)))
+            assertEquals(-9.0, points.getJSONObject(0).getDouble("altitudeDeg"), 0.001)
+            val revoked = request(url, cookie = control, headers = headers)
+            assertEquals(409, revoked.first)
+            assertFalse(revoked.second.body.contains("altitudeDeg"))
+            profile = null
+            assertEquals(null, horizon.current())
         } finally {
             server.stop()
         }

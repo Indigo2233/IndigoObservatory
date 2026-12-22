@@ -34,7 +34,11 @@ import com.indigo.mobileobservatory.astro.PointingOpticsConfiguration
 import com.indigo.mobileobservatory.astro.StarMapOpticsPrefs
 import com.indigo.mobileobservatory.astro.UserOpticsCatalog
 import com.indigo.mobileobservatory.pointing.PhoneSiteProvider
+import com.indigo.mobileobservatory.horizon.HorizonDomainBridge
+import com.indigo.mobileobservatory.horizon.HorizonPoint
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import java.io.File
@@ -245,7 +249,20 @@ internal fun SkyWorkspaceScreen(viewModel: CameraViewModel, selectedTarget: Star
                 }
                 NativeSolvedFraming(solvedFraming, selectedTarget, targetField, Modifier.fillMaxWidth().weight(1f))
             } else {
+                val profile by viewModel.horizonRepository.activeProfile.collectAsStateWithPageLifecycle()
+                val prefs = remember(context) {
+                    context.getSharedPreferences("mobile_observatory", android.content.Context.MODE_PRIVATE)
+                }
+                var horizonVisible by remember {
+                    mutableStateOf(prefs.getBoolean("star_map_custom_horizon_visible", true))
+                }
+                val horizon = profile?.points.orEmpty()
                 NativeSkyToolbar(
+                    showHorizon = horizonVisible.takeIf { horizon.isNotEmpty() },
+                    toggleHorizon = {
+                        horizonVisible = !horizonVisible
+                        prefs.edit().putBoolean("star_map_custom_horizon_visible", horizonVisible).apply()
+                    },
                     selected = selectedTarget,
                     siteLabel = if (observerSite == null) stringResource(R.string.sky_set_location) else observerSiteLabel,
                     onPush = { selectedTarget?.let(onPushTo) ?: onOpenPushTo() },
@@ -273,6 +290,7 @@ internal fun SkyWorkspaceScreen(viewModel: CameraViewModel, selectedTarget: Star
                         }
                     }
                 }
+                if (horizonVisible && horizon.isNotEmpty()) NativeHorizonSilhouette(horizon)
                 TargetLibraryContent(
                     onGuideTo = { obj -> onPushTo(StarMapTarget("${obj.id} · ${obj.name}", obj.raHours, obj.decDeg, "J2000")) },
                     onSelectTarget = { obj -> onTargetSelected(StarMapTarget("${obj.id} · ${obj.name}", obj.raHours, obj.decDeg, "J2000")) },
@@ -339,6 +357,19 @@ internal fun SkyWorkspaceScreen(viewModel: CameraViewModel, selectedTarget: Star
     androidx.activity.compose.BackHandler(enabled = pageForeground && siteDialog) { siteDialog = false }
 }
 
+// The native target library has no perspective sky viewport. Use the same
+// north-to-north panorama as the editor, outside the solved-image coordinate frame.
+@Composable
+internal fun NativeHorizonSilhouette(points: List<HorizonPoint>) = key(points) {
+    val samples by produceState<List<HorizonPoint>>(emptyList()) {
+        value = withContext(Dispatchers.Default) { HorizonDomainBridge.sampleUniform(points, 2.0) }
+    }
+    HorizonPanoramaChart(
+        points = samples,
+        modifier = Modifier.fillMaxWidth().height(84.dp).testTag("sky-native-horizon")
+    )
+}
+
 /** The selected object owns the main action. Keep setup and renderer recovery out of the list. */
 @Composable
 private fun NativeSkyToolbar(
@@ -349,6 +380,8 @@ private fun NativeSkyToolbar(
     onOptics: () -> Unit,
     onLocation: () -> Unit,
     onHorizonProfile: () -> Unit,
+    showHorizon: Boolean?,
+    toggleHorizon: () -> Unit,
     onReload: (() -> Unit)?,
 ) {
     val foreground = rememberPageForeground()
@@ -418,6 +451,14 @@ private fun NativeSkyToolbar(
                         leadingIcon = { Icon(Icons.Outlined.Landscape, null) },
                         onClick = { expanded = false; onHorizonProfile() }
                     )
+                    if (showHorizon != null) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.horizon_show_silhouette)) },
+                            trailingIcon = { Checkbox(checked = showHorizon, onCheckedChange = null) },
+                            modifier = Modifier.testTag("sky-native-horizon-toggle"),
+                            onClick = { toggleHorizon(); expanded = false }
+                        )
+                    }
                     if (onReload != null) {
                         Divider()
                         DropdownMenuItem(

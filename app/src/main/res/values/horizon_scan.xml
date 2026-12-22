@@ -1,0 +1,4 @@
+<resources>
+    <string name="horizon_camera_no_matching_streams">This lens cannot align the preview with the scan. Try another lens or draw the horizon manually.</string>
+    <string name="horizon_scan_interrupted">Scan interrupted. Start again and sweep a full circle.</string>
+</resources>

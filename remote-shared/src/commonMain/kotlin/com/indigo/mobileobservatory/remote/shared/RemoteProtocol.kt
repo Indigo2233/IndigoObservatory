@@ -124,6 +124,7 @@ internal fun parseStateResponse(body: String): RemoteSnapshot {
         serverTime = root.str("serverTime"),
         statusMessage = root.nonEmptyString("statusMessage"),
         control = parseControlObject(control),
+        horizonRevision = if (activeController) root.nonEmptyString("horizonRevision") else null,
         host = RemoteHostInfo(
             phase = hostObject?.nonEmptyString("phase"),
             clients = hostObject?.integer("clients") ?: 0,

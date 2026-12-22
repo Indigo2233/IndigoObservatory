@@ -127,21 +127,18 @@ fun ObservatoryToolsScreen(
                     onClick = onOpenSolarScan
                 )
             )
-            val horizonEnabled = onOpenHorizonProfile != null && "horizon_profile" !in unavailableKeys
-            add(
-                ToolEntry(
-                    key = "horizon_profile",
-                    title = stringResource(Res.string.observatory_tool_horizon_profile),
-                    detail = horizonStatus ?: if (horizonEnabled) {
-                        stringResource(Res.string.observatory_tool_horizon_profile_hint)
-                    } else {
-                        null
-                    },
-                    icon = Icons.Outlined.Landscape,
-                    enabled = horizonEnabled,
-                    onClick = { onOpenHorizonProfile?.invoke() }
+            onOpenHorizonProfile?.let { open ->
+                add(
+                    ToolEntry(
+                        key = "horizon_profile",
+                        title = stringResource(Res.string.observatory_tool_horizon_profile),
+                        detail = horizonStatus ?: stringResource(Res.string.observatory_tool_horizon_profile_hint),
+                        icon = Icons.Outlined.Landscape,
+                        enabled = "horizon_profile" !in unavailableKeys,
+                        onClick = open
+                    )
                 )
-            )
+            }
             add(
                 ToolEntry(
                     key = "plate_solve",

@@ -1,0 +1,4 @@
+<resources>
+    <string name="horizon_camera_no_matching_streams">这个镜头的预览与扫描画面无法对齐。请切换镜头或返回手绘地平线。</string>
+    <string name="horizon_scan_interrupted">扫描已中断，请重新开始并转满一圈。</string>
+</resources>
