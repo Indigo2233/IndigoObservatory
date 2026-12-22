@@ -64,6 +64,8 @@ ROTATE_IMAGE = ("Rotate image", "旋转画面")
 RED_MODE = ("Red light", "红光模式")
 NORMAL_MODE = ("Normal light", "标准光")
 SAVE_PREVIEW = ("Save preview", "保存预览")
+SAVE_STARTED = ("Download started", "已开始下载")
+WAITING_FRAME = ("Waiting for image…", "正在等待画面…")
 
 LIVE_DESCRIPTION = (
     '<b>plain text only</b>\n'
@@ -597,7 +599,18 @@ def exercise(host: MockLiveHost, browser: ChromeBrowser, artifacts: pathlib.Path
         )
         host.live.configure(allow_save_preview=True)
         page.wait_for_target(SAVE_PREVIEW, timeout=8.0, exact=True)
+        stack_button = page.wait_for_target(SOURCE_STACK, exact=True)
+
+        def assert_stack_position(stage: str) -> None:
+            current = page.wait_for_target(SOURCE_STACK, exact=True)
+            if abs(current.x - stack_button.x) > 1 or abs(current.y - stack_button.y) > 1:
+                raise AssertionError(
+                    f"Stack button moved {stage}: {stack_button!r} -> {current!r}"
+                )
+
         click_target(page, SAVE_PREVIEW)
+        page.wait_for_target(SAVE_STARTED, timeout=6.0, exact=True)
+        assert_stack_position("when download feedback appeared")
         downloaded = download_dir / "indigo-live-main-12.jpg"
 
         def downloaded_exact() -> bool:
@@ -667,7 +680,14 @@ def exercise(host: MockLiveHost, browser: ChromeBrowser, artifacts: pathlib.Path
         )
         print("[PASS] frameSeq change fetches and renders the updated frame", flush=True)
 
+        wait_absent(page, SAVE_STARTED)
+        assert_stack_position("after download feedback expired")
+        # Hold back the next source's first image so its loading layout is observable.
+        host.live.clear_frame("stack")
         click_target(page, SOURCE_STACK)
+        page.wait_for_target(WAITING_FRAME, timeout=8.0, exact=True)
+        assert_stack_position("while waiting for the first stack frame")
+        host.live.set_frame("stack", 4, stack_green)
         wait_until(
             lambda: frame_requests(host, source="stack", status=200),
             timeout=8.0,
@@ -679,6 +699,7 @@ def exercise(host: MockLiveHost, browser: ChromeBrowser, artifacts: pathlib.Path
             COLOR_GREEN,
             forbidden=COLOR_YELLOW,
         )
+        assert_stack_position("after the first stack frame arrived")
         click_target(page, SOURCE_MAIN)
         wait_until(
             lambda: len(frame_requests(host, source="main", status=200)) >= 3,
