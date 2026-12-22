@@ -108,6 +108,14 @@ function integrationFixture({beforeReady = () => {}, observer = true, landscape 
         elements.set(id, {style: {}, classList: {toggle() {}, remove() {}}});
     }
     elements.set('stel-canvas', canvas);
+    for (const id of ['horizon-fill-canvas', 'horizon-line-canvas']) {
+        const ctx = {
+            clears: 0, strokes: 0, fills: 0,
+            clearRect() { this.clears++; }, stroke() { this.strokes++; }, fill() { this.fills++; },
+            setTransform() {}, beginPath() {}, closePath() {}, moveTo() {}, lineTo() {}
+        };
+        elements.set(id, {getContext: () => ctx});
+    }
     let ready;
     let changed;
     const deferred = [];
@@ -116,7 +124,8 @@ function integrationFixture({beforeReady = () => {}, observer = true, landscape 
     const window = {
         innerWidth: 400, innerHeight: 600, location: {href: 'https://example.test/index.html' +
             (landscape == null ? '' : '?landscape=' + (landscape ? '1' : '0'))},
-        addEventListener() {}, requestAnimationFrame: fn => deferFrames ? animationFrames.push(fn) : fn(),
+        addEventListener(name, fn) { this['on' + name] = fn; },
+        requestAnimationFrame: fn => deferFrames ? animationFrames.push(fn) : fn(),
         IndigoSkyTap: {install: (element, callback) => install(element, callback, Date.now, fn => deferred.push(fn))},
         AndroidStarMap: new Proxy({}, {get: (_, method) => value => messages.push({method, value})}),
         StelWebEngine: options => { ready = options.onReady; }
@@ -182,6 +191,77 @@ test('sky overlays refresh after the renderer updates its view matrix without an
     assert.notEqual(target.style.left, before[1]);
     assert.equal(current.style.display, 'block');
     assert.equal(target.style.display, 'block');
+});
+
+test('a burst of engine changes projects the horizon once, after VIEW updates, including during a drag', () => {
+    const profile = [{azimuthDeg: 0, altitudeDeg: -5}];
+    const f = integrationFixture({deferFrames: true, beforeReady: api => api.setHorizonProfile(profile)});
+    const line = f.elements.get('horizon-line-canvas').getContext('2d');
+    const fill = f.elements.get('horizon-fill-canvas').getContext('2d');
+    let viewOffset = 0;
+    let projections = 0;
+    let lastOffset;
+    f.engine.convertFrame = (_, from, to, v) => {
+        if (from === 'OBSERVED' && to === 'VIEW') {
+            projections++;
+            lastOffset = viewOffset;
+        }
+        return v;
+    };
+    f.renderFrame();
+    f.renderFrame();
+    assert.equal(line.strokes, 1);
+    assert.ok(fill.fills > 0);
+    const oneProjection = projections;
+    assert.ok(oneProjection > 0);
+    for (let i = 0; i < 5; i++) {
+        for (let n = 0; n < 3; n++) f.refresh();
+        f.renderFrame();
+        assert.equal(line.strokes, i + 1);
+        assert.equal(lastOffset, viewOffset);
+        viewOffset++; // The engine's render step can follow its property notifications.
+    }
+    f.renderFrame();
+    f.renderFrame();
+    assert.equal(lastOffset, viewOffset);
+    assert.equal(line.strokes, 6);
+    assert.equal(fill.clears, line.strokes);
+    assert.equal(projections, 6 * oneProjection);
+});
+
+test('profile changes and resize share the pending sky redraw, hiding cancels the silhouette immediately', () => {
+    const f = integrationFixture({deferFrames: true});
+    const map = f.window.MercStarMap;
+    const profile = [{azimuthDeg: 0, altitudeDeg: 10}];
+    const lineCanvas = f.elements.get('horizon-line-canvas');
+    const line = lineCanvas.getContext('2d');
+    const fill = f.elements.get('horizon-fill-canvas').getContext('2d');
+    f.refresh();
+    map.setHorizonProfile(profile);
+    f.window.innerWidth = 800;
+    f.window.onresize();
+    f.renderFrame();
+    f.renderFrame();
+    assert.equal(lineCanvas.width, 800);
+    assert.equal(line.strokes, 1);
+    f.refresh();
+    f.renderFrame();
+    map.setHorizonProfile(profile, false);
+    assert.equal(line.clears, 2);
+    assert.equal(fill.clears, 2);
+    f.renderFrame();
+    f.refresh();
+    f.renderFrame();
+    f.renderFrame();
+    assert.equal(line.strokes, 1);
+    assert.equal(fill.clears, 2);
+    map.setHorizonProfile(profile, true);
+    f.renderFrame();
+    f.renderFrame();
+    assert.equal(line.strokes, 2);
+    assert.equal(map.setHorizonProfile(null), false);
+    assert.equal(line.clears, 4);
+    assert.equal(fill.clears, 4);
 });
 
 test('engine coordinate refreshes never become explicit target selections', () => {

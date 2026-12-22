@@ -156,6 +156,7 @@ data class RemotePowerSnapshot(
 
 internal interface RemoteHostPort {
     fun statusJson(context: RemoteRequestContext, clients: Int): String
+    fun horizonJson(): String? = null
     fun frame(kind: String): EncodedRemoteFrame?
     fun frameRequested(kind: String) {}
     fun execute(context: RemoteRequestContext, command: RemoteCommandEnvelope): String

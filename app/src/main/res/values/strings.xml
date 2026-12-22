@@ -1447,6 +1447,8 @@
     <string name="remote_plate_solve_choose_host">Choose Host image</string>
     <string name="remote_plate_solve_no_images">No solvable images were found on the Host.</string>
     <string name="remote_plate_solve_pick_image">Choose a Host image first.</string>
+    <string name="horizon_create_failed">Could not create the horizon. Try again.</string>
+    <string name="horizon_show_silhouette">Show horizon silhouette</string>
     <string name="horizon_profiles_title">Horizon profiles</string>
     <string name="horizon_scan_action">Scan 360° horizon</string>
     <string name="horizon_import_hrz">Import .hrz</string>

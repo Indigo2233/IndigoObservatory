@@ -10,6 +10,7 @@
 | `GET /live`、`GET /live?code=...` | 公开 Live 入口；带观看码时校验当前活动广播，建立或复用独立观看会话并写入 `indigo_live` `HttpOnly`、`SameSite=Strict`、`Path=/` Cookie，成功以 303 跳转到 `/live` | 满员返回 503，旧码返回 401；观看会话活跃 15 秒、保留 30 分钟、最多 256 条且最多 20 个活跃观众；与 `indigo_remote` 隔离 |
 | `GET /api/v1/live/state`、`GET /api/v1/live/frame.jpg?source=...` | 两个端点均要求有效 `indigo_live` Cookie；状态只返回公开白名单字段，帧仅允许当前公开来源且返回 Host 缓存 JPEG、ETag 与 `X-Indigo-Live-Generation` | 状态在换码/停止/失效 Cookie 返回 401；帧无数据 204、非法来源 400、非公开来源 403、暂停 409、失效 401；客户端不发送控制凭据 |
 | `GET /api/v1/state` | 返回版本、`minimumClientVersion`、能力、角色、控制状态、设备和任务快照；按会话权限裁剪 | 先核对身份、版本、能力与授权；低于最低版本时显示受限。远程映射到 `ObservatorySessionUi`，共享页不直接读 HTTP/JSON；私有序列遥测只给活动控制端 |
+| `GET /api/v1/horizon` | 仅活动控制端能在状态中读到可选的 `horizonRevision`。读取前后复核授权。返回修订号和 Rust 采样的 180 个方位、高度点，省略方案名、地点和文件信息 | 星图、曝光框和工具详情按需读取，换方案或撤权即清除旧轮廓。无有效方案或旧主机时隐藏入口。显示开关仅影响本端星图，扫描、导入和编辑在主机完成 |
 | `POST /api/v1/control` | `claim`、`heartbeat`、`release`、`takeover` 管理唯一活动控制席位；返回内存凭据或控制状态 | 显式申请/释放/接管；状态轮询不申请、不续租；凭据只保存在当前实例内存 |
 | `POST /api/v1/command` | 校验会话、实例凭据、活动控制权、授权代次、命令 ID、来源和正文大小；幂等记录按会话与授权代次隔离，同 ID 不同正文返回 409 | 共享 `RemoteApi` 固定 `commandId` 与请求正文，仅在暂态传输异常或 408、425、429、500、502、503、504 时重试，并在等待后复核会话、凭据与授权代次；确定性拒绝、业务 `ok=false`、释放或撤权后停止重试 |
 | `GET /api/v1/frame/{kind}.jpg` | `main`、`stack` 对有效会话开放，`guide` 仅活动控制端；直接帧请求建立 5 秒编码需求，Host 最多每通道一个在途编码并复用来源缓存 | 可见预览无历史帧时允许 `frameSeq=0` 首帧请求，之后每 2 秒用最后已解码序号作为 `If-None-Match` 续期，304 不重复解码；按单调帧序号丢弃迟到帧，切换 Host、目标、会话、离页或撤权清空帧与旧预览 |

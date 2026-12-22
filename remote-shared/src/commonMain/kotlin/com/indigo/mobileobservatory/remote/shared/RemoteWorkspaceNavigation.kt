@@ -107,6 +107,8 @@ internal class RemoteWorkspaceNavigation(
         media[page.id] = item
         return stack.copy(pages = stack.pages + page, nextId = stack.nextId + 1)
     }
+    fun openHorizonProfile() = navigate(stack.open(HORIZON_PROFILE))
+
     fun openSolarReconstruction() = navigate(stack.open(SOLAR_SCAN, category = SolarTab.RECONSTRUCT.name))
     fun selectSolarTab(id: Int, tab: SolarTab) {
         stack = stack.updateSolarTab(id, tab.name)

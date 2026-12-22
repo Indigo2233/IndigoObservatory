@@ -62,6 +62,8 @@ internal class RemoteHttpServer(
                             projectRemoteStatus(raw, context, active && context.checkControl())
                         )))
                     }
+                session.method == Method.GET && session.uri == "/api/v1/horizon" ->
+                    authenticated(session) { context, _ -> horizon(context) }
                 session.method == Method.GET && session.uri == "/api/v1/focus/preview" ->
                     authenticated(session) { context, _ -> measureFocus(session, context) }
                 session.method == Method.GET && session.uri.startsWith("/api/v1/frame/") ->
@@ -528,6 +530,16 @@ internal class RemoteHttpServer(
             addHeader("ETag", etag)
             addHeader("Cache-Control", "private, max-age=0, must-revalidate")
         })
+    }
+
+    private fun horizon(context: RemoteRequestContext): Response {
+        if (context.role != RemoteSessionRole.CONTROL) return forbidden("control session required")
+        if (!context.checkControl()) return conflict(controlRequiredMessage(context))
+        val payload = host.horizonJson() ?: return notFound()
+        if (!context.checkControl()) return conflict(controlRequiredMessage(context))
+        return secure(noStore(newFixedLengthResponse(
+            Response.Status.OK, "application/json; charset=utf-8", payload
+        )))
     }
 
     private fun listFiles(session: IHTTPSession, context: RemoteRequestContext): Response {

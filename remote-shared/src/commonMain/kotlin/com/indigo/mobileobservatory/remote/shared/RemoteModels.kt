@@ -576,7 +576,8 @@ data class RemoteSnapshot(
     val accessories: RemoteAccessoriesInfo = RemoteAccessoriesInfo(),
     val devices: RemoteDevicesInfo = RemoteDevicesInfo(),
     /** Active-controller only. Viewers and idle control roles always receive null. */
-    val equipmentSettings: RemoteEquipmentSettingsProjection? = null
+    val equipmentSettings: RemoteEquipmentSettingsProjection? = null,
+    val horizonRevision: String? = null
 ) {
     fun supports(capability: String): Boolean = capability in capabilities
 }

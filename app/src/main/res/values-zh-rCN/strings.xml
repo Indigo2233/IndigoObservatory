@@ -1447,6 +1447,8 @@
     <string name="remote_plate_solve_choose_host">选择主机图像</string>
     <string name="remote_plate_solve_no_images">主机上没有可解析的图像。</string>
     <string name="remote_plate_solve_pick_image">请先选择主机图像。</string>
+    <string name="horizon_create_failed">未能创建地平线，请重试。</string>
+    <string name="horizon_show_silhouette">显示地平线轮廓</string>
     <string name="horizon_profiles_title">地平线遮挡</string>
     <string name="horizon_scan_action">扫描 360° 地平线</string>
     <string name="horizon_import_hrz">导入 .hrz</string>

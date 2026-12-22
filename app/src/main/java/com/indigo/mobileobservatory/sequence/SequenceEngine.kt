@@ -423,15 +423,20 @@ class SequenceEngine(
 
     private suspend fun runParallel(container: NinaNode): Outcome {
         prepareContainer(container)
-        while (canContinue(container)) {
+        while (true) {
             val items = container.childItems().filter { entityStatus(it) != EntityStatus.DISABLED }
             if (items.isEmpty()) break
+            val (waiters, siblings) = items.partition(::startsWithHorizonWait)
+            if (!canContinue(container, activeChild = waiters.firstOrNull())) break
             try {
-                coroutineScope {
-                    items.map { item -> async {
-                        val outcome = runNode(item)
-                        if (outcome != Outcome.Continue) throw ParallelExit(outcome)
-                    } }.awaitAll()
+                if (waiters.isNotEmpty() && siblings.isNotEmpty() && !canContinue(container)) {
+                    // Dispatching a blocked sibling would cancel the wait via ParallelExit.
+                    // A skipped wait or a different wait offset need not clear the parent gate.
+                    runParallelItems(waiters)
+                    if (!canContinue(container)) break
+                    runParallelItems(siblings)
+                } else {
+                    runParallelItems(items)
                 }
             } catch (exit: ParallelExit) {
                 if (exit.outcome != Outcome.SkipRest) return exit.outcome
@@ -447,25 +452,42 @@ class SequenceEngine(
                     completedIterations[condition] = done + 1
                 }
             }
-            if (canContinue(container)) {
-                container.childItems().forEach { child -> resetTree(child) }
-            }
+            if (!canContinue(container)) break
+            container.childItems().forEach { child -> resetTree(child) }
         }
         skipCreated(container)
         return Outcome.Continue
     }
 
+    private suspend fun runParallelItems(items: List<NinaNode>) = coroutineScope {
+        items.map { item -> async {
+            val outcome = runNode(item)
+            if (outcome != Outcome.Continue) throw ParallelExit(outcome)
+        } }.awaitAll()
+    }
+
+    // Only look through containers on the current dispatch path. A disabled or later
+    // wait must never exempt an earlier exposure, slew or trigger from the horizon.
+    private fun startsWithHorizonWait(node: NinaNode): Boolean {
+        if (node.className == "WaitUntilAboveHorizon") return true
+        if ("Items" !in node.fields || !isContainer(node)) return false
+        if (node.className == "ParallelContainer") {
+            return node.childItems().any { entityStatus(it) == EntityStatus.CREATED && startsWithHorizonWait(it) }
+        }
+        return nextChild(node)?.let(::startsWithHorizonWait) == true
+    }
+
     private fun canContinue(container: NinaNode, activeChild: NinaNode? = null): Boolean {
+        val enteringWait by lazy(LazyThreadSafetyMode.NONE) {
+            activeChild != null && startsWithHorizonWait(activeChild)
+        }
         val chain = generateSequence(container) { parents[it] }.toList()
         val snapshots = chain.map { current ->
             ContainerSnapshot(
                 iterations = iterations[current] ?: 0,
                 startedAtMillis = containerStartedAt[current] ?: world.nowMillis(),
                 conditions = current.collectionNodes("Conditions").map { condition ->
-                    val conditionStatus = if (
-                        activeChild?.className == "WaitUntilAboveHorizon" &&
-                        condition.className == "AboveHorizonCondition"
-                    ) {
+                    val conditionStatus = if (condition.className == "AboveHorizonCondition" && enteringWait) {
                         EntityStatus.SKIPPED
                     } else {
                         entityStatus(condition)

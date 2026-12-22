@@ -12,7 +12,6 @@
     let pendingHorizonAlts = null;
     let pendingHorizonVisible = true;
     let horizonCanvasesDrawn = false;
-    let horizonRefreshScheduled = false;
     let lastSelectionKey = "";
     let lastViewKey = "";
     let lastViewPublishedAt = 0;
@@ -94,8 +93,7 @@
         canvas.style.height = height + "px";
         applyFovOverlay(fovCurrentElement, pendingCurrentFov);
         applyFovOverlay(fovTargetElement, pendingTargetFov);
-        renderHorizonOverlay();
-        scheduleFovOverlayRefresh();
+        scheduleOverlayRefresh();
     }
 
     function notifyAndroid(method, value) {
@@ -272,7 +270,7 @@
         stel.zoomTo(radians, duration === undefined ? 1 : duration);
         pendingFovDegrees = Number(fovDegrees);
         // zoomTo animates; keep the overlay in sync on every engine tick via
-        // refreshFovOverlaysFromEngine, and paint once with the target FOV now.
+        // refreshOverlaysFromEngine, and paint once with the target FOV now.
         applyFovOverlay(fovCurrentElement, pendingCurrentFov);
         applyFovOverlay(fovTargetElement, pendingTargetFov);
     }
@@ -640,19 +638,6 @@
         horizonCanvasesDrawn = true;
     }
 
-    function scheduleHorizonOverlayRefresh() {
-        if (!stel || horizonRefreshScheduled) return;
-        if (!pendingHorizonVisible || !pendingHorizonAlts) {
-            clearHorizonCanvases();
-            return;
-        }
-        horizonRefreshScheduled = true;
-        window.requestAnimationFrame(function () {
-            horizonRefreshScheduled = false;
-            renderHorizonOverlay();
-        });
-    }
-
     function overlayCenter(spec) {
         const viewW = Math.max(window.innerWidth || 1, 1);
         const viewH = Math.max(window.innerHeight || 1, 1);
@@ -921,7 +906,7 @@
         if (maxDim > 0) applyFovDegrees(maxDim * 1.35, 1);
     }
 
-    function refreshFovOverlaysFromEngine() {
+    function refreshOverlaysFromEngine() {
         const coreFov = coreFovDegrees();
         if (coreFov != null) pendingFovDegrees = coreFov;
         applyFovOverlay(fovCurrentElement, pendingCurrentFov);
@@ -929,17 +914,22 @@
         renderHorizonOverlay();
     }
 
-    let fovRefreshScheduled = false;
-    function scheduleFovOverlayRefresh() {
-        if (!stel || fovRefreshScheduled) return;
-        fovRefreshScheduled = true;
+    let overlayRefreshScheduled = false;
+    let engineChangesPending = false;
+    function scheduleOverlayRefresh() {
+        if (!stel || overlayRefreshScheduled) return;
+        overlayRefreshScheduled = true;
         // Property-change callbacks may run before _core_render updates VIEW.
-        // Let one engine frame finish, then redraw even if yaw/pitch stayed equal.
+        // Wait for that frame. Release the latch before the next frame so a
+        // continuous drag gets one shared horizon/FOV projection per frame.
         window.requestAnimationFrame(function () {
-            window.requestAnimationFrame(function () {
-                fovRefreshScheduled = false;
-                refreshFovOverlaysFromEngine();
-            });
+            overlayRefreshScheduled = false;
+            window.requestAnimationFrame(refreshOverlaysFromEngine);
+            if (engineChangesPending) {
+                engineChangesPending = false;
+                publishSelection();
+                publishView();
+            }
         });
     }
 
@@ -1291,8 +1281,8 @@
         setHorizonProfile: function (pointsJson, visible) {
             pendingHorizonAlts = normalizeHorizonProfile(pointsJson);
             pendingHorizonVisible = visible === undefined ? true : Boolean(visible);
-            renderHorizonOverlay();
-            scheduleFovOverlayRefresh();
+            if (!pendingHorizonVisible || !pendingHorizonAlts) clearHorizonCanvases();
+            else scheduleOverlayRefresh();
             return Boolean(pendingHorizonAlts);
         },
         setPhoneFollow: function (enabled) {
@@ -1536,16 +1526,11 @@
                 applyFovDegrees(pendingFovDegrees, 0);
                 applyFovOverlay(fovCurrentElement, pendingCurrentFov);
                 applyFovOverlay(fovTargetElement, pendingTargetFov);
-                renderHorizonOverlay();
                 engine.change(function () {
-                    window.requestAnimationFrame(function () {
-                        publishSelection();
-                        publishView();
-                    });
-                    scheduleHorizonOverlayRefresh();
-                    scheduleFovOverlayRefresh();
+                    engineChangesPending = true;
+                    scheduleOverlayRefresh();
                 });
-                scheduleFovOverlayRefresh();
+                scheduleOverlayRefresh();
                 setStatus("", false);
                 notifyAndroid("onEngineReady", "");
             } catch (error) {

@@ -8,6 +8,7 @@ import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.Looper
 import android.view.Surface
 import com.indigo.mobileobservatory.astro.ObserverSite
 import java.util.concurrent.atomic.AtomicInteger
@@ -37,7 +38,10 @@ data class HorizonImuState(
     val compassHeadingDeg: Double? = null,
     val scanOriginHeadingDeg: Double = 0.0,
     val magnetometerAccuracy: Int = SensorManager.SENSOR_STATUS_UNRELIABLE
-)
+) {
+    /** A registered sensor is not enough. Wait for this session's first valid attitude. */
+    val canScan: Boolean get() = active && sensorAvailable && usingGameRotationVector
+}
 
 class HorizonImuTracker(context: Context) : SensorEventListener {
 
@@ -123,19 +127,26 @@ class HorizonImuTracker(context: Context) : SensorEventListener {
             hasLastRawYaw = false
             unwrappedYawDeg = 0.0
             scanOriginYawDeg = 0.0
+            scanOriginHeadingDeg = 0.0
+            latestCompassHeadingDeg = null
+            magnetometerAccuracy = SensorManager.SENSOR_STATUS_UNRELIABLE
             lastPrimaryDispatchNs = 0L
             lastCompassDispatchNs = 0L
 
-            manager.registerListener(this, gameSensor, SensorManager.SENSOR_DELAY_GAME, handler)
+            if (!manager.registerListener(this, gameSensor, SensorManager.SENSOR_DELAY_GAME, handler)) {
+                primarySensor = null
+                compassSensor = null
+                handlerThread = null
+                sensorHandler = null
+                thread.quitSafely()
+                _state.value = HorizonImuState(sensorAvailable = false)
+                return
+            }
             compassSensor?.let { secondary ->
                 manager.registerListener(this, secondary, SensorManager.SENSOR_DELAY_UI, handler)
             }
             started = true
-            _state.value = _state.value.copy(
-                active = true,
-                sensorAvailable = true,
-                usingGameRotationVector = true
-            )
+            _state.value = HorizonImuState(usingGameRotationVector = true)
         }
     }
 
@@ -156,7 +167,6 @@ class HorizonImuTracker(context: Context) : SensorEventListener {
     }
 
     override fun onSensorChanged(event: SensorEvent) {
-        val type = event.sensor.type
         val nowNs = event.timestamp
         val values = event.values
         if (values.size < 3) return
@@ -173,33 +183,39 @@ class HorizonImuTracker(context: Context) : SensorEventListener {
         if (!qx.isFinite() || !qy.isFinite() || !qz.isFinite() || !qw.isFinite()) return
 
         val rotDeg = displayRotationDeg.get()
-        val isPrimary = synchronized(lock) { event.sensor == primarySensor }
-        val isCompassOnly = synchronized(lock) { event.sensor == compassSensor }
+        val isCompassOnly = synchronized(lock) {
+            // quitSafely can still deliver queued events after a rapid pause / resume.
+            if (!started || Looper.myLooper() !== sensorHandler?.looper) return
+            when (event.sensor) {
+                compassSensor -> {
+                    if (nowNs - lastCompassDispatchNs < COMPASS_MIN_INTERVAL_NS) return
+                    lastCompassDispatchNs = nowNs
+                    true
+                }
+                primarySensor -> {
+                    if (nowNs - lastPrimaryDispatchNs < PRIMARY_MIN_INTERVAL_NS) return
+                    lastPrimaryDispatchNs = nowNs
+                    false
+                }
+                else -> return
+            }
+        }
 
+        val attitude = runCatching {
+            HorizonDomainBridge.imuAttitude(qx, qy, qz, qw, rotDeg)
+        }.getOrNull() ?: return
         if (isCompassOnly) {
-            if (nowNs - lastCompassDispatchNs < COMPASS_MIN_INTERVAL_NS) return
-            lastCompassDispatchNs = nowNs
-            val attitude = runCatching {
-                HorizonDomainBridge.imuAttitude(qx, qy, qz, qw, rotDeg)
-            }.getOrNull() ?: return
             val trueHeading = applyMagneticDeclination(attitude.rawYawDeg, observerSiteRef.get())
             synchronized(lock) {
+                if (!started || Looper.myLooper() !== sensorHandler?.looper) return
                 latestCompassHeadingDeg = trueHeading
                 _state.value = _state.value.copy(compassHeadingDeg = trueHeading)
             }
             return
         }
 
-        if (!isPrimary) return
-        if (nowNs - lastPrimaryDispatchNs < PRIMARY_MIN_INTERVAL_NS) return
-        lastPrimaryDispatchNs = nowNs
-
-        val attitude = runCatching {
-            HorizonDomainBridge.imuAttitude(qx, qy, qz, qw, rotDeg)
-        }.getOrNull() ?: return
-
-
         synchronized(lock) {
+            if (!started || Looper.myLooper() !== sensorHandler?.looper) return
             if (!hasLastRawYaw) {
                 hasLastRawYaw = true
                 lastRawYawDeg = attitude.rawYawDeg
@@ -228,6 +244,7 @@ class HorizonImuTracker(context: Context) : SensorEventListener {
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {
         if (sensor?.type == Sensor.TYPE_ROTATION_VECTOR) {
             synchronized(lock) {
+                if (!started || Looper.myLooper() !== sensorHandler?.looper) return
                 magnetometerAccuracy = accuracy
                 _state.value = _state.value.copy(magnetometerAccuracy = accuracy)
             }
