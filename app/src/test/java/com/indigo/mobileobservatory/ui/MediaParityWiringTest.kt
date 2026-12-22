@@ -144,7 +144,9 @@ class MediaParityWiringTest {
             "remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/remote/shared/RemoteWorkspaceApp.kt"
         )
 
-        assertTrue(detail.contains("BoxWithConstraints(modifier = modifier.fillMaxWidth())"))
+        assertTrue(
+            detail.contains("BoxWithConstraints(modifier = modifier.fillMaxWidth().onSizeChanged")
+        )
         assertTrue(detail.contains("constraints.hasBoundedHeight"))
         assertTrue(detail.contains("Modifier.fillMaxWidth().weight(1f)"))
         assertTrue(detail.contains("Modifier.heightIn(max = editPanelMaxHeight)"))
@@ -163,6 +165,14 @@ class MediaParityWiringTest {
         assertTrue(detail.contains("Modifier.fillMaxSize().verticalScroll(rememberScrollState())"))
         assertTrue(detail.contains("Modifier.fillMaxWidth().height(DetailPreviewMinHeight)"))
         assertFalse(detail.contains("aspectRatio(if (ui.frameCount > 1 || imageContentSlot != null)"))
+        assertTrue(detail.contains("media-detail-landscape"))
+        assertTrue(detail.contains("media-detail-preview-pane"))
+        assertTrue(detail.contains("media-detail-control-panel"))
+        assertTrue(detail.contains("MediaDetailLandscapePanel("))
+        assertTrue(detail.contains("DetailLandscapeMinWidth"))
+        assertTrue(detail.contains("FlowRow("))
+        assertTrue(detail.contains("wrap = true"))
+        assertTrue(detail.contains("movableContentOf<Modifier>"))
 
         assertTrue(frame.contains("fun ObservatoryFullHeightPage("))
         assertTrue(adapter.contains("private fun localDetailModifier() = Modifier"))

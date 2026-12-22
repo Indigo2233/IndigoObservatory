@@ -7,9 +7,13 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -31,6 +35,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -46,6 +51,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -323,6 +329,17 @@ fun ObservatoryMediaDetailScreen(
 ) {
     val currentUi by rememberUpdatedState(ui)
     val currentActions by rememberUpdatedState(actions)
+    val currentImageContentSlot by rememberUpdatedState(imageContentSlot)
+    val previewContent = remember {
+        movableContentOf<Modifier> { previewModifier ->
+            MediaDetailPreview(
+                ui = currentUi,
+                actions = currentActions,
+                imageContentSlot = currentImageContentSlot,
+                modifier = previewModifier
+            )
+        }
+    }
     val scope = rememberCoroutineScope()
     val item = ui.item
     val edit = ui.edit
@@ -385,19 +402,28 @@ fun ObservatoryMediaDetailScreen(
         mediaKindSupportsClientEdit(item.kind) &&
         !ui.edit.inlineCapable && !ui.canEnterEdit
 
-    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+    var viewportSize by remember { mutableStateOf(IntSize.Zero) }
+    BoxWithConstraints(modifier = modifier.fillMaxWidth().onSizeChanged {
+        viewportSize = it
+    }) {
         val bounded = constraints.hasBoundedHeight
         val density = LocalDensity.current
         val windowHeight = with(density) {
             LocalWindowInfo.current.containerSize.height.toDp()
         }
+        val measuredWidth = if (viewportSize.width > 0) {
+            with(density) { viewportSize.width.toDp() }
+        } else maxWidth
+        val measuredHeight = if (viewportSize.height > 0) {
+            with(density) { viewportSize.height.toDp() }
+        } else maxHeight
         var surfaceSize by remember { mutableStateOf(IntSize.Zero) }
         var headerSize by remember { mutableStateOf(IntSize.Zero) }
-        val pageHeight = if (bounded) maxHeight else windowHeight
+        val pageHeight = if (bounded) measuredHeight else windowHeight
         val previewHeight = if (pageHeight > 0.dp) {
             (pageHeight * 0.55f).coerceAtLeast(220.dp)
         } else {
-            (maxWidth * 0.75f).coerceAtLeast(220.dp)
+            (measuredWidth * 0.75f).coerceAtLeast(220.dp)
         }
         val editPanelMaxHeight = if (pageHeight > 0.dp) {
             minOf(DetailEditPanelPreferredMaxHeight, pageHeight * 0.45f)
@@ -414,127 +440,170 @@ fun ObservatoryMediaDetailScreen(
             } else null
         }
         val previewAndEditAvailable = measuredAvailable ?: (pageHeight - 160.dp).coerceAtLeast(0.dp)
-        Column(
-            modifier = pageModifier,
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            Surface(
-                modifier = if (bounded && ui.readAllowed) {
-                    Modifier.fillMaxWidth().weight(1f)
-                } else {
-                    Modifier.fillMaxWidth()
-                },
-                color = Color.Black,
-                contentColor = ObservatoryTheme.colors.onImage,
-                shape = RoundedCornerShape(12.dp)
+        val landscapeLayout = bounded && constraints.hasBoundedWidth && ui.readAllowed &&
+            measuredWidth >= DetailLandscapeMinWidth && measuredWidth > measuredHeight
+        if (landscapeLayout) {
+            val panelWidth = (measuredWidth * DetailLandscapePanelFraction)
+                .coerceIn(DetailLandscapePanelMinWidth, DetailLandscapePanelMaxWidth)
+            Row(
+                modifier = Modifier.fillMaxSize().testTag("media-detail-landscape"),
+                horizontalArrangement = Arrangement.spacedBy(DetailLandscapeGap)
             ) {
-                Column(
+                Surface(
+                    modifier = Modifier.weight(1f).fillMaxHeight().testTag("media-detail-preview-pane"),
+                    color = Color.Black,
+                    contentColor = ObservatoryTheme.colors.onImage,
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    previewContent(Modifier.fillMaxSize())
+                }
+                MediaDetailLandscapePanel(
+                    ui = ui,
+                    actions = currentActions,
+                    item = item,
+                    editingInline = editingInline,
+                    editUnavailable = editUnavailable,
+                    problem = problem,
+                    panelWidth = panelWidth,
+                    onBack = ::requestBack,
+                    onInfo = {
+                        if (ui.metadata.fitsHeader != null) showFitsHeader = true
+                        else showMetadata = true
+                    },
+                    onRename = {
+                        renameText = item.name.substringBeforeLast('.', item.name)
+                        renameError = null
+                        renameOpen = true
+                    },
+                    onDelete = { leaveGuarded { currentActions.onDelete() } },
+                    onLp750Help = { showLp750Help = true },
+                    onLeaveAction = ::leaveGuarded,
+                    onShowFitsHeader = { showFitsHeader = true },
+                    onShowMetadata = { showMetadata = true },
+                    onRetryPreview = currentActions::onRetryPreview,
+                    onViewSaved = { leaveGuarded { currentActions.onViewSaved() } },
+                    onViewLinearSource = { leaveGuarded { currentActions.onViewLinearSource() } },
+                    shareSlot = shareSlot
+                )
+            }
+        } else {
+            Column(
+                modifier = pageModifier,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Surface(
                     modifier = if (bounded && ui.readAllowed) {
-                        Modifier.fillMaxSize().onSizeChanged { surfaceSize = it }
+                        Modifier.fillMaxWidth().weight(1f)
                     } else {
                         Modifier.fillMaxWidth()
-                    }
+                    },
+                    color = Color.Black,
+                    contentColor = ObservatoryTheme.colors.onImage,
+                    shape = RoundedCornerShape(12.dp)
                 ) {
-                    Column(Modifier.fillMaxWidth().onSizeChanged { headerSize = it }) {
-                        MediaDetailToolbar(
-                            ui = ui,
-                            actions = currentActions,
-                            onBack = ::requestBack,
-                            onInfo = {
-                                if (ui.metadata.fitsHeader != null) showFitsHeader = true
-                                else showMetadata = true
-                            },
-                            onRename = {
-                                renameText = item.name.substringBeforeLast('.', item.name)
-                                renameError = null
-                                renameOpen = true
-                            },
-                            onDelete = { leaveGuarded { currentActions.onDelete() } },
-                            onLp750Help = { showLp750Help = true }
-                        )
-
-                        if (ui.readAllowed) {
-                            MediaDetailActionRow(
+                    Column(
+                        modifier = if (bounded && ui.readAllowed) {
+                            Modifier.fillMaxSize().onSizeChanged { surfaceSize = it }
+                        } else {
+                            Modifier.fillMaxWidth()
+                        }
+                    ) {
+                        Column(Modifier.fillMaxWidth().onSizeChanged { headerSize = it }) {
+                            MediaDetailToolbar(
                                 ui = ui,
                                 actions = currentActions,
-                                onLeaveAction = ::leaveGuarded,
-                                onShowFitsHeader = { showFitsHeader = true },
-                                onShowMetadata = { showMetadata = true },
-                                shareSlot = shareSlot
+                                onBack = ::requestBack,
+                                onInfo = {
+                                    if (ui.metadata.fitsHeader != null) showFitsHeader = true
+                                    else showMetadata = true
+                                },
+                                onRename = {
+                                    renameText = item.name.substringBeforeLast('.', item.name)
+                                    renameError = null
+                                    renameOpen = true
+                                },
+                                onDelete = { leaveGuarded { currentActions.onDelete() } },
+                                onLp750Help = { showLp750Help = true }
                             )
-                            MediaDetailMetaLine(ui)
-                            ui.transfer?.let { MediaDetailTransfer(it) }
-                            if (problem != MediaProblem.NONE) {
-                                MediaDetailProblemNotice(
-                                    problem = problem,
-                                    previewError = ui.previewError,
-                                    canRetry = ui.canRetryPreview,
-                                    onRetry = currentActions::onRetryPreview,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+
+                            if (ui.readAllowed) {
+                                MediaDetailActionRow(
+                                    ui = ui,
+                                    actions = currentActions,
+                                    onLeaveAction = ::leaveGuarded,
+                                    onShowFitsHeader = { showFitsHeader = true },
+                                    onShowMetadata = { showMetadata = true },
+                                    shareSlot = shareSlot
                                 )
+                                MediaDetailMetaLine(ui)
+                                ui.transfer?.let { MediaDetailTransfer(it) }
+                                if (problem != MediaProblem.NONE) {
+                                    MediaDetailProblemNotice(
+                                        problem = problem,
+                                        previewError = ui.previewError,
+                                        canRetry = ui.canRetryPreview,
+                                        onRetry = currentActions::onRetryPreview,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                    )
+                                }
                             }
                         }
-                    }
 
-                    if (ui.readAllowed) {
-                        if (bounded) {
-                            MediaDetailPreviewAndEdit(
-                                ui = ui,
-                                actions = currentActions,
-                                imageContentSlot = imageContentSlot,
-                                editingInline = editingInline,
-                                available = previewAndEditAvailable,
-                                onShowLp750Help = { showLp750Help = true },
-                                onViewSaved = { leaveGuarded { currentActions.onViewSaved() } },
-                                onViewLinearSource = { leaveGuarded { currentActions.onViewLinearSource() } },
-                                modifier = Modifier.weight(1f).fillMaxWidth()
-                            )
-                        } else {
-                            MediaDetailPreview(
-                                ui = ui,
-                                actions = currentActions,
-                                imageContentSlot = imageContentSlot,
-                                modifier = Modifier.fillMaxWidth().height(previewHeight)
-                            )
-                            if (editingInline) {
-                                MediaDetailEditPanel(
-                                    edit = ui.edit,
+                        if (ui.readAllowed) {
+                            if (bounded) {
+                                MediaDetailPreviewAndEdit(
+                                    ui = ui,
                                     actions = currentActions,
+                                    previewContent = previewContent,
+                                    editingInline = editingInline,
+                                    available = previewAndEditAvailable,
                                     onShowLp750Help = { showLp750Help = true },
                                     onViewSaved = { leaveGuarded { currentActions.onViewSaved() } },
                                     onViewLinearSource = { leaveGuarded { currentActions.onViewLinearSource() } },
-                                    modifier = Modifier.heightIn(max = editPanelMaxHeight)
+                                    modifier = Modifier.weight(1f).fillMaxWidth()
+                                )
+                            } else {
+                                previewContent(Modifier.fillMaxWidth().height(previewHeight))
+                                if (editingInline) {
+                                    MediaDetailEditPanel(
+                                        edit = ui.edit,
+                                        actions = currentActions,
+                                        onShowLp750Help = { showLp750Help = true },
+                                        onViewSaved = { leaveGuarded { currentActions.onViewSaved() } },
+                                        onViewLinearSource = { leaveGuarded { currentActions.onViewLinearSource() } },
+                                        modifier = Modifier.heightIn(max = editPanelMaxHeight)
+                                    )
+                                }
+                            }
+                            if (editUnavailable) {
+                                Text(
+                                    text = stringResource(Res.string.media_parity_edit_unavailable),
+                                    color = ObservatoryTheme.colors.onImage.copy(alpha = 0.72f),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                                 )
                             }
                         }
-                        if (editUnavailable) {
-                            Text(
-                                text = stringResource(Res.string.media_parity_edit_unavailable),
-                                color = ObservatoryTheme.colors.onImage.copy(alpha = 0.72f),
-                                style = MaterialTheme.typography.bodySmall,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                            )
-                        }
                     }
                 }
-            }
 
-            if (!ui.readAllowed) {
-                ObservatoryNotice(
-                    title = stringResource(Res.string.observatory_read_only),
-                    body = ui.readOnlyReason ?: stringResource(Res.string.observatory_read_only),
-                    tone = NoticeTone.WARNING,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                MediaDetailSummaryCard(item)
-            } else if (!ui.canControl) {
-                ObservatoryNotice(
-                    title = stringResource(Res.string.observatory_read_only),
-                    body = ui.readOnlyReason ?: stringResource(Res.string.media_parity_permission_hint),
-                    tone = NoticeTone.WARNING,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                MediaDetailSummaryCard(item)
+                if (!ui.readAllowed) {
+                    ObservatoryNotice(
+                        title = stringResource(Res.string.observatory_read_only),
+                        body = ui.readOnlyReason ?: stringResource(Res.string.observatory_read_only),
+                        tone = NoticeTone.WARNING,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    MediaDetailSummaryCard(item)
+                } else if (!ui.canControl) {
+                    ObservatoryNotice(
+                        title = stringResource(Res.string.observatory_read_only),
+                        body = ui.readOnlyReason ?: stringResource(Res.string.media_parity_permission_hint),
+                        tone = NoticeTone.WARNING,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    MediaDetailSummaryCard(item)
+                }
             }
         }
     }
@@ -762,7 +831,8 @@ private fun MediaDetailToolbar(
     onInfo: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
-    onLp750Help: () -> Unit
+    onLp750Help: () -> Unit,
+    stacked: Boolean = false
 ) {
     val onImage = ObservatoryTheme.colors.onImage
     val hasInfo = ui.metadata.details.isNotBlank() || ui.metadata.fitsHeader != null
@@ -773,103 +843,224 @@ private fun MediaDetailToolbar(
     } else {
         ui.canControl && ui.canEnterEdit && !ui.edit.exporting
     }
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(2.dp)
-    ) {
-        IconButton(onClick = onBack, enabled = !ui.waitingForMediaLease) {
-            Icon(
-                Icons.Default.ArrowBack,
-                stringResource(
-                    if (ui.edit.active) Res.string.observatory_back
-                    else if (ui.externalUp) Res.string.media_detail_external_up
-                    else Res.string.observatory_back
-                ),
-                tint = onImage
-            )
-        }
-        Text(
-            text = ui.item.name,
-            color = onImage,
-            fontSize = 13.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
-        )
-        if (ui.readAllowed && hasInfo) {
-            IconButton(onClick = onInfo, enabled = !ui.edit.exporting) {
-                Icon(Icons.Default.Info, stringResource(Res.string.media_detail_info), tint = onImage)
-            }
-        }
-        if (ui.readAllowed && fileEntry && ui.edit.inlineCapable && !ui.edit.active &&
-            ui.edit.colorSource && mediaViewKind(ui.item.kind) == MediaViewKind.FITS
-        ) {
-            FilterChip(
-                selected = ui.edit.settings.lp700,
-                onClick = {
-                    actions.onChangeSettings(ui.edit.settings.copy(lp700 = !ui.edit.settings.lp700))
-                },
-                label = { Text("LP700", fontSize = 11.sp) },
-                modifier = Modifier.padding(horizontal = 2.dp)
-            )
-            IconButton(onClick = onLp750Help) {
-                Icon(
-                    Icons.Default.HelpOutline,
-                    stringResource(Res.string.lp750_help_button),
-                    tint = onImage
-                )
-            }
-        }
-        if (ui.readAllowed && editVisible) {
-            val editLabel = stringResource(
-                if (ui.edit.active) Res.string.media_detail_edit_done
-                else Res.string.media_edit_action
-            )
-            TextButton(
-                onClick = {
-                    if (ui.edit.inlineCapable) actions.onEditActiveChange(!ui.edit.active)
-                    else actions.onEnterEdit()
-                },
-                enabled = editEnabled,
-                modifier = Modifier.testTag("media-edit-toggle")
+    val showLp700 = ui.readAllowed && fileEntry && ui.edit.inlineCapable && !ui.edit.active &&
+        ui.edit.colorSource && mediaViewKind(ui.item.kind) == MediaViewKind.FITS
+    val showEdit = ui.readAllowed && editVisible
+    val showRename = ui.readAllowed && ui.canRename && fileEntry && !ui.edit.active
+    val showDelete = ui.readAllowed && ui.canDelete && !ui.edit.active
+    val backDescription = stringResource(
+        if (ui.edit.active) Res.string.observatory_back
+        else if (ui.externalUp) Res.string.media_detail_external_up
+        else Res.string.observatory_back
+    )
+    if (stacked) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
+                IconButton(onClick = onBack, enabled = !ui.waitingForMediaLease) {
+                    Icon(Icons.Default.ArrowBack, backDescription, tint = onImage)
+                }
                 Text(
-                    editLabel,
-                    color = if (editEnabled) onImage else onImage.copy(alpha = 0.4f),
-                    modifier = Modifier.semantics {
-                        contentDescription = editLabel
+                    text = ui.item.name,
+                    color = onImage,
+                    fontSize = 13.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                if (ui.readAllowed && hasInfo) {
+                    IconButton(onClick = onInfo, enabled = !ui.edit.exporting) {
+                        Icon(Icons.Default.Info, stringResource(Res.string.media_detail_info), tint = onImage)
                     }
-                )
+                }
+            }
+            if (showLp700 || showEdit || showRename || showDelete) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    MediaDetailLp700Control(ui, actions, onLp750Help, showLp700)
+                    MediaDetailEditToggle(ui, actions, showEdit, editEnabled)
+                    MediaDetailRenameButton(ui, onRename, showRename)
+                    MediaDetailDeleteButton(ui, onDelete, showDelete)
+                }
             }
         }
-        if (ui.readAllowed && ui.canRename && fileEntry && !ui.edit.active) {
-            IconButton(
-                onClick = onRename,
-                enabled = !ui.edit.exporting && !ui.deleting && !ui.waitingForMediaLease,
-                modifier = Modifier.testTag("media-detail-rename")
-            ) {
-                Icon(Icons.Default.Edit, stringResource(Res.string.observatory_media_rename), tint = onImage)
+    } else {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            IconButton(onClick = onBack, enabled = !ui.waitingForMediaLease) {
+                Icon(Icons.Default.ArrowBack, backDescription, tint = onImage)
             }
-        }
-        if (ui.readAllowed && ui.canDelete && !ui.edit.active) {
-            IconButton(
-                onClick = onDelete,
-                enabled = !ui.edit.exporting && !ui.deleting && !ui.waitingForMediaLease,
-                modifier = Modifier.testTag("media-detail-delete")
-            ) {
-                Icon(
-                    Icons.Default.Delete,
-                    stringResource(Res.string.observatory_media_move_trash),
-                    tint = Color(0xFFFF6B6B)
-                )
+            Text(
+                text = ui.item.name,
+                color = onImage,
+                fontSize = 13.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            if (ui.readAllowed && hasInfo) {
+                IconButton(onClick = onInfo, enabled = !ui.edit.exporting) {
+                    Icon(Icons.Default.Info, stringResource(Res.string.media_detail_info), tint = onImage)
+                }
             }
+            MediaDetailLp700Control(ui, actions, onLp750Help, showLp700)
+            MediaDetailEditToggle(ui, actions, showEdit, editEnabled)
+            MediaDetailRenameButton(ui, onRename, showRename)
+            MediaDetailDeleteButton(ui, onDelete, showDelete)
         }
     }
 }
 
 @Composable
+private fun MediaDetailLp700Control(
+    ui: ObservatoryMediaDetailUi,
+    actions: ObservatoryMediaDetailActions,
+    onLp750Help: () -> Unit,
+    visible: Boolean
+) {
+    if (visible) {
+        val onImage = ObservatoryTheme.colors.onImage
+        FilterChip(
+            selected = ui.edit.settings.lp700,
+            onClick = {
+                actions.onChangeSettings(ui.edit.settings.copy(lp700 = !ui.edit.settings.lp700))
+            },
+            label = { Text("LP700", fontSize = 11.sp) },
+            modifier = Modifier.padding(horizontal = 2.dp)
+        )
+        IconButton(onClick = onLp750Help) {
+            Icon(
+                Icons.Default.HelpOutline,
+                stringResource(Res.string.lp750_help_button),
+                tint = onImage
+            )
+        }
+    }
+}
+
+@Composable
+private fun MediaDetailEditToggle(
+    ui: ObservatoryMediaDetailUi,
+    actions: ObservatoryMediaDetailActions,
+    visible: Boolean,
+    enabled: Boolean
+) {
+    if (visible) {
+        val onImage = ObservatoryTheme.colors.onImage
+        val editLabel = stringResource(
+            if (ui.edit.active) Res.string.media_detail_edit_done
+            else Res.string.media_edit_action
+        )
+        TextButton(
+            onClick = {
+                if (ui.edit.inlineCapable) actions.onEditActiveChange(!ui.edit.active)
+                else actions.onEnterEdit()
+            },
+            enabled = enabled,
+            modifier = Modifier.testTag("media-edit-toggle")
+        ) {
+            Text(
+                editLabel,
+                color = if (enabled) onImage else onImage.copy(alpha = 0.4f),
+                modifier = Modifier.semantics {
+                    contentDescription = editLabel
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun MediaDetailRenameButton(
+    ui: ObservatoryMediaDetailUi,
+    onRename: () -> Unit,
+    visible: Boolean
+) {
+    if (visible) {
+        IconButton(
+            onClick = onRename,
+            enabled = !ui.edit.exporting && !ui.deleting && !ui.waitingForMediaLease,
+            modifier = Modifier.testTag("media-detail-rename")
+        ) {
+            Icon(
+                Icons.Default.Edit,
+                stringResource(Res.string.observatory_media_rename),
+                tint = ObservatoryTheme.colors.onImage
+            )
+        }
+    }
+}
+
+@Composable
+private fun MediaDetailDeleteButton(
+    ui: ObservatoryMediaDetailUi,
+    onDelete: () -> Unit,
+    visible: Boolean
+) {
+    if (visible) {
+        IconButton(
+            onClick = onDelete,
+            enabled = !ui.edit.exporting && !ui.deleting && !ui.waitingForMediaLease,
+            modifier = Modifier.testTag("media-detail-delete")
+        ) {
+            Icon(
+                Icons.Default.Delete,
+                stringResource(Res.string.observatory_media_move_trash),
+                tint = Color(0xFFFF6B6B)
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 private fun MediaDetailActionRow(
+    ui: ObservatoryMediaDetailUi,
+    actions: ObservatoryMediaDetailActions,
+    onLeaveAction: (() -> Unit) -> Unit,
+    onShowFitsHeader: () -> Unit,
+    onShowMetadata: () -> Unit,
+    shareSlot: (@Composable (Boolean) -> Unit)?,
+    wrap: Boolean = false
+) {
+    val onImage = ObservatoryTheme.colors.onImage
+    if (wrap) {
+        FlowRow(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(0.dp)
+        ) {
+            MediaDetailActionItems(
+                ui, actions, onLeaveAction, onShowFitsHeader, onShowMetadata, shareSlot
+            )
+        }
+    } else {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 8.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            MediaDetailActionItems(
+                ui, actions, onLeaveAction, onShowFitsHeader, onShowMetadata, shareSlot
+            )
+        }
+    }
+}
+
+@Composable
+private fun MediaDetailActionItems(
     ui: ObservatoryMediaDetailUi,
     actions: ObservatoryMediaDetailActions,
     onLeaveAction: (() -> Unit) -> Unit,
@@ -878,84 +1069,75 @@ private fun MediaDetailActionRow(
     shareSlot: (@Composable (Boolean) -> Unit)?
 ) {
     val onImage = ObservatoryTheme.colors.onImage
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 8.dp, vertical = 2.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        if (ui.canPlateSolve && mediaItemSupportsPlateSolve(ui.item) && !ui.edit.active) {
+    if (ui.canPlateSolve && mediaItemSupportsPlateSolve(ui.item) && !ui.edit.active) {
+        TextButton(
+            onClick = { onLeaveAction { actions.onPlateSolve() } },
+            enabled = ui.canControl && !ui.edit.exporting,
+            modifier = Modifier.testTag("media-detail-plate-solve")
+        ) {
+            Icon(
+                Icons.Default.Search,
+                stringResource(Res.string.observatory_media_plate_solve),
+                tint = onImage
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(stringResource(Res.string.observatory_media_plate_solve), color = onImage)
+        }
+    }
+    if (ui.metadata.fitsHeader != null && !ui.edit.active) {
+        TextButton(
+            onClick = onShowFitsHeader,
+            enabled = !ui.edit.exporting,
+            modifier = Modifier.testTag("media-fits-header-button")
+        ) {
+            Icon(Icons.Default.Description, null, tint = onImage)
+            Spacer(Modifier.width(6.dp))
+            Text(stringResource(Res.string.media_detail_fits_header), color = onImage)
+        }
+    }
+    if (ui.canShare && mediaItemIsFile(ui.item)) {
+        val enabled = ui.canControl && !ui.edit.exporting
+        if (shareSlot != null) {
+            shareSlot(enabled)
+        } else {
             TextButton(
-                onClick = { onLeaveAction { actions.onPlateSolve() } },
-                enabled = ui.canControl && !ui.edit.exporting,
-                modifier = Modifier.testTag("media-detail-plate-solve")
+                onClick = actions::onShare,
+                enabled = enabled,
+                modifier = Modifier.testTag("media-detail-share")
             ) {
-                Icon(
-                    Icons.Default.Search,
-                    stringResource(Res.string.observatory_media_plate_solve),
-                    tint = onImage
-                )
+                Icon(Icons.Default.Share, null, tint = onImage)
                 Spacer(Modifier.width(6.dp))
-                Text(stringResource(Res.string.observatory_media_plate_solve), color = onImage)
+                Text(stringResource(Res.string.observatory_media_share), color = onImage)
             }
         }
-        if (ui.metadata.fitsHeader != null && !ui.edit.active) {
-            TextButton(
-                onClick = onShowFitsHeader,
-                enabled = !ui.edit.exporting,
-                modifier = Modifier.testTag("media-fits-header-button")
-            ) {
-                Icon(Icons.Default.Description, null, tint = onImage)
-                Spacer(Modifier.width(6.dp))
-                Text(stringResource(Res.string.media_detail_fits_header), color = onImage)
-            }
+    }
+    if (ui.canControl && ui.canPostStack && !ui.edit.active) {
+        TextButton(
+            onClick = { onLeaveAction { actions.onPostStack() } },
+            enabled = ui.canControl && !ui.edit.exporting,
+            modifier = Modifier.testTag("media-detail-post-stack")
+        ) {
+            Text(stringResource(Res.string.observatory_media_post_stack), color = onImage)
         }
-        if (ui.canShare && mediaItemIsFile(ui.item)) {
-            val enabled = ui.canControl && !ui.edit.exporting
-            if (shareSlot != null) {
-                shareSlot(enabled)
-            } else {
-                TextButton(
-                    onClick = actions::onShare,
-                    enabled = enabled,
-                    modifier = Modifier.testTag("media-detail-share")
-                ) {
-                    Icon(Icons.Default.Share, null, tint = onImage)
-                    Spacer(Modifier.width(6.dp))
-                    Text(stringResource(Res.string.observatory_media_share), color = onImage)
-                }
-            }
+    }
+    if (ui.canSolarScan && !ui.edit.active) {
+        TextButton(
+            onClick = { onLeaveAction { actions.onSolarScan() } },
+            enabled = ui.canControl && !ui.edit.exporting,
+            modifier = Modifier.testTag("media-detail-solar")
+        ) {
+            Text(stringResource(Res.string.observatory_media_solar), color = onImage)
         }
-        if (ui.canControl && ui.canPostStack && !ui.edit.active) {
-            TextButton(
-                onClick = { onLeaveAction { actions.onPostStack() } },
-                enabled = ui.canControl && !ui.edit.exporting,
-                modifier = Modifier.testTag("media-detail-post-stack")
-            ) {
-                Text(stringResource(Res.string.observatory_media_post_stack), color = onImage)
-            }
+    }
+    if (ui.canDownload && mediaItemIsFile(ui.item)) {
+        TextButton(onClick = actions::onDownload, enabled = ui.canControl,
+            modifier = Modifier.testTag("media-detail-download")) {
+            Text(stringResource(Res.string.observatory_media_download), color = onImage)
         }
-        if (ui.canSolarScan && !ui.edit.active) {
-            TextButton(
-                onClick = { onLeaveAction { actions.onSolarScan() } },
-                enabled = ui.canControl && !ui.edit.exporting,
-                modifier = Modifier.testTag("media-detail-solar")
-            ) {
-                Text(stringResource(Res.string.observatory_media_solar), color = onImage)
-            }
-        }
-        if (ui.canDownload && mediaItemIsFile(ui.item)) {
-            TextButton(onClick = actions::onDownload, enabled = ui.canControl,
-                modifier = Modifier.testTag("media-detail-download")) {
-                Text(stringResource(Res.string.observatory_media_download), color = onImage)
-            }
-        }
-        if (ui.metadata.details.isNotBlank() && !ui.edit.active) {
-            TextButton(onClick = onShowMetadata, enabled = !ui.edit.exporting) {
-                Text(stringResource(Res.string.media_detail_info), color = onImage)
-            }
+    }
+    if (ui.metadata.details.isNotBlank() && !ui.edit.active) {
+        TextButton(onClick = onShowMetadata, enabled = !ui.edit.exporting) {
+            Text(stringResource(Res.string.media_detail_info), color = onImage)
         }
     }
 }
@@ -1022,15 +1204,120 @@ private fun MediaDetailTransfer(transfer: com.indigo.mobileobservatory.ui.model.
     }
 }
 
+@Composable
+private fun MediaDetailLandscapePanel(
+    ui: ObservatoryMediaDetailUi,
+    actions: ObservatoryMediaDetailActions,
+    item: ObservatoryMediaItem,
+    editingInline: Boolean,
+    editUnavailable: Boolean,
+    problem: MediaProblem,
+    panelWidth: Dp,
+    onBack: () -> Unit,
+    onInfo: () -> Unit,
+    onRename: () -> Unit,
+    onDelete: () -> Unit,
+    onLp750Help: () -> Unit,
+    onLeaveAction: (() -> Unit) -> Unit,
+    onShowFitsHeader: () -> Unit,
+    onShowMetadata: () -> Unit,
+    onRetryPreview: () -> Unit,
+    onViewSaved: () -> Unit,
+    onViewLinearSource: () -> Unit,
+    shareSlot: (@Composable (Boolean) -> Unit)?
+) {
+    Surface(
+        modifier = Modifier.width(panelWidth).fillMaxHeight().testTag("media-detail-control-panel"),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        contentColor = ObservatoryTheme.colors.onImage,
+        shape = RoundedCornerShape(12.dp)
+    ) {
+        Column(Modifier.fillMaxSize()) {
+            MediaDetailToolbar(
+                ui = ui,
+                actions = actions,
+                onBack = onBack,
+                onInfo = onInfo,
+                onRename = onRename,
+                onDelete = onDelete,
+                onLp750Help = onLp750Help,
+                stacked = true
+            )
+            ui.transfer?.let { MediaDetailTransfer(it) }
+            if (problem != MediaProblem.NONE) {
+                MediaDetailProblemNotice(
+                    problem = problem,
+                    previewError = ui.previewError,
+                    canRetry = ui.canRetryPreview,
+                    onRetry = onRetryPreview,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                )
+            }
+            if (editingInline) {
+                MediaDetailEditPanel(
+                    edit = ui.edit,
+                    actions = actions,
+                    onShowLp750Help = onLp750Help,
+                    onViewSaved = onViewSaved,
+                    onViewLinearSource = onViewLinearSource,
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    compact = true
+                )
+            } else {
+                Column(
+                    modifier = Modifier.fillMaxWidth().weight(1f)
+                        .verticalScroll(rememberScrollState())
+                        .padding(bottom = 4.dp)
+                ) {
+                    MediaDetailActionRow(
+                        ui = ui,
+                        actions = actions,
+                        onLeaveAction = onLeaveAction,
+                        onShowFitsHeader = onShowFitsHeader,
+                        onShowMetadata = onShowMetadata,
+                        shareSlot = shareSlot,
+                        wrap = true
+                    )
+                    MediaDetailMetaLine(ui)
+                    if (editUnavailable) {
+                        Text(
+                            text = stringResource(Res.string.media_parity_edit_unavailable),
+                            color = ObservatoryTheme.colors.onImage.copy(alpha = 0.72f),
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                    }
+                    if (!ui.canControl) {
+                        ObservatoryNotice(
+                            title = stringResource(Res.string.observatory_read_only),
+                            body = ui.readOnlyReason ?: stringResource(Res.string.media_parity_permission_hint),
+                            tone = NoticeTone.WARNING,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                        )
+                        Box(Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
+                            MediaDetailSummaryCard(item)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 private val DetailPreviewMinHeight = 200.dp
 private val DetailEditPanelMinHeight = 150.dp
 private val DetailEditPanelPreferredMaxHeight = 340.dp
+private val DetailLandscapeMinWidth = 480.dp
+private val DetailLandscapePanelMinWidth = 240.dp
+private val DetailLandscapePanelMaxWidth = 320.dp
+private val DetailLandscapeGap = 12.dp
+private const val DetailLandscapePanelFraction = 0.38f
 
 @Composable
 private fun MediaDetailPreviewAndEdit(
     ui: ObservatoryMediaDetailUi,
     actions: ObservatoryMediaDetailActions,
-    imageContentSlot: (@Composable (Modifier) -> Unit)?,
+    previewContent: @Composable (Modifier) -> Unit,
     editingInline: Boolean,
     available: Dp,
     onShowLp750Help: () -> Unit,
@@ -1060,11 +1347,8 @@ private fun MediaDetailPreviewAndEdit(
             }
         )
     ) {
-        MediaDetailPreview(
-            ui = ui,
-            actions = actions,
-            imageContentSlot = imageContentSlot,
-            modifier = if (scrollable) {
+        previewContent(
+            if (scrollable) {
                 Modifier.fillMaxWidth().height(DetailPreviewMinHeight)
             } else {
                 Modifier.fillMaxWidth().weight(1f)
@@ -1197,6 +1481,7 @@ private fun MediaDetailProblemNotice(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MediaDetailEditPanel(
     edit: ObservatoryMediaEditUi,
@@ -1204,9 +1489,12 @@ private fun MediaDetailEditPanel(
     onShowLp750Help: () -> Unit,
     onViewSaved: () -> Unit,
     onViewLinearSource: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    compact: Boolean = false
 ) {
     val onImage = ObservatoryTheme.colors.onImage
+    val exportPadding = if (compact) PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+    else ButtonDefaults.ContentPadding
     Column(
         modifier = modifier
             .fillMaxWidth()
@@ -1219,16 +1507,19 @@ private fun MediaDetailEditPanel(
             OutlinedButton(
                 onClick = { actions.onExport(MediaImageExportFormat.JPG) },
                 enabled = !edit.exporting && edit.inlineAvailable,
+                contentPadding = exportPadding,
                 modifier = Modifier.weight(1f)
             ) { Text(stringResource(Res.string.media_detail_save_jpg)) }
             OutlinedButton(
                 onClick = { actions.onExport(MediaImageExportFormat.PNG) },
                 enabled = !edit.exporting && edit.inlineAvailable,
+                contentPadding = exportPadding,
                 modifier = Modifier.weight(1f)
             ) { Text(stringResource(Res.string.media_detail_save_png)) }
             Button(
                 onClick = { actions.onExport(MediaImageExportFormat.FIT) },
                 enabled = !edit.exporting && edit.inlineAvailable,
+                contentPadding = exportPadding,
                 modifier = Modifier.weight(1f)
             ) { Text(stringResource(Res.string.media_detail_save_fit)) }
         }
@@ -1290,30 +1581,57 @@ private fun MediaDetailEditPanel(
                     onClick = actions::onSaveRecipe
                 ) { Text(stringResource(Res.string.media_detail_recipe_save)) }
             }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (edit.colorSource) {
-                    FilterChip(
-                        selected = edit.settings.lp700,
-                        onClick = {
-                            actions.onChangeSettings(edit.settings.copy(lp700 = !edit.settings.lp700))
-                        },
-                        enabled = !edit.exporting && edit.inlineAvailable,
-                        label = { Text("LP700") }
-                    )
+            if (compact) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(0.dp)
+                ) {
+                    if (edit.colorSource) {
+                        FilterChip(
+                            selected = edit.settings.lp700,
+                            onClick = {
+                                actions.onChangeSettings(edit.settings.copy(lp700 = !edit.settings.lp700))
+                            },
+                            enabled = !edit.exporting && edit.inlineAvailable,
+                            label = { Text("LP700") }
+                        )
+                        TextButton(
+                            enabled = !edit.exporting && edit.inlineAvailable,
+                            onClick = actions::onAutoWhiteBalance
+                        ) { Text(stringResource(Res.string.media_detail_auto_wb)) }
+                    }
                     TextButton(
-                        enabled = !edit.exporting && edit.inlineAvailable,
-                        onClick = actions::onAutoWhiteBalance
-                    ) { Text(stringResource(Res.string.media_detail_auto_wb)) }
+                        enabled = !edit.exporting,
+                        onClick = { actions.onChangeSettings(MediaImageEditSettings()) }
+                    ) { Text(stringResource(Res.string.media_detail_reset)) }
                 }
-                Spacer(Modifier.weight(1f))
-                TextButton(
-                    enabled = !edit.exporting,
-                    onClick = { actions.onChangeSettings(MediaImageEditSettings()) }
-                ) { Text(stringResource(Res.string.media_detail_reset)) }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (edit.colorSource) {
+                        FilterChip(
+                            selected = edit.settings.lp700,
+                            onClick = {
+                                actions.onChangeSettings(edit.settings.copy(lp700 = !edit.settings.lp700))
+                            },
+                            enabled = !edit.exporting && edit.inlineAvailable,
+                            label = { Text("LP700") }
+                        )
+                        TextButton(
+                            enabled = !edit.exporting && edit.inlineAvailable,
+                            onClick = actions::onAutoWhiteBalance
+                        ) { Text(stringResource(Res.string.media_detail_auto_wb)) }
+                    }
+                    Spacer(Modifier.weight(1f))
+                    TextButton(
+                        enabled = !edit.exporting,
+                        onClick = { actions.onChangeSettings(MediaImageEditSettings()) }
+                    ) { Text(stringResource(Res.string.media_detail_reset)) }
+                }
             }
             if (edit.colorSource) {
                 MediaEditSectionLabel(stringResource(Res.string.media_detail_white_balance))
