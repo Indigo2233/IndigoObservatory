@@ -436,7 +436,7 @@ OnStep 的 `:SG` 偏移表示 UTC 减本地时间，例如 UTC+8 写入 `:SG-08#
 
 ## 共享媒体库与 FITS 序列
 
-影像页由共享 `ObservatoryMediaScreen` 和 `ObservatoryMediaDetailScreen` 承载，旧 `MediaFileBrowser` 与 `MediaBatchActions` 已移除。Android 本机由 `AndroidMediaWorkspace`、`LocalMediaDetailAdapter` 接入文件、编辑、后期叠加与 `MediaBatchViewModel` 批量分享/导出/移入回收站。
+影像页由共享 `ObservatoryMediaScreen` 和 `ObservatoryMediaDetailScreen` 承载，旧 `MediaFileBrowser` 与 `MediaBatchActions` 已移除。Android 本机由 `AndroidMediaWorkspace`、`LocalMediaDetailAdapter` 接入文件、编辑、后期叠加与 `MediaBatchViewModel` 批量分享/导出/移入回收站。详情页在有界高度内让预览占用剩余页面空间，并保持至少 200dp 预览高度；高度不足时预览与编辑区回退为页内滚动。编辑面板优先上限 340dp，空间充足时按剩余高度约束并独立滚动。无界宿主按窗口高度给出预览高度，避免竖屏只显示固定 16:9 或 4:3 的小预览。
 
 编辑动作契约仅接受非目录文件且 `mediaKindSupportsClientEdit`（JPG、JPEG、PNG、FIT、FITS），并要求控制权及媒体编辑能力或本地编辑槽位。Android 本机 `ObservatoryMediaDetailScreen` 的 `onLocalEdit` 槽位可在列表编辑能力关闭时仍打开本地编辑器，例如可编辑 JPG；FTS 仅经 Host 帧预览，不进入本机编辑。普通文件保留预览、下载、解析和平台编辑入口，Android 本机保留单文件分享。
 

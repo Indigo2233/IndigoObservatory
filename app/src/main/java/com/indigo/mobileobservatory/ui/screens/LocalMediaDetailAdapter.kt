@@ -9,8 +9,6 @@ import android.widget.Toast
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -155,7 +153,6 @@ private fun localMediaItem(fileInfo: VideoFileInfo): ObservatoryMediaItem =
 @Composable
 private fun localDetailModifier() = Modifier
     .fillMaxSize()
-    .verticalScroll(rememberScrollState())
     .padding(horizontal = 12.dp, vertical = 8.dp)
 
 @Composable

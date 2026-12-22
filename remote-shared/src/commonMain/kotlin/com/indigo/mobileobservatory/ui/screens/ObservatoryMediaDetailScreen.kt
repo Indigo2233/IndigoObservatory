@@ -5,10 +5,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -57,12 +58,17 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -302,6 +308,9 @@ fun ObservatoryMediaDetailScreen(
 /**
  * Single shared media detail surface for Android local, Android remote, and Web.
  * Layout, dialogs, playback controls, edit controls, and export controls live here.
+ * In a bounded host height the preview takes the remaining page space. An
+ * unbounded host receives a viewport-derived preview height instead. Short
+ * viewports fall back to internal scrolling while preserving a minimum preview.
  * Platform adapters supply decoded content and scientific processing callbacks.
  */
 @Composable
@@ -376,96 +385,157 @@ fun ObservatoryMediaDetailScreen(
         mediaKindSupportsClientEdit(item.kind) &&
         !ui.edit.inlineCapable && !ui.canEnterEdit
 
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            color = Color.Black,
-            contentColor = ObservatoryTheme.colors.onImage,
-            shape = RoundedCornerShape(12.dp)
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        val bounded = constraints.hasBoundedHeight
+        val density = LocalDensity.current
+        val windowHeight = with(density) {
+            LocalWindowInfo.current.containerSize.height.toDp()
+        }
+        var surfaceSize by remember { mutableStateOf(IntSize.Zero) }
+        var headerSize by remember { mutableStateOf(IntSize.Zero) }
+        val pageHeight = if (bounded) maxHeight else windowHeight
+        val previewHeight = if (pageHeight > 0.dp) {
+            (pageHeight * 0.55f).coerceAtLeast(220.dp)
+        } else {
+            (maxWidth * 0.75f).coerceAtLeast(220.dp)
+        }
+        val editPanelMaxHeight = if (pageHeight > 0.dp) {
+            minOf(DetailEditPanelPreferredMaxHeight, pageHeight * 0.45f)
+        } else DetailEditPanelPreferredMaxHeight
+        val pageModifier = when {
+            bounded && ui.readAllowed -> Modifier.fillMaxSize()
+            bounded -> Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+            else -> Modifier.fillMaxWidth()
+        }
+        val editingInline = mediaItemIsFile(item) && ui.edit.active && ui.edit.inlineCapable
+        val measuredAvailable = with(density) {
+            if (surfaceSize.height > 0) {
+                (surfaceSize.height - headerSize.height).coerceAtLeast(0).toDp()
+            } else null
+        }
+        val previewAndEditAvailable = measuredAvailable ?: (pageHeight - 160.dp).coerceAtLeast(0.dp)
+        Column(
+            modifier = pageModifier,
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Column(Modifier.fillMaxWidth()) {
-                MediaDetailToolbar(
-                    ui = ui,
-                    actions = currentActions,
-                    onBack = ::requestBack,
-                    onInfo = {
-                        if (ui.metadata.fitsHeader != null) showFitsHeader = true
-                        else showMetadata = true
-                    },
-                    onRename = {
-                        renameText = item.name.substringBeforeLast('.', item.name)
-                        renameError = null
-                        renameOpen = true
-                    },
-                    onDelete = { leaveGuarded { currentActions.onDelete() } },
-                    onLp750Help = { showLp750Help = true }
-                )
-
-                if (ui.readAllowed) {
-                    MediaDetailActionRow(
-                        ui = ui,
-                        actions = currentActions,
-                        onLeaveAction = ::leaveGuarded,
-                        onShowFitsHeader = { showFitsHeader = true },
-                        onShowMetadata = { showMetadata = true },
-                        shareSlot = shareSlot
-                    )
-                    MediaDetailMetaLine(ui)
-                    ui.transfer?.let { MediaDetailTransfer(it) }
-                    MediaDetailPreview(
-                        ui = ui,
-                        actions = currentActions,
-                        imageContentSlot = imageContentSlot
-                    )
-                    if (problem != MediaProblem.NONE) {
-                        MediaDetailProblemNotice(
-                            problem = problem,
-                            previewError = ui.previewError,
-                            canRetry = ui.canRetryPreview,
-                            onRetry = currentActions::onRetryPreview,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                        )
+            Surface(
+                modifier = if (bounded && ui.readAllowed) {
+                    Modifier.fillMaxWidth().weight(1f)
+                } else {
+                    Modifier.fillMaxWidth()
+                },
+                color = Color.Black,
+                contentColor = ObservatoryTheme.colors.onImage,
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Column(
+                    modifier = if (bounded && ui.readAllowed) {
+                        Modifier.fillMaxSize().onSizeChanged { surfaceSize = it }
+                    } else {
+                        Modifier.fillMaxWidth()
                     }
-                    if (mediaItemIsFile(item) && ui.edit.active && ui.edit.inlineCapable) {
-                        MediaDetailEditPanel(
-                            edit = ui.edit,
+                ) {
+                    Column(Modifier.fillMaxWidth().onSizeChanged { headerSize = it }) {
+                        MediaDetailToolbar(
+                            ui = ui,
                             actions = currentActions,
-                            onShowLp750Help = { showLp750Help = true },
-                            onViewSaved = { leaveGuarded { currentActions.onViewSaved() } },
-                            onViewLinearSource = { leaveGuarded { currentActions.onViewLinearSource() } }
+                            onBack = ::requestBack,
+                            onInfo = {
+                                if (ui.metadata.fitsHeader != null) showFitsHeader = true
+                                else showMetadata = true
+                            },
+                            onRename = {
+                                renameText = item.name.substringBeforeLast('.', item.name)
+                                renameError = null
+                                renameOpen = true
+                            },
+                            onDelete = { leaveGuarded { currentActions.onDelete() } },
+                            onLp750Help = { showLp750Help = true }
                         )
+
+                        if (ui.readAllowed) {
+                            MediaDetailActionRow(
+                                ui = ui,
+                                actions = currentActions,
+                                onLeaveAction = ::leaveGuarded,
+                                onShowFitsHeader = { showFitsHeader = true },
+                                onShowMetadata = { showMetadata = true },
+                                shareSlot = shareSlot
+                            )
+                            MediaDetailMetaLine(ui)
+                            ui.transfer?.let { MediaDetailTransfer(it) }
+                            if (problem != MediaProblem.NONE) {
+                                MediaDetailProblemNotice(
+                                    problem = problem,
+                                    previewError = ui.previewError,
+                                    canRetry = ui.canRetryPreview,
+                                    onRetry = currentActions::onRetryPreview,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
                     }
-                    if (editUnavailable) {
-                        Text(
-                            text = stringResource(Res.string.media_parity_edit_unavailable),
-                            color = ObservatoryTheme.colors.onImage.copy(alpha = 0.72f),
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                        )
+
+                    if (ui.readAllowed) {
+                        if (bounded) {
+                            MediaDetailPreviewAndEdit(
+                                ui = ui,
+                                actions = currentActions,
+                                imageContentSlot = imageContentSlot,
+                                editingInline = editingInline,
+                                available = previewAndEditAvailable,
+                                onShowLp750Help = { showLp750Help = true },
+                                onViewSaved = { leaveGuarded { currentActions.onViewSaved() } },
+                                onViewLinearSource = { leaveGuarded { currentActions.onViewLinearSource() } },
+                                modifier = Modifier.weight(1f).fillMaxWidth()
+                            )
+                        } else {
+                            MediaDetailPreview(
+                                ui = ui,
+                                actions = currentActions,
+                                imageContentSlot = imageContentSlot,
+                                modifier = Modifier.fillMaxWidth().height(previewHeight)
+                            )
+                            if (editingInline) {
+                                MediaDetailEditPanel(
+                                    edit = ui.edit,
+                                    actions = currentActions,
+                                    onShowLp750Help = { showLp750Help = true },
+                                    onViewSaved = { leaveGuarded { currentActions.onViewSaved() } },
+                                    onViewLinearSource = { leaveGuarded { currentActions.onViewLinearSource() } },
+                                    modifier = Modifier.heightIn(max = editPanelMaxHeight)
+                                )
+                            }
+                        }
+                        if (editUnavailable) {
+                            Text(
+                                text = stringResource(Res.string.media_parity_edit_unavailable),
+                                color = ObservatoryTheme.colors.onImage.copy(alpha = 0.72f),
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                            )
+                        }
                     }
                 }
             }
-        }
 
-        if (!ui.readAllowed) {
-            ObservatoryNotice(
-                title = stringResource(Res.string.observatory_read_only),
-                body = ui.readOnlyReason ?: stringResource(Res.string.observatory_read_only),
-                tone = NoticeTone.WARNING,
-                modifier = Modifier.fillMaxWidth()
-            )
-            MediaDetailSummaryCard(item)
-        } else if (!ui.canControl) {
-            ObservatoryNotice(
-                title = stringResource(Res.string.observatory_read_only),
-                body = ui.readOnlyReason ?: stringResource(Res.string.media_parity_permission_hint),
-                tone = NoticeTone.WARNING,
-                modifier = Modifier.fillMaxWidth()
-            )
-            MediaDetailSummaryCard(item)
+            if (!ui.readAllowed) {
+                ObservatoryNotice(
+                    title = stringResource(Res.string.observatory_read_only),
+                    body = ui.readOnlyReason ?: stringResource(Res.string.observatory_read_only),
+                    tone = NoticeTone.WARNING,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                MediaDetailSummaryCard(item)
+            } else if (!ui.canControl) {
+                ObservatoryNotice(
+                    title = stringResource(Res.string.observatory_read_only),
+                    body = ui.readOnlyReason ?: stringResource(Res.string.media_parity_permission_hint),
+                    tone = NoticeTone.WARNING,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                MediaDetailSummaryCard(item)
+            }
         }
     }
 
@@ -952,18 +1022,78 @@ private fun MediaDetailTransfer(transfer: com.indigo.mobileobservatory.ui.model.
     }
 }
 
+private val DetailPreviewMinHeight = 200.dp
+private val DetailEditPanelMinHeight = 150.dp
+private val DetailEditPanelPreferredMaxHeight = 340.dp
+
+@Composable
+private fun MediaDetailPreviewAndEdit(
+    ui: ObservatoryMediaDetailUi,
+    actions: ObservatoryMediaDetailActions,
+    imageContentSlot: (@Composable (Modifier) -> Unit)?,
+    editingInline: Boolean,
+    available: Dp,
+    onShowLp750Help: () -> Unit,
+    onViewSaved: () -> Unit,
+    onViewLinearSource: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val scrollable = available < DetailPreviewMinHeight ||
+        (editingInline && available < DetailPreviewMinHeight + DetailEditPanelMinHeight)
+    val editPanelMaxHeight = if (scrollable) {
+        minOf(
+            DetailEditPanelPreferredMaxHeight,
+            maxOf(DetailEditPanelMinHeight, available - DetailPreviewMinHeight)
+        )
+    } else {
+        minOf(
+            DetailEditPanelPreferredMaxHeight,
+            (available - DetailPreviewMinHeight).coerceAtLeast(DetailEditPanelMinHeight)
+        )
+    }
+    Column(
+        modifier = modifier.then(
+            if (scrollable) {
+                Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+            } else {
+                Modifier.fillMaxSize()
+            }
+        )
+    ) {
+        MediaDetailPreview(
+            ui = ui,
+            actions = actions,
+            imageContentSlot = imageContentSlot,
+            modifier = if (scrollable) {
+                Modifier.fillMaxWidth().height(DetailPreviewMinHeight)
+            } else {
+                Modifier.fillMaxWidth().weight(1f)
+            }
+        )
+        if (editingInline) {
+            MediaDetailEditPanel(
+                edit = ui.edit,
+                actions = actions,
+                onShowLp750Help = onShowLp750Help,
+                onViewSaved = onViewSaved,
+                onViewLinearSource = onViewLinearSource,
+                modifier = Modifier.heightIn(max = editPanelMaxHeight)
+            )
+        }
+    }
+}
+
 @Composable
 private fun MediaDetailPreview(
     ui: ObservatoryMediaDetailUi,
     actions: ObservatoryMediaDetailActions,
-    imageContentSlot: (@Composable (Modifier) -> Unit)?
+    imageContentSlot: (@Composable (Modifier) -> Unit)?,
+    modifier: Modifier = Modifier
 ) {
-    val previewModifier = Modifier
-        .fillMaxWidth()
-        .aspectRatio(if (ui.frameCount > 1 || imageContentSlot != null) 4f / 3f else 16f / 9f)
+    val previewModifier = modifier.background(Color.Black)
     when {
         ui.availability != MediaPreviewAvailability.READY -> Box(
-            modifier = previewModifier.background(Color.Black).testTag("media-preview-placeholder"),
+            modifier = previewModifier.testTag("media-preview-placeholder"),
             contentAlignment = Alignment.Center
         ) {
             Text(
@@ -1073,14 +1203,16 @@ private fun MediaDetailEditPanel(
     actions: ObservatoryMediaDetailActions,
     onShowLp750Help: () -> Unit,
     onViewSaved: () -> Unit,
-    onViewLinearSource: () -> Unit
+    onViewLinearSource: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val onImage = ObservatoryTheme.colors.onImage
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .background(Color(0xEE111111))
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .testTag("media-detail-edit-panel"),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1126,7 +1258,7 @@ private fun MediaDetailEditPanel(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 360.dp)
+                .weight(1f, fill = false)
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {

@@ -165,12 +165,33 @@ detail in code comments or project documentation.
 
 ## Shared business UI
 
+The shared Compose layer under `remote-shared/src/commonMain` is the single UI
+source for Android local, Android remote and the browser build (Compose Wasm).
+Implement page structure, layout, navigation, dialogs, controls, state
+presentation and interaction flow in `commonMain`. Android `app`,
+`remote-shared/src/androidMain` and `remote-shared/src/wasmJsMain` provide
+platform state, actions, decoded content, callbacks, system integrations and
+platform-only slots. Fix and extend the shared page. Do not duplicate a business
+page layout or interaction workaround in an Android or Web adapter.
+
+Shared UI must compile for the `wasmJs` target. Keep Android/JVM-only APIs out of
+`commonMain` and expose platform differences through slots or `expect`/`actual`
+adapters. Shared UI performs presentation only. Scientific computation stays in
+Rust. The browser build does not compile Rust Wasm or run local scientific
+computation.
+
 The existing Android Compose pages are the migration baseline for every shared
 business page. Move their page structure, components and interaction flow into the
 shared source set, then connect platform state, actions and platform-only slots.
 Do not replace an Android page with a separately designed shared approximation.
 When a native page has not yet been migrated, keep that gap explicit and do not
 present the approximate page as complete or add more features to it.
+
+After changing shared UI, compile the shared Android and Wasm targets and run the
+shared and app JVM tests:
+`.\gradlew.bat :remote-shared:compileKotlinWasmJs :remote-shared:compileDebugKotlinAndroid :app:compileDebugKotlin`
+and
+`.\gradlew.bat :remote-shared:testDebugUnitTest :app:testDebugUnitTest`.
 
 ## In-app updates
 

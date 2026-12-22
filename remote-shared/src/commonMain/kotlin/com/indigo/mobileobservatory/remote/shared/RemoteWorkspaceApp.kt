@@ -43,6 +43,7 @@ import com.indigo.mobileobservatory.ui.components.ObservatoryWorkspaceFrame
 import com.indigo.mobileobservatory.ui.components.ObservatoryButtonTone
 import com.indigo.mobileobservatory.ui.components.ObservatoryCard
 import com.indigo.mobileobservatory.ui.components.ObservatoryFullscreenImageViewer
+import com.indigo.mobileobservatory.ui.components.ObservatoryFullHeightPage
 import com.indigo.mobileobservatory.ui.components.ObservatoryScrollablePage
 import com.indigo.mobileobservatory.ui.components.ObservatoryStatusBar
 import com.indigo.mobileobservatory.ui.components.ObservatoryStatusChip
@@ -307,14 +308,15 @@ private fun RemoteWorkspaceContent(
                                         if (page?.category == "edit" && editor != null) {
                                             editor(controller, checkNotNull(navigation.item), onBack)
                                         } else {
-                                            ObservatoryScrollablePage {
+                                            ObservatoryFullHeightPage {
                                                 DisposableEffect(page?.id) { onDispose { controller.clearMediaPreview() } }
                                                 val preview by controller.state.collectRemote { it.mediaPreview }
                                                 ObservatoryMediaDetailScreen(
                                                     state = session.copy(mediaPreview = preview?.toMediaPreviewUi()),
                                                     item = checkNotNull(navigation.item),
                                                     actions = actions,
-                                                    onOpenFullscreen = { navigation.fullscreen = it }
+                                                    onOpenFullscreen = { navigation.fullscreen = it },
+                                                    modifier = Modifier.fillMaxSize()
                                                 )
                                             }
                                         }

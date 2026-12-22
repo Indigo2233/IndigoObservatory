@@ -146,11 +146,11 @@ class MediaImageEditingInstrumentedTest {
             .performClick()
         val save = context.getString(R.string.media_edit_export_fit)
         compose.waitUntil(15_000) { compose.onAllNodesWithText(save).fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithText(save).performScrollTo().assertIsEnabled().performClick()
+        compose.onNodeWithText(save).assertIsDisplayed().assertIsEnabled().performClick()
         compose.waitUntil(15_000) { source.parentFile!!.listFiles().orEmpty().any { it.extension == "fit" && it != source } }
         val result = source.parentFile!!.listFiles()!!.first { it.extension == "fit" && it != source }
         compose.waitUntil(15_000) { compose.onAllNodesWithText(context.getString(R.string.media_edit_view_saved)).fetchSemanticsNodes().isNotEmpty() }
-        compose.onNodeWithText(context.getString(R.string.media_edit_view_saved)).performScrollTo().performClick()
+        compose.onNodeWithText(context.getString(R.string.media_edit_view_saved)).assertIsDisplayed().performClick()
         compose.waitUntil(15_000) { compose.onAllNodesWithText(result.name).fetchSemanticsNodes().isNotEmpty() }
         compose.waitUntil(15_000) {
             compose.onAllNodes(hasContentDescription(context.getString(R.string.image_desc)))

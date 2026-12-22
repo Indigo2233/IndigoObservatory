@@ -130,6 +130,57 @@ class MediaParityWiringTest {
     }
 
     @Test
+    fun sharedMediaDetailPreviewUsesBoundedPageHeight() {
+        val detail = read(
+            "remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/ObservatoryMediaDetailScreen.kt"
+        )
+        val frame = read(
+            "remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/components/ObservatoryWorkspaceFrame.kt"
+        )
+        val adapter = read(
+            "app/src/main/java/com/indigo/mobileobservatory/ui/screens/LocalMediaDetailAdapter.kt"
+        )
+        val remote = read(
+            "remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/remote/shared/RemoteWorkspaceApp.kt"
+        )
+
+        assertTrue(detail.contains("BoxWithConstraints(modifier = modifier.fillMaxWidth())"))
+        assertTrue(detail.contains("constraints.hasBoundedHeight"))
+        assertTrue(detail.contains("Modifier.fillMaxWidth().weight(1f)"))
+        assertTrue(detail.contains("Modifier.heightIn(max = editPanelMaxHeight)"))
+        assertTrue(detail.contains("weight(1f, fill = false)"))
+        assertTrue(detail.contains("media-detail-edit-panel"))
+        assertTrue(detail.contains("MediaDetailPreviewAndEdit("))
+        assertTrue(detail.contains("Modifier.fillMaxSize().onSizeChanged { surfaceSize = it }"))
+        assertTrue(detail.contains("Column(Modifier.fillMaxWidth().onSizeChanged { headerSize = it })"))
+        assertTrue(
+            detail.contains(
+                "val previewAndEditAvailable = measuredAvailable ?: (pageHeight - 160.dp).coerceAtLeast(0.dp)"
+            )
+        )
+        assertTrue(detail.contains("val scrollable = available < DetailPreviewMinHeight ||"))
+        assertTrue(detail.contains("available < DetailPreviewMinHeight + DetailEditPanelMinHeight"))
+        assertTrue(detail.contains("Modifier.fillMaxSize().verticalScroll(rememberScrollState())"))
+        assertTrue(detail.contains("Modifier.fillMaxWidth().height(DetailPreviewMinHeight)"))
+        assertFalse(detail.contains("aspectRatio(if (ui.frameCount > 1 || imageContentSlot != null)"))
+
+        assertTrue(frame.contains("fun ObservatoryFullHeightPage("))
+        assertTrue(adapter.contains("private fun localDetailModifier() = Modifier"))
+        val localDetail = adapter
+            .substringAfter("private fun localDetailModifier()")
+            .substringBefore("@Composable")
+        assertTrue(localDetail.contains("fillMaxSize()"))
+        assertFalse(localDetail.contains("verticalScroll"))
+
+        val playerRoute = remote
+            .substringAfter("override fun player(")
+            .substringBefore("override fun preparation(")
+        assertTrue(playerRoute.contains("ObservatoryFullHeightPage"))
+        assertTrue(playerRoute.contains("modifier = Modifier.fillMaxSize()"))
+        assertFalse(playerRoute.contains("ObservatoryScrollablePage"))
+    }
+
+    @Test
     fun nativeAndRemoteMediaUseOneSharedDetailSurfaceAndLocalAdapters() {
         val player = read(
             "app/src/main/java/com/indigo/mobileobservatory/ui/screens/PlayerScreen.kt"
@@ -434,7 +485,11 @@ class MediaParityWiringTest {
         assertTrue(detail.contains("val editVisible = fileEntry && (ui.edit.inlineCapable || ui.canEnterEdit)"))
         assertTrue(detail.contains("canPostStack = canControl && media.canPostStack &&"))
         assertTrue(detail.contains("if (ui.canControl && ui.canPostStack && !ui.edit.active)"))
-        assertTrue(detail.contains("if (mediaItemIsFile(item) && ui.edit.active && ui.edit.inlineCapable)"))
+        assertTrue(
+            detail.contains(
+                "val editingInline = mediaItemIsFile(item) && ui.edit.active && ui.edit.inlineCapable"
+            )
+        )
 
         val host = read(
             "app/src/main/java/com/indigo/mobileobservatory/ui/screens/AndroidMediaWorkspace.kt"

@@ -50,3 +50,14 @@ fun ObservatoryScrollablePage(content: @Composable ColumnScope.() -> Unit) {
         content = content
     )
 }
+
+/** Shared full-height body for work surfaces that manage their own internal scrolling. */
+@Composable
+fun ObservatoryFullHeightPage(content: @Composable BoxScope.() -> Unit) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        content = content
+    )
+}

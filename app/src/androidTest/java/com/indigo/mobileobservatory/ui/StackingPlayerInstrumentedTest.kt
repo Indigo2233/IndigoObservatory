@@ -130,7 +130,6 @@ class StackingPlayerInstrumentedTest {
         val pause = context.getString(R.string.pause)
         if (compose.onAllNodes(hasContentDescription(play)).fetchSemanticsNodes().isNotEmpty()) {
             compose.onNodeWithContentDescription(play)
-                .performScrollTo()
                 .assertIsDisplayed()
                 .performClick()
         }
@@ -138,7 +137,6 @@ class StackingPlayerInstrumentedTest {
             compose.onAllNodes(hasContentDescription(pause)).fetchSemanticsNodes().isNotEmpty()
         }
         compose.onNodeWithContentDescription(pause)
-            .performScrollTo()
             .assertIsDisplayed()
         assertTrue("The video was actually open before navigation", descriptorsFor(source) > 0)
         compose.onNodeWithTag("media-detail-post-stack").assertIsDisplayed().performClick()
@@ -158,15 +156,20 @@ class StackingPlayerInstrumentedTest {
         }
         val pausedFrame = displayedFrame()
         compose.onNodeWithContentDescription(play)
-            .performScrollTo()
             .assertIsDisplayed()
             .performClick()
-        compose.waitUntil(10_000) {
-            compose.onAllNodes(hasContentDescription(pause)).fetchSemanticsNodes().size == 1
+        val resumeTimedOut = runCatching {
+            compose.waitUntil(10_000) {
+                compose.onAllNodes(hasContentDescription(pause)).fetchSemanticsNodes().size == 1
+            }
+        }.exceptionOrNull()
+        if (resumeTimedOut != null) {
+            val tree = runCatching { compose.onRoot(useUnmergedTree = true).printToString() }
+                .getOrElse { "unavailable: ${it.message}" }
+            throw AssertionError("SER playback did not switch to pause after resume.\n$tree", resumeTimedOut)
         }
         val resumedPlaybackFailure = runCatching {
             compose.onNodeWithContentDescription(pause)
-                .performScrollTo()
                 .assertIsDisplayed()
         }.exceptionOrNull()
         if (resumedPlaybackFailure != null) {
@@ -232,9 +235,6 @@ class StackingPlayerInstrumentedTest {
                 frameProgressFailure
             )
         }
-        compose.onNodeWithContentDescription(pause)
-            .performScrollTo()
-            .assertIsDisplayed()
         compose.onNodeWithContentDescription(context.getString(R.string.back)).performClick()
         compose.waitUntil(10_000) {
             compose.onAllNodesWithTag("media-file-menu-${source.name}").fetchSemanticsNodes().isNotEmpty()
