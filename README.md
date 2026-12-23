@@ -128,3 +128,9 @@ SDK、星表、图像和其他第三方组件继续适用各自的许可证与�
 - CI：GitHub Actions 跑单元测试、debug/release 编译、签名校验与 lint（见 `.github/workflows`）  
 
 更细的实现约束以 `AGENTS.md` 为准。
+
+## 用户交流
+
+靛空台用户群：**1135390658**。扫描二维码加入，反馈问题或交流使用经验。安全问题请按 [`SECURITY.md`](SECURITY.md) 私密报告。
+
+<img src="docs/assets/qq-group.png" width="360" alt="靛空台用户群二维码（群号 1135390658）">
