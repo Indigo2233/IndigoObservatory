@@ -10,6 +10,7 @@ import com.indigo.mobileobservatory.ui.components.PreviewFocusReading
 import com.indigo.mobileobservatory.ui.components.PreviewFocusIssue
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.plugins.timeout
 import io.ktor.client.plugins.HttpRequestTimeoutException
 import io.ktor.client.network.sockets.ConnectTimeoutException
 import io.ktor.client.request.HttpRequestBuilder
@@ -385,6 +386,35 @@ class RemoteApi(
             setBody(encodeRemoteIrisJobRequest(jobId))
         }
         return parseRemoteIrisCancelOutcome(response.status.value, response.bodyAsText())
+    }
+
+    suspend fun confirmRemoteIrisAction(
+        proposalId: String,
+        commandId: String,
+        controlCredential: String?,
+    ): RemoteIrisActionOutcome {
+        val response = httpClient.post("$rootUrl$REMOTE_IRIS_ACTION_CONFIRM_PATH") {
+            applySessionHeaders(controlCredential)
+            contentType(ContentType.Application.Json)
+            timeout {
+                requestTimeoutMillis = REMOTE_IRIS_ACTION_CONFIRM_TIMEOUT_MS
+                socketTimeoutMillis = REMOTE_IRIS_ACTION_CONFIRM_TIMEOUT_MS
+            }
+            setBody(encodeRemoteIrisActionRequest(proposalId, commandId))
+        }
+        return parseRemoteIrisActionOutcome(response.status.value, response.bodyAsText())
+    }
+
+    suspend fun cancelRemoteIrisAction(
+        proposalId: String,
+        controlCredential: String?,
+    ): RemoteIrisActionOutcome {
+        val response = httpClient.post("$rootUrl$REMOTE_IRIS_ACTION_CANCEL_PATH") {
+            applySessionHeaders(controlCredential)
+            contentType(ContentType.Application.Json)
+            setBody(encodeRemoteIrisActionRequest(proposalId))
+        }
+        return parseRemoteIrisActionOutcome(response.status.value, response.bodyAsText())
     }
 
     private fun checkResponse(response: HttpResponse, body: String) {

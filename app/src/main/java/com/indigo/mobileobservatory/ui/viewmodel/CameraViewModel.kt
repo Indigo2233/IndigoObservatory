@@ -183,6 +183,21 @@ typealias GuideAlgorithm = com.indigo.mobileobservatory.guide.GuideAlgorithm
 typealias GuideCalibrationState = com.indigo.mobileobservatory.guide.GuideCalibrationState
 typealias GuideCalibration = com.indigo.mobileobservatory.guide.GuideCalibration
 private typealias GuideVector = com.indigo.mobileobservatory.guide.GuideVector
+
+/** Safe numeric projection of the most recent plate-solve attempt. Raw logs and paths are omitted. */
+internal data class IrisPlateSolveSnapshot(
+    val success: Boolean,
+    val raDeg: Double? = null,
+    val decDeg: Double? = null,
+    val rotationDeg: Double? = null,
+    val fovWidthDeg: Double? = null,
+    val fovHeightDeg: Double? = null,
+    val pixelScaleArcsec: Double? = null,
+    val matchedStars: Int? = null,
+    val rmsResidualDeg: Double? = null,
+    val confidence: Double? = null,
+)
+
 class CameraViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application
 
@@ -1567,6 +1582,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     )
     val lastPlateSolvePositionAngleDeg: StateFlow<Double?> =
         _lastPlateSolvePositionAngleDeg.asStateFlow()
+    private val _lastPlateSolveSummary = MutableStateFlow<IrisPlateSolveSnapshot?>(null)
+    internal val lastPlateSolveSummary: StateFlow<IrisPlateSolveSnapshot?> =
+        _lastPlateSolveSummary.asStateFlow()
 
     val pointingRepository = com.indigo.mobileobservatory.pointing.PointingRepository(app)
     private val rotatorPointingGuard = com.indigo.mobileobservatory.pointing.RotatorPointingGuard {
@@ -1577,6 +1595,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
         pointingRepository.invalidateOpticalPath("primary", "rotator_changed")
         _lastPlateSolvePositionAngleDeg.value = null
+        _lastPlateSolveSummary.value = null
         prefs.edit().remove("last_plate_solve_position_angle_deg").apply()
         if (hadPrimaryCalibration) _statusMessage.value = app.getString(R.string.wfp_rotator_changed)
     }
@@ -1668,8 +1687,23 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun recordPlateSolveResult(result: PlateSolveResult) {
-        val angle = result.rotationDeg?.takeIf { result.success && it.isFinite() } ?: return
-        val normalized = ((angle % 360.0) + 360.0) % 360.0
+        val successful = result.success
+        val normalizedRotation = result.rotationDeg
+            ?.takeIf { successful && it.isFinite() }
+            ?.let { ((it % 360.0) + 360.0) % 360.0 }
+        _lastPlateSolveSummary.value = IrisPlateSolveSnapshot(
+            success = successful,
+            raDeg = result.raDeg?.takeIf { successful && it.isFinite() },
+            decDeg = result.decDeg?.takeIf { successful && it.isFinite() },
+            rotationDeg = normalizedRotation,
+            fovWidthDeg = result.fovWidthDeg?.takeIf { successful && it.isFinite() },
+            fovHeightDeg = result.fovHeightDeg?.takeIf { successful && it.isFinite() },
+            pixelScaleArcsec = result.arcsecPerPixel?.takeIf { successful && it.isFinite() },
+            matchedStars = result.matchedStars.takeIf { successful && it > 0 },
+            rmsResidualDeg = result.rmsResidualDeg?.takeIf { successful && it.isFinite() },
+            confidence = result.confidence?.takeIf { successful && it.isFinite() && it in 0.0..1.0 },
+        )
+        val normalized = normalizedRotation ?: return
         _lastPlateSolvePositionAngleDeg.value = normalized
         prefs.edit().putFloat("last_plate_solve_position_angle_deg", normalized.toFloat()).apply()
     }

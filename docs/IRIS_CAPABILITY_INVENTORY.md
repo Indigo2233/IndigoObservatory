@@ -1,12 +1,12 @@
 # Iris 应用能力清点基线
 
-2026-12-23 · I1 基线，依据 `main` / `bf64838b`。I1–I5 已落地当前阶段实现，I2/I3/I4/I5 的剩余边界见[实施顺序](IRIS_APP_INTEGRATION_PLAN.md#6-实施顺序与退出条件)。本表列出 [Iris 应用交互与远程助手计划](IRIS_APP_INTEGRATION_PLAN.md) 必须覆盖的现有业务域和源位置，不代表表中全部业务域均已接入助手。代码中的正式预期清单在 [`IrisBaselineInventory.kt`](../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/iris/capability/IrisBaselineInventory.kt)，覆盖审计用它检查已登记功能与接口范围。
+2026-12-24 · I1 基线，依据 `main` / `bf64838b`。I1–I6 的软件契约、资源、动作、计算与远程确认路径已落地，现场验收范围见[实施顺序](IRIS_APP_INTEGRATION_PLAN.md#6-实施顺序与退出条件)。本表列出 [Iris 应用交互与远程助手计划](IRIS_APP_INTEGRATION_PLAN.md) 覆盖的现有业务域和源位置。代码中的正式预期清单在 [`IrisBaselineInventory.kt`](../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/iris/capability/IrisBaselineInventory.kt)，覆盖审计用它检查已登记功能与接口范围。
 
 ## 清点结论
 
 - 现有共享工作区为星图、拍摄、影像、器材和工具五个一级入口，子任务包含目标库、推镜、解析、指向校准、极轴、导星、序列、实时与后期叠加、太阳线扫和地平障碍。Android 本机、Android 远程和 Web 共享同一组页面与动作接口。
 - 远程配置、广播设置、通用设置、序列设置和诊断位于 Android 主机设置页。它们尚不能通过共享工作区打开，登记为仅 Android 主机可用的功能。
-- Iris 工具目前有 `read_state`、`find_feature`、`recommend_targets`、`check_horizon_window`、`read_draft`、`write_draft`、`list_computations`、只读 `compute`，以及需要面板确认的 `capture_set_exposure`、`capture_set_gain` 和 `capture_single_frame`。I2 已将原静态功能枚举换成共享的 20 项声明，加入设置分区跳转与 `REMOTE` 状态范围；`read_state` 已通过统一资源注册表和分发器读取 `iris.state.*`，底层仍是文本投影。`compute` 已通过同一共享计划执行器调用 Rust 登记内核，并开放带内容修订的七类只读快照；`list_computations` 同时返回这些资源的字段类型与绑定名。快照覆盖草稿曝光、相机采集、脱敏远程角色与广播、序列运行、导星、实时/后期叠加和赤道仪状态；太阳扫描、影像原片和极轴等资源继续逐域绑定。本机动作已按共享契约绑定曝光、增益和单张试拍，复用 `CameraViewModel` 写入与读回，确认凭据不进入模型上下文；序列与任务动作仍待绑定。
+- Iris 工具目前包含 `read_state`、`find_feature`、`recommend_targets`、`check_horizon_window`、`read_draft`、`write_draft`、`list_computations`、只读 `compute`、三个本机拍摄动作、五个序列动作、两个导星动作和三个实时叠加动作。`read_state` 通过统一资源分发器读取 10 个子系统快照并返回资源 ID、修订与文本投影；`current_draft` 以外的 11 类共享资源在三端可发现，覆盖草稿、星图、采集、器材、环境、远程、序列、导星、叠加、赤道仪、太阳扫描和板解。`list_computations` 返回 16 个 Rust 内核、`indigo.flat.illumination` v1 策略、12 类资源结构及绑定别名；`compute` 只执行登记计划，缓存键包含资源修订，异步任务可按调用者控制代次观察和取消。本机面板动作经过预检、确认、状态修订复验和证据装配；序列与导星异步任务支持观察与取消。活动控制者远程写工具先创建 Host 持有的确认提案，用户确认后才提交，常用同步动作与登记计算已开放，异步远程启动仍待现场验收。
 - 现有远程命令是设备与任务操作的权威清点来源。接入时按业务模块提取语义动作，模型不直接调用 `RemoteCommand` 或传原始 JSON。
 - 现有 Rust 科学计算和界面计算由各业务模块持有。通用计算内核、组合计划与统一证据结构已在 I3 落地；异步调度、缓存、持久标准与二维平场端到端方法仍待完成。
 
@@ -55,4 +55,4 @@
 2. 已登记功能的适用端少于实际可访问端。
 3. 已登记资源、动作或计算引用未知对象，或缺少处理器、算法、标准及结果证据。
 
-当前 `IrisCapabilityContractTest` 使用独立模拟模块证明审计与六个接口，并用 `IrisApplicationFeatureModule` 对 20 项正式声明执行同一清单。功能声明与 Android 展示已通过覆盖与本地化测试；七类计算资源、三个本机拍摄动作和远程只读问答已完成绑定。其余业务域资源与动作、远程共享目录、远程写入和扩展验收继续按 I2–I6 推进；移除 `[~]` 和 `[ ]` 状态前须满足对应退出条件。
+当前 `IrisCapabilityContractTest` 使用独立模拟模块证明审计与六个接口，并用 `IrisApplicationFeatureModule` 对 20 项正式声明执行同一清单。功能声明、Android 展示、12 类共享资源、13 个本机动作、16 个 Rust 内核、版本化平场标准、远程问答与确认写入均已绑定并通过单元测试。`RemoteIrisHostTest`、`RemoteIrisActionsTest`、`RemoteIrisGatewayLoadTest` 和共享客户端测试覆盖权限、限频、控制代次、幂等、取消与 20 观看端准入。真实模型、真机浏览器、真实设备与现场负载遥测属于后续现场验收记录。

@@ -8,13 +8,20 @@ class IrisCapabilityDispatcher(
     modules: List<IrisModuleRegistration>,
     private val nowMillis: () -> Long,
     private val planExecutor: IrisComputationPlanExecutor? = null,
+    private val cacheTtlMillis: Long = 0L,
+    private val commandRetentionMillis: Long = 10 * 60_000L,
 ) : IrisCapabilityRuntime {
+    init {
+        require(cacheTtlMillis >= 0L) { "cacheTtlMillis must not be negative" }
+        require(commandRetentionMillis > 0L) { "commandRetentionMillis must be positive" }
+    }
     private data class ResourceEntry(val descriptor: IrisResourceDescriptor, val binding: IrisResourceBinding)
     private data class ActionEntry(val descriptor: IrisActionDescriptor, val binding: IrisActionBinding)
     private data class ComputationEntry(val descriptor: IrisComputationDescriptor, val binding: IrisComputationBinding)
 
     private data class ProposalRecord(
         val callerScope: String,
+        val controlGeneration: Long?,
         val actionId: IrisActionId,
         val version: IrisCapabilityVersion,
         val proof: IrisConfirmationProof?,
@@ -23,11 +30,13 @@ class IrisCapabilityDispatcher(
 
     private sealed interface JobOwner {
         val callerScope: String
+        val controlGeneration: Long?
         val valueType: IrisTypeSpec
         val version: IrisCapabilityVersion
 
         data class ActionJob(
             override val callerScope: String,
+            override val controlGeneration: Long?,
             val actionId: IrisActionId,
             override val valueType: IrisTypeSpec,
             override val version: IrisCapabilityVersion,
@@ -35,18 +44,34 @@ class IrisCapabilityDispatcher(
 
         data class ComputationJob(
             override val callerScope: String,
+            override val controlGeneration: Long?,
             val computationId: IrisComputationId,
             override val valueType: IrisTypeSpec,
             override val version: IrisCapabilityVersion,
         ) : JobOwner
     }
 
-    private data class CommandKey(val callerScope: String, val commandId: String)
+    private data class CommandKey(
+        val callerScope: String,
+        val controlGeneration: Long,
+        val commandId: String,
+    )
     private data class CommandRecord(
         val actionId: IrisActionId,
         val proposalId: String,
         val version: IrisCapabilityVersion,
         val result: IrisCommitResult,
+        val createdAtEpochMs: Long,
+    )
+    private data class ComputeCacheKey(
+        val callerScope: String,
+        val surface: IrisSurface,
+        val authority: IrisAuthority,
+        val invocation: IrisComputeInvocation,
+    )
+    private data class CachedCompute(
+        val result: IrisComputeResult.Completed,
+        val storedAtEpochMs: Long,
     )
 
     private val registeredFeatures = modules.flatMap { it.features }
@@ -56,6 +81,7 @@ class IrisCapabilityDispatcher(
     private val proposals = mutableMapOf<String, ProposalRecord>()
     private val jobs = mutableMapOf<String, JobOwner>()
     private val commands = mutableMapOf<CommandKey, CommandRecord>()
+    private val computeCache = mutableMapOf<ComputeCacheKey, CachedCompute>()
 
     val auditIssues: List<IrisCapabilityIssue> = IrisCapabilityAudit.inspect(modules)
 
@@ -162,10 +188,66 @@ class IrisCapabilityDispatcher(
 
     override suspend fun compute(request: IrisComputeRequest, context: IrisCallContext): IrisOutcome<IrisComputeResult> {
         contextError(context)?.let { return IrisOutcome.Failure(it) }
-        return when (val invocation = request.invocation) {
+        val invocation = request.invocation
+        val cacheKey = computeCacheKey(invocation, context)
+        if (cacheKey != null) {
+            val now = nowMillis()
+            val cached = computeCache[cacheKey]
+            if (cached != null) {
+                val age = now - cached.storedAtEpochMs
+                if (now >= 0L && age in 0 until cacheTtlMillis) {
+                    return IrisOutcome.Success(cached.result)
+                }
+                computeCache.remove(cacheKey)
+            }
+        }
+        val outcome = when (invocation) {
             is IrisComputeInvocation.Plan -> executePlan(invocation.plan, context)
             is IrisComputeInvocation.Registered -> computeRegistered(invocation.method, context, request)
         }
+        if (cacheKey != null && outcome is IrisOutcome.Success && outcome.value is IrisComputeResult.Completed) {
+            val now = nowMillis()
+            if (now >= 0L) {
+                cacheCompletedCompute(cacheKey, outcome.value, now)
+            }
+        }
+        return outcome
+    }
+
+    private fun computeCacheKey(
+        invocation: IrisComputeInvocation,
+        context: IrisCallContext,
+    ): ComputeCacheKey? {
+        if (cacheTtlMillis <= 0L) return null
+        val resourcesResolvedByRevision = when (invocation) {
+            is IrisComputeInvocation.Plan ->
+                invocation.plan.resources.values.all { it.expectedRevision != null }
+            is IrisComputeInvocation.Registered ->
+                invocation.method.resources.values.all { it.expectedRevision != null }
+        }
+        if (!resourcesResolvedByRevision) return null
+        return ComputeCacheKey(context.scopeKey, context.surface, context.authority, invocation)
+    }
+
+    private fun cacheCompletedCompute(
+        key: ComputeCacheKey,
+        result: IrisComputeResult,
+        now: Long,
+    ) {
+        if (result !is IrisComputeResult.Completed) return
+        val referenced = when (val invocation = key.invocation) {
+            is IrisComputeInvocation.Plan -> invocation.plan.resources.values
+            is IrisComputeInvocation.Registered -> invocation.method.resources.values
+        }
+        val known = referenced.map { it.resourceId to it.expectedRevision }.toMap()
+        if (result.evidence.inputRevisions.any { (id, revision) -> known[id] != revision }) return
+        computeCache.entries.removeAll { (_, cached) ->
+            now < cached.storedAtEpochMs || now - cached.storedAtEpochMs >= cacheTtlMillis
+        }
+        if (computeCache.size >= 128) {
+            computeCache.entries.minByOrNull { it.value.storedAtEpochMs }?.let { computeCache.remove(it.key) }
+        }
+        computeCache[key] = CachedCompute(result, now)
     }
 
     private suspend fun executePlan(
@@ -245,6 +327,7 @@ class IrisCapabilityDispatcher(
                     if (jobs.containsKey(result.jobId)) return invalidOutput("computation job id already exists")
                     jobs[result.jobId] = JobOwner.ComputationJob(
                         callerScope = context.scopeKey,
+                        controlGeneration = context.controlGeneration,
                         computationId = entry.descriptor.id,
                         valueType = entry.descriptor.outputType,
                         version = entry.descriptor.version,
@@ -340,10 +423,13 @@ class IrisCapabilityDispatcher(
                     if (proposal.impacts.any { it.disclosure.ordinal > context.authority.maximumAccess.ordinal }) return invalidOutput("proposal exceeds caller disclosure")
                     if (proposal.impacts.any { resourceEntries[it.resource.resourceId] == null }) return invalidOutput("proposal impact references an unknown resource")
                     if (entry.descriptor.confirmation != IrisConfirmationRequirement.NONE && proposal.confirmationProof == null) return invalidOutput("confirmation proof is missing")
-                    proposal.expiresAtEpochMs?.let { if (it <= nowMillis()) return failure(IrisCapabilityErrorCode.EXPIRED, "iris.capability.proposal_expired") }
+                    val now = nowMillis()
+                    proposals.entries.removeAll { (_, record) -> record.expiresAtEpochMs != null && record.expiresAtEpochMs <= now }
+                    proposal.expiresAtEpochMs?.let { if (it <= now) return failure(IrisCapabilityErrorCode.EXPIRED, "iris.capability.proposal_expired") }
                     if (proposals.containsKey(proposal.proposalId)) return failure(IrisCapabilityErrorCode.CONFLICT, "iris.capability.proposal_id_conflict")
                     proposals[proposal.proposalId] = ProposalRecord(
                         callerScope = context.scopeKey,
+                        controlGeneration = context.controlGeneration,
                         actionId = proposal.actionId,
                         version = proposal.version,
                         proof = proposal.confirmationProof,
@@ -366,7 +452,13 @@ class IrisCapabilityDispatcher(
         if (!request.commandId.isNotBlank() || !request.proposalId.isNotBlank()) {
             return failure(IrisCapabilityErrorCode.INVALID_INPUT, "iris.capability.missing_command_identity")
         }
-        val commandKey = CommandKey(context.scopeKey, request.commandId)
+        if (!isValidCommandId(request.commandId)) {
+            return failure(IrisCapabilityErrorCode.INVALID_INPUT, "iris.capability.invalid_command_id", "commandId")
+        }
+        val now = nowMillis()
+        if (now < 0L) return failure(IrisCapabilityErrorCode.UNAVAILABLE, "iris.action.clock_unavailable")
+        pruneCommands(now)
+        val commandKey = CommandKey(context.scopeKey, context.controlGeneration ?: 0L, request.commandId)
         commands[commandKey]?.let { previous ->
             if (previous.actionId != request.actionId || previous.proposalId != request.proposalId || previous.version != request.expectedVersion) {
                 return failure(IrisCapabilityErrorCode.CONFLICT, "iris.capability.command_id_reused")
@@ -376,6 +468,10 @@ class IrisCapabilityDispatcher(
         val proposal = proposals[request.proposalId]
             ?: return failure(IrisCapabilityErrorCode.NOT_FOUND, "iris.capability.proposal_not_found", "proposalId")
         if (proposal.callerScope != context.scopeKey) return failure(IrisCapabilityErrorCode.NOT_FOUND, "iris.capability.proposal_not_found", "proposalId")
+        if (proposal.controlGeneration != context.controlGeneration) {
+            proposals.remove(request.proposalId)
+            return failure(IrisCapabilityErrorCode.PERMISSION_DENIED, "iris.capability.control_generation_changed", "controlGeneration")
+        }
         if (proposal.actionId != request.actionId || proposal.version != request.expectedVersion) {
             return failure(IrisCapabilityErrorCode.CONFLICT, "iris.capability.proposal_mismatch")
         }
@@ -396,9 +492,17 @@ class IrisCapabilityDispatcher(
                     if (!entry.descriptor.canRunAsynchronously) return invalidOutput("synchronous action returned an accepted operation")
                     if (entry.binding.observe == null) return invalidOutput("accepted operation has no observe handler")
                     if (jobs.containsKey(result.operationId)) return invalidOutput("operation id already exists")
-                    jobs[result.operationId] = JobOwner.ActionJob(context.scopeKey, entry.descriptor.id, entry.descriptor.resultType, entry.descriptor.version)
+                    jobs[result.operationId] = JobOwner.ActionJob(
+                        callerScope = context.scopeKey,
+                        controlGeneration = context.controlGeneration,
+                        actionId = entry.descriptor.id,
+                        valueType = entry.descriptor.resultType,
+                        version = entry.descriptor.version,
+                    )
                     proposals.remove(request.proposalId)
-                    commands[commandKey] = CommandRecord(request.actionId, request.proposalId, request.expectedVersion, result)
+                    commands[commandKey] = CommandRecord(
+                        request.actionId, request.proposalId, request.expectedVersion, result, nowMillis().coerceAtLeast(0L)
+                    )
                     IrisOutcome.Success(result)
                 }
                 is IrisCommitResult.Completed -> {
@@ -406,7 +510,9 @@ class IrisCapabilityDispatcher(
                     if (violations.isNotEmpty()) return invalidOutput(violations.first().message)
                     evidenceError(result.result.evidence)?.let { return IrisOutcome.Failure(it) }
                     proposals.remove(request.proposalId)
-                    commands[commandKey] = CommandRecord(request.actionId, request.proposalId, request.expectedVersion, result)
+                    commands[commandKey] = CommandRecord(
+                        request.actionId, request.proposalId, request.expectedVersion, result, nowMillis().coerceAtLeast(0L)
+                    )
                     IrisOutcome.Success(result)
                 }
             }
@@ -419,7 +525,9 @@ class IrisCapabilityDispatcher(
         if (request.afterSequence != null && request.afterSequence < 0) return failure(IrisCapabilityErrorCode.INVALID_INPUT, "iris.capability.invalid_sequence", "afterSequence")
         val owner = jobs[request.jobId]
             ?: return failure(IrisCapabilityErrorCode.NOT_FOUND, "iris.capability.job_not_found", "jobId")
-        if (owner.callerScope != context.scopeKey) return failure(IrisCapabilityErrorCode.NOT_FOUND, "iris.capability.job_not_found", "jobId")
+        if (owner.callerScope != context.scopeKey || owner.controlGeneration != context.controlGeneration) {
+            return failure(IrisCapabilityErrorCode.NOT_FOUND, "iris.capability.job_not_found", "jobId")
+        }
         val handler = when (owner) {
             is JobOwner.ActionJob -> {
                 if (request.kind != IrisObservedKind.ACTION) return failure(IrisCapabilityErrorCode.INVALID_INPUT, "iris.capability.job_kind_mismatch", "kind")
@@ -459,6 +567,63 @@ class IrisCapabilityDispatcher(
             }
         }
     }
+
+    override suspend fun cancel(
+        request: IrisCancelRequest,
+        context: IrisCallContext,
+    ): IrisOutcome<IrisCancelResult> {
+        contextError(context)?.let { return IrisOutcome.Failure(it) }
+        if (!request.jobId.isNotBlank()) {
+            return failure(IrisCapabilityErrorCode.INVALID_REQUEST, "iris.capability.missing_job_id", "jobId")
+        }
+        val owner = jobs[request.jobId]
+            ?: return failure(IrisCapabilityErrorCode.NOT_FOUND, "iris.capability.job_not_found", "jobId")
+        if (owner.callerScope != context.scopeKey || owner.controlGeneration != context.controlGeneration) {
+            return failure(IrisCapabilityErrorCode.NOT_FOUND, "iris.capability.job_not_found", "jobId")
+        }
+        val handler = when (owner) {
+            is JobOwner.ActionJob -> {
+                if (request.kind != IrisObservedKind.ACTION) {
+                    return failure(IrisCapabilityErrorCode.INVALID_INPUT, "iris.capability.job_kind_mismatch", "kind")
+                }
+                val entry = actionEntries[owner.actionId]
+                    ?: return failure(IrisCapabilityErrorCode.UNKNOWN_CAPABILITY, "iris.capability.unknown_action")
+                accessError(entry.descriptor.surfaces, entry.descriptor.minimumAccess, context)?.let {
+                    return IrisOutcome.Failure(it)
+                }
+                entry.binding.cancel
+            }
+            is JobOwner.ComputationJob -> {
+                if (request.kind != IrisObservedKind.COMPUTATION) {
+                    return failure(IrisCapabilityErrorCode.INVALID_INPUT, "iris.capability.job_kind_mismatch", "kind")
+                }
+                val entry = computationEntries[owner.computationId]
+                    ?: return failure(IrisCapabilityErrorCode.UNKNOWN_CAPABILITY, "iris.capability.unknown_computation")
+                accessError(entry.descriptor.surfaces, entry.descriptor.minimumAccess, context)?.let {
+                    return IrisOutcome.Failure(it)
+                }
+                entry.binding.cancel
+            }
+        } ?: return failure(IrisCapabilityErrorCode.UNAVAILABLE, "iris.capability.cancel_handler_missing")
+        return when (val outcome = handler(context, request)) {
+            is IrisOutcome.Failure -> outcome
+            is IrisOutcome.Success -> {
+                val result = outcome.value
+                if (result.jobId != request.jobId) return invalidOutput("cancel job id mismatch")
+                if (result.cancelled) jobs.remove(request.jobId)
+                IrisOutcome.Success(result)
+            }
+        }
+    }
+
+    private fun pruneCommands(now: Long) {
+        commands.entries.removeAll { (_, record) ->
+            now < record.createdAtEpochMs || now - record.createdAtEpochMs >= commandRetentionMillis
+        }
+    }
+
+    private fun isValidCommandId(value: String): Boolean =
+        value.length in 8..96 && value.all { it.isLetterOrDigit() || it in "._:-" }
 
     private fun contextError(context: IrisCallContext): IrisCapabilityError? {
         if (!context.scopeKey.isNotBlank() || !context.requestId.isNotBlank() || context.sessionRevision < 0) {

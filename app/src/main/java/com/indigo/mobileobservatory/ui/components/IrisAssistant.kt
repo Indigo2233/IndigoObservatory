@@ -679,6 +679,100 @@ private fun IrisCaptureConfirmationCard(
             detail = stringResource(R.string.iris_action_capture_effect)
             confirm = stringResource(R.string.iris_action_capture_confirm)
         }
+        IrisObservatoryActionIds.SEQUENCE_APPLY_DRAFT -> {
+            title = stringResource(R.string.iris_action_sequence_apply_title)
+            current = stringResource(
+                R.string.iris_action_sequence_apply_current,
+                preview.sequenceTarget.orEmpty(),
+                preview.sequenceCount ?: 0,
+                number.format(preview.sequenceExposureSeconds ?: 0.0),
+            )
+            requested = stringResource(
+                R.string.iris_action_sequence_apply_requested,
+                preview.sequenceTarget.orEmpty(),
+                preview.sequenceCount ?: 0,
+                number.format(preview.sequenceExposureSeconds ?: 0.0),
+            )
+            detail = stringResource(R.string.iris_action_sequence_apply_effect)
+            confirm = stringResource(R.string.iris_action_sequence_apply_confirm)
+        }
+        IrisObservatoryActionIds.SEQUENCE_START -> {
+            title = stringResource(R.string.iris_action_sequence_start_title)
+            current = stringResource(R.string.iris_action_sequence_phase, preview.sequencePhase.orEmpty())
+            requested = stringResource(
+                R.string.iris_action_sequence_start_requested,
+                preview.sequenceTarget.orEmpty(),
+                preview.sequenceCount ?: 0,
+            )
+            detail = stringResource(R.string.iris_action_sequence_start_effect)
+            confirm = stringResource(R.string.iris_action_sequence_start_confirm)
+        }
+        IrisObservatoryActionIds.SEQUENCE_PAUSE -> {
+            title = stringResource(R.string.iris_action_sequence_pause_title)
+            current = stringResource(R.string.iris_action_sequence_phase, preview.sequencePhase.orEmpty())
+            requested = stringResource(R.string.iris_action_sequence_pause_requested)
+            detail = stringResource(R.string.iris_action_sequence_pause_effect)
+            confirm = stringResource(R.string.iris_action_sequence_pause_confirm)
+        }
+        IrisObservatoryActionIds.SEQUENCE_RESUME -> {
+            title = stringResource(R.string.iris_action_sequence_resume_title)
+            current = stringResource(R.string.iris_action_sequence_phase, preview.sequencePhase.orEmpty())
+            requested = stringResource(R.string.iris_action_sequence_resume_requested)
+            detail = stringResource(R.string.iris_action_sequence_resume_effect)
+            confirm = stringResource(R.string.iris_action_sequence_resume_confirm)
+        }
+        IrisObservatoryActionIds.SEQUENCE_STOP -> {
+            title = stringResource(R.string.iris_action_sequence_stop_title)
+            current = stringResource(R.string.iris_action_sequence_phase, preview.sequencePhase.orEmpty())
+            requested = stringResource(R.string.iris_action_sequence_stop_requested)
+            detail = stringResource(R.string.iris_action_sequence_stop_effect)
+            confirm = stringResource(R.string.iris_action_sequence_stop_confirm)
+        }
+        IrisObservatoryActionIds.GUIDE_START -> {
+            title = stringResource(R.string.iris_action_guide_start_title)
+            current = stringResource(R.string.iris_action_guide_current, preview.guideState.orEmpty())
+            requested = stringResource(R.string.iris_action_guide_start_requested)
+            detail = stringResource(R.string.iris_action_guide_start_effect)
+            confirm = stringResource(R.string.iris_action_guide_start_confirm)
+        }
+        IrisObservatoryActionIds.GUIDE_STOP -> {
+            title = stringResource(R.string.iris_action_guide_stop_title)
+            current = stringResource(R.string.iris_action_guide_current, preview.guideState.orEmpty())
+            requested = stringResource(R.string.iris_action_guide_stop_requested)
+            detail = stringResource(R.string.iris_action_guide_stop_effect)
+            confirm = stringResource(R.string.iris_action_guide_stop_confirm)
+        }
+        IrisObservatoryActionIds.STACK_START_LIVE -> {
+            title = stringResource(R.string.iris_action_stack_start_title)
+            current = stringResource(
+                R.string.iris_action_stack_current,
+                preview.stackPhase.orEmpty(),
+                preview.stackTarget.orEmpty(),
+                preview.stackAccepted ?: 0L,
+                preview.stackStars ?: 0,
+            )
+            requested = stringResource(R.string.iris_action_stack_start_requested)
+            detail = stringResource(R.string.iris_action_stack_start_effect)
+            confirm = stringResource(R.string.iris_action_stack_start_confirm)
+        }
+        IrisObservatoryActionIds.STACK_PAUSE_LIVE -> {
+            title = stringResource(R.string.iris_action_stack_pause_title)
+            current = stringResource(R.string.iris_action_stack_current,
+                preview.stackPhase.orEmpty(), preview.stackTarget.orEmpty(),
+                preview.stackAccepted ?: 0L, preview.stackStars ?: 0)
+            requested = stringResource(R.string.iris_action_stack_pause_requested)
+            detail = stringResource(R.string.iris_action_stack_pause_effect)
+            confirm = stringResource(R.string.iris_action_stack_pause_confirm)
+        }
+        IrisObservatoryActionIds.STACK_RESET_LIVE -> {
+            title = stringResource(R.string.iris_action_stack_reset_title)
+            current = stringResource(R.string.iris_action_stack_current,
+                preview.stackPhase.orEmpty(), preview.stackTarget.orEmpty(),
+                preview.stackAccepted ?: 0L, preview.stackStars ?: 0)
+            requested = stringResource(R.string.iris_action_stack_reset_requested)
+            detail = stringResource(R.string.iris_action_stack_reset_effect)
+            confirm = stringResource(R.string.iris_action_stack_reset_confirm)
+        }
         else -> {
             title = ""
             current = ""

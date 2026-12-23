@@ -14,6 +14,9 @@ import org.junit.Test
 import java.time.Clock
 import com.indigo.mobileobservatory.R
 import com.indigo.mobileobservatory.iris.capability.IrisApplicationFeatureIds
+import com.indigo.mobileobservatory.iris.capability.IrisObservatoryResourceIds
+import com.indigo.mobileobservatory.iris.capability.IrisResolvedComputationResource
+import com.indigo.mobileobservatory.iris.capability.IrisValue
 import com.indigo.mobileobservatory.ui.navigation.ObservatorySettingsSection
 import java.time.Instant
 import java.time.ZoneId
@@ -52,6 +55,48 @@ class IrisToolsTest {
         assertTrue(tools.definitions().first { it.name == "read_state" }.parameters
             .getJSONObject("properties").getJSONObject("scope").getJSONArray("enum")
             .let { values -> (0 until values.length()).any { values.getString(it) == "REMOTE" } })
+    }
+
+    @Test fun structuredStateReadUsesTypedSnapshotAndRevision() = runBlocking {
+        val capture = IrisValue.Record(
+            linkedMapOf(
+                "cameraStatus" to IrisValue.Text("connected"),
+                "connected" to IrisValue.Flag(true),
+                "recording" to IrisValue.Flag(false),
+                "finalizingRecording" to IrisValue.Flag(false),
+                "virtualObservation" to IrisValue.Flag(false),
+                "exposureMicroseconds" to IrisValue.Quantity(2_000_000.0, "us"),
+            )
+        )
+        var textReads = 0
+        val tools = IrisTools(
+            DemoCatalog,
+            store,
+            { null },
+            { "label" },
+            clock,
+            false,
+            liveResources = {
+                mapOf(
+                    IrisObservatoryResourceIds.CAPTURE_STATE to
+                        IrisResolvedComputationResource(capture, revision = 321L)
+                )
+            },
+            readState = {
+                textReads += 1
+                if (it == IrisStateScope.PAGE) "workspace=CAPTURE page=root" else "legacy"
+            },
+        )
+        val read = tools.call("read_state", JSONObject().put("scope", "CAPTURE"), "topic")
+        assertFalse(read.output.has("error"))
+        assertTrue(read.output.getString("state").contains("exposureMicroseconds=2000000 us"))
+        assertEquals(IrisObservatoryResourceIds.CAPTURE_STATE.value, read.output.getString("resource"))
+        assertEquals(321L, read.output.getLong("revision"))
+        assertEquals(0, textReads)
+
+        val page = tools.call("read_state", JSONObject().put("scope", "PAGE"), "topic")
+        assertEquals("workspace=CAPTURE page=root", page.output.getString("state"))
+        assertEquals(1, textReads)
     }
 
     @Test fun featureSelectionOffersOnlyNativeRoutesAndHonorsBuildFlag() = runBlocking {

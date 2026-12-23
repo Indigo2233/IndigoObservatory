@@ -122,12 +122,26 @@ class RemoteWorkspaceController(
             onSessionInvalid = { handleSessionInvalid("连接已失效，请重新扫码") },
             current = { _state.value.iris },
             update = { transform -> _state.update { it.copy(iris = transform(it.iris)) } },
+            actionCall = { proposalId, commandId, confirm ->
+                val currentApi = api
+                if (currentApi == null) {
+                    RemoteIrisActionOutcome(RemoteIrisActionKind.UNAVAILABLE, errorCode = "IRIS_UNAVAILABLE")
+                } else if (confirm) {
+                    currentApi.confirmRemoteIrisAction(proposalId, commandId, controlCredential)
+                } else {
+                    currentApi.cancelRemoteIrisAction(proposalId, controlCredential)
+                }
+            },
         )
     }
 
     fun askIris(question: String) = irisClient.send(question)
 
     fun cancelIris() = irisClient.cancel()
+
+    fun confirmIrisAction() = irisClient.confirmPendingAction()
+
+    fun cancelIrisAction() = irisClient.cancelPendingAction()
 
     fun start(link: String? = null) {
         if (closed) return

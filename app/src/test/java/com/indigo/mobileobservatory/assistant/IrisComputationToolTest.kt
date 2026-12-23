@@ -17,6 +17,7 @@ import org.junit.Test
 import java.time.Clock
 import java.time.Instant
 import java.time.ZoneId
+import java.time.ZoneOffset
 
 class IrisComputationToolTest {
     private val clock = Clock.fixed(Instant.parse("2026-12-10T06:00:00Z"), ZoneId.of("Asia/Shanghai"))
@@ -27,10 +28,48 @@ class IrisComputationToolTest {
     }
     private val tools = IrisTools(DemoCatalog, store, { null }, { "label-$it" }, clock, false)
 
+    private class MutableClock(var millis: Long) : Clock() {
+        override fun getZone(): ZoneId = ZoneOffset.UTC
+        override fun withZone(zone: ZoneId?): Clock = this
+        override fun instant(): Instant = Instant.ofEpochMilli(millis)
+        override fun millis(): Long = millis
+    }
+
     private fun quantity(value: Double, unit: String) = JSONObject()
         .put("kind", "quantity").put("value", value).put("unit", unit)
     private fun text(value: String) = JSONObject().put("kind", "text").put("value", value)
     private fun literal(value: JSONObject) = JSONObject().put("literal", value)
+
+    private fun measurementJson(): JSONObject {
+        fun recordQuantity(value: Double, unit: String) = quantity(value, unit)
+        val fields = JSONObject()
+            .put("sourceKind", text("MASTER_FLAT"))
+            .put("metadataComplete", JSONObject().put("kind", "flag").put("value", true))
+            .put("width", recordQuantity(10.0, "count"))
+            .put("height", recordQuantity(10.0, "count"))
+            .put("pixelCount", recordQuantity(100.0, "count"))
+            .put("min", recordQuantity(60.0, "adu"))
+            .put("mean", recordQuantity(80.0, "adu"))
+            .put("max", recordQuantity(100.0, "adu"))
+            .put("centerMedian", recordQuantity(100.0, "adu"))
+            .put("leftRatio", recordQuantity(80.0, "%"))
+            .put("rightRatio", recordQuantity(80.0, "%"))
+            .put("topRatio", recordQuantity(80.0, "%"))
+            .put("bottomRatio", recordQuantity(80.0, "%"))
+            .put("edgesMeanRatio", recordQuantity(80.0, "%"))
+            .put("edgeMinimumRatio", recordQuantity(80.0, "%"))
+            .put("topLeftRatio", recordQuantity(60.0, "%"))
+            .put("topRightRatio", recordQuantity(60.0, "%"))
+            .put("bottomLeftRatio", recordQuantity(60.0, "%"))
+            .put("bottomRightRatio", recordQuantity(60.0, "%"))
+            .put("cornersMeanRatio", recordQuantity(60.0, "%"))
+            .put("cornerMinimumRatio", recordQuantity(60.0, "%"))
+            .put("saturationKnown", JSONObject().put("kind", "flag").put("value", true))
+            .put("saturatedFraction", recordQuantity(0.5, "%"))
+            .put("lowClipKnown", JSONObject().put("kind", "flag").put("value", true))
+            .put("lowClippedFraction", recordQuantity(0.0, "%"))
+        return JSONObject().put("kind", "record").put("fields", fields)
+    }
 
     private fun scaleRequest(policy: JSONObject? = null): JSONObject {
         val node = JSONObject()
@@ -65,7 +104,12 @@ class IrisComputationToolTest {
         assertTrue("core.quantity.scale" in ids)
         assertTrue("core.policy.quantityRange" in ids)
         assertTrue("image.blocks.statistics" in ids)
-        assertEquals(7, registry.output.getJSONArray("resources").length())
+        assertEquals(12, registry.output.getJSONArray("resources").length())
+        assertEquals(1, registry.output.getJSONArray("policies").length())
+        assertEquals(
+            "indigo.flat.illumination",
+            registry.output.getJSONArray("policies").getJSONObject(0).getString("id"),
+        )
         assertEquals(
             "iris.capture.state",
             registry.output.getJSONObject("resource_bindings").getString("current_capture"),
@@ -98,43 +142,69 @@ class IrisComputationToolTest {
     }
 
     @Test
-    fun policyVerdictRequiresCompleteReferenceAndModelCannotSupplyKernelCode() = runBlocking {
-        val rangeNode = JSONObject()
+    fun policyVerdictRequiresRegisteredStandardAndModelCannotSupplyThresholds() = runBlocking {
+        fun flatPolicyNode(standardVersion: Int = 1) = JSONObject()
             .put("nodeId", "policy")
-            .put("kernelId", "core.policy.quantityRange")
+            .put("kernelId", "flat.policy.assess")
             .put("version", 1)
             .put("inputs", JSONObject()
-                .put("measured", JSONObject().put("parameter", "measured"))
-                .put("minimum", JSONObject().put("parameter", "minimum"))
-                .put("maximum", JSONObject().put("parameter", "maximum")))
-        val request = JSONObject()
-            .put("plan", JSONObject().put("outputNodeId", "policy").put("nodes", JSONArray().put(rangeNode)))
-            .put("parameters", JSONObject()
-                .put("measured", quantity(72.0, "%"))
-                .put("minimum", quantity(0.6, "ratio"))
-                .put("maximum", quantity(0.9, "ratio")))
-        val missingPolicy = tools.call("compute", request, "topic")
+                .put("measurement", literal(measurementJson()))
+                .put("standardId", literal(text("indigo.flat.illumination")))
+                .put("standardVersion", literal(quantity(standardVersion.toDouble(), "count"))))
+        fun request(version: Int = 1): JSONObject = JSONObject()
+            .put("plan", JSONObject().put("outputNodeId", "policy").put("nodes", JSONArray().put(flatPolicyNode(version))))
+            .put("parameters", JSONObject())
+
+        val missingPolicy = tools.call("compute", request(), "topic")
         assertTrue(missingPolicy.output.has("error"))
         assertEquals("MISSING_EVIDENCE", missingPolicy.output.getString("error_code"))
         assertEquals("iris.computation.policy_reference_missing", missingPolicy.output.getString("error"))
 
-        val validRequest = JSONObject(request.toString()).put(
+        val validRequest = request().put(
             "policy",
-            JSONObject().put("id", "flat.user-range").put("major", 1).put("minor", 0).put("source", "user-specified"),
+            JSONObject()
+                .put("id", "indigo.flat.illumination")
+                .put("major", 1)
+                .put("minor", 0)
+                .put("source", "indigo.builtin.calibration"),
         )
         val verdict = tools.call("compute", validRequest, "topic")
         assertFalse(verdict.output.toString(), verdict.output.has("error"))
         assertEquals("policyVerdict", verdict.output.getString("basis"))
         assertEquals("PASS", verdict.output.getJSONObject("value")
             .getJSONObject("fields").getJSONObject("verdict").getString("value"))
-        assertEquals("flat.user-range", verdict.output.getJSONObject("policy").getString("id"))
+        assertEquals("indigo.flat.illumination", verdict.output.getJSONObject("policy").getString("id"))
+
+        val forged = request().put(
+            "policy",
+            JSONObject()
+                .put("id", "flat.user-range")
+                .put("major", 1)
+                .put("minor", 0)
+                .put("source", "user-specified"),
+        )
+        val rejected = tools.call("compute", forged, "topic")
+        assertEquals("INVALID_INPUT", rejected.output.getString("error_code"))
+        assertEquals("iris.computation.unknown_policy", rejected.output.getString("error"))
+
+        val changedThresholds = request(version = 2).put(
+            "policy",
+            JSONObject()
+                .put("id", "indigo.flat.illumination")
+                .put("major", 1)
+                .put("minor", 0)
+                .put("source", "indigo.builtin.calibration"),
+        )
+        val mismatch = tools.call("compute", changedThresholds, "topic")
+        assertEquals("INVALID_INPUT", mismatch.output.getString("error_code"))
+        assertEquals("iris.computation.policy_mismatch", mismatch.output.getString("error"))
 
         val unknownKernel = scaleRequest()
         unknownKernel.getJSONObject("plan").getJSONArray("nodes").getJSONObject(0).put("kernelId", "app.arbitrary.code")
-        val rejected = tools.call("compute", unknownKernel, "topic")
-        assertEquals("INVALID_INPUT", rejected.output.getString("error_code"))
-        assertEquals("iris.computation.invalid_plan", rejected.output.getString("error"))
-        assertFalse(rejected.output.toString().contains("app.arbitrary.code"))
+        val unknown = tools.call("compute", unknownKernel, "topic")
+        assertEquals("INVALID_INPUT", unknown.output.getString("error_code"))
+        assertEquals("iris.computation.invalid_plan", unknown.output.getString("error"))
+        assertFalse(unknown.output.toString().contains("app.arbitrary.code"))
     }
 
     @Test
@@ -390,5 +460,25 @@ class IrisComputationToolTest {
         assertTrue(unsupported.output.has("error"))
         assertTrue(unsupported.actions.isEmpty())
         assertTrue(saved.isEmpty())
+    }
+
+    @Test
+    fun repeatedIdenticalComputeUsesPersistentCacheWithinTtl() = runBlocking {
+        val mutableClock = MutableClock(Instant.parse("2026-12-10T06:00:00Z").toEpochMilli())
+        val tool = IrisComputationTool(mutableClock)
+        val first = tool.execute(scaleRequest(), null, emptyMap())
+        assertFalse(first.output.toString(), first.output.has("error"))
+        val firstSampledAt = first.output.getLong("sampled_at_epoch_ms")
+
+        mutableClock.millis += 5_000L
+        val cached = tool.execute(scaleRequest(), null, emptyMap())
+        assertFalse(cached.output.toString(), cached.output.has("error"))
+        assertEquals(firstSampledAt, cached.output.getLong("sampled_at_epoch_ms"))
+
+        mutableClock.millis += 31_000L
+        val recomputed = tool.execute(scaleRequest(), null, emptyMap())
+        assertFalse(recomputed.output.toString(), recomputed.output.has("error"))
+        assertEquals(mutableClock.millis, recomputed.output.getLong("sampled_at_epoch_ms"))
+        assertTrue(recomputed.output.getLong("sampled_at_epoch_ms") > firstSampledAt)
     }
 }

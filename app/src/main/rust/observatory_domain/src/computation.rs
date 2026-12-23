@@ -666,6 +666,24 @@ fn kernels() -> Vec<KernelDefinition> {
             operations: 1,
             run: image_block_statistics,
         },
+        KernelDefinition {
+            id: "image.flat.measure",
+            version: 1,
+            inputs: flat_measure_inputs,
+            output: flat_measure_output,
+            basis: "derived",
+            operations: 10_000,
+            run: image_flat_measure,
+        },
+        KernelDefinition {
+            id: "flat.policy.assess",
+            version: 1,
+            inputs: flat_policy_inputs,
+            output: flat_policy_output,
+            basis: "policyVerdict",
+            operations: 1,
+            run: flat_policy_assess,
+        },
     ]
 }
 
@@ -879,6 +897,112 @@ fn block_statistics_output() -> Spec {
         sequence_spec(Spec::AnyQuantity, MAX_SEQUENCE_ITEMS),
         true,
     )])
+}
+fn ratio_quantity_spec() -> Spec {
+    Spec::Quantity {
+        dimension: "ratio",
+        units: &["%", "ratio"],
+        preferred: "%",
+    }
+}
+fn flat_source_kinds() -> &'static [&'static str] {
+    &["SINGLE_FLAT", "MASTER_FLAT"]
+}
+fn flat_standard_ids() -> &'static [&'static str] {
+    &["indigo.flat.illumination"]
+}
+fn flat_finding_verdicts() -> &'static [&'static str] {
+    &["PASS", "FAIL", "INSUFFICIENT_EVIDENCE", "NOT_EVALUATED"]
+}
+fn flat_finding_spec() -> Spec {
+    record_spec(vec![
+        field(
+            "code",
+            text_spec(&[
+                "signal",
+                "metadata",
+                "saturation",
+                "lowClipping",
+                "edges",
+                "corners",
+                "ring",
+            ]),
+            true,
+        ),
+        field("verdict", text_spec(flat_finding_verdicts()), true),
+        field("measured", ratio_quantity_spec(), false),
+        field("limit", ratio_quantity_spec(), false),
+    ])
+}
+fn flat_measurement_spec() -> Spec {
+    record_spec(vec![
+        field("sourceKind", text_spec(flat_source_kinds()), true),
+        field("metadataComplete", Spec::Flag, true),
+        field("width", count_spec(), true),
+        field("height", count_spec(), true),
+        field("pixelCount", count_spec(), true),
+        field("min", Spec::AnyQuantity, true),
+        field("mean", Spec::AnyQuantity, true),
+        field("max", Spec::AnyQuantity, true),
+        field("centerMedian", Spec::AnyQuantity, true),
+        field("leftRatio", ratio_quantity_spec(), true),
+        field("rightRatio", ratio_quantity_spec(), true),
+        field("topRatio", ratio_quantity_spec(), true),
+        field("bottomRatio", ratio_quantity_spec(), true),
+        field("edgesMeanRatio", ratio_quantity_spec(), true),
+        field("edgeMinimumRatio", ratio_quantity_spec(), true),
+        field("topLeftRatio", ratio_quantity_spec(), true),
+        field("topRightRatio", ratio_quantity_spec(), true),
+        field("bottomLeftRatio", ratio_quantity_spec(), true),
+        field("bottomRightRatio", ratio_quantity_spec(), true),
+        field("cornersMeanRatio", ratio_quantity_spec(), true),
+        field("cornerMinimumRatio", ratio_quantity_spec(), true),
+        field("ringRatio", ratio_quantity_spec(), false),
+        field("saturationKnown", Spec::Flag, true),
+        field("saturatedFraction", ratio_quantity_spec(), false),
+        field("lowClipKnown", Spec::Flag, true),
+        field("lowClippedFraction", ratio_quantity_spec(), false),
+    ])
+}
+fn flat_measure_inputs() -> Vec<FieldSpec> {
+    vec![
+        field(
+            "pixels",
+            sequence_spec(Spec::AnyQuantity, MAX_SEQUENCE_ITEMS),
+            true,
+        ),
+        field("width", count_spec(), true),
+        field("height", count_spec(), true),
+        field("edgeBandPercent", ratio_quantity_spec(), true),
+        field("ringInnerPercent", ratio_quantity_spec(), false),
+        field("ringOuterPercent", ratio_quantity_spec(), false),
+        field("clipHigh", Spec::AnyQuantity, false),
+        field("clipLow", Spec::AnyQuantity, false),
+        field("metadataComplete", Spec::Flag, true),
+        field("sourceKind", text_spec(flat_source_kinds()), true),
+    ]
+}
+fn flat_measure_output() -> Spec {
+    record_spec(vec![field("measurement", flat_measurement_spec(), true)])
+}
+fn flat_policy_inputs() -> Vec<FieldSpec> {
+    vec![
+        field("measurement", flat_measurement_spec(), true),
+        field("standardId", text_spec(flat_standard_ids()), true),
+        field("standardVersion", count_spec(), true),
+    ]
+}
+fn flat_policy_output() -> Spec {
+    record_spec(vec![
+        field("standardId", text_spec(flat_standard_ids()), true),
+        field("standardVersion", count_spec(), true),
+        field(
+            "verdict",
+            text_spec(&["PASS", "FAIL", "INSUFFICIENT_EVIDENCE"]),
+            true,
+        ),
+        field("findings", sequence_spec(flat_finding_spec(), 16), true),
+    ])
 }
 
 fn single_output(field_name: &str, value: ComputeValue) -> BTreeMap<String, ComputeValue> {
@@ -1415,6 +1539,576 @@ fn image_block_statistics(
         }
     }
     Ok(single_output("blocks", ComputeValue::Sequence(blocks)))
+}
+
+const FLAT_STANDARD_ID: &str = "indigo.flat.illumination";
+const FLAT_STANDARD_VERSION: usize = 1;
+const FLAT_MAX_EDGE_BAND_PERCENT: f64 = 25.0;
+const FLAT_MIN_EDGE_RATIO_PERCENT: f64 = 70.0;
+const FLAT_MIN_CORNER_RATIO_PERCENT: f64 = 55.0;
+const FLAT_MIN_RING_RATIO_PERCENT: f64 = 75.0;
+const FLAT_MAX_SATURATED_PERCENT: f64 = 1.0;
+const FLAT_MAX_LOW_CLIPPED_PERCENT: f64 = 20.0;
+
+fn ratio_percent(value: &ComputeValue, field_name: &str) -> Result<f64, String> {
+    let raw = quantity(value, field_name)?;
+    let percent = convert_quantity(&raw, "%")?.value;
+    if !percent.is_finite() || percent < 0.0 || percent > 100.0 {
+        return Err(format!("{field_name} must be between 0% and 100%"));
+    }
+    Ok(percent)
+}
+
+fn signal_ratio_percent(value: &ComputeValue, field_name: &str) -> Result<f64, String> {
+    let raw = quantity(value, field_name)?;
+    let percent = convert_quantity(&raw, "%")?.value;
+    if !percent.is_finite() {
+        return Err(format!("{field_name} must be finite"));
+    }
+    Ok(percent)
+}
+
+fn finite_values(values: &[Quantity], field_name: &str) -> Result<Vec<f64>, String> {
+    values
+        .iter()
+        .map(|value| {
+            if value.value.is_finite() {
+                Ok(value.value)
+            } else {
+                Err(format!("{field_name} contains a non-finite value"))
+            }
+        })
+        .collect()
+}
+
+fn median_of(mut values: Vec<f64>, field_name: &str) -> Result<f64, String> {
+    if values.is_empty() {
+        return Err(format!("{field_name} has no samples"));
+    }
+    values.sort_by(f64::total_cmp);
+    let middle = values.len() / 2;
+    let value = if values.len() % 2 == 0 {
+        (values[middle - 1] + values[middle]) / 2.0
+    } else {
+        values[middle]
+    };
+    checked_finite(value, &format!("{field_name} median is not finite"))
+}
+
+fn mean_of(values: &[f64], field_name: &str) -> Result<f64, String> {
+    if values.is_empty() {
+        return Err(format!("{field_name} has no samples"));
+    }
+    let sum = values.iter().try_fold(0.0, |total, value| {
+        checked_finite(total + value, &format!("{field_name} sum is not finite"))
+    })?;
+    checked_finite(
+        sum / values.len() as f64,
+        &format!("{field_name} mean is not finite"),
+    )
+}
+
+fn quantity_percent(value: f64) -> ComputeValue {
+    ComputeValue::Quantity(Quantity {
+        value,
+        unit: "%".to_string(),
+        uncertainty: None,
+    })
+}
+
+fn flat_ratio(region_median: f64, center_median: f64) -> f64 {
+    if center_median > 0.0 {
+        checked_finite(
+            region_median / center_median * 100.0,
+            "flat ratio is not finite",
+        )
+        .unwrap_or(0.0)
+    } else {
+        0.0
+    }
+}
+
+fn image_flat_measure(
+    input: &BTreeMap<String, ComputeValue>,
+) -> Result<BTreeMap<String, ComputeValue>, String> {
+    let values = sequence(input.get("pixels").ok_or("missing pixels")?, "pixels")?;
+    let width = integer_parameter(input.get("width").ok_or("missing width")?, "width")?;
+    let height = integer_parameter(input.get("height").ok_or("missing height")?, "height")?;
+    if width < 3 || height < 3 {
+        return Err("flat measurement requires an image of at least 3x3 pixels".to_string());
+    }
+    let edge_band_percent = ratio_percent(
+        input
+            .get("edgeBandPercent")
+            .ok_or("missing edgeBandPercent")?,
+        "edgeBandPercent",
+    )?;
+    if edge_band_percent <= 0.0 || edge_band_percent > FLAT_MAX_EDGE_BAND_PERCENT {
+        return Err(format!(
+            "edgeBandPercent must be greater than 0% and at most {FLAT_MAX_EDGE_BAND_PERCENT}%"
+        ));
+    }
+    let ring_inner = input
+        .get("ringInnerPercent")
+        .map(|value| ratio_percent(value, "ringInnerPercent"))
+        .transpose()?;
+    let ring_outer = input
+        .get("ringOuterPercent")
+        .map(|value| ratio_percent(value, "ringOuterPercent"))
+        .transpose()?;
+    if ring_inner.is_some() != ring_outer.is_some() {
+        return Err("ringInnerPercent and ringOuterPercent must be supplied together".to_string());
+    }
+    if let (Some(inner), Some(outer)) = (ring_inner, ring_outer) {
+        if inner >= outer || outer > 100.0 {
+            return Err("ring bounds require 0 <= inner < outer <= 100".to_string());
+        }
+    }
+    let metadata_complete = flag(
+        input
+            .get("metadataComplete")
+            .ok_or("missing metadataComplete")?,
+        "metadataComplete",
+    )?;
+    let source_kind = text(
+        input.get("sourceKind").ok_or("missing sourceKind")?,
+        "sourceKind",
+    )?;
+    let (pixels, unit) = materialize_pixels(values, width, height)?;
+    let scalar: Vec<f64> = finite_values(&pixels, "pixels")?;
+    let clip_high = input
+        .get("clipHigh")
+        .map(|value| convert_quantity(&quantity(value, "clipHigh")?, &unit))
+        .transpose()?;
+    let clip_low = input
+        .get("clipLow")
+        .map(|value| convert_quantity(&quantity(value, "clipLow")?, &unit))
+        .transpose()?;
+
+    let edge_x =
+        ((width as f64 * edge_band_percent / 100.0).round() as usize).clamp(1, (width / 3).max(1));
+    let edge_y = ((height as f64 * edge_band_percent / 100.0).round() as usize)
+        .clamp(1, (height / 3).max(1));
+    let center_x_start = width / 4;
+    let center_x_end = width - center_x_start;
+    let center_y_start = height / 4;
+    let center_y_end = height - center_y_start;
+
+    let mut center = Vec::new();
+    let mut left = Vec::new();
+    let mut right = Vec::new();
+    let mut top = Vec::new();
+    let mut bottom = Vec::new();
+    let mut top_left = Vec::new();
+    let mut top_right = Vec::new();
+    let mut bottom_left = Vec::new();
+    let mut bottom_right = Vec::new();
+    let mut ring = Vec::new();
+    let half_extent = (width.min(height) as f64) / 2.0;
+
+    for row in 0..height {
+        for column in 0..width {
+            let value = scalar[row * width + column];
+            if column >= center_x_start
+                && column < center_x_end
+                && row >= center_y_start
+                && row < center_y_end
+            {
+                center.push(value);
+            }
+            let in_left_corner = column < edge_x && row < edge_y;
+            let in_right_corner = column >= width - edge_x && row < edge_y;
+            let in_bottom_left_corner = column < edge_x && row >= height - edge_y;
+            let in_bottom_right_corner = column >= width - edge_x && row >= height - edge_y;
+            if in_left_corner {
+                top_left.push(value);
+            } else if in_right_corner {
+                top_right.push(value);
+            } else if in_bottom_left_corner {
+                bottom_left.push(value);
+            } else if in_bottom_right_corner {
+                bottom_right.push(value);
+            } else if column < edge_x {
+                left.push(value);
+            } else if column >= width - edge_x {
+                right.push(value);
+            } else if row < edge_y {
+                top.push(value);
+            } else if row >= height - edge_y {
+                bottom.push(value);
+            }
+            if let (Some(inner), Some(outer)) = (ring_inner, ring_outer) {
+                let dx = (column as f64 + 0.5 - width as f64 / 2.0) / half_extent;
+                let dy = (row as f64 + 0.5 - height as f64 / 2.0) / half_extent;
+                let radius_percent = (dx * dx + dy * dy).sqrt() * 100.0;
+                if radius_percent >= inner && radius_percent < outer {
+                    ring.push(value);
+                }
+            }
+        }
+    }
+    if ring_inner.is_some() && ring.is_empty() {
+        return Err("ring region contains no pixels".to_string());
+    }
+
+    let center_median = median_of(center, "center region")?;
+    let left_ratio = flat_ratio(median_of(left, "left edge")?, center_median);
+    let right_ratio = flat_ratio(median_of(right, "right edge")?, center_median);
+    let top_ratio = flat_ratio(median_of(top, "top edge")?, center_median);
+    let bottom_ratio = flat_ratio(median_of(bottom, "bottom edge")?, center_median);
+    let top_left_ratio = flat_ratio(median_of(top_left, "top-left corner")?, center_median);
+    let top_right_ratio = flat_ratio(median_of(top_right, "top-right corner")?, center_median);
+    let bottom_left_ratio =
+        flat_ratio(median_of(bottom_left, "bottom-left corner")?, center_median);
+    let bottom_right_ratio = flat_ratio(
+        median_of(bottom_right, "bottom-right corner")?,
+        center_median,
+    );
+    let edges = [left_ratio, right_ratio, top_ratio, bottom_ratio];
+    let corners = [
+        top_left_ratio,
+        top_right_ratio,
+        bottom_left_ratio,
+        bottom_right_ratio,
+    ];
+    let edges_mean = edges.iter().sum::<f64>() / edges.len() as f64;
+    let edge_minimum = edges.iter().copied().fold(f64::INFINITY, f64::min);
+    let corners_mean = corners.iter().sum::<f64>() / corners.len() as f64;
+    let corner_minimum = corners.iter().copied().fold(f64::INFINITY, f64::min);
+    let ring_ratio = if ring.is_empty() {
+        None
+    } else {
+        Some(flat_ratio(median_of(ring, "ring region")?, center_median))
+    };
+
+    let minimum = scalar.iter().copied().fold(f64::INFINITY, f64::min);
+    let maximum = scalar.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let mean = mean_of(&scalar, "pixels")?;
+    let total = scalar.len() as f64;
+    let saturated_fraction = clip_high.as_ref().map(|limit| {
+        let count = scalar.iter().filter(|value| **value >= limit.value).count() as f64;
+        checked_finite(count / total * 100.0, "saturated fraction is not finite").unwrap_or(0.0)
+    });
+    let low_clipped_fraction = clip_low.as_ref().map(|limit| {
+        let count = scalar.iter().filter(|value| **value <= limit.value).count() as f64;
+        checked_finite(count / total * 100.0, "low clipped fraction is not finite").unwrap_or(0.0)
+    });
+    let raw_quantity = |value: f64| {
+        ComputeValue::Quantity(Quantity {
+            value,
+            unit: unit.clone(),
+            uncertainty: None,
+        })
+    };
+    let mut output = BTreeMap::from([
+        (
+            "sourceKind".to_string(),
+            ComputeValue::Text(source_kind.to_string()),
+        ),
+        (
+            "metadataComplete".to_string(),
+            ComputeValue::Flag(metadata_complete),
+        ),
+        (
+            "width".to_string(),
+            ComputeValue::Quantity(Quantity {
+                value: width as f64,
+                unit: "count".to_string(),
+                uncertainty: None,
+            }),
+        ),
+        (
+            "height".to_string(),
+            ComputeValue::Quantity(Quantity {
+                value: height as f64,
+                unit: "count".to_string(),
+                uncertainty: None,
+            }),
+        ),
+        (
+            "pixelCount".to_string(),
+            ComputeValue::Quantity(Quantity {
+                value: total,
+                unit: "count".to_string(),
+                uncertainty: None,
+            }),
+        ),
+        ("min".to_string(), raw_quantity(minimum)),
+        ("mean".to_string(), raw_quantity(mean)),
+        ("max".to_string(), raw_quantity(maximum)),
+        ("centerMedian".to_string(), raw_quantity(center_median)),
+        ("leftRatio".to_string(), quantity_percent(left_ratio)),
+        ("rightRatio".to_string(), quantity_percent(right_ratio)),
+        ("topRatio".to_string(), quantity_percent(top_ratio)),
+        ("bottomRatio".to_string(), quantity_percent(bottom_ratio)),
+        ("edgesMeanRatio".to_string(), quantity_percent(edges_mean)),
+        (
+            "edgeMinimumRatio".to_string(),
+            quantity_percent(edge_minimum),
+        ),
+        ("topLeftRatio".to_string(), quantity_percent(top_left_ratio)),
+        (
+            "topRightRatio".to_string(),
+            quantity_percent(top_right_ratio),
+        ),
+        (
+            "bottomLeftRatio".to_string(),
+            quantity_percent(bottom_left_ratio),
+        ),
+        (
+            "bottomRightRatio".to_string(),
+            quantity_percent(bottom_right_ratio),
+        ),
+        (
+            "cornersMeanRatio".to_string(),
+            quantity_percent(corners_mean),
+        ),
+        (
+            "cornerMinimumRatio".to_string(),
+            quantity_percent(corner_minimum),
+        ),
+        (
+            "saturationKnown".to_string(),
+            ComputeValue::Flag(saturated_fraction.is_some()),
+        ),
+        (
+            "lowClipKnown".to_string(),
+            ComputeValue::Flag(low_clipped_fraction.is_some()),
+        ),
+    ]);
+    if let Some(value) = ring_ratio {
+        output.insert("ringRatio".to_string(), quantity_percent(value));
+    }
+    if let Some(value) = saturated_fraction {
+        output.insert("saturatedFraction".to_string(), quantity_percent(value));
+    }
+    if let Some(value) = low_clipped_fraction {
+        output.insert("lowClippedFraction".to_string(), quantity_percent(value));
+    }
+    Ok(BTreeMap::from([(
+        "measurement".to_string(),
+        ComputeValue::Record(output),
+    )]))
+}
+
+fn flat_finding(
+    code: &str,
+    verdict: &str,
+    measured: Option<f64>,
+    limit: Option<f64>,
+) -> ComputeValue {
+    let mut fields = BTreeMap::from([
+        ("code".to_string(), ComputeValue::Text(code.to_string())),
+        (
+            "verdict".to_string(),
+            ComputeValue::Text(verdict.to_string()),
+        ),
+    ]);
+    if let Some(value) = measured {
+        fields.insert("measured".to_string(), quantity_percent(value));
+    }
+    if let Some(value) = limit {
+        fields.insert("limit".to_string(), quantity_percent(value));
+    }
+    ComputeValue::Record(fields)
+}
+
+fn flat_policy_assess(
+    input: &BTreeMap<String, ComputeValue>,
+) -> Result<BTreeMap<String, ComputeValue>, String> {
+    let measurement = record(
+        input.get("measurement").ok_or("missing measurement")?,
+        "measurement",
+    )?;
+    let standard_id = text(
+        input.get("standardId").ok_or("missing standardId")?,
+        "standardId",
+    )?;
+    let standard_version = integer_parameter(
+        input
+            .get("standardVersion")
+            .ok_or("missing standardVersion")?,
+        "standardVersion",
+    )?;
+    if standard_id != FLAT_STANDARD_ID || standard_version != FLAT_STANDARD_VERSION {
+        return Err(format!(
+            "unknown flat standard {standard_id}@{standard_version}"
+        ));
+    }
+    let center_median = quantity(
+        measurement
+            .get("centerMedian")
+            .ok_or("measurement lacks centerMedian")?,
+        "measurement.centerMedian",
+    )?;
+    let metadata_complete = flag(
+        measurement
+            .get("metadataComplete")
+            .ok_or("measurement lacks metadataComplete")?,
+        "measurement.metadataComplete",
+    )?;
+    let saturation_known = flag(
+        measurement
+            .get("saturationKnown")
+            .ok_or("measurement lacks saturationKnown")?,
+        "measurement.saturationKnown",
+    )?;
+    let edge_minimum = signal_ratio_percent(
+        measurement
+            .get("edgeMinimumRatio")
+            .ok_or("measurement lacks edgeMinimumRatio")?,
+        "measurement.edgeMinimumRatio",
+    )?;
+    let corner_minimum = signal_ratio_percent(
+        measurement
+            .get("cornerMinimumRatio")
+            .ok_or("measurement lacks cornerMinimumRatio")?,
+        "measurement.cornerMinimumRatio",
+    )?;
+    let low_clip_known = flag(
+        measurement
+            .get("lowClipKnown")
+            .ok_or("measurement lacks lowClipKnown")?,
+        "measurement.lowClipKnown",
+    )?;
+
+    let mut findings = Vec::new();
+    let signal_verdict = if center_median.value > 0.0 {
+        "PASS"
+    } else {
+        "FAIL"
+    };
+    findings.push(flat_finding("signal", signal_verdict, None, None));
+    findings.push(flat_finding(
+        "metadata",
+        if metadata_complete {
+            "PASS"
+        } else {
+            "INSUFFICIENT_EVIDENCE"
+        },
+        None,
+        None,
+    ));
+    if saturation_known {
+        let saturated = ratio_percent(
+            measurement
+                .get("saturatedFraction")
+                .ok_or("saturated measurement lacks saturatedFraction")?,
+            "measurement.saturatedFraction",
+        )?;
+        findings.push(flat_finding(
+            "saturation",
+            if saturated <= FLAT_MAX_SATURATED_PERCENT {
+                "PASS"
+            } else {
+                "FAIL"
+            },
+            Some(saturated),
+            Some(FLAT_MAX_SATURATED_PERCENT),
+        ));
+    } else {
+        findings.push(flat_finding(
+            "saturation",
+            "INSUFFICIENT_EVIDENCE",
+            None,
+            Some(FLAT_MAX_SATURATED_PERCENT),
+        ));
+    }
+    if low_clip_known {
+        let low_clipped = ratio_percent(
+            measurement
+                .get("lowClippedFraction")
+                .ok_or("low-clipped measurement lacks lowClippedFraction")?,
+            "measurement.lowClippedFraction",
+        )?;
+        findings.push(flat_finding(
+            "lowClipping",
+            if low_clipped <= FLAT_MAX_LOW_CLIPPED_PERCENT {
+                "PASS"
+            } else {
+                "FAIL"
+            },
+            Some(low_clipped),
+            Some(FLAT_MAX_LOW_CLIPPED_PERCENT),
+        ));
+    } else {
+        findings.push(flat_finding(
+            "lowClipping",
+            "NOT_EVALUATED",
+            None,
+            Some(FLAT_MAX_LOW_CLIPPED_PERCENT),
+        ));
+    }
+    findings.push(flat_finding(
+        "edges",
+        if edge_minimum >= FLAT_MIN_EDGE_RATIO_PERCENT {
+            "PASS"
+        } else {
+            "FAIL"
+        },
+        Some(edge_minimum),
+        Some(FLAT_MIN_EDGE_RATIO_PERCENT),
+    ));
+    findings.push(flat_finding(
+        "corners",
+        if corner_minimum >= FLAT_MIN_CORNER_RATIO_PERCENT {
+            "PASS"
+        } else {
+            "FAIL"
+        },
+        Some(corner_minimum),
+        Some(FLAT_MIN_CORNER_RATIO_PERCENT),
+    ));
+    if let Some(raw_ring) = measurement.get("ringRatio") {
+        let ring = signal_ratio_percent(raw_ring, "measurement.ringRatio")?;
+        findings.push(flat_finding(
+            "ring",
+            if ring >= FLAT_MIN_RING_RATIO_PERCENT {
+                "PASS"
+            } else {
+                "FAIL"
+            },
+            Some(ring),
+            Some(FLAT_MIN_RING_RATIO_PERCENT),
+        ));
+    } else {
+        findings.push(flat_finding(
+            "ring",
+            "NOT_EVALUATED",
+            None,
+            Some(FLAT_MIN_RING_RATIO_PERCENT),
+        ));
+    }
+    let verdict = if findings.iter().any(|finding| {
+        matches!(finding, ComputeValue::Record(fields) if matches!(fields.get("verdict"), Some(ComputeValue::Text(value)) if value == "FAIL"))
+    }) {
+        "FAIL"
+    } else if findings.iter().any(|finding| {
+        matches!(finding, ComputeValue::Record(fields) if matches!(fields.get("verdict"), Some(ComputeValue::Text(value)) if value == "INSUFFICIENT_EVIDENCE"))
+    }) {
+        "INSUFFICIENT_EVIDENCE"
+    } else {
+        "PASS"
+    };
+    Ok(BTreeMap::from([
+        (
+            "standardId".to_string(),
+            ComputeValue::Text(standard_id.to_string()),
+        ),
+        (
+            "standardVersion".to_string(),
+            ComputeValue::Quantity(Quantity {
+                value: standard_version as f64,
+                unit: "count".to_string(),
+                uncertainty: None,
+            }),
+        ),
+        (
+            "verdict".to_string(),
+            ComputeValue::Text(verdict.to_string()),
+        ),
+        ("findings".to_string(), ComputeValue::Sequence(findings)),
+    ]))
 }
 
 pub(crate) fn registry(_input: &Value) -> Result<Value, String> {
@@ -2539,5 +3233,273 @@ mod tests {
                 .unwrap_err()
                 .contains("out of bounds")
         );
+    }
+
+    fn synthetic_flat_pixels() -> (Vec<Value>, usize, usize) {
+        let (width, height) = (10usize, 10usize);
+        let mut pixels = Vec::with_capacity(width * height);
+        for row in 0..height {
+            for column in 0..width {
+                let mut value = 100.0;
+                let border = row == 0 || column == 0 || row == height - 1 || column == width - 1;
+                if border {
+                    value = 80.0;
+                }
+                let corner =
+                    (row == 0 || row == height - 1) && (column == 0 || column == width - 1);
+                if corner {
+                    value = 60.0;
+                }
+                if row == 0 && column == 0 {
+                    value = 110.0;
+                }
+                pixels.push(quantity_json(value, "adu"));
+            }
+        }
+        (pixels, width, height)
+    }
+
+    fn flat_measure_request(clip_high: Option<f64>, metadata: bool) -> Value {
+        let (pixels, width, height) = synthetic_flat_pixels();
+        let mut inputs = serde_json::Map::from_iter([
+            ("pixels".to_string(), json!({"parameter": "pixels"})),
+            (
+                "width".to_string(),
+                json!({"literal": count_json(width as u64)}),
+            ),
+            (
+                "height".to_string(),
+                json!({"literal": count_json(height as u64)}),
+            ),
+            (
+                "edgeBandPercent".to_string(),
+                json!({"literal": quantity_json(10.0, "%")}),
+            ),
+            (
+                "ringInnerPercent".to_string(),
+                json!({"literal": quantity_json(30.0, "%")}),
+            ),
+            (
+                "ringOuterPercent".to_string(),
+                json!({"literal": quantity_json(50.0, "%")}),
+            ),
+            (
+                "metadataComplete".to_string(),
+                json!({"literal": flag_json(metadata)}),
+            ),
+            (
+                "sourceKind".to_string(),
+                json!({"literal": text_json("MASTER_FLAT")}),
+            ),
+        ]);
+        if let Some(level) = clip_high {
+            inputs.insert(
+                "clipHigh".to_string(),
+                json!({"literal": quantity_json(level, "adu")}),
+            );
+        }
+        json!({
+            "plan": {
+                "outputNodeId": "measure",
+                "nodes": [{
+                    "nodeId": "measure",
+                    "kernelId": "image.flat.measure",
+                    "version": 1,
+                    "inputs": inputs,
+                }]
+            },
+            "parameters": {
+                "pixels": {"kind": "sequence", "values": pixels}
+            },
+            "budget": {
+                "maxInputItems": 5000,
+                "maxOperations": 20000,
+                "maxMemoryBytes": 5000000,
+                "maxDurationMillis": 5000
+            }
+        })
+    }
+
+    fn flat_policy_request(measurement: Value) -> Value {
+        json!({
+            "plan": {
+                "outputNodeId": "policy",
+                "nodes": [{
+                    "nodeId": "policy",
+                    "kernelId": "flat.policy.assess",
+                    "version": 1,
+                    "inputs": {
+                        "measurement": {"literal": measurement},
+                        "standardId": {"literal": text_json("indigo.flat.illumination")},
+                        "standardVersion": {"literal": count_json(1)},
+                    },
+                }],
+            },
+        })
+    }
+
+    #[test]
+    fn flat_measurement_reports_geometry_ratios_clipping_and_units() {
+        let measured = execute(&flat_measure_request(Some(105.0), true)).unwrap();
+        let measurement = &measured["value"]["fields"]["measurement"]["fields"];
+        assert_eq!(measurement["sourceKind"]["value"], "MASTER_FLAT");
+        assert_eq!(measurement["centerMedian"]["value"], 100.0);
+        assert_eq!(measurement["centerMedian"]["unit"], "adu");
+        assert_eq!(measurement["edgeMinimumRatio"]["value"], 80.0);
+        assert_eq!(measurement["edgeMinimumRatio"]["unit"], "%");
+        assert_eq!(measurement["cornerMinimumRatio"]["value"], 60.0);
+        assert!((measurement["ringRatio"]["value"].as_f64().unwrap() - 100.0).abs() < 1e-9);
+        assert_eq!(measurement["saturationKnown"]["value"], true);
+        assert!((measurement["saturatedFraction"]["value"].as_f64().unwrap() - 1.0).abs() < 1e-9);
+
+        let policy = execute(&json!({
+            "plan": {
+                "outputNodeId": "policy",
+                "nodes": [
+                    {
+                        "nodeId": "measure",
+                        "kernelId": "image.flat.measure",
+                        "version": 1,
+                        "inputs": flat_measure_request(Some(105.0), true)["plan"]["nodes"][0]["inputs"].clone(),
+                    },
+                    {
+                        "nodeId": "policy",
+                        "kernelId": "flat.policy.assess",
+                        "version": 1,
+                        "inputs": {
+                            "measurement": {"node": {"nodeId": "measure", "field": "measurement"}},
+                            "standardId": {"literal": text_json("indigo.flat.illumination")},
+                            "standardVersion": {"literal": count_json(1)},
+                        },
+                    },
+                ],
+            },
+            "parameters": flat_measure_request(None, true)["parameters"].clone(),
+            "budget": {
+                "maxInputItems": 5000,
+                "maxOperations": 20000,
+                "maxMemoryBytes": 5000000,
+                "maxDurationMillis": 5000
+            }
+        }))
+        .unwrap();
+        assert_eq!(policy["basis"], "policyVerdict");
+        assert_eq!(policy["value"]["fields"]["verdict"]["value"], "PASS");
+        let findings = policy["value"]["fields"]["findings"]["values"]
+            .as_array()
+            .unwrap();
+        assert_eq!(findings.len(), 7);
+    }
+
+    #[test]
+    fn flat_policy_fails_vignetting_and_requires_saturation_and_metadata_evidence() {
+        let failing_measure = execute(&flat_measure_request(Some(100.0), true)).unwrap();
+        let assess = |measurement: Value, metadata_override: Option<bool>| {
+            let mut fields = measurement["value"]["fields"]["measurement"]["fields"].clone();
+            if let Some(metadata) = metadata_override {
+                fields["metadataComplete"] = flag_json(metadata);
+            }
+            execute(&json!({
+                "plan": {
+                    "outputNodeId": "policy",
+                    "nodes": [{
+                        "nodeId": "policy",
+                        "kernelId": "flat.policy.assess",
+                        "version": 1,
+                        "inputs": {
+                            "measurement": {"literal": record_json(fields)},
+                            "standardId": {"literal": text_json("indigo.flat.illumination")},
+                            "standardVersion": {"literal": count_json(1)},
+                        },
+                    }],
+                }
+            }))
+            .unwrap()
+        };
+        let failed = assess(failing_measure, None);
+        assert_eq!(failed["value"]["fields"]["verdict"]["value"], "FAIL");
+
+        let passing = execute(&flat_measure_request(Some(105.0), true)).unwrap();
+        let no_metadata = assess(passing, Some(false));
+        assert_eq!(
+            no_metadata["value"]["fields"]["verdict"]["value"],
+            "INSUFFICIENT_EVIDENCE"
+        );
+
+        let missing_saturation = execute(&flat_measure_request(None, true)).unwrap();
+        let insufficient = assess(missing_saturation, None);
+        assert_eq!(
+            insufficient["value"]["fields"]["verdict"]["value"],
+            "INSUFFICIENT_EVIDENCE"
+        );
+    }
+
+    #[test]
+    fn flat_policy_accepts_signal_ratios_above_one_hundred_percent() {
+        let measured = execute(&flat_measure_request(Some(105.0), true)).unwrap();
+        let mut fields = measured["value"]["fields"]["measurement"]["fields"].clone();
+        assert!((fields["topLeftRatio"]["value"].as_f64().unwrap() - 110.0).abs() < 1e-9);
+        fields["edgeMinimumRatio"] = quantity_json(125.0, "%");
+        fields["cornerMinimumRatio"] = quantity_json(115.0, "%");
+        fields["ringRatio"] = quantity_json(105.0, "%");
+
+        let passed = execute(&flat_policy_request(record_json(fields))).unwrap();
+        assert_eq!(passed["value"]["fields"]["verdict"]["value"], "PASS");
+        let findings = passed["value"]["fields"]["findings"]["values"]
+            .as_array()
+            .unwrap();
+        let corners = findings
+            .iter()
+            .find(|finding| finding["fields"]["code"]["value"] == "corners")
+            .unwrap();
+        assert!((corners["fields"]["measured"]["value"].as_f64().unwrap() - 115.0).abs() < 1e-9);
+
+        let mut negative = measured["value"]["fields"]["measurement"]["fields"].clone();
+        negative["edgeMinimumRatio"] = quantity_json(-5.0, "%");
+        let failed = execute(&flat_policy_request(record_json(negative))).unwrap();
+        assert_eq!(failed["value"]["fields"]["verdict"]["value"], "FAIL");
+    }
+
+    #[test]
+    fn flat_measurement_rejects_bad_dimensions_ring_units_and_invalid_standard() {
+        let mut request = flat_measure_request(Some(105.0), true);
+        request["plan"]["nodes"][0]["inputs"]["width"] = json!({"literal": count_json(9)});
+        assert!(execute(&request).unwrap_err().contains("does not match"));
+
+        let mut ring = flat_measure_request(Some(105.0), true);
+        ring["plan"]["nodes"][0]["inputs"]
+            .as_object_mut()
+            .unwrap()
+            .remove("ringOuterPercent");
+        assert!(execute(&ring).unwrap_err().contains("supplied together"));
+
+        let mut wrong_standard = flat_measure_request(None, true);
+        wrong_standard["plan"]["nodes"][0]["kernelId"] = json!("flat.policy.assess");
+        assert!(
+            execute(&wrong_standard)
+                .unwrap_err()
+                .contains("unknown input")
+        );
+    }
+
+    #[test]
+    fn flat_policy_rejects_unknown_standard_version() {
+        let measurement = execute(&flat_measure_request(Some(105.0), true)).unwrap();
+        let response = execute(&json!({
+            "plan": {
+                "outputNodeId": "policy",
+                "nodes": [{
+                    "nodeId": "policy",
+                    "kernelId": "flat.policy.assess",
+                    "version": 1,
+                    "inputs": {
+                        "measurement": {"literal": measurement["value"]["fields"]["measurement"].clone()},
+                        "standardId": {"literal": text_json("indigo.flat.illumination")},
+                        "standardVersion": {"literal": count_json(2)},
+                    },
+                }],
+            }
+        }));
+        assert!(response.unwrap_err().contains("unknown flat standard"));
     }
 }

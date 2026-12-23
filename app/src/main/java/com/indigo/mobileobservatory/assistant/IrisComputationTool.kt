@@ -4,6 +4,8 @@ import com.indigo.mobileobservatory.domain.IrisComputeValueJson
 import com.indigo.mobileobservatory.domain.RustObservatoryComputationExecutor
 import com.indigo.mobileobservatory.domain.callObservatoryDomain
 import com.indigo.mobileobservatory.iris.capability.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -11,11 +13,25 @@ import java.time.Clock
 
 /** Tool adapter for registered Rust computations. No formula or implementation is accepted from the model. */
 internal class IrisComputationTool(private val clock: Clock) {
+    private val computeMutex = Mutex()
+    @Volatile
+    private var activeResources: Map<IrisResourceId, IrisResolvedComputationResource> = emptyMap()
+    private val dispatcher = IrisCapabilityDispatcher(
+        modules = emptyList(),
+        nowMillis = clock::millis,
+        planExecutor = RustObservatoryComputationExecutor(
+            resourceResolver = IrisComputationResourceResolver { _, reference ->
+                activeResources[reference.resourceId]
+            },
+            nowMillis = clock::millis,
+        ),
+        cacheTtlMillis = 30_000L,
+    )
 
     fun definitions(): List<IrisTool> = listOf(
         IrisTool(
             "list_computations",
-            "List registered Rust computation kernels plus typed read-only resource schemas and their model binding names.",
+            "List registered Rust computation kernels, versioned Host policies, plus typed read-only resource schemas and their model binding names.",
             schema(),
         ),
         IrisTool(
@@ -74,6 +90,7 @@ internal class IrisComputationTool(private val clock: Clock) {
             JSONObject()
                 .put("kernels", entries)
                 .put("resources", JSONArray(IrisObservatoryResourceModule.definitionsJson()))
+                .put("policies", JSONArray(IrisPolicyCatalog.definitionsJson()))
                 .put("resource_bindings", bindings)
         )
     } catch (_: IllegalStateException) {
@@ -142,6 +159,24 @@ internal class IrisComputationTool(private val clock: Clock) {
                 }
             }
         }
+        if (policy != null) {
+            if (IrisPolicyCatalog.resolveRegistered(policy) == null) {
+                return IrisToolResult(
+                    JSONObject()
+                        .put("error", "iris.computation.unknown_policy")
+                        .put("error_code", IrisCapabilityErrorCode.INVALID_INPUT.name)
+                        .put("field", "policy")
+                )
+            }
+            if (!IrisPolicyCatalog.validatePlan(policy, graph)) {
+                return IrisToolResult(
+                    JSONObject()
+                        .put("error", "iris.computation.policy_mismatch")
+                        .put("error_code", IrisCapabilityErrorCode.INVALID_INPUT.name)
+                        .put("field", "plan.outputNodeId")
+                )
+            }
+        }
         val snapshotsByName = linkedMapOf<String, IrisResolvedComputationResource>()
         if (DRAFT_RESOURCE_NAME in requestedResources && previousDraft != null) {
             val draftValue = draftValue(previousDraft)
@@ -156,51 +191,47 @@ internal class IrisComputationTool(private val clock: Clock) {
         val resourceIdsByName = snapshotsByName.keys.associateWith { name ->
             if (name == DRAFT_RESOURCE_NAME) DRAFT_RESOURCE_ID else LIVE_RESOURCE_IDS.getValue(name)
         }
-        val resources = resourceIdsByName.mapValues { (_, id) -> IrisResourceRef(id) }
+        val resources = resourceIdsByName.mapValues { (name, id) ->
+            IrisResourceRef(id, expectedRevision = snapshotsByName.getValue(name).revision)
+        }
         val snapshotsById = snapshotsByName.entries.associate { (name, snapshot) -> resourceIdsByName.getValue(name) to snapshot }
-        val resolver = IrisComputationResourceResolver { _, reference -> snapshotsById[reference.resourceId] }
-        val dispatcher = IrisCapabilityDispatcher(
-            modules = emptyList(),
-            nowMillis = clock::millis,
-            planExecutor = RustObservatoryComputationExecutor(
-                resourceResolver = resolver,
-                nowMillis = clock::millis,
-            ),
-        )
-        val now = clock.millis().coerceAtLeast(0L)
-        val context = IrisCallContext(
-            surface = IrisSurface.ANDROID_HOST,
-            authority = IrisAuthority.HOST,
-            scopeKey = "android-host-tool",
-            sessionRevision = now,
-            requestId = "iris-compute-$now",
-        )
-        val outcome = dispatcher.compute(
-            IrisComputeRequest(
-                invocation = IrisComputeInvocation.Plan(
-                    IrisComputePlanInvocation(
-                        graph = graph,
-                        parameters = parameters,
-                        resources = resources,
-                        policy = policy,
-                        budget = budget,
-                    )
-                )
-            ),
-            context,
-        )
-        return when (outcome) {
-            is IrisOutcome.Failure -> IrisToolResult(
-                JSONObject()
-                    .put("error", outcome.error.messageKey)
-                    .put("error_code", outcome.error.code.name)
-                    .apply { outcome.error.field?.let { put("field", it) } }
+        return computeMutex.withLock {
+            activeResources = snapshotsById
+            val now = clock.millis().coerceAtLeast(0L)
+            val context = IrisCallContext(
+                surface = IrisSurface.ANDROID_HOST,
+                authority = IrisAuthority.HOST,
+                scopeKey = "android-host-tool",
+                sessionRevision = now,
+                requestId = "iris-compute-$now",
             )
-            is IrisOutcome.Success -> when (val result = outcome.value) {
-                is IrisComputeResult.Accepted -> IrisToolResult(
-                    JSONObject().put("error", "iris.computation.async_plan_unavailable").put("error_code", IrisCapabilityErrorCode.UNAVAILABLE.name)
+            val outcome = dispatcher.compute(
+                IrisComputeRequest(
+                    invocation = IrisComputeInvocation.Plan(
+                        IrisComputePlanInvocation(
+                            graph = graph,
+                            parameters = parameters,
+                            resources = resources,
+                            policy = policy,
+                            budget = budget,
+                        )
+                    )
+                ),
+                context,
+            )
+            when (outcome) {
+                is IrisOutcome.Failure -> IrisToolResult(
+                    JSONObject()
+                        .put("error", outcome.error.messageKey)
+                        .put("error_code", outcome.error.code.name)
+                        .apply { outcome.error.field?.let { put("field", it) } }
                 )
-                is IrisComputeResult.Completed -> IrisToolResult(encodeCompleted(result))
+                is IrisOutcome.Success -> when (val result = outcome.value) {
+                    is IrisComputeResult.Accepted -> IrisToolResult(
+                        JSONObject().put("error", "iris.computation.async_plan_unavailable").put("error_code", IrisCapabilityErrorCode.UNAVAILABLE.name)
+                    )
+                    is IrisComputeResult.Completed -> IrisToolResult(encodeCompleted(result))
+                }
             }
         }
     }

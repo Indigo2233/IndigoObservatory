@@ -8,32 +8,65 @@ import kotlinx.serialization.json.put
 
 object IrisObservatoryResourceIds {
     val CURRENT_DRAFT = IrisResourceId("iris.sequence.draft.current")
+    val SKY_STATE = IrisResourceId("iris.sky.state")
     val CAPTURE_STATE = IrisResourceId("iris.capture.state")
+    val EQUIPMENT_STATE = IrisResourceId("iris.equipment.state")
+    val ENVIRONMENT_STATE = IrisResourceId("iris.environment.state")
     val REMOTE_STATE = IrisResourceId("iris.remote.state")
     val SEQUENCE_STATE = IrisResourceId("iris.sequence.runtime")
     val GUIDING_STATE = IrisResourceId("iris.guide.state")
     val STACKING_STATE = IrisResourceId("iris.stacking.state")
     val MOUNT_STATE = IrisResourceId("iris.mount.state")
+    val SOLAR_SCAN_STATE = IrisResourceId("iris.solar.scan")
+    val PLATE_SOLVE_STATE = IrisResourceId("iris.plateSolve.state")
 }
 
 /** Built-in read-only resources that `compute` can resolve without model-supplied handles. */
 object IrisObservatoryResourceModule {
     const val CURRENT_DRAFT_BINDING = "current_draft"
+    const val SKY_STATE_BINDING = "current_sky"
     const val CAPTURE_STATE_BINDING = "current_capture"
+    const val EQUIPMENT_STATE_BINDING = "current_equipment"
+    const val ENVIRONMENT_STATE_BINDING = "current_environment"
     const val REMOTE_STATE_BINDING = "current_remote"
     const val SEQUENCE_STATE_BINDING = "current_sequence"
     const val GUIDING_STATE_BINDING = "current_guiding"
     const val STACKING_STATE_BINDING = "current_stacking"
     const val MOUNT_STATE_BINDING = "current_mount"
+    const val SOLAR_SCAN_STATE_BINDING = "current_solar_scan"
+    const val PLATE_SOLVE_STATE_BINDING = "current_plate_solve"
 
     val bindingAliases: Map<String, IrisResourceId> = mapOf(
         CURRENT_DRAFT_BINDING to IrisObservatoryResourceIds.CURRENT_DRAFT,
+        SKY_STATE_BINDING to IrisObservatoryResourceIds.SKY_STATE,
         CAPTURE_STATE_BINDING to IrisObservatoryResourceIds.CAPTURE_STATE,
+        EQUIPMENT_STATE_BINDING to IrisObservatoryResourceIds.EQUIPMENT_STATE,
+        ENVIRONMENT_STATE_BINDING to IrisObservatoryResourceIds.ENVIRONMENT_STATE,
         REMOTE_STATE_BINDING to IrisObservatoryResourceIds.REMOTE_STATE,
         SEQUENCE_STATE_BINDING to IrisObservatoryResourceIds.SEQUENCE_STATE,
         GUIDING_STATE_BINDING to IrisObservatoryResourceIds.GUIDING_STATE,
         STACKING_STATE_BINDING to IrisObservatoryResourceIds.STACKING_STATE,
         MOUNT_STATE_BINDING to IrisObservatoryResourceIds.MOUNT_STATE,
+        SOLAR_SCAN_STATE_BINDING to IrisObservatoryResourceIds.SOLAR_SCAN_STATE,
+        PLATE_SOLVE_STATE_BINDING to IrisObservatoryResourceIds.PLATE_SOLVE_STATE,
+    )
+
+    private val hostSurfaces = setOf(IrisSurface.ANDROID_HOST)
+    private val sharedSurfaces = setOf(
+        IrisSurface.ANDROID_HOST,
+        IrisSurface.ANDROID_REMOTE,
+        IrisSurface.WEB_REMOTE,
+    )
+    private val connectionStates = arrayOf("connected", "connecting", "disconnected", "enumerating", "error")
+    private val mountConnectionStates = arrayOf("connected", "connecting", "disconnected", "error")
+    private val trackingRates = arrayOf("OFF", "SIDEREAL", "SOLAR", "LUNAR")
+    private val precisionGotoPhases = arrayOf(
+        "IDLE", "SLEWING", "SETTLING", "CAPTURING", "SOLVING", "SYNCING", "CORRECTING",
+        "SUCCEEDED", "CANCELLED", "FAILED",
+    )
+    private val solarPhases = arrayOf(
+        "IDLE", "PREFLIGHT", "ANALYZING", "MOVING_TO_START", "RECORDING", "SETTLING",
+        "RECONSTRUCTING", "COMMITTING", "COMPLETED", "STOPPING", "CANCELLED", "FAILED",
     )
 
     val descriptors: List<IrisResourceDescriptor> = listOf(
@@ -42,7 +75,7 @@ object IrisObservatoryResourceModule {
             version = IrisCapabilityVersion(1, 0),
             labelKey = "iris.resource.current-draft.label",
             descriptionKey = "iris.resource.current-draft.description",
-            surfaces = setOf(IrisSurface.ANDROID_HOST),
+            surfaces = hostSurfaces,
             minimumAccess = IrisAccessLevel.CONTROL,
             sourceKey = "iris.conversation.draft",
             type = record(
@@ -53,11 +86,30 @@ object IrisObservatoryResourceModule {
             validityMillis = 0L,
         ),
         IrisResourceDescriptor(
+            id = IrisObservatoryResourceIds.SKY_STATE,
+            version = IrisCapabilityVersion(1, 0),
+            labelKey = "iris.resource.sky-state.label",
+            descriptionKey = "iris.resource.sky-state.description",
+            surfaces = sharedSurfaces,
+            minimumAccess = IrisAccessLevel.CONTROL,
+            sourceKey = "iris.sky.state",
+            type = record(
+                required("imageType", text(16, "LIGHT", "BIAS", "DARK", "FLAT")),
+                optional("captureTarget", text(64)),
+                required("cameraConnected", IrisTypeSpec.Flag),
+                optional("mountTrackingEnabled", IrisTypeSpec.Flag),
+                optional("mountTrackingRate", text(16, *trackingRates)),
+                required("precisionGotoActive", IrisTypeSpec.Flag),
+                optional("precisionGotoPhase", text(16, *precisionGotoPhases)),
+            ),
+            validityMillis = 1_000L,
+        ),
+        IrisResourceDescriptor(
             id = IrisObservatoryResourceIds.CAPTURE_STATE,
             version = IrisCapabilityVersion(1, 0),
             labelKey = "iris.resource.capture-state.label",
             descriptionKey = "iris.resource.capture-state.description",
-            surfaces = setOf(IrisSurface.ANDROID_HOST),
+            surfaces = sharedSurfaces,
             minimumAccess = IrisAccessLevel.CONTROL,
             sourceKey = "iris.camera.state",
             type = record(
@@ -83,11 +135,70 @@ object IrisObservatoryResourceModule {
             validityMillis = 1_000L,
         ),
         IrisResourceDescriptor(
+            id = IrisObservatoryResourceIds.EQUIPMENT_STATE,
+            version = IrisCapabilityVersion(1, 0),
+            labelKey = "iris.resource.equipment-state.label",
+            descriptionKey = "iris.resource.equipment-state.description",
+            surfaces = sharedSurfaces,
+            minimumAccess = IrisAccessLevel.CONTROL,
+            sourceKey = "iris.equipment.state",
+            type = record(
+                required("cameraStatus", text(16, *connectionStates)),
+                required("guideCameraStatus", text(16, *connectionStates)),
+                required("mountStatus", text(16, *mountConnectionStates)),
+                required("filterWheelConnected", IrisTypeSpec.Flag),
+                required("filterWheelMoving", IrisTypeSpec.Flag),
+                optional("filterWheelPosition", quantity("count", setOf("count"), "count")),
+                required("focuserConnected", IrisTypeSpec.Flag),
+                required("focuserMoving", IrisTypeSpec.Flag),
+                optional("focuserPosition", quantity("count", setOf("count"), "count")),
+                optional("focuserTemperatureC", quantity("temperature", setOf("degC"), "degC")),
+                required("coverConnected", IrisTypeSpec.Flag),
+                optional("coverState", text(16, "NOT_PRESENT", "CLOSED", "MOVING", "OPEN", "UNKNOWN", "ERROR")),
+                optional("calibratorState", text(16, "NOT_PRESENT", "OFF", "NOT_READY", "READY", "UNKNOWN", "ERROR")),
+                optional("calibratorBrightness", quantity("count", setOf("count"), "count")),
+                required("rotatorConnected", IrisTypeSpec.Flag),
+                required("rotatorMoving", IrisTypeSpec.Flag),
+                optional("rotatorAngleDeg", quantity("angle", setOf("deg"), "deg")),
+                optional("rotatorPositionSteps", quantity("count", setOf("count"), "count")),
+                required("powerBoxConnected", IrisTypeSpec.Flag),
+                optional("powerBoxDcOutputs", flagSequence(8)),
+                optional("powerBoxUsbMaster", IrisTypeSpec.Flag),
+                optional("powerBoxUsbOutputs", flagSequence(8)),
+            ),
+            validityMillis = 1_000L,
+        ),
+        IrisResourceDescriptor(
+            id = IrisObservatoryResourceIds.ENVIRONMENT_STATE,
+            version = IrisCapabilityVersion(1, 0),
+            labelKey = "iris.resource.environment-state.label",
+            descriptionKey = "iris.resource.environment-state.description",
+            surfaces = sharedSurfaces,
+            minimumAccess = IrisAccessLevel.CONTROL,
+            sourceKey = "iris.environment.state",
+            type = record(
+                required("coolerOn", IrisTypeSpec.Flag),
+                required("sensorTemperatureC", temperature()),
+                required("targetTemperatureC", temperature()),
+                required("coolingPowerPercent", percent()),
+                optional("ambientTemperatureC", temperature()),
+                optional("humidityPercent", percent()),
+                optional("dewPointC", temperature()),
+                required("heaterSupported", IrisTypeSpec.Flag),
+                required("heaterLevel", count()),
+                required("heaterMaxLevel", count()),
+                required("fanSupported", IrisTypeSpec.Flag),
+                required("fanLevel", count()),
+                required("fanMaxLevel", count()),
+            ),
+            validityMillis = 1_000L,
+        ),
+        IrisResourceDescriptor(
             id = IrisObservatoryResourceIds.REMOTE_STATE,
             version = IrisCapabilityVersion(1, 0),
             labelKey = "iris.resource.remote-state.label",
             descriptionKey = "iris.resource.remote-state.description",
-            surfaces = setOf(IrisSurface.ANDROID_HOST),
+            surfaces = sharedSurfaces,
             minimumAccess = IrisAccessLevel.CONTROL,
             sourceKey = "iris.remote.state",
             type = record(
@@ -116,7 +227,7 @@ object IrisObservatoryResourceModule {
             version = IrisCapabilityVersion(1, 0),
             labelKey = "iris.resource.sequence-state.label",
             descriptionKey = "iris.resource.sequence-state.description",
-            surfaces = setOf(IrisSurface.ANDROID_HOST),
+            surfaces = sharedSurfaces,
             minimumAccess = IrisAccessLevel.CONTROL,
             sourceKey = "iris.sequence.runtime",
             type = record(
@@ -134,7 +245,7 @@ object IrisObservatoryResourceModule {
             version = IrisCapabilityVersion(1, 0),
             labelKey = "iris.resource.guiding-state.label",
             descriptionKey = "iris.resource.guiding-state.description",
-            surfaces = setOf(IrisSurface.ANDROID_HOST),
+            surfaces = sharedSurfaces,
             minimumAccess = IrisAccessLevel.CONTROL,
             sourceKey = "iris.guide.state",
             type = record(
@@ -160,7 +271,7 @@ object IrisObservatoryResourceModule {
             version = IrisCapabilityVersion(1, 0),
             labelKey = "iris.resource.stacking-state.label",
             descriptionKey = "iris.resource.stacking-state.description",
-            surfaces = setOf(IrisSurface.ANDROID_HOST),
+            surfaces = sharedSurfaces,
             minimumAccess = IrisAccessLevel.CONTROL,
             sourceKey = "iris.stacking.state",
             type = record(
@@ -189,7 +300,7 @@ object IrisObservatoryResourceModule {
             version = IrisCapabilityVersion(1, 0),
             labelKey = "iris.resource.mount-state.label",
             descriptionKey = "iris.resource.mount-state.description",
-            surfaces = setOf(IrisSurface.ANDROID_HOST),
+            surfaces = sharedSurfaces,
             minimumAccess = IrisAccessLevel.CONTROL,
             sourceKey = "iris.mount.state",
             type = record(
@@ -207,6 +318,57 @@ object IrisObservatoryResourceModule {
                 required("precisionGotoPhase", text(16, "IDLE", "SLEWING", "SETTLING", "CAPTURING", "SOLVING", "SYNCING", "CORRECTING", "SUCCEEDED", "CANCELLED", "FAILED")),
             ),
             validityMillis = 1_000L,
+        ),
+        IrisResourceDescriptor(
+            id = IrisObservatoryResourceIds.SOLAR_SCAN_STATE,
+            version = IrisCapabilityVersion(1, 0),
+            labelKey = "iris.resource.solar-scan-state.label",
+            descriptionKey = "iris.resource.solar-scan-state.description",
+            surfaces = sharedSurfaces,
+            minimumAccess = IrisAccessLevel.CONTROL,
+            sourceKey = "iris.solar.scan.state",
+            type = record(
+                required("phase", text(24, *solarPhases)),
+                required("busy", IrisTypeSpec.Flag),
+                required("hardwareActive", IrisTypeSpec.Flag),
+                required("mountTesting", IrisTypeSpec.Flag),
+                required("manualTrialPreparing", IrisTypeSpec.Flag),
+                required("manualTrialRecording", IrisTypeSpec.Flag),
+                required("trialMoving", IrisTypeSpec.Flag),
+                required("completedLegs", count()),
+                required("totalLegs", count()),
+                required("currentLeg", count()),
+                required("slitMode", text(16, "OFF", "MONITOR", "AUTO")),
+                required("sourceSelected", IrisTypeSpec.Flag),
+                required("analysisAvailable", IrisTypeSpec.Flag),
+                required("historyAvailable", IrisTypeSpec.Flag),
+                required("lastReconstructionAvailable", IrisTypeSpec.Flag),
+                optional("progressPercent", percent()),
+            ),
+            validityMillis = 1_000L,
+        ),
+        IrisResourceDescriptor(
+            id = IrisObservatoryResourceIds.PLATE_SOLVE_STATE,
+            version = IrisCapabilityVersion(1, 0),
+            labelKey = "iris.resource.plate-solve-state.label",
+            descriptionKey = "iris.resource.plate-solve-state.description",
+            surfaces = sharedSurfaces,
+            minimumAccess = IrisAccessLevel.CONTROL,
+            sourceKey = "iris.plateSolve.state",
+            type = record(
+                required("available", IrisTypeSpec.Flag),
+                required("success", IrisTypeSpec.Flag),
+                optional("raDeg", quantity("angle", setOf("deg"), "deg")),
+                optional("decDeg", quantity("angle", setOf("deg"), "deg")),
+                optional("rotationDeg", quantity("angle", setOf("deg"), "deg")),
+                optional("fovWidthDeg", quantity("angle", setOf("deg"), "deg")),
+                optional("fovHeightDeg", quantity("angle", setOf("deg"), "deg")),
+                optional("pixelScaleArcsec", quantity("angle", setOf("arcsec"), "arcsec")),
+                optional("matchedStars", count()),
+                optional("rmsResidualDeg", quantity("angle", setOf("deg"), "deg")),
+                optional("confidence", quantity("ratio", setOf("ratio"), "ratio")),
+            ),
+            validityMillis = 30_000L,
         ),
     )
 
@@ -226,6 +388,14 @@ object IrisObservatoryResourceModule {
 
     private fun quantity(dimension: String, units: Set<String>, preferred: String) =
         IrisTypeSpec.Quantity(dimension, units, preferred)
+
+    private fun count() = quantity("count", setOf("count"), "count")
+
+    private fun percent() = quantity("ratio", setOf("%"), "%")
+
+    private fun temperature() = quantity("temperature", setOf("degC"), "degC")
+
+    private fun flagSequence(maxItems: Int) = IrisTypeSpec.SequenceOf(IrisTypeSpec.Flag, maxItems)
 
     private fun text(maxLength: Int, vararg choices: String) =
         IrisTypeSpec.Text(maxLength, choices.toSet())

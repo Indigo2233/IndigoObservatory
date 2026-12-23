@@ -234,6 +234,16 @@ sealed interface IrisObserveResult {
     ) : IrisObserveResult
 }
 
+data class IrisCancelRequest(
+    val kind: IrisObservedKind,
+    val jobId: String,
+)
+
+data class IrisCancelResult(
+    val jobId: String,
+    val cancelled: Boolean,
+)
+
 data class IrisResolvedComputationResource(
     val value: IrisValue,
     val revision: Long,
@@ -257,6 +267,11 @@ interface IrisCapabilityRuntime {
     suspend fun prepare(request: IrisPrepareRequest, context: IrisCallContext): IrisOutcome<IrisPrepareResult>
     suspend fun commit(request: IrisCommitRequest, context: IrisCallContext): IrisOutcome<IrisCommitResult>
     suspend fun observe(request: IrisObserveRequest, context: IrisCallContext): IrisOutcome<IrisObserveResult>
+    suspend fun cancel(request: IrisCancelRequest, context: IrisCallContext): IrisOutcome<IrisCancelResult> =
+        IrisOutcome.Failure(IrisCapabilityError(
+            IrisCapabilityErrorCode.UNAVAILABLE,
+            "iris.capability.cancel_handler_missing",
+        ))
 }
 
 typealias IrisResourceReadHandler =
@@ -267,6 +282,8 @@ typealias IrisActionCommitHandler =
     suspend (IrisCallContext, IrisCommitRequest) -> IrisOutcome<IrisCommitResult>
 typealias IrisObserveHandler =
     suspend (IrisCallContext, IrisObserveRequest) -> IrisOutcome<IrisObserveResult>
+typealias IrisCancelHandler =
+    suspend (IrisCallContext, IrisCancelRequest) -> IrisOutcome<IrisCancelResult>
 typealias IrisComputeHandler =
     suspend (IrisCallContext, IrisComputeRequest) -> IrisOutcome<IrisComputeResult>
 
@@ -276,11 +293,13 @@ data class IrisActionBinding(
     val prepare: IrisActionPrepareHandler? = null,
     val commit: IrisActionCommitHandler? = null,
     val observe: IrisObserveHandler? = null,
+    val cancel: IrisCancelHandler? = null,
 )
 
 data class IrisComputationBinding(
     val compute: IrisComputeHandler? = null,
     val observe: IrisObserveHandler? = null,
+    val cancel: IrisCancelHandler? = null,
 )
 
 data class IrisModuleBindings(

@@ -11,6 +11,7 @@ import com.indigo.mobileobservatory.iris.capability.IrisComputationResourceResol
 import com.indigo.mobileobservatory.iris.capability.IrisEvidence
 import com.indigo.mobileobservatory.iris.capability.IrisOutcome
 import com.indigo.mobileobservatory.iris.capability.IrisPlanArgument
+import com.indigo.mobileobservatory.iris.capability.IrisPolicyCatalog
 import com.indigo.mobileobservatory.iris.capability.IrisPolicyEvidence
 import com.indigo.mobileobservatory.iris.capability.IrisResultBasis
 import com.indigo.mobileobservatory.iris.capability.IrisValue
@@ -99,6 +100,20 @@ internal class RustObservatoryComputationExecutor(
         context: IrisCallContext,
         invocation: IrisComputePlanInvocation,
     ): IrisOutcome<IrisComputeResult> {
+        invocation.policy?.let { policy ->
+            if (policy.version == null) {
+                return failure(IrisCapabilityErrorCode.MISSING_EVIDENCE, "iris.computation.policy_version_missing", "policy.version")
+            }
+            if (policy.source.isNullOrBlank()) {
+                return failure(IrisCapabilityErrorCode.MISSING_EVIDENCE, "iris.computation.policy_source_missing", "policy.source")
+            }
+            if (IrisPolicyCatalog.resolveRegistered(policy) == null) {
+                return failure(IrisCapabilityErrorCode.INVALID_INPUT, "iris.computation.unknown_policy", "policy")
+            }
+            if (!IrisPolicyCatalog.validatePlan(policy, invocation.graph)) {
+                return failure(IrisCapabilityErrorCode.INVALID_INPUT, "iris.computation.policy_mismatch", "policy")
+            }
+        }
         val request = when (val built = buildRequest(context, invocation)) {
             is IrisOutcome.Success -> built.value
             is IrisOutcome.Failure -> return built

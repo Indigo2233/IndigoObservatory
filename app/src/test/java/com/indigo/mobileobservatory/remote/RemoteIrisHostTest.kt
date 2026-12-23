@@ -35,6 +35,10 @@ class RemoteIrisHostTest {
 
     @Volatile
     private var answerProvider: suspend (String) -> String? = { question -> "answer:$question" }
+    @Volatile
+    private var pendingAction: RemoteIrisActionCard? = null
+    @Volatile
+    private var actionPort: RemoteIrisActionPort? = null
 
     private val answerCalls = AtomicInteger(0)
     private val answerChannels = Collections.synchronizedList(mutableListOf<String>())
@@ -98,6 +102,18 @@ class RemoteIrisHostTest {
             answerChannels += "${channel.name}:${if (activeController) "control" else "view"}"
             return answerProvider(question)
         }
+
+        override suspend fun answerWithAction(
+            channel: RemoteIrisChannel,
+            activeController: Boolean,
+            ownerScope: String,
+            question: String,
+            controlGeneration: Long?,
+            requestId: String,
+        ): RemoteIrisHostAnswer = RemoteIrisHostAnswer(
+            text = answer(channel, activeController, question),
+            pendingAction = pendingAction.takeIf { activeController && channel == RemoteIrisChannel.WORKSPACE },
+        )
     }
 
     private val gateway = RemoteIrisGateway(
@@ -127,6 +143,7 @@ class RemoteIrisHostTest {
             pageHtml = "<!doctype html>",
             liveBroadcast = live,
             irisGateway = gateway,
+            irisActionPort = actionPort,
             irisViewerSecret = viewerSecret,
         )
         server.start(2_000, true)
@@ -623,6 +640,126 @@ class RemoteIrisHostTest {
         assertEquals("failed", failedResult.getString("status"))
         assertEquals("IRIS_UNAVAILABLE", failedResult.getString("error"))
         assertFalse(failedResult.has("answer"))
+    }
+
+    @Test
+    fun activeControllerReceivesPendingActionCardOnlyOnWorkspaceControl() {
+        pendingAction = RemoteIrisActionCard(
+            proposalId = "proposal-remote-01",
+            actionId = "capture.set_exposure",
+            title = "Change main camera exposure?",
+            current = "Current: 1 s",
+            requested = "Requested: 5 s",
+            detail = "Applies to the main camera only. No frame is captured.",
+            confirmLabel = "Confirm",
+            expiresAtEpochMs = 999_000L,
+        )
+        startServer()
+        val controlSession = openSession("control-token")
+        val viewer = viewerCookie("viewer-card-0001")
+        val cookie = "$controlSession; $viewer"
+        val credential = claim(controlSession)
+        monotonic = 800_000L
+        val accepted = ask("/api/v1/iris/ask", cookie, "req-00000080", "把曝光改成 5 秒", credential)
+        assertEquals(accepted.body, 202, accepted.code)
+        val completed = awaitCompleted(
+            "/api/v1/iris/result",
+            cookie,
+            JSONObject(accepted.body).getString("jobId"),
+            credential,
+        )
+        assertEquals("proposal-remote-01", completed.getJSONObject("pendingAction").getString("proposalId"))
+
+        val viewerSession = openSession("view-token")
+        monotonic = 860_000L
+        val viewerAsk = ask(
+            "/api/v1/iris/ask",
+            "$viewerSession; ${viewerCookie("viewer-card-0002")}",
+            "req-00000081",
+            "查看功能",
+        )
+        assertEquals(viewerAsk.body, 202, viewerAsk.code)
+        val viewerCompleted = awaitCompleted(
+            "/api/v1/iris/result",
+            "$viewerSession; ${viewerCookie("viewer-card-0002")}",
+            JSONObject(viewerAsk.body).getString("jobId"),
+        )
+        assertFalse(viewerCompleted.has("pendingAction"))
+    }
+
+    @Test
+    fun remoteActionConfirmationRequiresActiveControlAndBindsOwnerScope() {
+        val confirmed = Collections.synchronizedList(mutableListOf<String>())
+        val cancelled = Collections.synchronizedList(mutableListOf<String>())
+        actionPort = object : RemoteIrisActionPort {
+            override suspend fun confirmIrisAction(
+                ownerScope: String,
+                proposalId: String,
+                commandId: String,
+                authorized: () -> Boolean,
+            ): RemoteIrisActionHttpResult {
+                assertTrue(authorized())
+                confirmed += "$ownerScope|$proposalId|$commandId"
+                return RemoteIrisActionHttpResult(
+                    200,
+                    JSONObject().put("ok", true).put("status", "completed").put("proposalId", proposalId),
+                )
+            }
+
+            override fun cancelIrisAction(ownerScope: String, proposalId: String): RemoteIrisActionHttpResult {
+                cancelled += "$ownerScope|$proposalId"
+                return RemoteIrisActionHttpResult(
+                    200,
+                    JSONObject().put("ok", true).put("status", "cancelled").put("proposalId", proposalId),
+                )
+            }
+        }
+        startServer()
+        val viewerSession = openSession("view-token")
+        val body = JSONObject()
+            .put("proposalId", "proposal-remote-01")
+            .put("commandId", "command-remote-01")
+            .toString()
+        val viewerAttempt = request(
+            "POST",
+            "$base/api/v1/iris/action/confirm",
+            cookie = viewerSession,
+            body = body,
+        )
+        assertEquals(403, viewerAttempt.code)
+        assertEquals("IRIS_CONTROL_REQUIRED", JSONObject(viewerAttempt.body).getString("error"))
+
+        val controlSession = openSession("control-token")
+        val credential = claim(controlSession)
+        val confirmedResponse = request(
+            "POST",
+            "$base/api/v1/iris/action/confirm",
+            cookie = controlSession,
+            body = body,
+            headers = mapOf("X-Indigo-Control" to credential),
+        )
+        assertEquals(confirmedResponse.body, 200, confirmedResponse.code)
+        assertTrue(confirmed.single().startsWith("controller:"))
+        assertTrue(confirmed.single().endsWith("|proposal-remote-01|command-remote-01"))
+
+        val extraField = request(
+            "POST",
+            "$base/api/v1/iris/action/confirm",
+            cookie = controlSession,
+            body = JSONObject(body).put("extra", true).toString(),
+            headers = mapOf("X-Indigo-Control" to credential),
+        )
+        assertEquals(400, extraField.code)
+
+        val cancelResponse = request(
+            "POST",
+            "$base/api/v1/iris/action/cancel",
+            cookie = controlSession,
+            body = JSONObject().put("proposalId", "proposal-remote-01").toString(),
+            headers = mapOf("X-Indigo-Control" to credential),
+        )
+        assertEquals(cancelResponse.body, 200, cancelResponse.code)
+        assertTrue(cancelled.single().endsWith("|proposal-remote-01"))
     }
 
     @Test

@@ -31,6 +31,8 @@ import com.indigo.mobileobservatory.assistant.IrisDraft
 import com.indigo.mobileobservatory.assistant.IrisStateScope
 import com.indigo.mobileobservatory.assistant.IrisTools
 import com.indigo.mobileobservatory.assistant.CameraViewModelCaptureActionController
+import com.indigo.mobileobservatory.assistant.CameraViewModelSequenceActionController
+import com.indigo.mobileobservatory.assistant.CameraViewModelDeviceTaskActionController
 import com.indigo.mobileobservatory.assistant.irisLiveComputationResources
 import com.indigo.mobileobservatory.astrometry.PlateSolveOptics
 import com.indigo.mobileobservatory.astrometry.SolvedFrameFraming
@@ -508,6 +510,10 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
                                     }
                                 },
                                 captureActions = CameraViewModelCaptureActionController(viewModel),
+                                sequenceActions = if (SequenceFeature.ENABLED) {
+                                    CameraViewModelSequenceActionController(viewModel)
+                                } else null,
+                                deviceTaskActions = CameraViewModelDeviceTaskActionController(viewModel),
                             ) {
                                 com.indigo.mobileobservatory.pointing.PhoneSiteProvider.savedSite(context)?.site
                                     ?: viewModel.mountSite.value?.let {

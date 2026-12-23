@@ -17,6 +17,7 @@ import com.indigo.mobileobservatory.iris.capability.IrisComputationResourceResol
 import com.indigo.mobileobservatory.iris.capability.IrisOutcome
 import com.indigo.mobileobservatory.iris.capability.IrisPlanArgument
 import com.indigo.mobileobservatory.iris.capability.IrisPolicyEvidence
+import com.indigo.mobileobservatory.iris.capability.IrisPolicyCatalog
 import com.indigo.mobileobservatory.iris.capability.IrisPolicyId
 import com.indigo.mobileobservatory.iris.capability.IrisPolicyReference
 import com.indigo.mobileobservatory.iris.capability.IrisResolvedComputationResource
@@ -136,63 +137,118 @@ class RustComputationExecutorTest {
         assertEquals(2, resolveCalls)
     }
 
-    @Test
-    fun policyPlanRequiresCompleteVersionedReferenceAndReturnsPolicyEvidence() = runBlocking {
-        val policyId = IrisPolicyId("sim.policy.flat-range")
-        val policy = IrisPolicyReference(policyId, version, "sim.calibration.policy")
-        val invocation = IrisComputePlanInvocation(
-            graph = IrisComputationGraph(
-                graphId = "plan.policy",
-                nodes = listOf(
-                    IrisComputationNode(
-                        nodeId = "policy",
-                        computationId = IrisComputationId("core.policy.quantityRange"),
-                        version = version,
-                        parameters = mapOf(
-                            "measured" to IrisPlanArgument.Parameter("measured"),
-                            "minimum" to IrisPlanArgument.Parameter("minimum"),
-                            "maximum" to IrisPlanArgument.Parameter("maximum"),
+    private fun quantity(value: Double, unit: String, uncertainty: Double? = null) =
+        IrisValue.Quantity(value, unit, uncertainty)
+
+    private fun flatMeasurement(center: Double = 100.0, edge: Double = 80.0, corner: Double = 60.0) =
+        IrisValue.Record(mapOf(
+            "sourceKind" to IrisValue.Text("MASTER_FLAT"),
+            "metadataComplete" to IrisValue.Flag(true),
+            "width" to quantity(10.0, "count"),
+            "height" to quantity(10.0, "count"),
+            "pixelCount" to quantity(100.0, "count"),
+            "min" to quantity(corner, "adu"),
+            "mean" to quantity(edge, "adu"),
+            "max" to quantity(center, "adu"),
+            "centerMedian" to quantity(center, "adu"),
+            "leftRatio" to quantity(edge, "%"),
+            "rightRatio" to quantity(edge, "%"),
+            "topRatio" to quantity(edge, "%"),
+            "bottomRatio" to quantity(edge, "%"),
+            "edgesMeanRatio" to quantity(edge, "%"),
+            "edgeMinimumRatio" to quantity(edge, "%"),
+            "topLeftRatio" to quantity(corner, "%"),
+            "topRightRatio" to quantity(corner, "%"),
+            "bottomLeftRatio" to quantity(corner, "%"),
+            "bottomRightRatio" to quantity(corner, "%"),
+            "cornersMeanRatio" to quantity(corner, "%"),
+            "cornerMinimumRatio" to quantity(corner, "%"),
+            "saturationKnown" to IrisValue.Flag(true),
+            "saturatedFraction" to quantity(0.5, "%"),
+            "lowClipKnown" to IrisValue.Flag(true),
+            "lowClippedFraction" to quantity(0.0, "%"),
+        ))
+
+    private fun flatPolicyInvocation(
+        policy: IrisPolicyReference? = IrisPolicyReference(
+            IrisPolicyCatalog.FLAT_ILLUMINATION_V1.id,
+            IrisPolicyCatalog.FLAT_ILLUMINATION_V1.version,
+            IrisPolicyCatalog.FLAT_ILLUMINATION_V1.source,
+        ),
+        measurement: IrisValue.Record = flatMeasurement(),
+    ) = IrisComputePlanInvocation(
+        graph = IrisComputationGraph(
+            graphId = "plan.flat-policy",
+            nodes = listOf(
+                IrisComputationNode(
+                    nodeId = "policy",
+                    computationId = IrisPolicyCatalog.FLAT_ILLUMINATION_V1.computationId,
+                    version = version,
+                    parameters = mapOf(
+                        "measurement" to IrisPlanArgument.Literal(measurement),
+                        "standardId" to IrisPlanArgument.Literal(
+                            IrisValue.Text(IrisPolicyCatalog.FLAT_ILLUMINATION_V1.standardId)
                         ),
-                    )
-                ),
-                outputNodeId = "policy",
+                        "standardVersion" to IrisPlanArgument.Literal(
+                            IrisValue.Quantity(IrisPolicyCatalog.FLAT_ILLUMINATION_V1.version.major.toDouble(), "count")
+                        ),
+                    ),
+                )
             ),
-            parameters = record(
-                "measured" to IrisValue.Quantity(72.0, "%"),
-                "minimum" to IrisValue.Quantity(0.6, "ratio"),
-                "maximum" to IrisValue.Quantity(0.9, "ratio"),
-            ),
-            policy = policy,
-        )
+            outputNodeId = "policy",
+        ),
+        parameters = IrisValue.Record(emptyMap()),
+        policy = policy,
+    )
+
+    @Test
+    fun registeredPolicyPlanReturnsEvidenceAndRejectsUnregisteredThresholds() = runBlocking {
         val executor = RustObservatoryComputationExecutor(nowMillis = { 7_000L })
-        val completed = (executor.execute(context, invocation) as IrisOutcome.Success).value as IrisComputeResult.Completed
+        val completed = (executor.execute(context, flatPolicyInvocation()) as IrisOutcome.Success)
+            .value as IrisComputeResult.Completed
         assertEquals("PASS", (completed.value.fields.getValue("verdict") as IrisValue.Text).value)
         assertEquals(IrisResultBasis.POLICY_VERDICT, completed.evidence.basis)
-        assertEquals(IrisPolicyEvidence(policyId, version, "sim.calibration.policy"), completed.evidence.policy)
-        val minimumMargin = completed.value.fields.getValue("minimumMargin") as IrisValue.Quantity
-        assertEquals(12.0, minimumMargin.value, 1e-12)
+        assertEquals(
+            IrisPolicyEvidence(
+                IrisPolicyCatalog.FLAT_ILLUMINATION_V1.id,
+                IrisPolicyCatalog.FLAT_ILLUMINATION_V1.version,
+                IrisPolicyCatalog.FLAT_ILLUMINATION_V1.source,
+            ),
+            completed.evidence.policy,
+        )
 
-        val missingReference = executor.execute(context, invocation.copy(policy = null)) as IrisOutcome.Failure
+        val failed = (executor.execute(
+            context,
+            flatPolicyInvocation(measurement = flatMeasurement(edge = 60.0, corner = 40.0)),
+        ) as IrisOutcome.Success).value as IrisComputeResult.Completed
+        assertEquals("FAIL", (failed.value.fields.getValue("verdict") as IrisValue.Text).value)
+
+        val missingReference = executor.execute(context, flatPolicyInvocation(policy = null)) as IrisOutcome.Failure
         assertEquals(IrisCapabilityErrorCode.MISSING_EVIDENCE, missingReference.error.code)
         assertEquals("iris.computation.policy_reference_missing", missingReference.error.messageKey)
 
-        val missingSource = executor.execute(context, invocation.copy(policy = policy.copy(source = null))) as IrisOutcome.Failure
+        val missingSource = executor.execute(
+            context,
+            flatPolicyInvocation(policy = flatPolicyInvocation().policy!!.copy(source = null)),
+        ) as IrisOutcome.Failure
         assertEquals(IrisCapabilityErrorCode.MISSING_EVIDENCE, missingSource.error.code)
         assertEquals("iris.computation.policy_source_missing", missingSource.error.messageKey)
 
-        val noVerdict = executor.execute(
+        val unknown = executor.execute(
             context,
-            invocation.copy(
-                policy = policy,
-                graph = scaleGraph(),
-                parameters = record(
-                    "count" to IrisValue.Quantity(2.0, "count"),
-                    "each" to IrisValue.Quantity(10.0, "s"),
-                ),
+            flatPolicyInvocation(
+                policy = IrisPolicyReference(IrisPolicyId("flat.user-range"), version, "user-specified"),
             ),
         ) as IrisOutcome.Failure
-        assertEquals(IrisCapabilityErrorCode.INVALID_OUTPUT, noVerdict.error.code)
-        assertEquals("iris.computation.policy_not_applied", noVerdict.error.messageKey)
+        assertEquals(IrisCapabilityErrorCode.INVALID_INPUT, unknown.error.code)
+        assertEquals("iris.computation.unknown_policy", unknown.error.messageKey)
+
+        val wrongKernel = executor.execute(
+            context,
+            flatPolicyInvocation().copy(graph = scaleGraph()),
+        ) as IrisOutcome.Failure
+        assertEquals(IrisCapabilityErrorCode.INVALID_INPUT, wrongKernel.error.code)
+        assertEquals("iris.computation.policy_mismatch", wrongKernel.error.messageKey)
     }
 
     @Test

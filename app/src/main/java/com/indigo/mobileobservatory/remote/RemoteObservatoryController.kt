@@ -2,11 +2,17 @@ package com.indigo.mobileobservatory.remote
 
 import com.indigo.mobileobservatory.solar.json
 import com.indigo.mobileobservatory.R
+import com.indigo.mobileobservatory.assistant.CameraViewModelCaptureActionController
+import com.indigo.mobileobservatory.assistant.CameraViewModelDeviceTaskActionController
+import com.indigo.mobileobservatory.assistant.CameraViewModelSequenceActionController
+import com.indigo.mobileobservatory.assistant.IrisCaptureActionPreview
 import com.indigo.mobileobservatory.assistant.IrisConfigStore
+import com.indigo.mobileobservatory.assistant.IrisDeferredAction
 import com.indigo.mobileobservatory.assistant.IrisMessage
 import com.indigo.mobileobservatory.assistant.IrisService
 import com.indigo.mobileobservatory.assistant.IrisTools
 import com.indigo.mobileobservatory.assistant.irisLiveComputationResources
+import com.indigo.mobileobservatory.iris.capability.IrisObservatoryActionIds
 import com.indigo.mobileobservatory.domain.IrisComputeValueJson
 import com.indigo.mobileobservatory.iris.capability.IrisObservatoryResourceIds
 import android.Manifest
@@ -81,6 +87,7 @@ import java.io.Closeable
 import java.io.File
 import java.io.InputStream
 import java.security.SecureRandom
+import java.text.NumberFormat
 import java.time.Instant
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicLong
@@ -108,7 +115,7 @@ import org.json.JSONObject
 class RemoteObservatoryController internal constructor(
     private val context: Context,
     private val viewModel: CameraViewModel
-) : RemoteHostPort, RemoteFilePort, RemoteMediaImportPort, RemoteIrisHostPort, Closeable {
+) : RemoteHostPort, RemoteFilePort, RemoteMediaImportPort, RemoteIrisHostPort, RemoteIrisActionPort, Closeable {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val _state = MutableStateFlow(RemoteObservatoryState())
     val state: StateFlow<RemoteObservatoryState> = _state.asStateFlow()
@@ -116,6 +123,7 @@ class RemoteObservatoryController internal constructor(
 
     @Volatile
     private var irisGateway: RemoteIrisGateway? = null
+    private val irisActionBroker = RemoteIrisActionBroker()
     private val irisFeatureGuide by lazy { IrisTools(context.applicationContext) }
     private val irisRemoteTools by lazy {
         IrisTools(
@@ -125,6 +133,9 @@ class RemoteObservatoryController internal constructor(
                     irisLiveComputationResources(viewModel)
                 }
             },
+            captureActions = CameraViewModelCaptureActionController(viewModel),
+            sequenceActions = if (SequenceFeature.ENABLED) CameraViewModelSequenceActionController(viewModel) else null,
+            deviceTaskActions = CameraViewModelDeviceTaskActionController(viewModel),
         )
     }
     private val irisRemoteViewerTools by lazy {
@@ -313,6 +324,7 @@ class RemoteObservatoryController internal constructor(
         server = null
         irisGateway?.close()
         irisGateway = null
+        irisActionBroker.clear()
         controlAuthority.onLeaseLost = null
         controlAuthority.clear()
         hotspotReservation?.close()
@@ -2779,6 +2791,7 @@ class RemoteObservatoryController internal constructor(
     private fun releaseSolarManualLease() = solarWatchdog.stop()
 
     fun onIrisPolicyChanged() {
+        irisActionBroker.clear()
         val gateway = irisGateway ?: return
         scope.launch { gateway.enforcePolicy() }
     }
@@ -2797,23 +2810,64 @@ class RemoteObservatoryController internal constructor(
         channel: RemoteIrisChannel,
         activeController: Boolean,
         question: String,
-    ): String? {
+    ): String? = answerInternal(
+        channel = channel,
+        activeController = activeController,
+        ownerScope = "",
+        question = question,
+        controlGeneration = null,
+        requestId = "",
+        allowWrites = false,
+    ).text
+
+    override suspend fun answerWithAction(
+        channel: RemoteIrisChannel,
+        activeController: Boolean,
+        ownerScope: String,
+        question: String,
+        controlGeneration: Long?,
+        requestId: String,
+    ): RemoteIrisHostAnswer = answerInternal(
+        channel = channel,
+        activeController = activeController,
+        ownerScope = ownerScope,
+        question = question,
+        controlGeneration = controlGeneration,
+        requestId = requestId,
+        allowWrites = channel == RemoteIrisChannel.WORKSPACE && activeController && controlGeneration != null,
+    )
+
+    private suspend fun answerInternal(
+        channel: RemoteIrisChannel,
+        activeController: Boolean,
+        ownerScope: String,
+        question: String,
+        controlGeneration: Long?,
+        requestId: String,
+        allowWrites: Boolean,
+    ): RemoteIrisHostAnswer {
         val store = IrisConfigStore.get(context)
-        if (!store.enabled.value) return null
-        val config = withContext(Dispatchers.IO) { store.load() } ?: return null
+        if (!store.enabled.value) return RemoteIrisHostAnswer(null)
+        val config = withContext(Dispatchers.IO) { store.load() } ?: return RemoteIrisHostAnswer(null)
         val modelContext = withContext(Dispatchers.Main.immediate) {
-            buildRemoteIrisModelContext(channel, activeController)
+            buildRemoteIrisModelContext(channel, activeController, allowWrites)
         }
         val toolOwner = if (channel == RemoteIrisChannel.WORKSPACE && activeController) {
             irisRemoteTools
         } else {
             irisRemoteViewerTools
         }
-        val remoteTools = if (channel == RemoteIrisChannel.WORKSPACE) {
-            toolOwner.definitions().filter { it.name in REMOTE_IRIS_READ_TOOLS }
+        val allowedTools = if (channel == RemoteIrisChannel.WORKSPACE) {
+            REMOTE_IRIS_READ_TOOLS + if (allowWrites) REMOTE_IRIS_WRITE_TOOLS else emptySet()
+        } else {
+            emptySet()
+        }
+        val remoteTools = if (allowedTools.isNotEmpty()) {
+            toolOwner.definitions().filter { it.name in allowedTools }
         } else {
             emptyList()
         }
+        var deferredAction: IrisDeferredAction? = null
         val answer = withContext(Dispatchers.IO) {
             IrisService.reply(
                 app = context,
@@ -2823,17 +2877,36 @@ class RemoteObservatoryController internal constructor(
                 tools = remoteTools,
                 shareWorkspace = null,
             ) { name, arguments ->
-                if (channel != RemoteIrisChannel.WORKSPACE || name !in REMOTE_IRIS_READ_TOOLS) {
+                if (channel != RemoteIrisChannel.WORKSPACE || name !in allowedTools) {
                     JSONObject().put("error", "iris.remote.tool_unavailable")
                 } else {
-                    toolOwner.call(name, arguments, topicId = "iris-remote-answer").output
+                    toolOwner.call(
+                        name = name,
+                        args = arguments,
+                        topicId = "iris-remote-answer",
+                        deferAction = if (allowWrites) { action ->
+                            if (deferredAction == null) deferredAction = action
+                        } else null,
+                        controlGeneration = controlGeneration,
+                    ).output
                 }
             }
         }
-        return answer.trim().takeIf(String::isNotEmpty)
+        val pending = deferredAction?.takeIf { allowWrites && ownerScope.isNotBlank() && requestId.isNotBlank() }
+        val card = pending?.let(::remoteActionCard)?.takeIf {
+            irisActionBroker.store(ownerScope, pending, System.currentTimeMillis())
+        }
+        return RemoteIrisHostAnswer(
+            text = answer.trim().takeIf(String::isNotEmpty),
+            pendingAction = card,
+        )
     }
 
-    private fun buildRemoteIrisModelContext(channel: RemoteIrisChannel, activeController: Boolean): String {
+    private fun buildRemoteIrisModelContext(
+        channel: RemoteIrisChannel,
+        activeController: Boolean,
+        allowWrites: Boolean,
+    ): String {
         val hostState = _state.value
         val broadcast = liveBroadcast.state.value
         return when (channel) {
@@ -2843,7 +2916,11 @@ class RemoteObservatoryController internal constructor(
                     if (activeController) "Caller currently holds the active control lease."
                     else "Caller does not hold the active control lease and receives public state."
                 )
-                append(" This endpoint is read-only. Navigation taps, device commands, sequence controls and file access are unavailable. Answer capability questions with the supplied feature paths and guide the observer in text.\n")
+                if (allowWrites) {
+                    append(" Registered write tools return confirmation_required and create a Host-held proposal. The observer must confirm that card before the Host commits. Never claim an action was applied until confirmed; navigation taps and file access remain unavailable.\n")
+                } else {
+                    append(" This endpoint is read-only. Navigation taps, device commands, sequence controls and file access are unavailable. Answer capability questions with the supplied feature paths and guide the observer in text.\n")
+                }
                 append("App UI language: ").append(context.getString(R.string.iris_ui_language)).append('\n')
                 append("Feature paths: ").append(irisFeatureGuide.navigationContext("remote")).append('\n')
                 if (activeController) {
@@ -2891,6 +2968,136 @@ class RemoteObservatoryController internal constructor(
         }
     }
 
+    private fun remoteActionCard(action: IrisDeferredAction): RemoteIrisActionCard {
+        val preview = action.preview
+        val number = NumberFormat.getNumberInstance().apply { maximumFractionDigits = 3 }
+        val (title, current, requested, detail, confirm) = when (preview.actionId) {
+            IrisObservatoryActionIds.CAPTURE_SET_EXPOSURE -> listOf(
+                context.getString(R.string.iris_action_exposure_title),
+                context.getString(R.string.iris_action_exposure_current, number.format(preview.currentExposureSeconds ?: 0.0)),
+                context.getString(R.string.iris_action_exposure_requested, number.format(preview.requestedExposureSeconds ?: 0.0)),
+                context.getString(R.string.iris_action_effect),
+                context.getString(R.string.iris_action_confirm),
+            )
+            IrisObservatoryActionIds.CAPTURE_SET_GAIN -> listOf(
+                context.getString(R.string.iris_action_gain_title),
+                context.getString(R.string.iris_action_gain_current, number.format(preview.currentGain ?: 0.0)),
+                context.getString(R.string.iris_action_gain_requested, number.format(preview.requestedGain ?: 0.0)),
+                context.getString(R.string.iris_action_effect),
+                context.getString(R.string.iris_action_confirm),
+            )
+            IrisObservatoryActionIds.CAPTURE_SINGLE -> {
+                val format = preview.captureFormat.orEmpty()
+                listOf(
+                    context.getString(R.string.iris_action_capture_title),
+                    context.getString(
+                        R.string.iris_action_capture_current,
+                        format,
+                        number.format(preview.currentExposureSeconds ?: 0.0),
+                        number.format(preview.currentGain ?: 0.0),
+                    ),
+                    context.getString(R.string.iris_action_capture_requested, format),
+                    context.getString(R.string.iris_action_capture_effect),
+                    context.getString(R.string.iris_action_capture_confirm),
+                )
+            }
+            IrisObservatoryActionIds.SEQUENCE_PAUSE -> listOf(
+                context.getString(R.string.iris_action_sequence_pause_title),
+                context.getString(R.string.iris_action_sequence_phase, preview.sequencePhase.orEmpty()),
+                context.getString(R.string.iris_action_sequence_pause_requested),
+                context.getString(R.string.iris_action_sequence_pause_effect),
+                context.getString(R.string.iris_action_sequence_pause_confirm),
+            )
+            IrisObservatoryActionIds.SEQUENCE_RESUME -> listOf(
+                context.getString(R.string.iris_action_sequence_resume_title),
+                context.getString(R.string.iris_action_sequence_phase, preview.sequencePhase.orEmpty()),
+                context.getString(R.string.iris_action_sequence_resume_requested),
+                context.getString(R.string.iris_action_sequence_resume_effect),
+                context.getString(R.string.iris_action_sequence_resume_confirm),
+            )
+            IrisObservatoryActionIds.SEQUENCE_STOP -> listOf(
+                context.getString(R.string.iris_action_sequence_stop_title),
+                context.getString(R.string.iris_action_sequence_phase, preview.sequencePhase.orEmpty()),
+                context.getString(R.string.iris_action_sequence_stop_requested),
+                context.getString(R.string.iris_action_sequence_stop_effect),
+                context.getString(R.string.iris_action_sequence_stop_confirm),
+            )
+            IrisObservatoryActionIds.GUIDE_STOP -> listOf(
+                context.getString(R.string.iris_action_guide_stop_title),
+                context.getString(R.string.iris_action_guide_current, preview.guideState.orEmpty()),
+                context.getString(R.string.iris_action_guide_stop_requested),
+                context.getString(R.string.iris_action_guide_stop_effect),
+                context.getString(R.string.iris_action_guide_stop_confirm),
+            )
+            IrisObservatoryActionIds.STACK_START_LIVE -> listOf(
+                context.getString(R.string.iris_action_stack_start_title),
+                context.getString(
+                    R.string.iris_action_stack_current,
+                    preview.stackPhase.orEmpty(), preview.stackTarget.orEmpty(),
+                    preview.stackAccepted ?: 0L, preview.stackStars ?: 0,
+                ),
+                context.getString(R.string.iris_action_stack_start_requested),
+                context.getString(R.string.iris_action_stack_start_effect),
+                context.getString(R.string.iris_action_stack_start_confirm),
+            )
+            IrisObservatoryActionIds.STACK_PAUSE_LIVE -> listOf(
+                context.getString(R.string.iris_action_stack_pause_title),
+                context.getString(
+                    R.string.iris_action_stack_current,
+                    preview.stackPhase.orEmpty(), preview.stackTarget.orEmpty(),
+                    preview.stackAccepted ?: 0L, preview.stackStars ?: 0,
+                ),
+                context.getString(R.string.iris_action_stack_pause_requested),
+                context.getString(R.string.iris_action_stack_pause_effect),
+                context.getString(R.string.iris_action_stack_pause_confirm),
+            )
+            IrisObservatoryActionIds.STACK_RESET_LIVE -> listOf(
+                context.getString(R.string.iris_action_stack_reset_title),
+                context.getString(
+                    R.string.iris_action_stack_current,
+                    preview.stackPhase.orEmpty(), preview.stackTarget.orEmpty(),
+                    preview.stackAccepted ?: 0L, preview.stackStars ?: 0,
+                ),
+                context.getString(R.string.iris_action_stack_reset_requested),
+                context.getString(R.string.iris_action_stack_reset_effect),
+                context.getString(R.string.iris_action_stack_reset_confirm),
+            )
+            else -> listOf(
+                context.getString(R.string.iris_action_effect),
+                "",
+                "",
+                context.getString(R.string.iris_action_effect),
+                context.getString(R.string.iris_action_confirm),
+            )
+        }
+        return RemoteIrisActionCard(
+            proposalId = action.proposalId,
+            actionId = action.actionId.value,
+            title = title,
+            current = current,
+            requested = requested,
+            detail = detail,
+            confirmLabel = confirm,
+            expiresAtEpochMs = action.expiresAtEpochMs,
+        )
+    }
+
+    override suspend fun confirmIrisAction(
+        ownerScope: String,
+        proposalId: String,
+        commandId: String,
+        authorized: () -> Boolean,
+    ): RemoteIrisActionHttpResult {
+        if (!IrisConfigStore.get(context).enabled.value) {
+            irisActionBroker.clear()
+            return RemoteIrisActionHttpResult(409, JSONObject().put("ok", false).put("error", "IRIS_DISABLED"))
+        }
+        return irisActionBroker.confirm(ownerScope, proposalId, commandId, authorized)
+    }
+
+    override fun cancelIrisAction(ownerScope: String, proposalId: String): RemoteIrisActionHttpResult =
+        irisActionBroker.cancel(ownerScope, proposalId)
+
     private fun startServer() {
         val legacyPage = runCatching {
             context.assets.open("remote/index.html").bufferedReader().use { it.readText() }
@@ -2931,6 +3138,7 @@ class RemoteObservatoryController internal constructor(
                 liveBroadcast = liveBroadcast,
                 liveStackStats = { liveStackStats() },
                 irisGateway = gateway,
+                irisActionPort = this,
             )
             try {
                 candidate.start(5_000, false)
@@ -2953,6 +3161,7 @@ class RemoteObservatoryController internal constructor(
      */
     fun revokeRemoteControl() {
         controlAuthority.revoke()
+        irisActionBroker.clear()
     }
 
     private fun startNetworkMonitor() {
@@ -3534,6 +3743,17 @@ class RemoteObservatoryController internal constructor(
 
     private companion object {
         val REMOTE_IRIS_READ_TOOLS = setOf("list_computations", "compute")
+        val REMOTE_IRIS_WRITE_TOOLS = setOf(
+            "capture_set_exposure",
+            "capture_set_gain",
+            "capture_single_frame",
+            "sequence_pause",
+            "sequence_resume",
+            "guide_stop",
+            "stack_start_live",
+            "stack_pause_live",
+            "stack_reset_live",
+        )
         const val PORT_START = 37_821
         const val PORT_END = 37_830
         const val SOLAR_MANUAL_LEASE_MS = 1_500L

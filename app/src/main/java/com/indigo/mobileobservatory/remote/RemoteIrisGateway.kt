@@ -21,10 +21,23 @@ enum class RemoteIrisChannel {
     LIVE,
 }
 
+data class RemoteIrisHostAnswer(
+    val text: String?,
+    val pendingAction: RemoteIrisActionCard? = null,
+)
+
 /** Host-provided policy and model answerer for remote Iris questions. */
 interface RemoteIrisHostPort {
     fun isEnabled(channel: RemoteIrisChannel, activeController: Boolean): Boolean
     suspend fun answer(channel: RemoteIrisChannel, activeController: Boolean, question: String): String?
+    suspend fun answerWithAction(
+        channel: RemoteIrisChannel,
+        activeController: Boolean,
+        ownerScope: String,
+        question: String,
+        controlGeneration: Long?,
+        requestId: String,
+    ): RemoteIrisHostAnswer = RemoteIrisHostAnswer(answer(channel, activeController, question))
 }
 
 internal data class RemoteIrisAdmission(
@@ -35,6 +48,7 @@ internal data class RemoteIrisAdmission(
     val requestId: String,
     val question: String,
     val fingerprint: String,
+    val controlGeneration: Long? = null,
 ) {
     val bypassCooldown: Boolean get() = channel == RemoteIrisChannel.WORKSPACE && activeController
 }
@@ -61,6 +75,7 @@ internal sealed interface RemoteIrisPollOutcome {
         val status: String,
         val answer: String? = null,
         val errorCode: String? = null,
+        val pendingAction: RemoteIrisActionCard? = null,
     ) : RemoteIrisPollOutcome
 
     data object NotFound : RemoteIrisPollOutcome
@@ -111,10 +126,12 @@ internal class RemoteIrisGateway(
         val requestId: String,
         val fingerprint: String,
         val activeController: Boolean,
+        val controlGeneration: Long?,
         val question: String,
         val createdAtWallMs: Long,
         var status: String = "accepted",
         var answer: String? = null,
+        var pendingAction: RemoteIrisActionCard? = null,
         var errorCode: String? = null,
         var terminalAtWallMs: Long? = null,
         var job: Job? = null,
@@ -198,6 +215,7 @@ internal class RemoteIrisGateway(
                 requestId = admission.requestId,
                 fingerprint = admission.fingerprint,
                 activeController = admission.activeController,
+                controlGeneration = admission.controlGeneration,
                 question = admission.question,
                 createdAtWallMs = wallClockMillis(),
             )
@@ -221,6 +239,7 @@ internal class RemoteIrisGateway(
             status = record.status,
             answer = record.answer,
             errorCode = record.errorCode,
+            pendingAction = record.pendingAction,
         )
     }
 
@@ -272,7 +291,14 @@ internal class RemoteIrisGateway(
         var returned = false
         val raw = try {
             withTimeoutOrNull(answerTimeoutMillis) {
-                answerer.answer(record.channel, record.activeController, record.question).also { returned = true }
+                answerer.answerWithAction(
+                    channel = record.channel,
+                    activeController = record.activeController,
+                    ownerScope = record.ownerScope,
+                    question = record.question,
+                    controlGeneration = record.controlGeneration,
+                    requestId = record.requestId,
+                ).also { returned = true }
             }
         } catch (cancelled: CancellationException) {
             if (!currentCoroutineContext().isActive) throw cancelled
@@ -285,9 +311,10 @@ internal class RemoteIrisGateway(
         if (!returned && !failed) timedOut = true
         mutex.withLock {
             if (record.status == "cancelled") return
-            val answer = raw?.trim()?.takeIf(String::isNotEmpty)?.take(REMOTE_IRIS_MAX_ANSWER_CHARS)
+            val answer = raw?.text?.trim()?.takeIf(String::isNotEmpty)?.take(REMOTE_IRIS_MAX_ANSWER_CHARS)
             if (!failed && !timedOut && answer != null) {
                 record.answer = answer
+                record.pendingAction = raw.pendingAction?.takeIf { record.activeController && record.channel == RemoteIrisChannel.WORKSPACE }
                 record.status = "completed"
             } else {
                 record.status = "failed"

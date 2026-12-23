@@ -9,6 +9,8 @@ import kotlinx.serialization.json.put
 const val REMOTE_IRIS_ASK_PATH = "/api/v1/iris/ask"
 const val REMOTE_IRIS_RESULT_PATH = "/api/v1/iris/result"
 const val REMOTE_IRIS_CANCEL_PATH = "/api/v1/iris/cancel"
+const val REMOTE_IRIS_ACTION_CONFIRM_PATH = "/api/v1/iris/action/confirm"
+const val REMOTE_IRIS_ACTION_CANCEL_PATH = "/api/v1/iris/action/cancel"
 const val REMOTE_LIVE_IRIS_ASK_PATH = "/api/v1/live/iris/ask"
 const val REMOTE_LIVE_IRIS_RESULT_PATH = "/api/v1/live/iris/result"
 const val REMOTE_LIVE_IRIS_CANCEL_PATH = "/api/v1/live/iris/cancel"
@@ -20,6 +22,7 @@ const val REMOTE_IRIS_MAX_REQUEST_ID_CHARS = 96
 const val REMOTE_IRIS_MAX_BODY_CHARS = 16 * 1024
 const val REMOTE_IRIS_VIEWER_COOKIE_MAX_AGE_SECONDS = 30 * 24 * 60 * 60
 const val REMOTE_IRIS_MAX_ANSWER_CHARS = 16_000
+const val REMOTE_IRIS_ACTION_CONFIRM_TIMEOUT_MS = 6L * 60L * 60_000L + 120_000L
 
 data class RemoteIrisAvailability(
     val version: Int,
@@ -39,6 +42,17 @@ fun parseRemoteIrisAvailability(root: JsonObject?): RemoteIrisAvailability? {
     )
 }
 
+data class RemoteIrisPendingAction(
+    val proposalId: String,
+    val actionId: String,
+    val title: String,
+    val current: String,
+    val requested: String,
+    val detail: String,
+    val confirmLabel: String,
+    val expiresAtEpochMs: Long? = null,
+)
+
 data class RemoteIrisUiState(
     val available: Boolean = false,
     val cooldownApplies: Boolean = true,
@@ -48,6 +62,8 @@ data class RemoteIrisUiState(
     val pendingQuestion: String? = null,
     val answer: String? = null,
     val answerQuestion: String? = null,
+    val pendingAction: RemoteIrisPendingAction? = null,
+    val actionMessageCode: String? = null,
     val errorCode: String? = null,
 )
 
@@ -72,6 +88,31 @@ fun encodeRemoteIrisAskRequest(requestId: String, question: String): String = bu
 fun encodeRemoteIrisJobRequest(jobId: String): String = buildJsonObject {
     put("jobId", jobId)
 }.toString()
+
+fun encodeRemoteIrisActionRequest(proposalId: String, commandId: String? = null): String = buildJsonObject {
+    put("proposalId", proposalId)
+    commandId?.let { put("commandId", it) }
+}.toString()
+
+private fun JsonObject.pendingAction(): RemoteIrisPendingAction? {
+    val proposalId = nonEmptyString("proposalId") ?: return null
+    val actionId = nonEmptyString("actionId") ?: return null
+    val title = nonEmptyString("title") ?: return null
+    val current = str("current") ?: return null
+    val requested = nonEmptyString("requested") ?: return null
+    val detail = nonEmptyString("detail") ?: return null
+    val confirmLabel = nonEmptyString("confirmLabel") ?: return null
+    return RemoteIrisPendingAction(
+        proposalId = proposalId,
+        actionId = actionId,
+        title = title,
+        current = current,
+        requested = requested,
+        detail = detail,
+        confirmLabel = confirmLabel,
+        expiresAtEpochMs = long("expiresAtEpochMs"),
+    )
+}
 
 enum class RemoteIrisAskKind {
     ACCEPTED,
@@ -107,6 +148,7 @@ data class RemoteIrisPollOutcome(
     val status: String? = null,
     val answer: String? = null,
     val errorCode: String? = null,
+    val pendingAction: RemoteIrisPendingAction? = null,
 )
 
 enum class RemoteIrisCancelKind {
@@ -181,6 +223,7 @@ fun parseRemoteIrisPollOutcome(statusCode: Int, body: String): RemoteIrisPollOut
                     status = status,
                     answer = root.nonEmptyString("answer"),
                     errorCode = root.nonEmptyString("error"),
+                    pendingAction = root.obj("pendingAction")?.pendingAction(),
                 )
             }
         }
@@ -223,6 +266,46 @@ fun parseRemoteIrisCancelOutcome(statusCode: Int, body: String): RemoteIrisCance
         }
         else -> RemoteIrisCancelOutcome(RemoteIrisCancelKind.UNAVAILABLE)
     }
+}
+
+enum class RemoteIrisActionKind {
+    COMPLETED,
+    ACCEPTED,
+    NOT_FOUND,
+    CONFLICT,
+    EXPIRED,
+    UNAUTHORIZED,
+    INVALID,
+    UNAVAILABLE,
+}
+
+data class RemoteIrisActionOutcome(
+    val kind: RemoteIrisActionKind,
+    val status: String? = null,
+    val jobId: String? = null,
+    val errorCode: String? = null,
+)
+
+fun parseRemoteIrisActionOutcome(statusCode: Int, body: String): RemoteIrisActionOutcome {
+    val root = runCatching { remoteJson.parseToJsonElement(body).jsonObject }.getOrNull()
+    val errorCode = root?.nonEmptyString("error") ?: root?.nonEmptyString("error_code")
+    if (statusCode in 200..299 && root?.str("ok") != "false") {
+        val status = root?.nonEmptyString("status") ?: "completed"
+        return RemoteIrisActionOutcome(
+            kind = if (status == "accepted") RemoteIrisActionKind.ACCEPTED else RemoteIrisActionKind.COMPLETED,
+            status = status,
+            jobId = root?.nonEmptyString("job_id"),
+        )
+    }
+    val kind = when (statusCode) {
+        400 -> RemoteIrisActionKind.INVALID
+        401 -> RemoteIrisActionKind.UNAUTHORIZED
+        404 -> RemoteIrisActionKind.NOT_FOUND
+        409 -> RemoteIrisActionKind.CONFLICT
+        410 -> RemoteIrisActionKind.EXPIRED
+        else -> RemoteIrisActionKind.UNAVAILABLE
+    }
+    return RemoteIrisActionOutcome(kind, errorCode = errorCode)
 }
 
 internal fun RemoteIrisAskOutcome.toJson(): JsonObject = buildJsonObject {

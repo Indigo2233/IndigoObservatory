@@ -273,6 +273,174 @@ class IrisCapabilityContractTest {
     }
 
     @Test
+    fun cacheUsesRevisionBoundKeysAndCancelInvalidatesAsyncJobs() {
+        val fixture = SimulationFixture()
+        var now = 1_000L
+        val dispatcher = IrisCapabilityDispatcher(
+            listOf(fixture.module()),
+            nowMillis = { now },
+            cacheTtlMillis = 60_000L,
+        )
+        val host = context(IrisAuthority.HOST)
+        val request = IrisComputeRequest(
+            IrisComputeInvocation.Registered(
+                IrisComputeMethodInvocation(COMPUTATION_ID, VERSION, countParameters(3.0, 10.0, "s"))
+            )
+        )
+        runImmediate {
+            val first = dispatcher.compute(request, host).success() as IrisComputeResult.Completed
+            val second = dispatcher.compute(request, host).success() as IrisComputeResult.Completed
+            assertEquals(first, second)
+            assertEquals(1, fixture.computeCalls)
+
+            now += 60_000L
+            dispatcher.compute(request, host).success()
+            assertEquals(2, fixture.computeCalls)
+
+            val async = dispatcher.compute(
+                IrisComputeRequest(
+                    IrisComputeInvocation.Registered(
+                        IrisComputeMethodInvocation(COMPUTATION_ID, VERSION, countParameters(99.0, 10.0, "s"))
+                    )
+                ),
+                host,
+            ).success() as IrisComputeResult.Accepted
+            val wrongKind = dispatcher.cancel(IrisCancelRequest(IrisObservedKind.ACTION, async.jobId), host).failure()
+            assertEquals(IrisCapabilityErrorCode.INVALID_INPUT, wrongKind.code)
+            val cancelled = dispatcher.cancel(IrisCancelRequest(IrisObservedKind.COMPUTATION, async.jobId), host).success()
+            assertTrue(cancelled.cancelled)
+            assertEquals(1, fixture.cancelCalls)
+            val afterCancel = dispatcher.observe(
+                IrisObserveRequest(IrisObservedKind.COMPUTATION, async.jobId),
+                host,
+            ).failure()
+            assertEquals(IrisCapabilityErrorCode.NOT_FOUND, afterCancel.code)
+        }
+    }
+
+    @Test
+    fun controlGenerationChangesInvalidatePreparedActionsAndOwnedJobs() {
+        val fixture = SimulationFixture()
+        val dispatcher = IrisCapabilityDispatcher(listOf(fixture.module()), nowMillis = { 1_000L })
+        val generationOne = context(IrisAuthority.CONTROLLER, controlGeneration = 11L)
+        val generationTwo = generationOne.copy(controlGeneration = 12L)
+        runImmediate {
+            val prepared = dispatcher.prepare(
+                IrisPrepareRequest(ACTION_ID, VERSION, exposureParameters(5.0)),
+                generationOne,
+            ).success() as IrisPrepareResult.Ready
+            val lostProposal = dispatcher.commit(
+                IrisCommitRequest(
+                    ACTION_ID,
+                    prepared.proposal.proposalId,
+                    VERSION,
+                    "command-gen-1",
+                    prepared.proposal.confirmationProof,
+                ),
+                generationTwo,
+            ).failure()
+            assertEquals(IrisCapabilityErrorCode.PERMISSION_DENIED, lostProposal.code)
+            assertEquals("iris.capability.control_generation_changed", lostProposal.messageKey)
+            assertEquals(0, fixture.commitCalls)
+
+            val accepted = dispatcher.compute(
+                IrisComputeRequest(
+                    IrisComputeInvocation.Registered(
+                        IrisComputeMethodInvocation(COMPUTATION_ID, VERSION, countParameters(99.0, 10.0, "s"))
+                    )
+                ),
+                generationOne,
+            ).success() as IrisComputeResult.Accepted
+            val lostJob = dispatcher.observe(
+                IrisObserveRequest(IrisObservedKind.COMPUTATION, accepted.jobId),
+                generationTwo,
+            ).failure()
+            assertEquals(IrisCapabilityErrorCode.NOT_FOUND, lostJob.code)
+            val lostCancel = dispatcher.cancel(
+                IrisCancelRequest(IrisObservedKind.COMPUTATION, accepted.jobId),
+                generationTwo,
+            ).failure()
+            assertEquals(IrisCapabilityErrorCode.NOT_FOUND, lostCancel.code)
+        }
+    }
+
+    @Test
+    fun commandIdsAreScopedToControlGenerationAndPrunedAfterRetention() {
+        val fixture = SimulationFixture()
+        var now = 1_000L
+        val dispatcher = IrisCapabilityDispatcher(
+            listOf(fixture.module()),
+            nowMillis = { now },
+            commandRetentionMillis = 500L,
+        )
+        val base = context(IrisAuthority.HOST, controlGeneration = 1L)
+        runImmediate {
+            suspend fun prepareAndCommit(context: IrisCallContext, commandId: String) {
+                val prepared = dispatcher.prepare(
+                    IrisPrepareRequest(ACTION_ID, VERSION, exposureParameters(5.0)),
+                    context,
+                ).success() as IrisPrepareResult.Ready
+                val committed = dispatcher.commit(
+                    IrisCommitRequest(
+                        ACTION_ID,
+                        prepared.proposal.proposalId,
+                        VERSION,
+                        commandId,
+                        prepared.proposal.confirmationProof,
+                    ),
+                    context,
+                ).success()
+                assertTrue(committed is IrisCommitResult.Accepted)
+            }
+            val stale = dispatcher.prepare(
+                IrisPrepareRequest(ACTION_ID, VERSION, exposureParameters(5.0)),
+                base,
+            ).success() as IrisPrepareResult.Ready
+            val staleCommit = dispatcher.commit(
+                IrisCommitRequest(
+                    ACTION_ID,
+                    stale.proposal.proposalId,
+                    VERSION,
+                    "command-stale",
+                    stale.proposal.confirmationProof,
+                ),
+                base.copy(controlGeneration = 2L),
+            ).failure()
+            assertEquals(IrisCapabilityErrorCode.PERMISSION_DENIED, staleCommit.code)
+            assertEquals(0, fixture.commitCalls)
+
+            prepareAndCommit(base, "command-1")
+            assertEquals(1, fixture.commitCalls)
+            prepareAndCommit(base.copy(controlGeneration = 2L), "command-1")
+            assertEquals(2, fixture.commitCalls)
+
+            val invalidId = dispatcher.commit(
+                IrisCommitRequest(ACTION_ID, "proposal-missing", VERSION, "bad id!"),
+                base.copy(controlGeneration = 3L),
+            ).failure()
+            assertEquals(IrisCapabilityErrorCode.INVALID_INPUT, invalidId.code)
+
+            now += 600L
+            val prepared = dispatcher.prepare(
+                IrisPrepareRequest(ACTION_ID, VERSION, exposureParameters(4.0)),
+                base.copy(controlGeneration = 4L),
+            ).success() as IrisPrepareResult.Ready
+            val reusedAfterRetention = dispatcher.commit(
+                IrisCommitRequest(
+                    ACTION_ID,
+                    prepared.proposal.proposalId,
+                    VERSION,
+                    "command-1",
+                    prepared.proposal.confirmationProof,
+                ),
+                base.copy(controlGeneration = 4L),
+            ).success()
+            assertTrue(reusedAfterRetention is IrisCommitResult.Accepted)
+            assertEquals(3, fixture.commitCalls)
+        }
+    }
+
+    @Test
     fun auditDetectsMissingHandlersOrphansDanglingReferencesAndDuplicateIds() {
         val fixture = SimulationFixture()
         val valid = fixture.module()
@@ -466,13 +634,14 @@ private fun context(
     authority: IrisAuthority,
     surface: IrisSurface = IrisSurface.ANDROID_HOST,
     scopeKey: String = "sim-session",
+    controlGeneration: Long? = null,
 ): IrisCallContext = IrisCallContext(
     surface = surface,
     authority = authority,
     scopeKey = scopeKey,
     sessionRevision = 1,
     requestId = "test-request",
-    controlGeneration = if (authority == IrisAuthority.CONTROLLER) 3 else null,
+    controlGeneration = controlGeneration ?: if (authority == IrisAuthority.CONTROLLER) 3 else null,
 )
 
 private val VERSION = IrisCapabilityVersion(1, 0)
@@ -515,6 +684,7 @@ private class SimulationFixture(
     var computeCalls = 0
     var commitCalls = 0
     var prepareCalls = 0
+    var cancelCalls = 0
     var acceptedTotal = 0.0
 
     private val resourceDescriptor = IrisResourceDescriptor(
@@ -625,7 +795,7 @@ private class SimulationFixture(
         },
         commit = { _, _ ->
             commitCalls += 1
-            IrisOutcome.Success(IrisCommitResult.Accepted("operation-1"))
+            IrisOutcome.Success(IrisCommitResult.Accepted("operation-$commitCalls"))
         },
         observe = { _, request ->
             IrisOutcome.Success(
@@ -642,6 +812,10 @@ private class SimulationFixture(
                     )
                 }
             )
+        },
+        cancel = { _, request ->
+            cancelCalls += 1
+            IrisOutcome.Success(IrisCancelResult(request.jobId, cancelled = true))
         },
     )
 
@@ -726,6 +900,10 @@ private class SimulationFixture(
                                 )
                             }
                         )
+                    },
+                    cancel = { _, request ->
+                        cancelCalls += 1
+                        IrisOutcome.Success(IrisCancelResult(request.jobId, cancelled = true))
                     },
                 )
             ),

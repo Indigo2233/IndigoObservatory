@@ -16,4 +16,8 @@
     <string name="iris_remote_error_paused">直播暂停期间不能提问。</string>
     <string name="iris_remote_error_unauthorized">连接已失效，请重新连接主机。</string>
     <string name="iris_remote_error_general">暂时无法回答，请重试。</string>
+    <string name="iris_remote_action_completed">已确认并应用。</string>
+    <string name="iris_remote_action_accepted">已确认，主机已受理任务。</string>
+    <string name="iris_remote_action_cancelled">已取消操作。</string>
+    <string name="iris_remote_action_expired">确认已过期，请重新提问。</string>
 </resources>

@@ -28,6 +28,9 @@ class RemoteIrisClientTest {
         ask: suspend (String, String) -> RemoteIrisAskOutcome,
         poll: suspend (String) -> RemoteIrisPollOutcome = { RemoteIrisPollOutcome(RemoteIrisPollKind.UNAVAILABLE) },
         cancel: suspend (String) -> RemoteIrisCancelOutcome = { RemoteIrisCancelOutcome(RemoteIrisCancelKind.CANCELLED) },
+        action: suspend (String, String, Boolean) -> RemoteIrisActionOutcome = { _, _, _ ->
+            RemoteIrisActionOutcome(RemoteIrisActionKind.UNAVAILABLE)
+        },
     ) = RemoteIrisClient(
         scope = scope,
         canAsk = canAsk,
@@ -37,6 +40,7 @@ class RemoteIrisClientTest {
         onSessionInvalid = { holder.invalidations += 1 },
         current = { holder.state },
         update = { transform -> holder.state = transform(holder.state) },
+        actionCall = action,
     )
 
     @Test
@@ -221,6 +225,150 @@ class RemoteIrisClientTest {
             assertEquals("iris-job-late-id", withTimeout(2_000L) { cancelled.await() })
             assertNull(holder.state.answer)
             assertFalse(holder.state.busy)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun pendingActionConfirmRetriesWithSameCommandIdAndRejectsLiveDefaults() = runBlocking<Unit> {
+        val holder = Holder()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val pending = RemoteIrisPendingAction(
+                proposalId = "proposal-0001",
+                actionId = "capture.set_exposure",
+                title = "Change main camera exposure?",
+                current = "Current: 1 s",
+                requested = "Requested: 5 s",
+                detail = "Applies to the main camera only.",
+                confirmLabel = "Confirm",
+            )
+            val commands = mutableListOf<String>()
+            var attempts = 0
+            val client = client(
+                holder, scope,
+                ask = { _, _ -> RemoteIrisAskOutcome(RemoteIrisAskKind.ACCEPTED, jobId = "iris-job-1", status = "accepted") },
+                poll = { RemoteIrisPollOutcome(
+                    kind = RemoteIrisPollKind.JOB,
+                    jobId = "iris-job-1",
+                    status = "completed",
+                    answer = "Please confirm.",
+                    pendingAction = pending,
+                ) },
+                action = { proposalId, commandId, confirm ->
+                    assertEquals(pending.proposalId, proposalId)
+                    assertTrue(confirm)
+                    commands += commandId
+                    attempts += 1
+                    if (attempts == 1) RemoteIrisActionOutcome(RemoteIrisActionKind.UNAVAILABLE, errorCode = "IRIS_BUSY")
+                    else RemoteIrisActionOutcome(RemoteIrisActionKind.COMPLETED, status = "completed")
+                },
+            )
+            client.applyAvailability(RemoteIrisAvailability(1, 60, true))
+            client.send("改曝光")
+            withTimeout(2_000L) { while (holder.state.pendingAction == null) delay(10L) }
+            assertEquals("proposal-0001", holder.state.pendingAction?.proposalId)
+
+            client.confirmPendingAction()
+            withTimeout(2_000L) { while (holder.state.busy) delay(10L) }
+            assertEquals("IRIS_BUSY", holder.state.errorCode)
+            assertNotNull(holder.state.pendingAction)
+            client.confirmPendingAction()
+            withTimeout(2_000L) { while (holder.state.busy) delay(10L) }
+            assertEquals(2, commands.size)
+            assertEquals(commands[0], commands[1])
+            assertNull(holder.state.pendingAction)
+            assertEquals("IRIS_ACTION_COMPLETED", holder.state.actionMessageCode)
+
+            val liveClient = RemoteIrisClient(
+                scope = scope,
+                canAsk = { true },
+                askCall = { _, _ -> RemoteIrisAskOutcome(RemoteIrisAskKind.ACCEPTED, jobId = "iris-job-2", status = "accepted") },
+                pollCall = { RemoteIrisPollOutcome(
+                    kind = RemoteIrisPollKind.JOB,
+                    jobId = "iris-job-2",
+                    status = "completed",
+                    answer = "answer",
+                    pendingAction = pending,
+                ) },
+                cancelCall = { RemoteIrisCancelOutcome(RemoteIrisCancelKind.CANCELLED) },
+                onSessionInvalid = {},
+                current = { holder.state },
+                update = { transform -> holder.state = transform(holder.state) },
+            )
+            holder.state = RemoteIrisUiState(
+                available = true,
+                pendingAction = pending,
+            )
+            liveClient.confirmPendingAction()
+            withTimeout(2_000L) { while (holder.state.busy) delay(10L) }
+            assertEquals("IRIS_UNAVAILABLE", holder.state.errorCode)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun inFlightActionConflictKeepsPendingCardAndRetryCommand() = runBlocking<Unit> {
+        val holder = Holder()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val pending = RemoteIrisPendingAction(
+                proposalId = "proposal-0002",
+                actionId = "capture.capture_single",
+                title = "Capture one frame?",
+                current = "Current: LIGHT 30 s",
+                requested = "Capture one frame",
+                detail = "Saves one frame on the Host.",
+                confirmLabel = "Confirm",
+            )
+            val commands = mutableListOf<String>()
+            var attempts = 0
+            val client = client(
+                holder,
+                scope,
+                ask = { _, _ ->
+                    RemoteIrisAskOutcome(RemoteIrisAskKind.ACCEPTED, jobId = "iris-job-3", status = "accepted")
+                },
+                poll = {
+                    RemoteIrisPollOutcome(
+                        kind = RemoteIrisPollKind.JOB,
+                        jobId = "iris-job-3",
+                        status = "completed",
+                        answer = "Please confirm.",
+                        pendingAction = pending,
+                    )
+                },
+                action = { proposalId, commandId, confirm ->
+                    assertEquals(pending.proposalId, proposalId)
+                    assertTrue(confirm)
+                    commands += commandId
+                    attempts += 1
+                    if (attempts == 1) {
+                        RemoteIrisActionOutcome(
+                            RemoteIrisActionKind.CONFLICT,
+                            errorCode = "IRIS_ACTION_IN_PROGRESS",
+                        )
+                    } else {
+                        RemoteIrisActionOutcome(RemoteIrisActionKind.COMPLETED, status = "completed")
+                    }
+                },
+            )
+            client.applyAvailability(RemoteIrisAvailability(1, 60, true))
+            client.send("拍一张")
+            withTimeout(2_000L) { while (holder.state.pendingAction == null) delay(10L) }
+
+            client.confirmPendingAction()
+            withTimeout(2_000L) {
+                while (holder.state.busy || holder.state.errorCode != "IRIS_ACTION_IN_PROGRESS") delay(10L)
+            }
+            assertNotNull(holder.state.pendingAction)
+            client.confirmPendingAction()
+            withTimeout(2_000L) { while (holder.state.busy || holder.state.pendingAction != null) delay(10L) }
+            assertEquals(2, commands.size)
+            assertEquals(commands[0], commands[1])
+            assertEquals("IRIS_ACTION_COMPLETED", holder.state.actionMessageCode)
         } finally {
             scope.cancel()
         }

@@ -244,6 +244,15 @@ internal data class IrisCaptureActionPreview(
     val currentGain: Double? = null,
     val requestedGain: Double? = null,
     val captureFormat: String? = null,
+    val sequenceTarget: String? = null,
+    val sequenceCount: Int? = null,
+    val sequenceExposureSeconds: Double? = null,
+    val sequencePhase: String? = null,
+    val guideState: String? = null,
+    val stackPhase: String? = null,
+    val stackTarget: String? = null,
+    val stackAccepted: Long? = null,
+    val stackStars: Int? = null,
 )
 
 internal sealed interface IrisCaptureActionOutcome {
@@ -273,12 +282,13 @@ internal class IrisCaptureActionRuntime(
     private val ids = AtomicLong(0L)
     private val pending = mutableMapOf<String, PendingAction>()
     private val captureDescriptor = requireNotNull(IrisObservatoryResourceModule.descriptor(IrisObservatoryResourceIds.CAPTURE_STATE))
+    private val captureActions = IrisObservatoryActionModule.descriptors.filter { it.id.value.startsWith("capture.") }
     private val dispatcher = IrisCapabilityDispatcher(
         modules = listOf(
             IrisModuleRegistration(
                 moduleId = IrisModuleId("iris.android.capture-actions"),
                 resources = listOf(captureDescriptor),
-                actions = IrisObservatoryActionModule.descriptors,
+                actions = captureActions,
                 bindings = IrisModuleBindings(
                     resources = mapOf(
                         captureDescriptor.id to IrisResourceBinding(read = { _, _ ->
@@ -308,7 +318,7 @@ internal class IrisCaptureActionRuntime(
                             }
                         }),
                     ),
-                    actions = IrisObservatoryActionModule.descriptors.associate { descriptor ->
+                    actions = captureActions.associate { descriptor ->
                         descriptor.id to IrisActionBinding(
                             prepare = { _, request -> prepare(descriptor, request) },
                             commit = { _, request -> commit(descriptor, request) },
@@ -319,6 +329,57 @@ internal class IrisCaptureActionRuntime(
         ),
         nowMillis = nowMillis,
     )
+
+    suspend fun prepareDeferred(
+        actionId: IrisActionId,
+        parameters: IrisValue.Record,
+        controlGeneration: Long?,
+    ): IrisDeferredPreparation<IrisCaptureActionPreview> {
+        val descriptor = IrisObservatoryActionModule.descriptor(actionId)
+            ?: return IrisDeferredPreparation.Rejected(IrisCapabilityError(
+                IrisCapabilityErrorCode.UNKNOWN_CAPABILITY,
+                "iris.capability.unknown_action",
+                "actionId",
+            ))
+        val context = callContext(controlGeneration)
+        return when (val outcome = dispatcher.prepare(
+            IrisPrepareRequest(
+                actionId = actionId,
+                expectedVersion = descriptor.version,
+                parameters = parameters,
+            ),
+            context,
+        )) {
+            is IrisOutcome.Failure -> IrisDeferredPreparation.Rejected(outcome.error)
+            is IrisOutcome.Success -> when (val prepared = outcome.value) {
+                is IrisPrepareResult.NeedsInput -> IrisDeferredPreparation.NeedsInput(prepared.issues)
+                is IrisPrepareResult.Ready -> {
+                    val pendingAction = pending[prepared.proposal.proposalId]
+                        ?: return IrisDeferredPreparation.Rejected(IrisCapabilityError(
+                            IrisCapabilityErrorCode.NOT_READY,
+                            "iris.action.preview_unavailable",
+                        ))
+                    val proposal = prepared.proposal
+                    IrisDeferredPreparation.Ready(IrisDeferredPrepared(
+                        proposal = proposal,
+                        preview = pendingAction.preview,
+                        commit = { commandId ->
+                            dispatcher.commit(
+                                IrisCommitRequest(
+                                    actionId = actionId,
+                                    proposalId = proposal.proposalId,
+                                    expectedVersion = proposal.version,
+                                    commandId = commandId,
+                                    confirmationProof = proposal.confirmationProof,
+                                ),
+                                callContext(controlGeneration),
+                            )
+                        },
+                    ))
+                }
+            }
+        }
+    }
 
     suspend fun execute(
         actionId: IrisActionId,
@@ -628,7 +689,7 @@ internal class IrisCaptureActionRuntime(
         }
     }
 
-    private fun callContext(): IrisCallContext {
+    private fun callContext(controlGeneration: Long? = null): IrisCallContext {
         val now = nowMillis().coerceAtLeast(0L)
         return IrisCallContext(
             surface = IrisSurface.ANDROID_HOST,
@@ -636,6 +697,7 @@ internal class IrisCaptureActionRuntime(
             scopeKey = "android-iris-capture-actions",
             sessionRevision = now,
             requestId = nextId("iris-action"),
+            controlGeneration = controlGeneration,
         )
     }
 

@@ -10,16 +10,18 @@ class IrisObservatoryResourcesTest {
     @Test
     fun builtInResourcesHaveUniqueTypedSchemasAndMatchingBindings() {
         val resources = IrisObservatoryResourceModule.descriptors
-        assertEquals(7, resources.size)
+        assertEquals(12, resources.size)
         assertEquals(resources.size, resources.map { it.id }.toSet().size)
         assertEquals(resources.map { it.id }.toSet(), IrisObservatoryResourceModule.bindingAliases.values.toSet())
-        assertEquals(7, IrisObservatoryResourceModule.bindingAliases.size)
-        assertTrue(resources.all { it.surfaces == setOf(IrisSurface.ANDROID_HOST) })
+        assertEquals(12, IrisObservatoryResourceModule.bindingAliases.size)
+        val shared = setOf(IrisSurface.ANDROID_HOST, IrisSurface.ANDROID_REMOTE, IrisSurface.WEB_REMOTE)
+        val draft = resources.single { it.id == IrisObservatoryResourceIds.CURRENT_DRAFT }
+        assertEquals(setOf(IrisSurface.ANDROID_HOST), draft.surfaces)
+        assertTrue(resources.filter { it.id != IrisObservatoryResourceIds.CURRENT_DRAFT }.all { it.surfaces == shared })
         assertTrue(resources.all { it.minimumAccess == IrisAccessLevel.CONTROL })
         val schema = Json.parseToJsonElement(IrisObservatoryResourceModule.definitionsJson()).jsonArray
-        assertEquals(7, schema.size)
+        assertEquals(12, schema.size)
 
-        val draft = IrisObservatoryResourceModule.descriptor(IrisObservatoryResourceIds.CURRENT_DRAFT)!!
         val draftValue = IrisValue.Record(
             mapOf(
                 "count" to IrisValue.Quantity(40.0, "count"),
@@ -98,6 +100,104 @@ class IrisObservatoryResourcesTest {
         assertEquals(
             IrisObservatoryResourceIds.MOUNT_STATE,
             IrisObservatoryResourceModule.bindingAliases["current_mount"],
+        )
+
+        val sky = IrisObservatoryResourceModule.descriptor(IrisObservatoryResourceIds.SKY_STATE)!!
+        assertEquals(
+            emptyList(),
+            IrisPayloadRules.validate(
+                sky.type,
+                IrisValue.Record(
+                    mapOf(
+                        "imageType" to IrisValue.Text("LIGHT"),
+                        "cameraConnected" to IrisValue.Flag(true),
+                        "precisionGotoActive" to IrisValue.Flag(false),
+                        "captureTarget" to IrisValue.Text("M42"),
+                    )
+                ),
+            ),
+        )
+
+        val equipment = IrisObservatoryResourceModule.descriptor(IrisObservatoryResourceIds.EQUIPMENT_STATE)!!
+        val equipmentValue = IrisValue.Record(
+            mapOf(
+                "cameraStatus" to IrisValue.Text("connected"),
+                "guideCameraStatus" to IrisValue.Text("disconnected"),
+                "mountStatus" to IrisValue.Text("connected"),
+                "filterWheelConnected" to IrisValue.Flag(true),
+                "filterWheelMoving" to IrisValue.Flag(false),
+                "focuserConnected" to IrisValue.Flag(true),
+                "focuserMoving" to IrisValue.Flag(false),
+                "coverConnected" to IrisValue.Flag(false),
+                "rotatorConnected" to IrisValue.Flag(false),
+                "rotatorMoving" to IrisValue.Flag(false),
+                "powerBoxConnected" to IrisValue.Flag(true),
+                "powerBoxDcOutputs" to IrisValue.Sequence(
+                    listOf(IrisValue.Flag(true), IrisValue.Flag(false))
+                ),
+            )
+        )
+        assertEquals(emptyList(), IrisPayloadRules.validate(equipment.type, equipmentValue))
+
+        val environment = IrisObservatoryResourceModule.descriptor(IrisObservatoryResourceIds.ENVIRONMENT_STATE)!!
+        val environmentValue = IrisValue.Record(
+            mapOf(
+                "coolerOn" to IrisValue.Flag(true),
+                "sensorTemperatureC" to IrisValue.Quantity(10.0, "degC"),
+                "targetTemperatureC" to IrisValue.Quantity(0.0, "degC"),
+                "coolingPowerPercent" to IrisValue.Quantity(60.0, "%"),
+                "heaterSupported" to IrisValue.Flag(true),
+                "heaterLevel" to IrisValue.Quantity(2.0, "count"),
+                "heaterMaxLevel" to IrisValue.Quantity(5.0, "count"),
+                "fanSupported" to IrisValue.Flag(false),
+                "fanLevel" to IrisValue.Quantity(0.0, "count"),
+                "fanMaxLevel" to IrisValue.Quantity(0.0, "count"),
+            )
+        )
+        assertEquals(emptyList(), IrisPayloadRules.validate(environment.type, environmentValue))
+        assertTrue(
+            IrisPayloadRules.validate(
+                environment.type,
+                IrisValue.Record(environmentValue.fields + ("sensorTemperatureC" to IrisValue.Quantity(10.0, "s"))),
+            ).isNotEmpty()
+        )
+
+        val solar = IrisObservatoryResourceModule.descriptor(IrisObservatoryResourceIds.SOLAR_SCAN_STATE)!!
+        val solarValue = IrisValue.Record(
+            mapOf(
+                "phase" to IrisValue.Text("RECORDING"),
+                "busy" to IrisValue.Flag(true),
+                "hardwareActive" to IrisValue.Flag(true),
+                "mountTesting" to IrisValue.Flag(false),
+                "manualTrialPreparing" to IrisValue.Flag(false),
+                "manualTrialRecording" to IrisValue.Flag(false),
+                "trialMoving" to IrisValue.Flag(true),
+                "completedLegs" to IrisValue.Quantity(1.0, "count"),
+                "totalLegs" to IrisValue.Quantity(2.0, "count"),
+                "currentLeg" to IrisValue.Quantity(2.0, "count"),
+                "slitMode" to IrisValue.Text("AUTO"),
+                "sourceSelected" to IrisValue.Flag(true),
+                "analysisAvailable" to IrisValue.Flag(true),
+                "historyAvailable" to IrisValue.Flag(true),
+                "lastReconstructionAvailable" to IrisValue.Flag(false),
+            )
+        )
+        assertEquals(emptyList(), IrisPayloadRules.validate(solar.type, solarValue))
+
+        val plate = IrisObservatoryResourceModule.descriptor(IrisObservatoryResourceIds.PLATE_SOLVE_STATE)!!
+        assertEquals(
+            emptyList(),
+            IrisPayloadRules.validate(
+                plate.type,
+                IrisValue.Record(
+                    mapOf(
+                        "available" to IrisValue.Flag(true),
+                        "success" to IrisValue.Flag(true),
+                        "raDeg" to IrisValue.Quantity(83.8, "deg"),
+                        "matchedStars" to IrisValue.Quantity(42.0, "count"),
+                    )
+                ),
+            ),
         )
     }
 }

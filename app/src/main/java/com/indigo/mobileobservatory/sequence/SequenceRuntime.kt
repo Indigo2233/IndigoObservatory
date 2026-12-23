@@ -1276,7 +1276,7 @@ class SequenceRuntime(
         return current
     }
 
-    private fun currentDocument(): NinaNode = when (_mode.value) {
+    internal fun currentDocument(): NinaNode = when (_mode.value) {
         SequenceEditorMode.Simple -> _draft.value.toNinaSequence()
         SequenceEditorMode.Advanced -> _document.value ?: _draft.value.toNinaSequence()
     }

@@ -16,4 +16,8 @@
     <string name="iris_remote_error_paused">Questions are paused with the Live broadcast.</string>
     <string name="iris_remote_error_unauthorized">Connection expired. Reconnect to the Host.</string>
     <string name="iris_remote_error_general">Could not get an answer. Try again.</string>
+    <string name="iris_remote_action_completed">Confirmed and applied.</string>
+    <string name="iris_remote_action_accepted">Confirmed. The Host accepted the task.</string>
+    <string name="iris_remote_action_cancelled">Action cancelled.</string>
+    <string name="iris_remote_action_expired">This confirmation expired. Ask again.</string>
 </resources>

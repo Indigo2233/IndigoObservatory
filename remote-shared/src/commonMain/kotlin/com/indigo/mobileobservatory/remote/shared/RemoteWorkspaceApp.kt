@@ -608,6 +608,8 @@ private fun RemoteWorkspaceContent(
                         canAsk = state.phase == RemoteConnectionPhase.CONNECTED,
                         onAsk = controller::askIris,
                         onCancel = controller::cancelIris,
+                        onConfirmAction = controller::confirmIrisAction,
+                        onCancelAction = controller::cancelIrisAction,
                         modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp).zIndex(4f),
                         expanded = true,
                         onExpandedChange = { irisExpanded = it },

@@ -15,6 +15,7 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Button
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedCard
@@ -35,6 +36,10 @@ import androidx.compose.ui.platform.testTag
 import org.jetbrains.compose.resources.stringResource
 import androidx.compose.ui.unit.dp
 import com.indigo.mobileobservatory.remote.shared.resources.Res
+import com.indigo.mobileobservatory.remote.shared.resources.iris_remote_action_accepted
+import com.indigo.mobileobservatory.remote.shared.resources.iris_remote_action_cancelled
+import com.indigo.mobileobservatory.remote.shared.resources.iris_remote_action_completed
+import com.indigo.mobileobservatory.remote.shared.resources.iris_remote_action_expired
 import com.indigo.mobileobservatory.remote.shared.resources.iris_remote_cancel
 import com.indigo.mobileobservatory.remote.shared.resources.iris_remote_close
 import com.indigo.mobileobservatory.remote.shared.resources.iris_remote_controller_role
@@ -68,6 +73,8 @@ internal fun RemoteIrisOverlay(
     expanded: Boolean? = null,
     onExpandedChange: ((Boolean) -> Unit)? = null,
     showTrigger: Boolean = true,
+    onConfirmAction: () -> Unit = {},
+    onCancelAction: () -> Unit = {},
 ) {
     var localExpanded by rememberSaveable { mutableStateOf(false) }
     val isExpanded = expanded ?: localExpanded
@@ -162,6 +169,22 @@ internal fun RemoteIrisOverlay(
                     )
                 }
             }
+            state.actionMessageCode?.let { code ->
+                val message = when (code) {
+                    "IRIS_ACTION_COMPLETED" -> stringResource(Res.string.iris_remote_action_completed)
+                    "IRIS_ACTION_ACCEPTED" -> stringResource(Res.string.iris_remote_action_accepted)
+                    "IRIS_ACTION_CANCELLED" -> stringResource(Res.string.iris_remote_action_cancelled)
+                    else -> null
+                }
+                if (message != null) {
+                    Text(
+                        text = message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.testTag("remote-iris-action-result"),
+                    )
+                }
+            }
             state.errorCode?.let { code ->
                 Text(
                     text = irisRemoteErrorText(code),
@@ -169,6 +192,42 @@ internal fun RemoteIrisOverlay(
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.testTag("remote-iris-error"),
                 )
+            }
+            state.pendingAction?.let { action ->
+                OutlinedCard(Modifier.fillMaxWidth().testTag("remote-iris-action-card")) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Text(action.title, style = MaterialTheme.typography.titleSmall)
+                        Text(action.current, style = MaterialTheme.typography.bodySmall)
+                        Text(action.requested, style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            action.detail,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                        ) {
+                            TextButton(
+                                onClick = onCancelAction,
+                                enabled = !busy && canAsk,
+                                modifier = Modifier.testTag("remote-iris-action-cancel"),
+                            ) {
+                                Text(stringResource(Res.string.iris_remote_cancel))
+                            }
+                            Button(
+                                onClick = onConfirmAction,
+                                enabled = !busy && canAsk,
+                                modifier = Modifier.testTag("remote-iris-action-confirm"),
+                            ) {
+                                Text(action.confirmLabel)
+                            }
+                        }
+                    }
+                }
             }
             if (busy) {
                 Row(
@@ -254,7 +313,10 @@ private fun irisRemoteErrorText(code: String): String = when (code) {
     "IRIS_DISABLED" -> stringResource(Res.string.iris_remote_error_disabled)
     "LIVE_PAUSED", "IRIS_PAUSED" -> stringResource(Res.string.iris_remote_error_paused)
     "IRIS_UNAUTHORIZED" -> stringResource(Res.string.iris_remote_error_unauthorized)
-    "IRIS_BUSY", "IRIS_UNAVAILABLE", "IRIS_NETWORK_ERROR", "IRIS_TIMEOUT", "IRIS_JOB_NOT_FOUND" ->
+    "IRIS_ACTION_EXPIRED", "IRIS_ACTION_NOT_FOUND", "IRIS_ACTION_NOT_AVAILABLE" ->
+        stringResource(Res.string.iris_remote_action_expired)
+    "IRIS_BUSY", "IRIS_UNAVAILABLE", "IRIS_NETWORK_ERROR", "IRIS_TIMEOUT", "IRIS_JOB_NOT_FOUND",
+    "IRIS_ACTION_UNAVAILABLE", "IRIS_ACTION_COMMAND_CONFLICT", "IRIS_ACTION_IN_PROGRESS" ->
         stringResource(Res.string.iris_remote_error_busy)
     else -> stringResource(Res.string.iris_remote_error_general)
 }

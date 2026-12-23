@@ -9,6 +9,8 @@ import com.indigo.mobileobservatory.remote.shared.REMOTE_IRIS_VIEWER_COOKIE_MAX_
 import com.indigo.mobileobservatory.remote.shared.REMOTE_LIVE_IRIS_ASK_PATH
 import com.indigo.mobileobservatory.remote.shared.REMOTE_LIVE_IRIS_CANCEL_PATH
 import com.indigo.mobileobservatory.remote.shared.REMOTE_LIVE_IRIS_RESULT_PATH
+import com.indigo.mobileobservatory.remote.shared.REMOTE_IRIS_ACTION_CANCEL_PATH
+import com.indigo.mobileobservatory.remote.shared.REMOTE_IRIS_ACTION_CONFIRM_PATH
 import com.indigo.mobileobservatory.remote.shared.normalizeRemoteIrisQuestion
 import com.indigo.mobileobservatory.remote.shared.validRemoteIrisRequestId
 import fi.iki.elonen.NanoHTTPD
@@ -46,6 +48,7 @@ internal class RemoteHttpServer(
     private val liveBroadcast: RemoteLiveBroadcast = RemoteLiveBroadcast(),
     private val liveStackStats: () -> RemoteLiveStackStats = { RemoteLiveStackStats() },
     private val irisGateway: RemoteIrisGateway? = null,
+    private val irisActionPort: RemoteIrisActionPort? = null,
     private val irisViewerSecret: ByteArray = ByteArray(32).also { SecureRandom().nextBytes(it) },
 ) : NanoHTTPD(port) {
     init {
@@ -138,6 +141,8 @@ internal class RemoteHttpServer(
                 session.uri == "/api/v1/command" -> executeCommand(session, context, body)
                 session.uri == REMOTE_IRIS_ASK_PATH -> irisWorkspaceAsk(session, context, body)
                 session.uri == REMOTE_IRIS_CANCEL_PATH -> irisWorkspaceCancel(session, context, body)
+                session.uri == REMOTE_IRIS_ACTION_CONFIRM_PATH -> irisActionConfirm(session, context, body)
+                session.uri == REMOTE_IRIS_ACTION_CANCEL_PATH -> irisActionCancel(session, context, body)
                 session.uri == HostStarMapFovEndpoint.PATH ->
                     starMapFov(session, context, body)
                 session.uri.startsWith("/api/v1/files/") && session.uri.endsWith("/ticket") ->
@@ -262,6 +267,7 @@ internal class RemoteHttpServer(
                 .put("status", outcome.status)
             outcome.answer?.let { body.put("answer", it) }
             outcome.errorCode?.let { body.put("error", it) }
+            outcome.pendingAction?.let { body.put("pendingAction", it.toJson()) }
             irisJson(Response.Status.OK, body)
         }
         RemoteIrisPollOutcome.NotFound -> irisError(Response.Status.NOT_FOUND, "IRIS_JOB_NOT_FOUND")
@@ -297,6 +303,7 @@ internal class RemoteHttpServer(
                 requestId = payload.requestId,
                 question = payload.question,
                 fingerprint = remoteIrisFingerprint(payload.question),
+                controlGeneration = if (active) context.control.epoch else null,
             ))
         }
         return withIrisViewerCookie(irisAdmissionResponse(outcome, payload.requestId), viewerKey, created)
@@ -327,6 +334,69 @@ internal class RemoteHttpServer(
             gateway.cancel(irisWorkspaceScope(context, active), jobId)
         }
         return irisCancelResponse(outcome)
+    }
+
+    private data class IrisActionConfirmPayload(
+        val proposalId: String,
+        val commandId: String?,
+    )
+
+    private fun parseIrisActionPayload(body: PostBody, requireCommandId: Boolean): IrisActionConfirmPayload? {
+        val raw = body.json(1_024) ?: return null
+        val json = runCatching { JSONObject(raw) }.getOrNull() ?: return null
+        val allowed = if (requireCommandId) setOf("proposalId", "commandId") else setOf("proposalId")
+        if (json.keys().asSequence().any { it !in allowed }) return null
+        val proposalId = (json.opt("proposalId") as? String)?.takeIf(::validIrisJobId) ?: return null
+        val commandId = if (requireCommandId) {
+            (json.opt("commandId") as? String)?.takeIf { value ->
+                value.length in 8..96 && value.all { it.isLetterOrDigit() || it in "._:-" }
+            } ?: return null
+        } else null
+        return IrisActionConfirmPayload(proposalId, commandId)
+    }
+
+    private fun irisActionResponse(result: RemoteIrisActionHttpResult): Response =
+        irisJson(Response.Status.lookup(result.statusCode) ?: Response.Status.OK, result.body)
+
+    private fun irisActionConfirm(
+        session: IHTTPSession,
+        context: RemoteRequestContext,
+        body: PostBody,
+    ): Response {
+        val port = irisActionPort ?: return irisError(Response.Status.SERVICE_UNAVAILABLE, "IRIS_UNAVAILABLE")
+        if (!requestHasJsonContent(session)) return irisError(Response.Status.BAD_REQUEST, "IRIS_JSON_REQUIRED")
+        if (!requestHasSameOrigin(session)) return irisError(Response.Status.FORBIDDEN, "IRIS_ORIGIN_REJECTED")
+        val active = context.role == RemoteSessionRole.CONTROL && context.checkControl()
+        if (!active) return irisError(Response.Status.FORBIDDEN, "IRIS_CONTROL_REQUIRED")
+        val payload = parseIrisActionPayload(body, requireCommandId = true)
+            ?: return irisError(Response.Status.BAD_REQUEST, "IRIS_ACTION_INVALID_REQUEST")
+        val result = runBlocking {
+            port.confirmIrisAction(
+                ownerScope = irisWorkspaceScope(context, activeController = true),
+                proposalId = payload.proposalId,
+                commandId = payload.commandId!!,
+                authorized = { context.checkControl() },
+            )
+        }
+        return irisActionResponse(result)
+    }
+
+    private fun irisActionCancel(
+        session: IHTTPSession,
+        context: RemoteRequestContext,
+        body: PostBody,
+    ): Response {
+        val port = irisActionPort ?: return irisError(Response.Status.SERVICE_UNAVAILABLE, "IRIS_UNAVAILABLE")
+        if (!requestHasJsonContent(session)) return irisError(Response.Status.BAD_REQUEST, "IRIS_JSON_REQUIRED")
+        if (!requestHasSameOrigin(session)) return irisError(Response.Status.FORBIDDEN, "IRIS_ORIGIN_REJECTED")
+        val active = context.role == RemoteSessionRole.CONTROL && context.checkControl()
+        if (!active) return irisError(Response.Status.FORBIDDEN, "IRIS_CONTROL_REQUIRED")
+        val payload = parseIrisActionPayload(body, requireCommandId = false)
+            ?: return irisError(Response.Status.BAD_REQUEST, "IRIS_ACTION_INVALID_REQUEST")
+        return irisActionResponse(port.cancelIrisAction(
+            ownerScope = irisWorkspaceScope(context, activeController = true),
+            proposalId = payload.proposalId,
+        ))
     }
 
     private fun confirmLiveIrisSession(session: IHTTPSession): Pair<String, RemoteLiveSessionSnapshot>? {
