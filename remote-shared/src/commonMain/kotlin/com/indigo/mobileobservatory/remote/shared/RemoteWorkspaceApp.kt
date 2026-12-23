@@ -50,6 +50,10 @@ import com.indigo.mobileobservatory.ui.components.ObservatoryStatusBar
 import com.indigo.mobileobservatory.ui.components.ObservatoryStatusChip
 import com.indigo.mobileobservatory.ui.components.ObservatorySubpageHeader
 import com.indigo.mobileobservatory.ui.components.observatoryDeviceStatuses
+import com.indigo.mobileobservatory.ui.components.controlSummaryText
+import com.indigo.mobileobservatory.ui.components.SequenceProgressStrip
+import com.indigo.mobileobservatory.ui.components.SolarScanProgressStrip
+import com.indigo.mobileobservatory.ui.components.sequenceFrameProgress
 import com.indigo.mobileobservatory.ui.components.formatDecimal
 import com.indigo.mobileobservatory.ui.model.ObservatoryActions
 import com.indigo.mobileobservatory.ui.model.ObservatoryExposureFrame
@@ -189,6 +193,10 @@ private fun RemoteWorkspaceContent(
             val actions = remember(navigation) { remoteObservatoryActions(controller, navigation) }
             val stack = navigation.stack
             val screenKey = stack.stateKey()
+            var irisExpanded by rememberSaveable { mutableStateOf(false) }
+            LaunchedEffect(state.iris.available) {
+                if (!state.iris.available) irisExpanded = false
+            }
             ObservatoryWorkspaceBackHandler(
                 navigation = stack,
                 popupVisible = navigation.fullscreen != null,
@@ -205,10 +213,17 @@ private fun RemoteWorkspaceContent(
                         redNightMode = redNightMode,
                         onToggleRedNight = onToggleRedNight,
                         onOpenSettings = { if (state.snapshot != null) navigation.toggleSettings() },
+                        assistantButton = if (state.snapshot != null && state.iris.available) {
+                            {
+                                ObservatoryIrisLauncherButton(
+                                    onClick = { irisExpanded = !irisExpanded },
+                                    modifier = Modifier.testTag("remote-iris-open")
+                                )
+                            }
+                        } else null,
                         onDeviceClick = { status ->
                             when (status.key) {
                                 "guide" -> navigation.openGuide()
-                                "camera", "cooler" -> navigation.openCapture()
                                 else -> navigation.openDevice(remoteEquipmentDeviceKey(status.key))
                             }
                         }
@@ -220,6 +235,37 @@ private fun RemoteWorkspaceContent(
                             controller = controller,
                             onClose = onClose
                         )
+                        val sequence = session.sequence
+                        val sequenceRunning = sequence.phase.equals("running", true) ||
+                            sequence.phase.equals("paused", true)
+                        if (session.canControl && session.capabilities.sequence &&
+                            stack.current != ObservatoryDestination.SEQUENCE && sequenceRunning
+                        ) {
+                            val paused = sequence.phase.equals("paused", true)
+                            SequenceProgressStrip(
+                                title = sequence.title.ifBlank {
+                                    stringResource(Res.string.observatory_tool_sequence)
+                                },
+                                detail = sequenceFrameProgress(sequence.framesDone, sequence.plannedFrames),
+                                paused = paused,
+                                canResume = !sequence.requiresSkip,
+                                onOpen = navigation::openSequence,
+                                onPause = actions.tasks::pauseSequence,
+                                onResume = actions.tasks::resumeSequence,
+                                onStop = actions.tasks::stopSequence
+                            )
+                        }
+                        val solar = session.solarScan
+                        if (session.canControl && session.capabilities.solarScan && solar.busy &&
+                            stack.current != ObservatoryDestination.SOLAR_SCAN
+                        ) {
+                            SolarScanProgressStrip(
+                                currentLeg = solar.currentLeg,
+                                totalLegs = solar.totalLegs,
+                                onOpen = navigation::openSolarScan,
+                                onStop = actions.tasks::solarCancel
+                            )
+                        }
                     }
                     if (state.phase == RemoteConnectionPhase.RECONNECTING) {
                         Surface(color = MaterialTheme.colorScheme.tertiaryContainer) {
@@ -383,17 +429,13 @@ private fun RemoteWorkspaceContent(
 
                                     @Composable
                                     override fun plateSolve(route: ObservatoryResolvedRoute, onBack: () -> Unit) {
-                                        RemoteToolRoute(
-                                            route = route,
-                                            session = session,
+                                        ObservatoryPlateSolveScreen(
+                                            state = session,
                                             actions = actions,
-                                            plateFile = route.page?.argument?.let {
-                                                it to route.page.category.orEmpty()
-                                            },
-                                            onBack = onBack,
+                                            modifier = Modifier.fillMaxSize(),
+                                            initialFileId = route.page?.argument,
+                                            initialFileName = route.page?.category,
                                             onOpenFrame = navigation::showFraming,
-                                            onFullscreen = { navigation.fullscreen = it },
-                                            controller = controller
                                         )
                                     }
 
@@ -478,16 +520,13 @@ private fun RemoteWorkspaceContent(
 
                                     @Composable
                                     override fun sequence(route: ObservatoryResolvedRoute, onBack: () -> Unit) {
-                                        RemoteToolRoute(
-                                            route = route,
-                                            session = session,
-                                            actions = actions,
-                                            plateFile = null,
-                                            onBack = onBack,
-                                            onOpenFrame = navigation::showFraming,
-                                            onFullscreen = { navigation.fullscreen = it },
-                                            controller = controller
-                                        )
+                                        ObservatoryFullHeightPage {
+                                            ObservatorySequenceScreen(
+                                                state = session,
+                                                actions = actions,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        }
                                     }
 
                                     @Composable
@@ -512,15 +551,21 @@ private fun RemoteWorkspaceContent(
                                                 )
                                             }
                                         } else {
-                                            RemoteToolRoute(
-                                                route = route,
-                                                session = session,
+                                            MainPreviewDemand(controller)
+                                            ObservatoryStackScreen(
+                                                state = session,
                                                 actions = actions,
-                                                plateFile = null,
-                                                onBack = onBack,
-                                                onOpenFrame = navigation::showFraming,
+                                                modifier = Modifier.fillMaxSize(),
+                                                onSelectPreview = controller::selectStackPreview,
                                                 onFullscreen = { navigation.fullscreen = it },
-                                                controller = controller
+                                                accumulatedPreview = {
+                                                    controller.state.collectRemote {
+                                                        it.preview?.takeIf { frame -> frame.kind == "stack" }?.bitmap
+                                                    }.value
+                                                },
+                                                preview = {
+                                                    controller.state.collectRemote { it.preview?.bitmap }.value
+                                                }
                                             )
                                         }
                                     }
@@ -557,13 +602,16 @@ private fun RemoteWorkspaceContent(
                         modifier = Modifier.fillMaxSize().zIndex(2f)
                     )
                 }
-                if (navigation.fullscreen == null) {
+                if (navigation.fullscreen == null && irisExpanded && state.iris.available) {
                     RemoteIrisOverlay(
                         state = state.iris,
                         canAsk = state.phase == RemoteConnectionPhase.CONNECTED,
                         onAsk = controller::askIris,
                         onCancel = controller::cancelIris,
                         modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp).zIndex(4f),
+                        expanded = true,
+                        onExpandedChange = { irisExpanded = it },
+                        showTrigger = false,
                     )
                 }
             }
@@ -807,70 +855,6 @@ private fun WorkspaceRoot(
 }
 
 @Composable
-private fun RemoteToolPageContent(
-    page: ObservatoryDestination,
-    state: ObservatorySessionUi,
-    actions: ObservatoryActions,
-    plateFile: Pair<String, String>?,
-    onOpenFrame: (com.indigo.mobileobservatory.ui.model.ObservatoryExposureFrame) -> Unit,
-    onFullscreen: (ImageBitmap) -> Unit,
-    controller: RemoteWorkspaceController
-) {
-    when (page) {
-        ObservatoryDestination.SEQUENCE -> ObservatorySequenceScreen(state = state, actions = actions)
-        ObservatoryDestination.STACK -> {
-            MainPreviewDemand(controller)
-            ObservatoryStackScreen(
-                state = state,
-                actions = actions,
-                onSelectPreview = controller::selectStackPreview,
-                onFullscreen = onFullscreen,
-                accumulatedPreview = {
-                    controller.state.collectRemote { it.preview?.takeIf { frame -> frame.kind == "stack" }?.bitmap }.value
-                },
-                preview = { controller.state.collectRemote { it.preview?.bitmap }.value }
-            )
-        }
-        ObservatoryDestination.PLATE_SOLVE -> ObservatoryPlateSolveScreen(
-            state = state,
-            actions = actions,
-            initialFileId = plateFile?.first,
-            initialFileName = plateFile?.second,
-            onOpenFrame = onOpenFrame
-        )
-        else -> error("Unsupported tool: $page")
-    }
-}
-
-@Composable
-private fun RemoteToolRoute(
-    route: ObservatoryResolvedRoute,
-    session: ObservatorySessionUi,
-    actions: ObservatoryActions,
-    plateFile: Pair<String, String>?,
-    onBack: () -> Unit,
-    onOpenFrame: (ObservatoryExposureFrame) -> Unit,
-    onFullscreen: (ImageBitmap) -> Unit,
-    controller: RemoteWorkspaceController
-) {
-    val destination = requireNotNull(route.navigation.current)
-    ObservatoryScrollablePage {
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            ObservatorySubpageHeader(title = remoteToolTitle(destination), onBack = onBack)
-            RemoteToolPageContent(
-                page = destination,
-                state = session,
-                actions = actions,
-                plateFile = plateFile,
-                onOpenFrame = onOpenFrame,
-                onFullscreen = onFullscreen,
-                controller = controller
-            )
-        }
-    }
-}
-
-@Composable
 private fun RemoteUnavailableRoute(title: String, onBack: () -> Unit) {
     ObservatoryScrollablePage {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -883,19 +867,6 @@ private fun RemoteUnavailableRoute(title: String, onBack: () -> Unit) {
         }
     }
 }
-
-@Composable
-private fun remoteToolTitle(page: ObservatoryDestination): String = stringResource(
-    when (page) {
-        ObservatoryDestination.SEQUENCE -> Res.string.observatory_tool_sequence
-        ObservatoryDestination.GUIDE -> Res.string.observatory_tool_guiding
-        ObservatoryDestination.STACK -> Res.string.observatory_tool_live_stack
-        ObservatoryDestination.PLATE_SOLVE -> Res.string.observatory_tool_plate_solve
-        ObservatoryDestination.POLAR_ALIGNMENT -> Res.string.observatory_tool_polar_alignment
-        ObservatoryDestination.SOLAR_SCAN -> Res.string.observatory_tool_solar_scan
-        else -> error("Unsupported tool: $page")
-    }
-)
 
 @Composable
 private fun ConnectionStrip(
@@ -928,7 +899,7 @@ private fun ConnectionStrip(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text("靛空台", style = MaterialTheme.typography.titleSmall)
-                    ObservatoryStatusChip(session.controlSummary, tone = tone)
+                    ObservatoryStatusChip(session.controlSummaryText(), tone = tone)
                     if (state.role == RemoteWorkspaceRole.CONTROL) {
                         when {
                             control.canRelease -> ObservatoryActionButton(

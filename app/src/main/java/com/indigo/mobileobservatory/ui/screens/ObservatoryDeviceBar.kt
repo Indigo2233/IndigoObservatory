@@ -28,7 +28,6 @@ internal fun ObservatoryDeviceBar(viewModel: CameraViewModel, redNightMode: Bool
     val coolerOn by viewModel.coolerOn.collectAsStateWithPageLifecycle()
     val coolingInfo by viewModel.coolingInfo.collectAsStateWithPageLifecycle()
     val sensorTempTenths by viewModel.sensorTempTenths.collectAsStateWithPageLifecycle()
-    val rampStatus by viewModel.rampStatus.collectAsStateWithPageLifecycle()
     val remoteClient by viewModel.remoteClient.state.collectAsStateWithPageLifecycle()
     val fwConnected by viewModel.filterWheelConnected.collectAsStateWithPageLifecycle()
     val fwPosition by viewModel.filterWheelPosition.collectAsStateWithPageLifecycle()
@@ -40,58 +39,8 @@ internal fun ObservatoryDeviceBar(viewModel: CameraViewModel, redNightMode: Bool
     // Global status strip: one glance shows what the rig is doing right now.
     val guideConnectionState by viewModel.guideConnectionState.collectAsStateWithPageLifecycle()
     val guideRunning by viewModel.guideRunning.collectAsStateWithPageLifecycle()
-    val cameraConnected = connectionState is ConnectionState.Connected
-    val mountConnected =
-        mountConnectionState is MountConnectionState.Connected
-    val cameraPillValue = when {
-        connectionState is ConnectionState.Connecting || connectionState is ConnectionState.Enumerating -> stringResource(R.string.connecting)
-        connectionState is ConnectionState.Error -> stringResource(R.string.error)
-        isRecording -> "REC ${recordingFrameCount}"
-        cameraConnected -> "%.1f fps".format(fps)
-        else -> null
-    }
-    val cameraPillCode = when {
-        connectionState is ConnectionState.Connecting || connectionState is ConnectionState.Enumerating -> DeviceStatusCode.CONNECTING
-        connectionState is ConnectionState.Error -> DeviceStatusCode.ERROR
-        !cameraConnected -> DeviceStatusCode.OFF
-        isRecording -> DeviceStatusCode.ACTIVE
-        else -> DeviceStatusCode.READY
-    }
-    val mountPillValue = when {
-        mountConnectionState is MountConnectionState.Connecting -> stringResource(R.string.connecting)
-        mountConnectionState is MountConnectionState.Error -> stringResource(R.string.error)
-        !mountConnected -> null
-        globalMountMotionState.showsGlobalStop -> stringResource(R.string.moving_suffix).trim()
-        mountTrackingEnabled == true -> stringResource(R.string.tracking)
-        mountTrackingEnabled == false -> stringResource(R.string.tracking_stopped)
-        else -> stringResource(R.string.tracking_unknown)
-    }
-    val mountPillCode = when {
-        mountConnectionState is MountConnectionState.Connecting -> DeviceStatusCode.CONNECTING
-        mountConnectionState is MountConnectionState.Error -> DeviceStatusCode.ERROR
-        !mountConnected -> DeviceStatusCode.OFF
-        globalMountMotionState.showsGlobalStop -> DeviceStatusCode.ACTIVE
-        mountTrackingEnabled == true -> DeviceStatusCode.ACTIVE
-        else -> DeviceStatusCode.READY
-    }
-    val guidePillValue = when {
-        guideConnectionState is ConnectionState.Connecting -> stringResource(R.string.connecting)
-        guideConnectionState is ConnectionState.Error -> stringResource(R.string.error)
-        guideRunning -> stringResource(R.string.guiding)
-        else -> null
-    }
-    val guidePillCode = when {
-        guideRunning -> DeviceStatusCode.ACTIVE
-        guideConnectionState is ConnectionState.Connected -> DeviceStatusCode.READY
-        guideConnectionState is ConnectionState.Connecting -> DeviceStatusCode.CONNECTING
-        guideConnectionState is ConnectionState.Error -> DeviceStatusCode.ERROR
-        else -> DeviceStatusCode.OFF
-    }
-    val coolerPillValue = if (coolerOn || coolingInfo != null) {
-        "%.1f°C".format(sensorTempTenths / 10f)
-    } else {
-        null
-    }
+    val guideCalibrating by viewModel.guideCalibrating.collectAsStateWithPageLifecycle()
+    val guideTotalRmsPx by viewModel.guideTotalRmsPx.collectAsStateWithPageLifecycle()
     val remoteStatus = if (remoteClient.isRemoteActive) {
         DeviceStatus(
             key = "remote",
@@ -111,66 +60,39 @@ internal fun ObservatoryDeviceBar(viewModel: CameraViewModel, redNightMode: Bool
             icon = Icons.Default.Link
         )
     } else null
-    val statusDevices = listOfNotNull(
-        remoteStatus,
-        DeviceStatus(
-            key = "camera",
-            label = stringResource(R.string.camera),
-            value = cameraPillValue,
-            code = cameraPillCode,
-            icon = Icons.Default.CameraAlt
-        ),
-        DeviceStatus(
-            key = "mount",
-            label = stringResource(R.string.tab_mount),
-            value = mountPillValue,
-            code = mountPillCode,
-            icon = Icons.Default.Explore
-        ),
-        DeviceStatus(
-            key = "guide",
-            label = stringResource(R.string.guiding),
-            value = guidePillValue,
-            code = guidePillCode,
-            icon = Icons.Default.CenterFocusWeak
-        ),
-        DeviceStatus(
-            key = "cooler",
-            label = stringResource(R.string.cooler),
-            value = coolerPillValue,
-            code = when {
-                coolingInfo == null && !coolerOn -> DeviceStatusCode.OFF
-                rampStatus.isNotEmpty() -> DeviceStatusCode.ACTIVE
-                coolerOn -> DeviceStatusCode.ACTIVE
-                else -> DeviceStatusCode.READY
-            },
-            icon = Icons.Default.AcUnit
-        ),
-        DeviceStatus(
-            key = "filter",
-            label = stringResource(R.string.filter_wheel),
-            value = if (fwConnected) {
-                fwSlotNames.getOrNull(fwPosition) ?: "${fwPosition + 1}"
-            } else {
-                null
-            },
-            code = when {
-                !fwConnected -> DeviceStatusCode.OFF
-                fwMoving -> DeviceStatusCode.ACTIVE
-                else -> DeviceStatusCode.READY
-            },
-            icon = Icons.Default.FilterAlt
-        ),
-        DeviceStatus(
-            key = "focuser",
-            label = stringResource(R.string.focuser),
-            value = if (eafConnected) "$eafPosition" else null,
-            code = when {
-                !eafConnected -> DeviceStatusCode.OFF
-                eafMoving -> DeviceStatusCode.ACTIVE
-                else -> DeviceStatusCode.READY
-            },
-            icon = Icons.Default.Tune
+    val statusDevices = listOfNotNull(remoteStatus) + observatoryDeviceStatuses(
+        ObservatoryDeviceStatusSnapshot(
+            cameraConnected = connectionState is ConnectionState.Connected,
+            cameraConnecting = connectionState is ConnectionState.Connecting ||
+                connectionState is ConnectionState.Enumerating,
+            cameraError = connectionState is ConnectionState.Error,
+            cameraRecording = isRecording,
+            cameraRecordedFrames = recordingFrameCount,
+            cameraFps = fps,
+            mountConnected = mountConnectionState is MountConnectionState.Connected,
+            mountConnecting = mountConnectionState is MountConnectionState.Connecting,
+            mountError = mountConnectionState is MountConnectionState.Error,
+            mountMoving = globalMountMotionState.isActive,
+            mountManualDirection = globalMountMotionState.manualDirection?.name,
+            mountMotionLabel = globalMountMotionState.label,
+            mountTracking = mountTrackingEnabled,
+            guideConnected = guideConnectionState is ConnectionState.Connected,
+            guideConnecting = guideConnectionState is ConnectionState.Connecting ||
+                guideConnectionState is ConnectionState.Enumerating,
+            guideError = guideConnectionState is ConnectionState.Error,
+            guideRunning = guideRunning,
+            guideCalibrating = guideCalibrating,
+            guideTotalRmsPx = guideTotalRmsPx.toDouble(),
+            coolerSupported = coolingInfo?.hasTec == true,
+            coolerOn = coolerOn,
+            sensorTempC = if (coolingInfo != null || coolerOn) sensorTempTenths / 10.0 else null,
+            filterConnected = fwConnected,
+            filterMoving = fwMoving,
+            filterPosition = fwPosition,
+            filterSlotNames = fwSlotNames,
+            focuserConnected = eafConnected,
+            focuserMoving = eafMoving,
+            focuserPosition = eafPosition
         )
     )
 

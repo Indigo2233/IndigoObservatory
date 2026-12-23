@@ -446,6 +446,11 @@
     <string name="observatory_solar_reciprocating_count">自动往复次数</string>
     <string name="observatory_solar_start_reciprocating">启动自动往复</string>
     <string name="observatory_solar_cancel_task">取消扫描</string>
+    <string name="observatory_solar_scan_status">太阳线扫 · 第 %1$d/%2$d 趟</string>
+    <string name="observatory_solar_scan_stop">停止任务</string>
+    <string name="observatory_sequence_stop">停止序列</string>
+    <string name="observatory_sequence_progress_frames">已拍 %1$d / %2$d 张</string>
+    <string name="observatory_sequence_frames_saved">已拍 %1$d 张</string>
     <string name="observatory_solar_cancel_hardware">取消并停止赤道仪</string>
     <string name="observatory_solar_weak_frames">弱帧</string>
     <string name="observatory_solar_leg">扫描段</string>
@@ -498,6 +503,10 @@
     <string name="observatory_control_local">本机控制</string>
     <string name="observatory_control_holding">控制中</string>
     <string name="observatory_control_read_only">只读观看</string>
+    <string name="observatory_control_connecting">连接中</string>
+    <string name="observatory_control_reconnecting">重连中</string>
+    <string name="observatory_control_error">连接失败</string>
+    <string name="observatory_control_disconnected">未连接</string>
     <string name="observatory_feedback_ok">已更新</string>
     <string name="observatory_feedback_error">操作失败</string>
     <string name="atmosphere">大气</string>

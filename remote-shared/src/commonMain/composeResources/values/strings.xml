@@ -446,6 +446,11 @@
     <string name="observatory_solar_reciprocating_count">Reciprocating passes</string>
     <string name="observatory_solar_start_reciprocating">Start reciprocating scan</string>
     <string name="observatory_solar_cancel_task">Cancel scan</string>
+    <string name="observatory_solar_scan_status">Solar line scan · leg %1$d/%2$d</string>
+    <string name="observatory_solar_scan_stop">Stop task</string>
+    <string name="observatory_sequence_stop">Stop sequence</string>
+    <string name="observatory_sequence_progress_frames">%1$d / %2$d frames</string>
+    <string name="observatory_sequence_frames_saved">%1$d frames captured</string>
     <string name="observatory_solar_cancel_hardware">Cancel and stop mount</string>
     <string name="observatory_solar_weak_frames">Weak frames</string>
     <string name="observatory_solar_leg">Pass</string>
@@ -498,6 +503,10 @@
     <string name="observatory_control_local">Local control</string>
     <string name="observatory_control_holding">In control</string>
     <string name="observatory_control_read_only">Read-only view</string>
+    <string name="observatory_control_connecting">Connecting</string>
+    <string name="observatory_control_reconnecting">Reconnecting</string>
+    <string name="observatory_control_error">Connection failed</string>
+    <string name="observatory_control_disconnected">Not connected</string>
     <string name="observatory_feedback_ok">Updated</string>
     <string name="observatory_feedback_error">Action failed</string>
     <string name="atmosphere">Atmosphere</string>

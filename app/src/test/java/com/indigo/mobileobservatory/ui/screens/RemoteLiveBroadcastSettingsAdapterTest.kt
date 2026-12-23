@@ -383,8 +383,11 @@ class RemoteLiveBroadcastSettingsAdapterTest {
         assertTrue(settings.contains("AlertDialog("))
         assertTrue(settings.contains("remote-revoke-control"))
         assertTrue(settings.contains("remote-revoke-confirm"))
-        assertTrue(settings.contains("收回远程控制权"))
-        assertTrue(settings.contains("Revoke remote control"))
+        assertTrue(settings.contains("R.string.remote_control_revoke"))
+        val englishStrings = File("src/main/res/values/strings.xml").readText()
+        val chineseStrings = File("src/main/res/values-zh-rCN/strings.xml").readText()
+        assertTrue(englishStrings.contains(">Revoke remote control<"))
+        assertTrue(chineseStrings.contains(">收回远程控制权<"))
 
         listOf(
             "remote_control_qr",

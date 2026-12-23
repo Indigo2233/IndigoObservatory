@@ -17,6 +17,7 @@ import com.indigo.mobileobservatory.ui.components.ObservatoryItemLine
 import com.indigo.mobileobservatory.ui.components.ObservatoryMetric
 import com.indigo.mobileobservatory.ui.components.ObservatoryNotice
 import com.indigo.mobileobservatory.ui.components.ObservatorySubpageHeader
+import com.indigo.mobileobservatory.ui.components.controlSummaryText
 import org.jetbrains.compose.resources.stringResource
 
 /** Shared Host status model for the local host settings and every remote client. */
@@ -176,7 +177,7 @@ fun RemoteHostSettingsPanel(
         ObservatoryCard(title = stringResource(Res.string.observatory_settings_control)) {
             ObservatoryItemLine(
                 stringResource(Res.string.observatory_settings_control),
-                session.controlSummary
+                session.controlSummaryText()
             )
             if (state.role == RemoteWorkspaceRole.CONTROL) {
                 when {

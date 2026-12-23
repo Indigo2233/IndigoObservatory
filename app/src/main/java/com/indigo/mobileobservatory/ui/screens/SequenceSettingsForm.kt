@@ -17,6 +17,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.indigo.mobileobservatory.R
+import com.indigo.mobileobservatory.ui.components.ObservatoryTopAppBar
 import com.indigo.mobileobservatory.ui.components.SettingsExitConfirmation
 import com.indigo.mobileobservatory.ui.components.SettingsExitState
 import com.indigo.mobileobservatory.ui.components.RegisterSettingsExitGuard
@@ -96,9 +97,10 @@ internal fun SettingsDraftEditor(
     BackHandler { exit.request("back") }
     SettingsExitConfirmation(exit)
     Scaffold(topBar = { if (showToolbar) {
-        TopAppBar(title = { Text(stringResource(R.string.wf_device_settings)) }, navigationIcon = {
-            IconButton(onClick = { exit.request("back") }) { Icon(Icons.Default.ArrowBack, stringResource(R.string.back)) }
-        })
+        ObservatoryTopAppBar(
+            title = stringResource(R.string.wf_device_settings),
+            onBack = { exit.request("back") }
+        )
     } }) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {

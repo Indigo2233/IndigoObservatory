@@ -766,6 +766,8 @@ private fun ObservatoryContent(
                 )
                 ObservatoryWorkspace.TOOLS -> BoxWithConstraints(Modifier.fillMaxSize()) {
                     val activeHorizon by vm.horizonRepository.activeProfile.collectAsStateWithPageLifecycle()
+                    val guideStatus by vm.guideStatus.collectAsStateWithPageLifecycle()
+                    val sequenceState by vm.sequenceRuntime.state.collectAsStateWithPageLifecycle()
                     ToolsScreen(
                         onOpenPlateSolve = { routeActions.openPlateSolve() },
                         onOpenPolarAlignment = { routeActions.openPolarSolve() },
@@ -778,6 +780,10 @@ private fun ObservatoryContent(
                         onOpenSolarScan = { routeActions.openSolarScan() },
                         onOpenHorizonProfile = { open(ObservatoryDestination.HORIZON_PROFILE) },
                         horizonStatus = activeHorizon?.name,
+                        guideStatus = guideStatus.takeIf { it.isNotBlank() },
+                        sequenceStatus = sequenceState.currentClassName
+                            ?.takeIf { it.isNotBlank() }
+                            ?.let { sequenceCommandTitle(it) },
                         wideLayout = maxWidth >= 600.dp
                     )
                 }
@@ -1079,7 +1085,8 @@ private fun ObservatoryContent(
             when (route.page?.destination) {
                 ObservatoryDestination.SEQUENCE -> if (SequenceFeature.ENABLED) SequenceScreen(vm, redNightMode,
                     onOpenGuiding = { open(ObservatoryDestination.GUIDE) },
-                    onOpenAccessories = { select(ObservatoryWorkspace.EQUIPMENT) })
+                    onOpenAccessories = { select(ObservatoryWorkspace.EQUIPMENT) },
+                    onBack = onBack)
                 else -> Unit
             }
         }
@@ -1150,7 +1157,7 @@ private fun ObservatorySequenceSummary(vm: CameraViewModel, current: Observatory
     if (current != ObservatoryDestination.SEQUENCE && (paused || state.phase == com.indigo.mobileobservatory.sequence.SequencePhase.Running)) {
         val title = if (remote.isRemoteActive) {
             remote.sequence.title ?: stringResource(R.string.tab_sequence)
-        } else state.currentClassName ?: stringResource(R.string.tab_sequence)
+        } else sequenceCommandTitle(state.currentClassName ?: stringResource(R.string.tab_sequence))
         SequenceProgressStrip(title = title,
             detail = sequenceFrameProgress(state.framesDone, vm.sequenceRuntime.plannedFrameCount()), paused = paused,
             canResume = !(if (remote.isRemoteActive) remoteRequiresSkip else vm.sequenceRuntime.control.requiresSkip),
@@ -1158,11 +1165,6 @@ private fun ObservatorySequenceSummary(vm: CameraViewModel, current: Observatory
             onResume = vm.sequenceRuntime::resume, onStop = vm.sequenceRuntime::stop)
     }
 }
-
-@Composable
-internal fun sequenceFrameProgress(done: Int, planned: Int?): String =
-    if (planned == null) stringResource(R.string.sequence_frames_saved, done)
-    else stringResource(R.string.sequence_progress, done, planned)
 
 @Composable
 private fun SolarScanSummary(
@@ -1179,31 +1181,16 @@ private fun SolarScanSummary(
     if (!busy) return
     val currentLeg = if (remoteActive) remote.host.solarScan.currentLeg else state.currentLeg
     val totalLegs = if (remoteActive) remote.host.solarScan.totalLegs else state.totalLegs
-    Surface(
-        color = MaterialTheme.colorScheme.secondaryContainer,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            TextButton(onClick = { open(ObservatoryDestination.SOLAR_SCAN) }) {
-                Text(
-                    stringResource(
-                        R.string.solar_scan_global_status,
-                        currentLeg.coerceAtLeast(1),
-                        totalLegs.coerceAtLeast(1)
-                    )
-                )
+    SolarScanProgressStrip(
+        currentLeg = currentLeg,
+        totalLegs = totalLegs,
+        onOpen = { open(ObservatoryDestination.SOLAR_SCAN) },
+        onStop = {
+            if (remoteActive) {
+                vm.remoteClient.submit(RemoteCommand.SolarCancel)
+            } else {
+                solarVm.cancel()
             }
-            Spacer(Modifier.weight(1f))
-            TextButton(onClick = {
-                if (remoteActive) {
-                    vm.remoteClient.submit(RemoteCommand.SolarCancel)
-                } else {
-                    solarVm.cancel()
-                }
-            }) { Text(stringResource(R.string.solar_scan_stop)) }
         }
-    }
+    )
 }

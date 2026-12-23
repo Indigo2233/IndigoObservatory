@@ -53,6 +53,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.indigo.mobileobservatory.R
 import com.indigo.mobileobservatory.camera.PhoneCameraCapability
+import com.indigo.mobileobservatory.ui.components.ObservatoryTopAppBar
 import com.indigo.mobileobservatory.camera.PhoneLensRole
 import com.indigo.mobileobservatory.camera.PhoneManualExposure
 import com.indigo.mobileobservatory.camera.PhoneSkyCapture
@@ -205,16 +206,9 @@ fun PhoneCameraDebugScreen(onBack: () -> Unit) {
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text(stringResource(R.string.phone_camera_debug)) },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(
-                            Icons.Default.ArrowBack,
-                            contentDescription = stringResource(R.string.back)
-                        )
-                    }
-                }
+            ObservatoryTopAppBar(
+                title = stringResource(R.string.phone_camera_debug),
+                onBack = onBack
             )
         }
     ) { padding ->

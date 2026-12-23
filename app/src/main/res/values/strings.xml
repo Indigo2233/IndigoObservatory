@@ -1542,4 +1542,12 @@
     <string name="remote_iris_control_enabled">Active controller</string>
     <string name="remote_iris_view_enabled">Workspace viewer</string>
     <string name="remote_iris_live_enabled">Public Live viewer</string>
+    <string name="remote_control_section">Remote control</string>
+    <string name="remote_control_revoke">Revoke remote control</string>
+    <string name="remote_control_revoke_title">Revoke remote control?</string>
+    <string name="remote_control_revoke_hint">Remote control ends and manual motion stops. Host capture continues.</string>
+    <string name="remote_control_revoke_confirm">Revoke</string>
+    <string name="remote_live_action_failed">Live broadcast action failed. Try again.</string>
+    <string name="remote_offline_edit_unsupported">Offline editing is unavailable. Download the file to edit it.</string>
+    <string name="remote_host_not_connected">Host not connected</string>
 </resources>

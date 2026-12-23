@@ -254,8 +254,8 @@ fun ObservatoryStackScreen(
         ),
         actions = pageActions,
         modifier = modifier,
-        showChrome = false,
-        fillHeight = false,
+        showChrome = true,
+        fillHeight = true,
         calibrationPanel = calibrationSlot,
         bottomSlot = bottomSlot
     )

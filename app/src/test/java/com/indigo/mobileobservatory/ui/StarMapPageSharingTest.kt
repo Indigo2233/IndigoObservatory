@@ -202,7 +202,7 @@ class StarMapPageSharingTest {
         assertTrue(shared.contains("fun ObservatoryTargetLibraryPage("))
         assertTrue(shared.contains("ObservatoryTargetLibraryState"))
         assertTrue(shared.contains("Scaffold("))
-        assertTrue(shared.contains("TopAppBar("))
+        assertTrue(shared.contains("ObservatoryTopAppBar("))
         assertTrue(shared.contains("ObservatoryPopupBackHandler(enabled = backEnabled, onBack = onDismiss)"))
         assertTrue(shared.contains("consumePagePointerInput()"))
         assertFalse(shared.contains("ObservatoryTargetLibraryDialog"))

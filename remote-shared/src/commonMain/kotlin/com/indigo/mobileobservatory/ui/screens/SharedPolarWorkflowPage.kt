@@ -57,6 +57,7 @@ import com.indigo.mobileobservatory.ui.components.ObservatoryItemLine
 import com.indigo.mobileobservatory.ui.components.ObservatoryMetric
 import com.indigo.mobileobservatory.ui.components.ObservatoryNotice
 import com.indigo.mobileobservatory.ui.components.ObservatoryNumberField
+import com.indigo.mobileobservatory.ui.components.ObservatorySubpageHeader
 import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.stringResource
 
@@ -77,15 +78,11 @@ fun SharedPolarWorkflowPage(
         else Res.string.observatory_tool_polar_alignment
     )
     Column(modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(onClick = onBack) {
-                Icon(Icons.Default.ArrowBack, contentDescription = stringResource(Res.string.back))
-            }
-            Text(title, style = MaterialTheme.typography.titleMedium)
-        }
+        ObservatorySubpageHeader(
+            title = title,
+            onBack = onBack,
+            modifier = Modifier.padding(horizontal = 4.dp)
+        )
         PolarWorkflowLayout(
             modifier = Modifier.weight(1f),
             failureVisible = state.failureVisible,

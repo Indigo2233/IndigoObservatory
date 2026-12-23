@@ -23,6 +23,7 @@ import com.indigo.mobileobservatory.sequence.SequenceFeature
 import com.indigo.mobileobservatory.ui.components.ObservatoryPill
 import com.indigo.mobileobservatory.ui.components.Lp750Credit
 import com.indigo.mobileobservatory.ui.components.ObservatoryPillRow
+import com.indigo.mobileobservatory.ui.components.ObservatorySubpageHeader
 import com.indigo.mobileobservatory.ui.components.rememberSettingsExitState
 import com.indigo.mobileobservatory.ui.settings.SettingsDraftViewModel
 import com.indigo.mobileobservatory.ui.viewmodel.CameraViewModel
@@ -64,17 +65,18 @@ fun SettingsScreen(
         }
     }
     BackHandler { exit.request("back") }
-    Scaffold(topBar = {
-        TopAppBar(title = { Text(stringResource(R.string.settings)) }, navigationIcon = {
-            IconButton(onClick = { exit.request("back") }) { Icon(Icons.Default.ArrowBack, stringResource(R.string.back)) }
-        }, colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surfaceVariant))
-    }) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding)) {
-            ObservatoryPillRow(
-                items = sections.map { ObservatoryPill(it.name, settingsSectionTitle(it)) },
-                selectedKey = selectedSection.name,
-                onSelect = { key -> if (key != selectedSection.name) exit.request("section-$key") }
-            )
+    Column(Modifier.fillMaxSize()) {
+        ObservatorySubpageHeader(
+            title = stringResource(R.string.settings),
+            onBack = { exit.request("back") },
+            modifier = Modifier.padding(horizontal = 4.dp)
+        )
+        ObservatoryPillRow(
+            items = sections.map { ObservatoryPill(it.name, settingsSectionTitle(it)) },
+            selectedKey = selectedSection.name,
+            onSelect = { key -> if (key != selectedSection.name) exit.request("section-$key") }
+        )
+        Box(Modifier.weight(1f).fillMaxWidth()) {
             when (selectedSection) {
                 SettingsSection.GENERAL -> GeneralSettingsPage(updates)
                 SettingsSection.REMOTE -> RemoteObservatorySettingsPage(viewModel)

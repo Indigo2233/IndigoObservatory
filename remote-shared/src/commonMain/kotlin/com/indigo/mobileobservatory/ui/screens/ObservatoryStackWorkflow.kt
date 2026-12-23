@@ -84,6 +84,7 @@ import com.indigo.mobileobservatory.stacking.*
 import com.indigo.mobileobservatory.ui.components.NoticeTone
 import com.indigo.mobileobservatory.ui.components.ObservatoryNotice
 import com.indigo.mobileobservatory.ui.components.ObservatoryPopupBackHandler
+import com.indigo.mobileobservatory.ui.components.ObservatorySubpageHeader
 import com.indigo.mobileobservatory.ui.components.RecordLimitSelector
 import com.indigo.mobileobservatory.ui.components.SharedStackRoiPanel
 import com.indigo.mobileobservatory.ui.components.formatDecimal
@@ -490,25 +491,17 @@ fun SharedStackWorkflowScreen(
     ObservatoryPopupBackHandler(enabled = true, onBack = navigateBack)
     Column(rootModifier.background(MaterialTheme.colorScheme.background)) {
         if (showChrome) {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(onClick = navigateBack) {
-                    Icon(Icons.Default.ArrowBack, stringResource(Res.string.back))
+            ObservatorySubpageHeader(
+                title = stringResource(if (ui.mode == StackMode.LIVE) Res.string.stack_live
+                    else Res.string.stack_offline_title),
+                onBack = navigateBack,
+                modifier = Modifier.padding(horizontal = 4.dp),
+                action = {
+                    TextButton(onClick = actions.onExport, enabled = canExport && !task.busy) {
+                        Text(stringResource(if (offlineStale) Res.string.stack_save_last else Res.string.stack_export))
+                    }
                 }
-                Text(
-                    stringResource(if (ui.mode == StackMode.LIVE) Res.string.stack_live
-                        else Res.string.stack_offline_title),
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.weight(1f)
-                )
-                TextButton(onClick = actions.onExport, enabled = canExport && !task.busy) {
-                    Icon(Icons.Default.Save, null)
-                    Spacer(Modifier.width(4.dp))
-                    Text(stringResource(if (offlineStale) Res.string.stack_save_last else Res.string.stack_export))
-                }
-            }
+            )
         }
         StackTargetTabs(target, enabled = ui.targetSelectable && canControl) { choice ->
             if (choice != target) {

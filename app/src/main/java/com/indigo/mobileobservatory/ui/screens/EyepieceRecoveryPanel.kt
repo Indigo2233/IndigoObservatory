@@ -15,6 +15,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.indigo.mobileobservatory.R
+import com.indigo.mobileobservatory.ui.components.ObservatoryTopAppBar
 import com.indigo.mobileobservatory.astro.ObserverSite
 import com.indigo.mobileobservatory.astro.EquatorialCoordinates
 import com.indigo.mobileobservatory.astro.PushSolarBody
@@ -76,13 +77,10 @@ internal fun EyepieceRecoveryPanel(
     // Keep the shell's device controls and global STOP outside this task surface.
     val colors = MaterialTheme.colorScheme
     Scaffold(containerColor = colors.background, contentColor = colors.onBackground, topBar = {
-        TopAppBar(title = { Text(stringResource(R.string.sse_recovery_title, targetName),
-            maxLines = 1, overflow = TextOverflow.Ellipsis) },
-            colors = TopAppBarDefaults.topAppBarColors(containerColor = colors.background,
-                titleContentColor = colors.onBackground, navigationIconContentColor = colors.onBackground),
-            navigationIcon = { IconButton(onClick = onClose) {
-                Icon(Icons.Default.ArrowBack, stringResource(R.string.back))
-            } })
+        ObservatoryTopAppBar(
+            title = stringResource(R.string.sse_recovery_title, targetName),
+            onBack = onClose
+        )
     }) { padding ->
         Column(Modifier.padding(padding).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {

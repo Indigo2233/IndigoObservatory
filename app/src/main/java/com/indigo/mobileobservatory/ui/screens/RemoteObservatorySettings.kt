@@ -90,21 +90,12 @@ internal fun RemoteObservatorySettingsPage(viewModel: CameraViewModel) {
     val irisConfigStore = remember(context) { IrisConfigStore.get(context) }
     val irisModelEnabled by irisConfigStore.enabled.collectAsStateWithPageLifecycle()
     val liveStack by viewModel.liveStackState.collectAsStateWithPageLifecycle()
-    val chineseUi = context.resources.configuration.locales[0].language.startsWith("zh")
-    val liveActionFailed = if (chineseUi) {
-        "直播操作失败，请重试。"
-    } else {
-        "Live broadcast action failed. Try again."
-    }
-    val remoteControlCardTitle = if (chineseUi) "远程控制权" else "Remote control"
-    val revokeControlLabel = if (chineseUi) "收回远程控制权" else "Revoke remote control"
-    val revokeControlDialogTitle = if (chineseUi) "收回远程控制权？" else "Revoke remote control?"
-    val revokeControlHint = if (chineseUi) {
-        "旧远程控制会立即失效，手动移动会停止；本机摄影继续。"
-    } else {
-        "Remote control ends and manual motion stops. Host capture continues."
-    }
-    val revokeControlConfirm = if (chineseUi) "收回" else "Revoke"
+    val liveActionFailed = stringResource(R.string.remote_live_action_failed)
+    val remoteControlCardTitle = stringResource(R.string.remote_control_section)
+    val revokeControlLabel = stringResource(R.string.remote_control_revoke)
+    val revokeControlDialogTitle = stringResource(R.string.remote_control_revoke_title)
+    val revokeControlHint = stringResource(R.string.remote_control_revoke_hint)
+    val revokeControlConfirm = stringResource(R.string.remote_control_revoke_confirm)
     var liveDraft by remember(liveBroadcast) { mutableStateOf(liveBroadcastState.config.toUiDraft()) }
     var livePending by remember(liveBroadcast) { mutableStateOf<RemoteLiveBroadcastUiStatus?>(null) }
     var liveError by remember(liveBroadcast) { mutableStateOf<String?>(null) }

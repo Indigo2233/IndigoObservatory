@@ -47,6 +47,7 @@ import com.indigo.mobileobservatory.ui.components.ObservatoryCard
 import com.indigo.mobileobservatory.ui.components.ObservatoryItemLine
 import com.indigo.mobileobservatory.ui.components.ObservatoryMetric
 import com.indigo.mobileobservatory.ui.components.ObservatoryNotice
+import com.indigo.mobileobservatory.ui.components.ObservatorySubpageHeader
 import com.indigo.mobileobservatory.ui.components.formatDecimal
 import org.jetbrains.compose.resources.stringResource
 
@@ -67,19 +68,11 @@ fun SharedPlateSolvePage(
         verticalArrangement = if (state.embedded) Arrangement.spacedBy(12.dp) else Arrangement.Top
     ) {
         if (!state.embedded) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(onClick = actions.onBack) {
-                    Icon(Icons.Default.ArrowBack, contentDescription = stringResource(Res.string.back))
-                }
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.weight(1f)
-                )
-            }
+            ObservatorySubpageHeader(
+                title = title,
+                onBack = actions.onBack,
+                modifier = Modifier.padding(horizontal = 4.dp)
+            )
             if (state.source.style == PlateSolveSourceStyle.LOCAL_IMAGES) {
                 Row(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())

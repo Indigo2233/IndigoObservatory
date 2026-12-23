@@ -69,7 +69,6 @@ private fun RemoteMediaEditorUnsupported(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
-    val chinese = context.resources.configuration.locales[0].language.startsWith("zh")
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -102,7 +101,7 @@ private fun RemoteMediaEditorUnsupported(
                 )
             }
             Text(
-                text = if (chinese) REMOTE_EDIT_UNSUPPORTED_ZH else REMOTE_EDIT_UNSUPPORTED_EN,
+                text = stringResource(R.string.remote_offline_edit_unsupported),
                 color = Color(0xFFFF8A80),
                 style = MaterialTheme.typography.bodyMedium
             )
@@ -289,5 +288,3 @@ private fun RemoteMediaEditorDownload(
 }
 
 private const val REMOTE_EDIT_MAX_BYTES: Long = 2L * 1024L * 1024L * 1024L
-private const val REMOTE_EDIT_UNSUPPORTED_ZH = "当前客户端不支持离线编辑，请下载后处理。"
-private const val REMOTE_EDIT_UNSUPPORTED_EN = "Offline editing is unavailable. Download the file to edit it."

@@ -433,7 +433,7 @@ fun PlayerScreen(
                             scope.launch {
                                 val result = runCatching {
                                     remoteClient?.deleteRemoteFile(entry.id)
-                                        ?: error("未连接 Host")
+                                        ?: error(context.getString(R.string.remote_host_not_connected))
                                 }
                                 deletingFile = false
                                 if (result.isSuccess) {
@@ -481,7 +481,7 @@ fun PlayerScreen(
                     selectedRemoteEntry?.let { entry ->
                         { requestedStem ->
                             val renamed = remoteClient?.renameRemoteFile(entry.id, requestedStem)
-                                ?: error("未连接 Host")
+                                ?: error(context.getString(R.string.remote_host_not_connected))
                             selectedRemoteEntry = entry.copy(id = renamed.id, name = renamed.name)
                             selectedFile = info.copy(name = renamed.name)
                             remoteClient?.refreshFileList(

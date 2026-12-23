@@ -7,6 +7,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.indigo.mobileobservatory.ui.navigation.ObservatoryWorkspace
+import com.indigo.mobileobservatory.ui.theme.ObservatoryTheme
 
 /** The same measured window drives the navigation and the camera layout. */
 @Composable
@@ -41,23 +42,28 @@ fun ObservatoryWorkspaceFrame(
 /** Shared scrolling body for business subpages on Android and Web. */
 @Composable
 fun ObservatoryScrollablePage(content: @Composable ColumnScope.() -> Unit) {
+    val dimens = ObservatoryTheme.dimens
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .padding(horizontal = dimens.gapM, vertical = dimens.gapS),
+        verticalArrangement = Arrangement.spacedBy(dimens.gapM),
         content = content
     )
 }
 
 /** Shared full-height body for work surfaces that manage their own internal scrolling. */
 @Composable
-fun ObservatoryFullHeightPage(content: @Composable BoxScope.() -> Unit) {
+fun ObservatoryFullHeightPage(
+    modifier: Modifier = Modifier,
+    content: @Composable BoxScope.() -> Unit
+) {
+    val dimens = ObservatoryTheme.dimens
     Box(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxSize()
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(horizontal = dimens.gapM, vertical = dimens.gapS),
         content = content
     )
 }

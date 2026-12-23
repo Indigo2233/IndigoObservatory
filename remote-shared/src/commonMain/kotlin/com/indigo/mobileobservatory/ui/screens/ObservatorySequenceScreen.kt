@@ -436,6 +436,7 @@ fun ObservatorySequenceScreen(
 
     val workspaceActions = SequenceWorkspaceActions(
         advanced = advancedActions,
+        onBack = actions.navigation::closePage,
         requestStart = { confirmRestart, guard ->
             val live = liveState.value
             if (guard == workspaceGuard && guard.startableFor(workspaceUi) &&

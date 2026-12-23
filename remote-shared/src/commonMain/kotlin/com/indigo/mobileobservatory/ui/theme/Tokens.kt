@@ -2,6 +2,8 @@ package com.indigo.mobileobservatory.ui.theme
 
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Shapes
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -31,12 +33,14 @@ data class ObservatoryColors(
 data class ObservatoryDimens(
     val touchTarget: Dp = 48.dp,
     val controlHeight: Dp = 44.dp,
+    val headerHeight: Dp = 56.dp,
     val primaryButton: Dp = 56.dp,
     val statusBarHeight: Dp = 40.dp,
     val navBarHeight: Dp = 56.dp,
     val railWidthCompact: Dp = 56.dp,
     val railWidth: Dp = 72.dp,
     val radiusSmall: Dp = 8.dp,
+    val radiusControl: Dp = 10.dp,
     val radiusMedium: Dp = 12.dp,
     val radiusLarge: Dp = 16.dp,
     val gapXs: Dp = 4.dp,
@@ -93,3 +97,11 @@ object ObservatoryTokens {
 val LocalObservatoryColors = staticCompositionLocalOf { DeepSpaceColors }
 val LocalObservatoryDimens = staticCompositionLocalOf { ObservatoryDimens() }
 val LocalRedNightMode = staticCompositionLocalOf { false }
+
+val ObservatoryShapes = Shapes(
+    extraSmall = RoundedCornerShape(8.dp),
+    small = RoundedCornerShape(10.dp),
+    medium = RoundedCornerShape(12.dp),
+    large = RoundedCornerShape(16.dp),
+    extraLarge = RoundedCornerShape(20.dp)
+)

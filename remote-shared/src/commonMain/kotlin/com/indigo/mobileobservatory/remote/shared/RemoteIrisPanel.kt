@@ -10,9 +10,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -61,13 +65,21 @@ internal fun RemoteIrisOverlay(
     onAsk: (String) -> Unit,
     onCancel: () -> Unit,
     modifier: Modifier = Modifier,
+    expanded: Boolean? = null,
+    onExpandedChange: ((Boolean) -> Unit)? = null,
+    showTrigger: Boolean = true,
 ) {
-    var expanded by rememberSaveable { mutableStateOf(false) }
+    var localExpanded by rememberSaveable { mutableStateOf(false) }
+    val isExpanded = expanded ?: localExpanded
+    fun changeExpanded(value: Boolean) {
+        if (expanded == null) localExpanded = value
+        onExpandedChange?.invoke(value)
+    }
     var input by rememberSaveable { mutableStateOf("") }
     var submitted by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(state.available) {
         if (!state.available) {
-            expanded = false
+            changeExpanded(false)
             submitted = null
         }
     }
@@ -79,13 +91,13 @@ internal fun RemoteIrisOverlay(
         if (state.busy) submitted = state.pendingQuestion ?: submitted
     }
     if (!state.available) return
-    if (!expanded) {
-        Box(modifier) {
-            OutlinedButton(
-                onClick = { expanded = true },
-                modifier = Modifier.testTag("remote-iris-open"),
-            ) {
-                Text(stringResource(Res.string.iris_remote_title))
+    if (!isExpanded) {
+        if (showTrigger) {
+            Box(modifier) {
+                ObservatoryIrisLauncherButton(
+                    onClick = { changeExpanded(true) },
+                    modifier = Modifier.testTag("remote-iris-open")
+                )
             }
         }
         return
@@ -95,9 +107,9 @@ internal fun RemoteIrisOverlay(
     val cooldown = if (state.cooldownApplies) state.cooldownRemainingSeconds else 0
     val canSend = canAsk && !busy && cooldown == 0 && input.isNotBlank()
     Surface(
-        modifier = modifier.widthIn(max = 360.dp).testTag("remote-iris-panel"),
+        modifier = modifier.widthIn(max = 440.dp).testTag("remote-iris-panel"),
         shape = RoundedCornerShape(14.dp),
-        tonalElevation = 4.dp,
+        tonalElevation = 3.dp,
         shadowElevation = 8.dp,
     ) {
         Column(
@@ -128,14 +140,17 @@ internal fun RemoteIrisOverlay(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                TextButton(
+                IconButton(
                     onClick = {
                         if (busy) onCancel()
-                        expanded = false
+                        changeExpanded(false)
                     },
                     modifier = Modifier.testTag("remote-iris-close"),
                 ) {
-                    Text(stringResource(Res.string.iris_remote_close))
+                    Icon(
+                        Icons.Default.Close,
+                        contentDescription = stringResource(Res.string.iris_remote_close)
+                    )
                 }
             }
             state.answer?.let { answer ->
@@ -196,7 +211,7 @@ internal fun RemoteIrisOverlay(
                         Spacer(Modifier.weight(1f))
                     }
                     Spacer(Modifier.width(8.dp))
-                    Button(
+                    IconButton(
                         onClick = {
                             val question = input.trim()
                             if (question.isNotEmpty()) {
@@ -207,12 +222,30 @@ internal fun RemoteIrisOverlay(
                         enabled = canSend,
                         modifier = Modifier.testTag("remote-iris-send"),
                     ) {
-                        Text(stringResource(Res.string.iris_remote_send))
+                        Icon(
+                            Icons.AutoMirrored.Filled.Send,
+                            contentDescription = stringResource(Res.string.iris_remote_send)
+                        )
                     }
                 }
             }
         }
     }
+}
+
+/** Shared assistant entry button; platform hosts may supply their own portrait artwork. */
+@Composable
+fun ObservatoryIrisLauncherButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit = {
+        Icon(
+            Icons.Default.AutoAwesome,
+            contentDescription = stringResource(Res.string.iris_remote_title)
+        )
+    }
+) {
+    IconButton(onClick = onClick, modifier = modifier) { content() }
 }
 
 @Composable

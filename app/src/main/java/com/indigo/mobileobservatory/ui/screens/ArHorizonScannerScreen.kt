@@ -134,8 +134,10 @@ import com.indigo.mobileobservatory.horizon.LoopClosureMatch
 import com.indigo.mobileobservatory.permissions.CameraPermissionPolicy
 import com.indigo.mobileobservatory.pointing.PhoneSiteProvider
 import com.indigo.mobileobservatory.ui.components.RegisterSettingsExitGuard
+import com.indigo.mobileobservatory.ui.components.ObservatoryTopAppBar
 import com.indigo.mobileobservatory.ui.components.ReportObservatoryImmersion
 import com.indigo.mobileobservatory.ui.components.SettingsExitState
+import com.indigo.mobileobservatory.ui.theme.horizonScanColors
 import java.time.LocalDate
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
@@ -351,6 +353,7 @@ fun ArHorizonScannerScreen(
     val configuration = LocalConfiguration.current
     val scope = rememberCoroutineScope()
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    val palette = horizonScanColors()
 
     val repo = remember(context, repository) { repository ?: HorizonProfileRepository.shared(context) }
     val resolvedSite = remember(context, observerSite) {
@@ -724,18 +727,18 @@ fun ArHorizonScannerScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color(0xFF07111F)),
+                .background(palette.backdrop),
             contentAlignment = Alignment.Center
         ) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                CircularProgressIndicator(color = Color(0xFF67D2FF))
+                CircularProgressIndicator(color = palette.accent)
                 Text(
                     text = stringResource(R.string.horizon_review_title),
                     style = MaterialTheme.typography.titleMedium,
-                    color = Color.White
+                    color = palette.onOverlay
                 )
             }
         }
@@ -934,20 +937,20 @@ fun ArHorizonScannerScreen(
             ) {
                 Surface(
                     shape = CircleShape,
-                    color = Color(0xAA07111F)
+                    color = palette.overlaySurface
                 ) {
                     IconButton(onClick = { handleBackPress() }) {
                         Icon(
                             imageVector = Icons.Default.ArrowBack,
                             contentDescription = stringResource(R.string.horizon_back),
-                            tint = Color.White
+                            tint = palette.onOverlay
                         )
                     }
                 }
 
                 Surface(
                     shape = RoundedCornerShape(14.dp),
-                    color = Color(0xAA07111F),
+                    color = palette.overlaySurface,
                     modifier = Modifier.weight(1f)
                 ) {
                     Column(
@@ -956,7 +959,7 @@ fun ArHorizonScannerScreen(
                         Text(
                             text = stringResource(R.string.horizon_scanner_title),
                             style = MaterialTheme.typography.titleSmall,
-                            color = Color.White,
+                            color = palette.onOverlay,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -969,7 +972,7 @@ fun ArHorizonScannerScreen(
                                 imuState.rollDeg
                             ),
                             style = MaterialTheme.typography.labelMedium,
-                            color = Color(0xFF9DF0FF),
+                            color = palette.accent,
                             maxLines = 1
                         )
                     }
@@ -980,7 +983,7 @@ fun ArHorizonScannerScreen(
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(14.dp))
-                            .background(Color(0xAA07111F))
+                            .background(palette.overlaySurface)
                             .padding(3.dp),
                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
@@ -999,12 +1002,12 @@ fun ArHorizonScannerScreen(
                                     }
                                 },
                                 shape = RoundedCornerShape(11.dp),
-                                color = if (selected) Color(0xFF1F6FEB) else Color.Transparent
+                                color = if (selected) palette.selectedContainer else Color.Transparent
                             ) {
                                 Text(
                                     text = label,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = Color.White,
+                                    color = if (selected) palette.selectedContent else palette.onOverlay,
                                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                                 )
@@ -1017,24 +1020,24 @@ fun ArHorizonScannerScreen(
             if (!imuState.sensorAvailable) {
                 ScannerBanner(
                     text = stringResource(R.string.horizon_imu_unavailable),
-                    containerColor = Color(0xCC7A1F1F),
-                    contentColor = Color.White
+                    containerColor = palette.errorContainer,
+                    contentColor = palette.errorContent
                 )
             }
 
             if (cameraError != null) {
                 ScannerBanner(
                     text = cameraError!!,
-                    containerColor = Color(0xCC7A1F1F),
-                    contentColor = Color.White
+                    containerColor = palette.errorContainer,
+                    contentColor = palette.errorContent
                 )
             }
 
             if (latestRidge?.lowLight == true) {
                 ScannerBanner(
                     text = stringResource(R.string.horizon_low_light_banner),
-                    containerColor = Color(0xCC5C3D0A),
-                    contentColor = Color(0xFFFFE5A3),
+                    containerColor = palette.cautionContainer,
+                    contentColor = palette.cautionContent,
                     onClick = if (canScan) ({ fingerTraceMode = true }) else null
                 )
             }
@@ -1042,8 +1045,8 @@ fun ArHorizonScannerScreen(
             if (fingerTraceMode) {
                 ScannerBanner(
                     text = stringResource(R.string.horizon_finger_trace_hint),
-                    containerColor = Color(0xCC1E3A5F),
-                    contentColor = Color(0xFFFFE082)
+                    containerColor = palette.infoContainer,
+                    contentColor = palette.infoContent
                 )
             }
 
@@ -1061,8 +1064,8 @@ fun ArHorizonScannerScreen(
                     } else {
                         matchText
                     },
-                    containerColor = if (match?.matched == true) Color(0xCC135E3A) else Color(0xCC0D3B66),
-                    contentColor = Color.White
+                    containerColor = if (match?.matched == true) palette.successContainer else palette.infoContainer,
+                    contentColor = if (match?.matched == true) palette.successContent else palette.infoContent
                 )
             }
         }
@@ -1080,14 +1083,14 @@ fun ArHorizonScannerScreen(
             if (phase == ArScannerPhase.READY) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = Color(0xB807111F)
+                    color = palette.overlayStrongSurface
                 ) {
                     Text(
                         text = stringResource(
                             if (scanInterrupted) R.string.horizon_scan_interrupted else R.string.horizon_parallax_tip
                         ),
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFFD6E8FF),
+                        color = palette.onOverlay,
                         textAlign = TextAlign.Center,
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
                     )
@@ -1096,7 +1099,7 @@ fun ArHorizonScannerScreen(
 
             Surface(
                 shape = RoundedCornerShape(20.dp),
-                color = Color(0xCC07111F),
+                color = palette.overlaySurface,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -1124,7 +1127,7 @@ fun ArHorizonScannerScreen(
                                     coveragePct
                                 ),
                                 style = MaterialTheme.typography.labelSmall,
-                                color = Color(0xFFAED7FF)
+                                color = palette.accent
                             )
                         }
                     }
@@ -1156,12 +1159,12 @@ fun ArHorizonScannerScreen(
                                     )
                                 },
                                 colors = FilterChipDefaults.filterChipColors(
-                                    containerColor = Color(0xFF14243B),
-                                    labelColor = Color.White,
-                                    iconColor = Color(0xFF9DF0FF),
-                                    selectedContainerColor = Color(0xFF8A5A00),
-                                    selectedLabelColor = Color.White,
-                                    selectedLeadingIconColor = Color(0xFFFFE082)
+                                    containerColor = palette.overlayStrongSurface,
+                                    labelColor = palette.onOverlay,
+                                    iconColor = palette.accent,
+                                    selectedContainerColor = palette.selectedContainer,
+                                    selectedLabelColor = palette.selectedContent,
+                                    selectedLeadingIconColor = palette.selectedContent
                                 ),
                                 modifier = Modifier.testTag("ar-horizon-finger-trace")
                             )
@@ -1175,7 +1178,7 @@ fun ArHorizonScannerScreen(
                                 ) {
                                     Text(
                                         text = stringResource(R.string.horizon_finish_scan),
-                                        color = Color.White,
+                                        color = palette.onOverlay,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -1210,7 +1213,7 @@ fun ArHorizonScannerScreen(
                                 },
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = if (liveLoopMatch?.matched == true) {
-                                        Color(0xFF1C8A4E)
+                                        palette.ready
                                     } else {
                                         MaterialTheme.colorScheme.primary
                                     }
@@ -1251,16 +1254,9 @@ private fun CameraPermissionGate(
 ) {
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text(stringResource(R.string.horizon_scanner_title)) },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(
-                            imageVector = Icons.Default.ArrowBack,
-                            contentDescription = stringResource(R.string.horizon_back)
-                        )
-                    }
-                }
+            ObservatoryTopAppBar(
+                title = stringResource(R.string.horizon_scanner_title),
+                onBack = onBack
             )
         }
     ) { innerPadding ->
@@ -1377,12 +1373,13 @@ private fun HorizonScannerOverlayCanvas(
     val currentOnTouchStart by rememberUpdatedState(onTouchStart)
     val currentOnTouchDrag by rememberUpdatedState(onTouchDrag)
     val currentOnTouchEnd by rememberUpdatedState(onTouchEnd)
+    val palette = horizonScanColors()
 
     Canvas(
         modifier = modifier
             .then(
                 if (fingerTraceMode) {
-                    Modifier.border(2.dp, Color(0xAAFFC857))
+                    Modifier.border(2.dp, palette.warning)
                 } else {
                     Modifier
                 }
@@ -1451,15 +1448,15 @@ private fun HorizonScannerOverlayCanvas(
             fillPath.lineTo(w, h)
             fillPath.close()
 
-            drawPath(fillPath, color = Color(0xFF0E2A47).copy(alpha = 0.34f))
+            drawPath(fillPath, color = palette.accent.copy(alpha = 0.34f))
             drawPath(
                 strokePath,
-                color = Color(0xFF67D2FF).copy(alpha = 0.30f),
+                color = palette.accent.copy(alpha = 0.30f),
                 style = Stroke(width = 9f, cap = StrokeCap.Round, join = StrokeJoin.Round)
             )
             drawPath(
                 strokePath,
-                color = Color(0xFF7CE8FF),
+                color = palette.accent,
                 style = Stroke(width = 3.2f, cap = StrokeCap.Round, join = StrokeJoin.Round)
             )
         }
@@ -1478,7 +1475,7 @@ private fun HorizonScannerOverlayCanvas(
             val y1 = (yNorm1 * h).toFloat()
             if (y0 in -h..(2f * h) || y1 in -h..(2f * h)) {
                 drawLine(
-                    color = Color.White.copy(alpha = 0.55f),
+                    color = palette.onOverlay.copy(alpha = 0.55f),
                     start = Offset(0f, y0),
                     end = Offset(w, y1),
                     strokeWidth = 2f,
@@ -1492,7 +1489,7 @@ private fun HorizonScannerOverlayCanvas(
         val cy = h * 0.5f
         val reticleRadius = 18.dp.toPx()
         val reticleGap = 7.dp.toPx()
-        val reticleColor = Color.White.copy(alpha = 0.72f)
+        val reticleColor = palette.onOverlay.copy(alpha = 0.72f)
         drawCircle(
             color = reticleColor.copy(alpha = 0.45f),
             radius = reticleRadius,
@@ -1512,17 +1509,17 @@ private fun HorizonScannerOverlayCanvas(
             }
             drawPath(
                 tracePath,
-                color = Color(0xFFFFC857).copy(alpha = 0.35f),
+                color = palette.warning.copy(alpha = 0.35f),
                 style = Stroke(width = 14f, cap = StrokeCap.Round, join = StrokeJoin.Round)
             )
             drawPath(
                 tracePath,
-                color = Color(0xFFFFD54F),
+                color = palette.warning,
                 style = Stroke(width = 5f, cap = StrokeCap.Round, join = StrokeJoin.Round)
             )
         } else if (activeTraceStroke.size == 1) {
             drawCircle(
-                color = Color(0xFFFFD54F),
+                color = palette.warning,
                 radius = 7f,
                 center = activeTraceStroke.first()
             )
@@ -1541,6 +1538,7 @@ private fun SweepCoverageRing(
         modifier = modifier,
         contentAlignment = Alignment.Center
     ) {
+        val palette = horizonScanColors()
         Canvas(modifier = Modifier.fillMaxSize()) {
             val strokePx = 6.dp.toPx()
             val inset = strokePx * 0.5f + 2.dp.toPx()
@@ -1551,7 +1549,7 @@ private fun SweepCoverageRing(
             val center = Offset(size.width * 0.5f, size.height * 0.5f)
 
             drawCircle(
-                color = Color.White.copy(alpha = 0.16f),
+                color = palette.onOverlay.copy(alpha = 0.16f),
                 radius = radius,
                 center = center,
                 style = Stroke(width = strokePx)
@@ -1562,7 +1560,7 @@ private fun SweepCoverageRing(
             for (i in 0 until count) {
                 val state = sectorStates[i]
                 if (state > 0) {
-                    val sectorColor = if (state == 2) Color(0xFFFFC857) else Color(0xFF67D2FF)
+                    val sectorColor = if (state == 2) palette.warning else palette.accent
                     drawArc(
                         color = sectorColor,
                         startAngle = -90f + i * stepDeg,
@@ -1577,7 +1575,7 @@ private fun SweepCoverageRing(
 
             // Origin tick at 0 deg (top)
             drawLine(
-                color = Color.White,
+                color = palette.onOverlay,
                 start = Offset(center.x, center.y - radius - strokePx * 0.65f),
                 end = Offset(center.x, center.y - radius + strokePx * 0.65f),
                 strokeWidth = 2.4f
@@ -1587,14 +1585,14 @@ private fun SweepCoverageRing(
             val angleRad = (-90.0 + relativeYawDeg) * PI / 180.0
             val hx = center.x + (cos(angleRad) * radius).toFloat()
             val hy = center.y + (sin(angleRad) * radius).toFloat()
-            drawCircle(color = Color(0xFF07111F), radius = 5.5f, center = Offset(hx, hy))
-            drawCircle(color = Color.White, radius = 3.8f, center = Offset(hx, hy))
+            drawCircle(color = palette.backdrop, radius = 5.5f, center = Offset(hx, hy))
+            drawCircle(color = palette.onOverlay, radius = 3.8f, center = Offset(hx, hy))
         }
         Text(
             text = "$coveragePct%",
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.SemiBold,
-            color = Color.White
+            color = palette.onOverlay
         )
     }
 }
@@ -1622,16 +1620,9 @@ private fun ScannerReviewSheet(
 ) {
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text(stringResource(R.string.horizon_review_title)) },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = stringResource(R.string.horizon_back)
-                        )
-                    }
-                }
+            ObservatoryTopAppBar(
+                title = stringResource(R.string.horizon_review_title),
+                onBack = onBack
             )
         },
         snackbarHost = { SnackbarHost(snackbarHostState) }

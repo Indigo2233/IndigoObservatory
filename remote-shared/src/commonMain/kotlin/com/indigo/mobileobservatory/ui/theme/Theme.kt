@@ -80,6 +80,7 @@ fun MobileObservatoryTheme(
         MaterialTheme(
             colorScheme = if (redNightMode) AstroRedColorScheme else AstroDarkColorScheme,
             typography = effectiveTypography,
+            shapes = ObservatoryShapes,
             content = content
         )
     }

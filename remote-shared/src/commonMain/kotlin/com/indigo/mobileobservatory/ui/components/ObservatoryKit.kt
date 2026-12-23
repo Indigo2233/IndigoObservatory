@@ -19,15 +19,21 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -49,6 +55,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.layout.RowScope
 import com.indigo.mobileobservatory.remote.shared.resources.Res
 import com.indigo.mobileobservatory.remote.shared.resources.observatory_back
 import com.indigo.mobileobservatory.ui.theme.ObservatoryTheme
@@ -72,7 +79,7 @@ fun ObservatoryCard(
     Surface(
         modifier = modifier.fillMaxWidth(),
         color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(ObservatoryTheme.dimens.radiusMedium),
         border = BorderStroke(1.dp, ObservatoryTheme.colors.hairline)
     ) {
         Column(
@@ -190,9 +197,9 @@ fun ObservatoryActionButton(
         Surface(
             onClick = onClick,
             enabled = enabled && !busy,
-            modifier = modifier.heightIn(min = 44.dp),
+            modifier = modifier.heightIn(min = ObservatoryTheme.dimens.controlHeight),
             color = if (enabled) accent.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-            shape = RoundedCornerShape(10.dp),
+            shape = RoundedCornerShape(ObservatoryTheme.dimens.radiusControl),
             border = BorderStroke(
                 1.dp,
                 if (enabled) accent.copy(alpha = 0.65f) else ObservatoryTheme.colors.hairline
@@ -220,8 +227,8 @@ fun ObservatoryActionButton(
         OutlinedButton(
             onClick = onClick,
             enabled = enabled && !busy,
-            modifier = modifier.heightIn(min = 44.dp),
-            shape = RoundedCornerShape(10.dp),
+            modifier = modifier.heightIn(min = ObservatoryTheme.dimens.controlHeight),
+            shape = RoundedCornerShape(ObservatoryTheme.dimens.radiusControl),
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
             colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)
         ) {
@@ -407,7 +414,7 @@ fun ObservatoryHoldButton(
     Surface(
         modifier = modifier
             .size(size)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(ObservatoryTheme.dimens.radiusMedium))
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -417,7 +424,7 @@ fun ObservatoryHoldButton(
             )
             .semantics { contentDescription = label },
         color = background,
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(ObservatoryTheme.dimens.radiusMedium),
         border = BorderStroke(
             1.dp,
             if (enabled && pressed) primary
@@ -457,23 +464,70 @@ fun ObservatorySubpageHeader(
     action: (@Composable () -> Unit)? = null
 ) {
     Row(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth().heightIn(min = ObservatoryTheme.dimens.headerHeight),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        ObservatoryActionButton(
-            text = stringResource(Res.string.observatory_back),
-            onClick = onBack,
-            modifier = Modifier.width(88.dp)
-        )
+        ObservatoryBackButton(onBack = onBack)
         Text(
             text = title,
             style = MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
         )
         action?.invoke()
     }
+}
+
+/** Shared 48dp back affordance for compact toolbars that arrange actions themselves. */
+@Composable
+fun ObservatoryBackButton(onBack: () -> Unit, modifier: Modifier = Modifier) {
+    IconButton(onClick = onBack, modifier = modifier) {
+        Icon(
+            Icons.AutoMirrored.Filled.ArrowBack,
+            contentDescription = stringResource(Res.string.observatory_back)
+        )
+    }
+}
+
+/** Shared Material3 top bar for full-screen Scaffold hosts on Android and Web. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ObservatoryTopAppBar(
+    title: String,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+    titleModifier: Modifier = Modifier,
+    backModifier: Modifier = Modifier,
+    actions: @Composable RowScope.() -> Unit = {}
+) {
+    val background = MaterialTheme.colorScheme.background
+    val foreground = MaterialTheme.colorScheme.onBackground
+    TopAppBar(
+        modifier = modifier,
+        colors = TopAppBarDefaults.topAppBarColors(
+            containerColor = background,
+            titleContentColor = foreground,
+            navigationIconContentColor = foreground,
+            actionIconContentColor = foreground
+        ),
+        title = {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = titleModifier
+            )
+        },
+        navigationIcon = {
+            ObservatoryBackButton(onBack = onBack, modifier = backModifier)
+        },
+        actions = actions
+    )
 }
 
 @Composable
@@ -516,16 +570,6 @@ fun ObservatoryEmptyState(
 }
 
 @Composable
-fun ObservatoryReadOnlyNotice(reason: String, modifier: Modifier = Modifier) {
-    ObservatoryNotice(
-        title = "只读",
-        body = reason,
-        tone = NoticeTone.WARNING,
-        modifier = modifier
-    )
-}
-
-@Composable
 fun observatoryToneColor(tone: ObservatoryButtonTone): Color {
     val status = ObservatoryTheme.colors.status
     return when (tone) {
@@ -535,12 +579,5 @@ fun observatoryToneColor(tone: ObservatoryButtonTone): Color {
         ObservatoryButtonTone.WARNING -> status.active
         ObservatoryButtonTone.DANGER -> status.danger
     }
-}
-
-@Composable
-fun observatoryStatusText(ok: Boolean, connected: Boolean = true): String = when {
-    !connected -> "未连接"
-    ok -> "已连接"
-    else -> "未连接"
 }
 

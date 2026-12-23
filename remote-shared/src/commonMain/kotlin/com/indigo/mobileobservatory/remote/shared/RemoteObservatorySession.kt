@@ -646,7 +646,7 @@ private fun mapEquipment(snapshot: RemoteSnapshot, state: RemoteUiState): Observ
     val mainCandidates = snapshot.devices.mainCameras.map { device ->
         ObservatoryDeviceCandidate(
             key = device.serialNumber.ifBlank { "camera-${device.index}" },
-            label = device.name.ifBlank { "相机 ${device.index + 1}" },
+            label = device.name.ifBlank { "#${device.index + 1}" },
             serialNumber = device.serialNumber.ifBlank { null },
             destination = "CAMERA"
         )
@@ -654,7 +654,7 @@ private fun mapEquipment(snapshot: RemoteSnapshot, state: RemoteUiState): Observ
     val guideCandidates = snapshot.devices.guideCameras.map { device ->
         ObservatoryDeviceCandidate(
             key = device.serialNumber.ifBlank { "guide-${device.index}" },
-            label = device.name.ifBlank { "导星相机 ${device.index + 1}" },
+            label = device.name.ifBlank { "#${device.index + 1}" },
             serialNumber = device.serialNumber.ifBlank { null },
             destination = "GUIDE"
         )
@@ -682,61 +682,61 @@ private fun mapEquipment(snapshot: RemoteSnapshot, state: RemoteUiState): Observ
     val devices = listOf(
         ObservatoryEquipmentDevice(
             key = "main_camera",
-            label = "主相机",
+            label = "",
             connected = camera.connected,
             detail = camera.name ?: camera.state,
             candidates = if (canControl) mainCandidates else emptyList()
         ),
         ObservatoryEquipmentDevice(
             key = "guide_camera",
-            label = "导星相机",
+            label = "",
             connected = guide.connected,
             detail = guide.status,
             candidates = if (canControl) guideCandidates else emptyList()
         ),
         ObservatoryEquipmentDevice(
             key = "mount",
-            label = "赤道仪",
+            label = "",
             connected = mount.connected,
             detail = mount.motionLabel.ifBlank { mount.state }
         ),
         ObservatoryEquipmentDevice(
             key = "cooler",
-            label = "制冷",
+            label = "",
             connected = camera.connected && camera.coolingSupported,
             detail = camera.sensorTemperatureC?.let { "${formatFixed(it, 1)} °C" } ?: camera.state
         ),
         ObservatoryEquipmentDevice(
             key = "filter_wheel",
-            label = "滤镜轮",
+            label = "",
             connected = accessoriesInfo.filterWheel.connected,
             detail = accessoriesInfo.filterWheel.name,
             candidates = if (canControl) accessoryCandidates("FILTER") else emptyList()
         ),
         ObservatoryEquipmentDevice(
             key = "focuser",
-            label = "调焦器",
+            label = "",
             connected = snapshot.focuser.connected,
-            detail = snapshot.focuser.connected.then("${snapshot.focuser.position} 步", null),
+            detail = snapshot.focuser.connected.then(snapshot.focuser.position.toString(), null),
             candidates = if (canControl) accessoryCandidates("FOCUSER") else emptyList()
         ),
         ObservatoryEquipmentDevice(
             key = "cover",
-            label = "平场罩与校准光源",
+            label = "",
             connected = accessoriesInfo.cover.connected,
             detail = accessoriesInfo.cover.deviceInfo,
             candidates = if (canControl) accessoryCandidates("COVER") else emptyList()
         ),
         ObservatoryEquipmentDevice(
             key = "rotator",
-            label = "旋转器",
+            label = "",
             connected = accessoriesInfo.rotator.connected,
             detail = accessoriesInfo.rotator.deviceInfo,
             candidates = if (canControl) accessoryCandidates("ROTATOR") else emptyList()
         ),
         ObservatoryEquipmentDevice(
             key = "power_box",
-            label = "电源盒",
+            label = "",
             connected = accessoriesInfo.powerBox.connected,
             detail = null,
             candidates = if (canControl) accessoryCandidates("POWER") else emptyList()

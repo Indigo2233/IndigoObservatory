@@ -376,9 +376,13 @@ fun StarMapScreen(
     onSync: (StarMapTarget) -> Unit = {},
     onPrecisionGoto: (StarMapTarget, Double) -> Unit = { _, _ -> },
     onAddToSequence: (SequenceMosaicPlan, SequenceEditorMode) -> Unit = { _, _ -> },
+    onAddSelectedToSequence: ((StarMapTarget) -> Unit)? = null,
+    showAddToSequence: Boolean = false,
+    addToSequenceEnabled: Boolean = false,
     onMoveRotator: (Double) -> Unit = {},
     showSequenceActions: Boolean = true,
     onTargetSelected: (StarMapTarget) -> Unit = {},
+    cameraConnected: Boolean = false,
     selectedObservationTarget: StarMapTarget? = null,
     pointingSources: List<FovPointingCandidate> = emptyList(),
     solvedFraming: SolvedFrameFraming? = null,
@@ -1785,6 +1789,7 @@ fun StarMapScreen(
         ) {
             StarMapPage(
             modifier = Modifier.weight(1f).fillMaxWidth(),
+            showConnectMountHint = true,
             sensorAngle = sensorAngle,
             mapContent = { mapModifier, _ -> mapContent(mapModifier) },
             selection = StarMapPageSelection(
@@ -1890,6 +1895,13 @@ fun StarMapScreen(
                 onOpenPushTo = {
                     selectedTarget?.let(onPushTo) ?: onOpenPushTo()
                 },
+                onUseCapture = { selectedTarget?.let(onTargetSelected) },
+                useCaptureEnabled = cameraConnected && selectedTarget != null,
+                onAddToSequence = onAddSelectedToSequence?.let { callback ->
+                    { selectedTarget?.let(callback) }
+                },
+                showSequenceAction = showAddToSequence,
+                sequenceEnabled = addToSequenceEnabled && selectedTarget != null,
                 onPushToTarget = targetPushAction,
                 onOpenLocation = onObserverSiteSettings,
                 onOpenPreparation = onOpenPreparation,

@@ -131,13 +131,9 @@ fun ObservatorySolarScanScreen(
             Scaffold(
                 modifier = Modifier.fillMaxSize(),
                 topBar = {
-                    TopAppBar(
-                        title = { Text(stringResource(Res.string.observatory_tool_solar_scan)) },
-                        navigationIcon = {
-                            IconButton(onClick = leave) {
-                                Icon(Icons.Default.ArrowBack, stringResource(Res.string.back))
-                            }
-                        },
+                    ObservatoryTopAppBar(
+                        title = stringResource(Res.string.observatory_tool_solar_scan),
+                        onBack = leave,
                         actions = {
                             if (onRefresh != null || tab == SolarTab.HISTORY) {
                                 val enabled = if (onRefresh != null) !solar.busy

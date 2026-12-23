@@ -1542,4 +1542,12 @@
     <string name="remote_iris_control_enabled">活动控制者问答</string>
     <string name="remote_iris_view_enabled">工作区观看者问答</string>
     <string name="remote_iris_live_enabled">公开 Live 观看者问答</string>
+    <string name="remote_control_section">远程控制权</string>
+    <string name="remote_control_revoke">收回远程控制权</string>
+    <string name="remote_control_revoke_title">收回远程控制权？</string>
+    <string name="remote_control_revoke_hint">旧远程控制会立即失效，手动移动会停止，本机摄影继续。</string>
+    <string name="remote_control_revoke_confirm">收回</string>
+    <string name="remote_live_action_failed">直播操作失败，请重试。</string>
+    <string name="remote_offline_edit_unsupported">当前客户端不支持离线编辑，请下载后处理。</string>
+    <string name="remote_host_not_connected">未连接主机</string>
 </resources>

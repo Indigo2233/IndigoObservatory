@@ -25,6 +25,7 @@ import com.indigo.mobileobservatory.BuildConfig
 import com.indigo.mobileobservatory.R
 import com.indigo.mobileobservatory.astrometry.SolvedFrameFraming
 import com.indigo.mobileobservatory.sequence.SequenceFeature
+import com.indigo.mobileobservatory.sequence.SequencePhase
 import com.indigo.mobileobservatory.astro.FovPointingCandidate
 import com.indigo.mobileobservatory.astro.OpticsTrainId
 import com.indigo.mobileobservatory.astro.PointingOpticsChange
@@ -132,6 +133,12 @@ internal fun SkyWorkspaceScreen(viewModel: CameraViewModel, selectedTarget: Star
     // Software preview binning does not enlarge the physical field.
     val hardwareBinning = remember(roiSensorScale) { roiSensorScale }
     val sequenceEnabled = SequenceFeature.ENABLED
+    val sequenceRunState by viewModel.sequenceRuntime.state.collectAsStateWithPageLifecycle()
+    val sequenceLocked by viewModel.sequenceRuntime.locked.collectAsStateWithPageLifecycle()
+    val canAddTargetToSequence = sequenceEnabled && !sequenceLocked &&
+        sequenceRunState.phase != SequencePhase.Running &&
+        sequenceRunState.phase != SequencePhase.Paused &&
+        sequenceRunState.phase != SequencePhase.Interrupted
     if (useWebMap) {
                     val solvedPositionAngle by viewModel.lastPlateSolvePositionAngleDeg.collectAsStateWithPageLifecycle()
                     val sequenceMosaicPlan by viewModel.sequenceMosaicPlan.collectAsStateWithPageLifecycle()
@@ -198,9 +205,15 @@ internal fun SkyWorkspaceScreen(viewModel: CameraViewModel, selectedTarget: Star
                             )
                         },
                         onAddToSequence = viewModel::addSequenceMosaic,
+                        onAddSelectedToSequence = { target ->
+                            viewModel.addSequenceSkyTarget(target.name, target.raHours, target.decDegrees)
+                        },
+                        showAddToSequence = canAddTargetToSequence,
+                        addToSequenceEnabled = canAddTargetToSequence,
                         onMoveRotator = viewModel::moveRotatorTo,
                         showSequenceActions = sequenceEnabled,
                         onTargetSelected = onTargetSelected,
+                        cameraConnected = connectionState is ConnectionState.Connected,
                         onSlewRateChange = viewModel::setMountSlewRate,
                         onManualMoveStart = viewModel::startMountManualMove,
                         onManualMoveStop = { viewModel.stopMountManualMove(it) },
@@ -295,7 +308,10 @@ internal fun SkyWorkspaceScreen(viewModel: CameraViewModel, selectedTarget: Star
                     onGuideTo = { obj -> onPushTo(StarMapTarget("${obj.id} · ${obj.name}", obj.raHours, obj.decDeg, "J2000")) },
                     onSelectTarget = { obj -> onTargetSelected(StarMapTarget("${obj.id} · ${obj.name}", obj.raHours, obj.decDeg, "J2000")) },
                     captureTargetName = selectedTarget?.name,
-                    showSequenceActions = false,
+                    showSequenceActions = canAddTargetToSequence,
+                    onAddToSequence = { obj ->
+                        viewModel.addSequenceSkyTarget("${obj.id} · ${obj.name}", obj.raHours, obj.decDeg)
+                    },
                     modifier = Modifier.weight(1f)
                 )
             }

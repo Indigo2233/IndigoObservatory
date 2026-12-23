@@ -814,18 +814,6 @@ data class ObservatorySessionUi(
             requiredMode = "advanced"
         )
 
-    val controlSummary: String
-        get() = when {
-            phase == ObservatorySessionPhase.CONNECTING -> "连接中"
-            phase == ObservatorySessionPhase.RECONNECTING -> "重连中"
-            phase == ObservatorySessionPhase.ERROR -> "连接失败"
-            !connected -> "未连接"
-            role == ObservatoryRole.VIEW -> "只读观看"
-            role == ObservatoryRole.HOST -> "本机控制"
-            control.isController -> "控制中"
-            control.heldByOther -> "控制权被占用"
-            else -> "等待控制"
-        }
 }
 
 fun defaultObservatoryTargets(): List<ObservatoryTargetUi> = listOf(

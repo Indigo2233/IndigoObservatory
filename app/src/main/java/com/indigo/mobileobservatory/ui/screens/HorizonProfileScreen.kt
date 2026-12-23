@@ -95,6 +95,7 @@ import com.indigo.mobileobservatory.horizon.HorizonSummary
 import com.indigo.mobileobservatory.pointing.PhoneBrightStarCatalog
 import com.indigo.mobileobservatory.pointing.PhoneSiteProvider
 import com.indigo.mobileobservatory.ui.components.RegisterSettingsExitGuard
+import com.indigo.mobileobservatory.ui.components.ObservatoryTopAppBar
 import com.indigo.mobileobservatory.ui.components.SettingsExitConfirmation
 import com.indigo.mobileobservatory.ui.components.rememberSettingsExitState
 import io.github.cosinekitty.astronomy.Aberration
@@ -329,13 +330,9 @@ fun HorizonProfileScreen(
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text(stringResource(R.string.horizon_profiles_title)) },
-                navigationIcon = {
-                    IconButton(onClick = back) {
-                        Icon(Icons.Default.ArrowBack, contentDescription = stringResource(R.string.horizon_back))
-                    }
-                },
+            ObservatoryTopAppBar(
+                title = stringResource(R.string.horizon_profiles_title),
+                onBack = back,
                 actions = {
                     IconButton(
                         enabled = canSwitchProfile,
@@ -506,12 +503,12 @@ fun HorizonProfileScreen(
                                             else R.string.horizon_north_compass
                                         ),
                                         containerColor = if (current.northCalibrated) {
-                                            Color(0xFF143D2C)
+                                            MaterialTheme.colorScheme.secondaryContainer
                                         } else {
                                             MaterialTheme.colorScheme.surfaceVariant
                                         },
                                         contentColor = if (current.northCalibrated) {
-                                            Color(0xFF7BE8B4)
+                                            MaterialTheme.colorScheme.onSecondaryContainer
                                         } else {
                                             MaterialTheme.colorScheme.onSurfaceVariant
                                         }

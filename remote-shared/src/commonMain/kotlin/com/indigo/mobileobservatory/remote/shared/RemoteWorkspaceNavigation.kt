@@ -135,4 +135,8 @@ internal class RemoteWorkspaceNavigation(
 
 /** Device status keys use "filter"; the equipment page identifies the wheel as "filter_wheel". */
 internal fun remoteEquipmentDeviceKey(statusKey: String): String =
-    if (statusKey == "filter") "filter_wheel" else statusKey
+    when (statusKey) {
+        "camera" -> "main_camera"
+        "filter" -> "filter_wheel"
+        else -> statusKey
+    }

@@ -65,6 +65,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.indigo.mobileobservatory.remote.shared.resources.*
 import com.indigo.mobileobservatory.ui.components.ObservatoryPopupBackHandler
+import com.indigo.mobileobservatory.ui.components.ObservatoryTopAppBar
 import com.indigo.mobileobservatory.ui.model.ObservatoryTargetUi
 import com.indigo.mobileobservatory.ui.components.formatDecimal
 import org.jetbrains.compose.resources.stringResource
@@ -380,19 +381,10 @@ fun ObservatoryTargetLibraryPage(
         Scaffold(
             modifier = Modifier.fillMaxSize(),
             topBar = {
-                TopAppBar(
-                    title = { Text(title ?: stringResource(Res.string.target_library_title)) },
-                    navigationIcon = {
-                        IconButton(
-                            onClick = onDismiss,
-                            modifier = Modifier.testTag("target-library-back")
-                        ) {
-                            Icon(
-                                Icons.Default.ArrowBack,
-                                stringResource(Res.string.back)
-                            )
-                        }
-                    }
+                ObservatoryTopAppBar(
+                    title = title ?: stringResource(Res.string.target_library_title),
+                    onBack = onDismiss,
+                    backModifier = Modifier.testTag("target-library-back")
                 )
             }
         ) { padding ->

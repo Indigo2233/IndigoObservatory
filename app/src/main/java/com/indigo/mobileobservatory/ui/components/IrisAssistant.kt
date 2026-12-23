@@ -39,6 +39,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import com.indigo.mobileobservatory.BuildConfig
 import com.indigo.mobileobservatory.R
+import com.indigo.mobileobservatory.remote.shared.ObservatoryIrisLauncherButton
 import com.indigo.mobileobservatory.assistant.*
 import com.indigo.mobileobservatory.iris.capability.IrisObservatoryActionIds
 import com.indigo.mobileobservatory.sequence.toJson
@@ -58,7 +59,10 @@ import kotlin.math.roundToInt
 
 @Composable
 fun IrisLauncher(redNightMode: Boolean, onClick: () -> Unit) {
-    IconButton(onClick = onClick, modifier = Modifier.testTag("iris-launcher")) {
+    ObservatoryIrisLauncherButton(
+        onClick = onClick,
+        modifier = Modifier.testTag("iris-launcher")
+    ) {
         IrisPortrait(redNightMode, Modifier.size(32.dp), stringResource(R.string.iris_open))
     }
 }

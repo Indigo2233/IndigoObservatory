@@ -19,6 +19,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import com.indigo.mobileobservatory.remote.shared.resources.*
+import com.indigo.mobileobservatory.ui.components.ObservatoryBackButton
 import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.stringResource
 
@@ -40,7 +41,7 @@ fun GuideWorkbench(
                 horizontalArrangement = Arrangement.SpaceAround,
             ) {
                 val button = Modifier.align(Alignment.CenterVertically)
-                IconButton(onClick = onBack, modifier = button) { Icon(Icons.Default.ArrowBack, stringResource(Res.string.back)) }
+                ObservatoryBackButton(onBack = onBack, modifier = button)
                 GuideAction(Res.string.gw_devices, Icons.Default.Link, true, button, stacked) { onDevices() }
                 GuideAction(if (exposing || exposureRequested) Res.string.gw_stop_exposure else Res.string.gw_start_exposure,
                     if (exposing || exposureRequested) Icons.Default.Stop else Icons.Default.Loop, writable && connected,

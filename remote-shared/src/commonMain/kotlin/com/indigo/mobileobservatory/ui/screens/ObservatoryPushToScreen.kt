@@ -47,6 +47,7 @@ import com.indigo.mobileobservatory.ui.components.ObservatoryButtonTone
 import com.indigo.mobileobservatory.ui.components.ObservatoryCard
 import com.indigo.mobileobservatory.ui.components.ObservatoryItemLine
 import com.indigo.mobileobservatory.ui.components.ObservatoryPopupBackHandler
+import com.indigo.mobileobservatory.ui.components.ObservatoryTopAppBar
 import com.indigo.mobileobservatory.ui.components.ObservatoryToggleRow
 import com.indigo.mobileobservatory.ui.components.formatDec
 import com.indigo.mobileobservatory.ui.components.formatDecimal
@@ -327,36 +328,18 @@ fun ObservatoryPushToTaskScaffold(
     notice: (@Composable () -> Unit)? = null,
     content: @Composable (PaddingValues) -> Unit
 ) {
-    val background = MaterialTheme.colorScheme.background
     val foreground = MaterialTheme.colorScheme.onBackground
     val chooseTargetAction = onChooseTarget
     val settingsAction = onSettings
     Scaffold(
         modifier = modifier,
-        containerColor = background,
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             Column {
-                TopAppBar(
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = background,
-                        titleContentColor = foreground,
-                        navigationIconContentColor = foreground,
-                        actionIconContentColor = foreground
-                    ),
-                    title = {
-                        Text(
-                            title,
-                            maxLines = 1,
-                            fontWeight = FontWeight.Bold,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.testTag("push-task-target")
-                        )
-                    },
-                    navigationIcon = {
-                        IconButton(onClick = onBack) {
-                            Icon(Icons.Default.ArrowBack, stringResource(Res.string.observatory_back))
-                        }
-                    },
+                ObservatoryTopAppBar(
+                    title = title,
+                    onBack = onBack,
+                    titleModifier = Modifier.testTag("push-task-target"),
                     actions = {
                         if (chooseTargetAction != null) TextButton(onClick = chooseTargetAction) {
                             Text(chooseTargetLabel, color = foreground)

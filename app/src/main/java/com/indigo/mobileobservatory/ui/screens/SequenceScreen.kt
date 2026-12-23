@@ -52,6 +52,7 @@ import com.indigo.mobileobservatory.sequence.tonightWindow
 import com.indigo.mobileobservatory.ui.model.ObservatoryCameraUi
 import com.indigo.mobileobservatory.ui.model.ObservatoryGuideUi
 import com.indigo.mobileobservatory.ui.model.ObservatoryMountUi
+import com.indigo.mobileobservatory.ui.components.ObservatoryFullHeightPage
 import com.indigo.mobileobservatory.ui.viewmodel.CameraViewModel
 import java.io.IOException
 import java.time.Instant
@@ -59,35 +60,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONException
-
-@Composable
-fun SequenceProgressStrip(
-    title: String,
-    detail: String,
-    paused: Boolean,
-    canResume: Boolean,
-    onOpen: () -> Unit,
-    onPause: () -> Unit,
-    onResume: () -> Unit,
-    onStop: () -> Unit
-) {
-    androidx.compose.foundation.layout.Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 4.dp),
-        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
-    ) {
-        TextButton(onClick = onOpen, modifier = Modifier.weight(1f)) {
-            Column {
-                Text(sequenceCommandTitle(title), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(detail, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-        }
-        if (paused) TextButton(onClick = onResume, enabled = canResume) { Text(stringResource(R.string.resume)) }
-        else TextButton(onClick = onPause) { Text(stringResource(R.string.pause)) }
-        TextButton(onClick = onStop) { Text(stringResource(R.string.sequence_stop)) }
-    }
-}
 
 /**
  * Android local/legacy-remote session binding for the shared sequence page. File pickers,
@@ -99,6 +71,7 @@ fun SequenceScreen(
     redNightMode: Boolean,
     onOpenGuiding: () -> Unit,
     onOpenAccessories: () -> Unit,
+    onBack: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -426,6 +399,7 @@ fun SequenceScreen(
 
     val actions = SequenceWorkspaceActions(
         advanced = advancedBinding.actions,
+        onBack = onBack,
         requestStart = ::requestStart,
         start = ::startSequence,
         pause = { if (canControlLive() && runtime.running()) runtime.pause() },
@@ -511,7 +485,7 @@ fun SequenceScreen(
         reloadAdvanced = {}
     )
 
-    Box(modifier.fillMaxSize().padding(12.dp)) {
+    ObservatoryFullHeightPage(modifier) {
         SequencePage(
             state = workspaceUi,
             actions = actions,
@@ -537,7 +511,7 @@ private fun sequenceDisplayName(context: Context, uri: Uri): String? =
     }
 
 @Composable
-private fun sequenceCommandTitle(className: String): String {
+internal fun sequenceCommandTitle(className: String): String {
     val spec = SequenceCatalog.specByClass(className) ?: return className
     return if (LocalConfiguration.current.locales[0].language == "zh") spec.titleZh else spec.titleEn
 }

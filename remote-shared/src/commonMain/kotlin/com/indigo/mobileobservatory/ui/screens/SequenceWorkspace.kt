@@ -57,6 +57,7 @@ import com.indigo.mobileobservatory.sequence.catalog.SequenceIssue
 import com.indigo.mobileobservatory.ui.components.formatDecimal
 import com.indigo.mobileobservatory.ui.components.ObservatoryActionButton
 import com.indigo.mobileobservatory.ui.components.ObservatorySectionHeader
+import com.indigo.mobileobservatory.ui.components.ObservatorySubpageHeader
 import com.indigo.mobileobservatory.ui.model.ObservatoryAutofocusProgressUi
 import com.indigo.mobileobservatory.ui.model.ObservatoryCameraUi
 import com.indigo.mobileobservatory.ui.model.ObservatoryGuideUi
@@ -265,6 +266,7 @@ data class SequenceWorkspaceUi(
 
 data class SequenceWorkspaceActions(
     val advanced: SequenceAdvancedActions = SequenceAdvancedActions(),
+    val onBack: (() -> Unit)? = null,
     val start: (confirmRestart: Boolean, guard: SequenceActionGuard) -> Unit = { _, _ -> },
     val requestStart: (confirmRestart: Boolean, guard: SequenceActionGuard) -> SequenceStartDecision =
         { confirmRestart, _ -> SequenceStartDecision.Start(confirmRestart) },
@@ -322,6 +324,13 @@ fun SequencePage(
             if (bounded) Modifier.fillMaxSize() else Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            actions.onBack?.let { onBack ->
+                ObservatorySubpageHeader(
+                    title = stringResource(Res.string.tab_sequence),
+                    onBack = onBack,
+                    modifier = Modifier.padding(horizontal = 4.dp)
+                )
+            }
             SequenceWorkspaceContent(state, actions, bounded, notificationOption)
         }
     }

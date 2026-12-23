@@ -108,7 +108,7 @@ fun ObservatoryPlateSolveScreen(
         modifier = modifier,
         state = PlateSolvePageUi(
             title = PlateSolvePageTitle.PLATE_SOLVE,
-            embedded = true,
+            embedded = false,
             source = PlateSolveSourceUi(
                 style = PlateSolveSourceStyle.HOST_FILES,
                 currentFrame = current,

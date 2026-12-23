@@ -39,6 +39,7 @@ import com.indigo.mobileobservatory.ui.components.ObservatoryActionButton
 import com.indigo.mobileobservatory.ui.components.ObservatoryButtonTone
 import com.indigo.mobileobservatory.ui.components.ObservatoryCard
 import com.indigo.mobileobservatory.ui.components.ObservatoryItemLine
+import com.indigo.mobileobservatory.ui.components.ObservatoryTopAppBar
 import com.indigo.mobileobservatory.ui.components.formatDecimal
 import com.indigo.mobileobservatory.ui.model.ObservatoryActions
 import com.indigo.mobileobservatory.ui.model.ObservatorySessionUi
@@ -155,32 +156,11 @@ fun ObservatoryPointingCalibrationTaskScaffold(
     modifier: Modifier = Modifier,
     content: @Composable (PaddingValues) -> Unit
 ) {
-    val background = MaterialTheme.colorScheme.background
-    val foreground = MaterialTheme.colorScheme.onBackground
     Scaffold(
         modifier = modifier,
-        containerColor = background,
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = background,
-                    titleContentColor = foreground,
-                    navigationIconContentColor = foreground
-                ),
-                title = {
-                    Text(
-                        title,
-                        maxLines = 1,
-                        fontWeight = FontWeight.Bold,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.Default.ArrowBack, stringResource(Res.string.observatory_back))
-                    }
-                }
-            )
+            ObservatoryTopAppBar(title = title, onBack = onBack)
         },
         content = content
     )
