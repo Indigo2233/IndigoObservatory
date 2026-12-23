@@ -45,6 +45,10 @@ object ObservatoryImageZoomMath {
     fun maxZoom(fit: Float): Float =
         if (fit > 0f) maxOf(DEFAULT_MAX_ZOOM, ONE_TO_ONE_MIN_MAX_ZOOM / fit) else DEFAULT_MAX_ZOOM
 
+    /** Small images in large viewports can place 1:1 below the half-fit zoom floor. */
+    fun minZoom(fit: Float): Float =
+        if (fit > 0f) minOf(MIN_ZOOM, 1f / fit) else MIN_ZOOM
+
     fun maxPan(
         viewportWidth: Float,
         viewportHeight: Float,
@@ -103,7 +107,7 @@ object ObservatoryImageZoomMath {
     ): ObservatoryImageZoomTransform {
         val fit = fitScale(viewportWidth, viewportHeight, imageWidth, imageHeight, rotationDeg)
         if (fit <= 0f || !zoomChange.isFinite() || zoomChange <= 0f) return current
-        val newZoom = (current.zoom * zoomChange).coerceIn(MIN_ZOOM, maxZoom(fit))
+        val newZoom = (current.zoom * zoomChange).coerceIn(minZoom(fit), maxZoom(fit))
         val ratio = newZoom / current.zoom
         val center = Offset(viewportWidth / 2f, viewportHeight / 2f)
         val shifted = centroid - center

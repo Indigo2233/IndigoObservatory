@@ -145,6 +145,50 @@ class ObservatoryImageZoomMathTest {
     }
 
     @Test
+    fun smallImageOneToOneAllowsGesturesWithoutJumpingToHalfFit() {
+        val fit = 4f
+        val oneToOne = ObservatoryImageZoomMath.oneToOne(fit)
+        assertClose(0.25f, oneToOne.zoom, "small image one-to-one")
+        assertClose(0.25f, ObservatoryImageZoomMath.minZoom(fit), "small image minimum zoom")
+
+        val dragged = ObservatoryImageZoomMath.applyGesture(
+            current = oneToOne,
+            centroid = Offset(100f, 100f),
+            pan = Offset(8f, 0f),
+            zoomChange = 1f,
+            viewportWidth = 400f,
+            viewportHeight = 400f,
+            imageWidth = 100f,
+            imageHeight = 100f
+        )
+        assertClose(0.25f, dragged.zoom, "drag keeps one-to-one scale")
+
+        val zoomedOut = ObservatoryImageZoomMath.applyGesture(
+            current = oneToOne,
+            centroid = Offset(200f, 200f),
+            pan = Offset.Zero,
+            zoomChange = 0.5f,
+            viewportWidth = 400f,
+            viewportHeight = 400f,
+            imageWidth = 100f,
+            imageHeight = 100f
+        )
+        assertClose(0.25f, zoomedOut.zoom, "one-to-one is the small image lower bound")
+
+        val zoomedIn = ObservatoryImageZoomMath.applyGesture(
+            current = oneToOne,
+            centroid = Offset(200f, 200f),
+            pan = Offset.Zero,
+            zoomChange = 2f,
+            viewportWidth = 400f,
+            viewportHeight = 400f,
+            imageWidth = 100f,
+            imageHeight = 100f
+        )
+        assertClose(0.5f, zoomedIn.zoom, "pinch in from one-to-one")
+    }
+
+    @Test
     fun fullscreenDoubleTapAlsoRestoresRotation() {
         val state = ObservatoryImageZoomState(initialRotationDeg = 90)
         state.rotateClockwise(1000f, 800f, 4000f, 3000f)

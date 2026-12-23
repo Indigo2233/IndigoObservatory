@@ -4,14 +4,15 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material3.ButtonDefaults
@@ -71,8 +72,13 @@ fun ObservatoryZoomableImage(
     val fitDescription = stringResource(Res.string.media_detail_fit)
     val oneToOneDescription = stringResource(Res.string.media_detail_one_to_one)
     val fullscreenDescription = stringResource(Res.string.observatory_media_fullscreen)
+    var lastImage by remember { mutableStateOf<ImageBitmap?>(null) }
 
-    LaunchedEffect(image) { zoomState.resetZoom() }
+    LaunchedEffect(image) {
+        val previous = lastImage
+        lastImage = image
+        if (previous != null && previous !== image) zoomState.resetZoom()
+    }
     LaunchedEffect(viewport, image) {
         if (viewport != IntSize.Zero) {
             zoomState.clamp(viewport.width.toFloat(), viewport.height.toFloat(), imageWidth, imageHeight)
@@ -89,30 +95,34 @@ fun ObservatoryZoomableImage(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            TextButton(
-                onClick = { zoomState.resetZoom() },
-                enabled = fit > 0f,
-                colors = ButtonDefaults.textButtonColors(contentColor = Color.White),
-                modifier = Modifier.testTag("media-image-fit")
-            ) { Text(fitDescription) }
-            TextButton(
-                onClick = { zoomState.oneToOne(fit) },
-                enabled = fit > 0f,
-                colors = ButtonDefaults.textButtonColors(contentColor = Color.White),
-                modifier = Modifier.testTag("media-image-one-to-one")
-            ) { Text(oneToOneDescription) }
-            if (onOpenFullscreen != null) {
-                IconButton(
-                    onClick = {
-                        zoomState.resetZoom()
-                        onOpenFullscreen()
-                    },
-                    modifier = Modifier.size(44.dp).testTag("media-image-fullscreen")
-                ) {
-                    Icon(Icons.Default.Fullscreen, fullscreenDescription, tint = Color.White)
+            Row(
+                modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(
+                    onClick = { zoomState.resetZoom() },
+                    enabled = fit > 0f,
+                    colors = ButtonDefaults.textButtonColors(contentColor = Color.White),
+                    modifier = Modifier.testTag("media-image-fit")
+                ) { Text(fitDescription) }
+                TextButton(
+                    onClick = { zoomState.oneToOne(fit) },
+                    enabled = fit > 0f,
+                    colors = ButtonDefaults.textButtonColors(contentColor = Color.White),
+                    modifier = Modifier.testTag("media-image-one-to-one")
+                ) { Text(oneToOneDescription) }
+                if (onOpenFullscreen != null) {
+                    IconButton(
+                        onClick = {
+                            zoomState.resetZoom()
+                            onOpenFullscreen()
+                        },
+                        modifier = Modifier.size(44.dp).testTag("media-image-fullscreen")
+                    ) {
+                        Icon(Icons.Default.Fullscreen, fullscreenDescription, tint = Color.White)
+                    }
                 }
             }
-            Spacer(Modifier.weight(1f))
             Text(
                 text = if (fit > 0f) "${ObservatoryImageZoomMath.pixelPercent(fit, zoomState.zoom)}%" else "",
                 color = Color.White.copy(alpha = 0.85f),
