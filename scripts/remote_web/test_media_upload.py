@@ -143,8 +143,15 @@ def run(host, page, work):
         "behavior": "allow", "downloadPath": str(work), "browserContextId": page.browser_context_id,
     })
     click(page, (IMAGE_NAME,))
-    wait_until(lambda: host.downloads and f"button:{IMAGE_NAME}" in page.dump_ax_labels(limit=100),
-               timeout=6, description="render preview")
+    def rendered_preview():
+        if not host.downloads:
+            return None
+        surface = page._find_via_dom((IMAGE_NAME,), exact=True)
+        if surface is None or surface.width < 100 or surface.height < 100:
+            return None
+        return surface
+
+    wait_until(rendered_preview, timeout=6, description="render preview")
     assert host.downloads == host.tickets and len(host.downloads) == 1
     click(page, ("Download", "下载"))
     downloaded = work / IMAGE_NAME

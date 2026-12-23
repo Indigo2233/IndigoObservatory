@@ -14,8 +14,10 @@ concurrency:
 
 jobs:
   verify:
+    # Hosted Ubuntu runners provide 4 vCPUs and 16 GiB RAM. Use one 6 GiB
+    # daemon heap and at most 4 workers so D8 dex merging stays in budget.
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
 
     steps:
       - name: Check out repository
@@ -49,7 +51,11 @@ jobs:
         run: node --test scripts/tests/star-map-position-angle.test.cjs scripts/tests/star-map-interaction.test.cjs
 
       - name: Run core unit tests
-        run: ./gradlew testDebugUnitTest
+        run: >-
+          ./gradlew
+          -Dorg.gradle.jvmargs="-Xmx6144m -Dfile.encoding=UTF-8"
+          --max-workers=4
+          testDebugUnitTest
 
       - name: Check Rust
         run: |
@@ -88,10 +94,18 @@ jobs:
           cargo test --manifest-path app/src/main/rust/solar_scan/Cargo.toml
 
       - name: Compile UI instrumentation tests
-        run: ./gradlew assembleDebugAndroidTest
+        run: >-
+          ./gradlew
+          -Dorg.gradle.jvmargs="-Xmx6144m -Dfile.encoding=UTF-8"
+          --max-workers=4
+          assembleDebugAndroidTest
 
       - name: Compile debug APK
-        run: ./gradlew assembleDebug
+        run: >-
+          ./gradlew
+          -Dorg.gradle.jvmargs="-Xmx6144m -Dfile.encoding=UTF-8"
+          --max-workers=4
+          assembleDebug
 
       - name: Generate ephemeral release key
         run: |
@@ -109,7 +123,11 @@ jobs:
           ANDROID_RELEASE_STORE_PASSWORD: ci-release-password
           ANDROID_RELEASE_KEY_ALIAS: ci-release
           ANDROID_RELEASE_KEY_PASSWORD: ci-release-password
-        run: ./gradlew assembleRelease
+        run: >-
+          ./gradlew
+          -Dorg.gradle.jvmargs="-Xmx6144m -Dfile.encoding=UTF-8"
+          --max-workers=4
+          assembleRelease
 
       - name: Verify release signing identity
         run: |
@@ -123,7 +141,11 @@ jobs:
           fi
 
       - name: Run Android lint
-        run: ./gradlew lintDebug
+        run: >-
+          ./gradlew
+          -Dorg.gradle.jvmargs="-Xmx6144m -Dfile.encoding=UTF-8"
+          --max-workers=4
+          lintDebug
 
       - name: Upload reports
         if: always()

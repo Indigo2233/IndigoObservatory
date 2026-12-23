@@ -446,6 +446,33 @@ _ENABLE_A11Y_JS = r"""
 })()
 """
 
+_ACTIONABLE_ROLES = frozenset(
+    {
+        "button",
+        "tab",
+        "checkbox",
+        "switch",
+        "radio",
+        "menuitem",
+        "menuitemcheckbox",
+        "menuitemradio",
+        "link",
+        "option",
+        "slider",
+        "textbox",
+        "combobox",
+        "searchbox",
+        "spinbutton",
+    }
+)
+_ACTIONABLE_TAGS = frozenset({"button", "a", "input", "select", "option", "textarea", "summary"})
+
+
+def _is_actionable(role: Any, tag: Any = "") -> bool:
+    role_text = str(role or "").strip().lower()
+    tag_text = str(tag or "").strip().lower()
+    return role_text in _ACTIONABLE_ROLES or tag_text in _ACTIONABLE_TAGS
+
 
 class PageSession:
     """High-level controller for one Chromium tab attached via CDP."""
@@ -564,6 +591,30 @@ class PageSession:
             raise CdpError(f"Page.navigate failed for {url}: {res['errorText']}")
         self._load_event.wait(wait_load_s)
 
+    def set_viewport(self, width: int, height: int, *, timeout: float = 5.0) -> None:
+        """Apply desktop device metrics and wait until the page observes them."""
+        self.send(
+            "Emulation.setDeviceMetricsOverride",
+            {
+                "width": width,
+                "height": height,
+                "deviceScaleFactor": 1,
+                "mobile": False,
+            },
+        )
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            size = self.evaluate("[window.innerWidth, window.innerHeight]")
+            if isinstance(size, list) and len(size) == 2:
+                try:
+                    if int(size[0]) == width and int(size[1]) == height:
+                        self.viewport = (width, height)
+                        return
+                except (TypeError, ValueError):
+                    pass
+            time.sleep(0.05)
+        raise TimeoutError(f"Timed out waiting for viewport {width}x{height}")
+
     def evaluate(self, expression: str, *, await_promise: bool = False) -> Any:
         res = self.send(
             "Runtime.evaluate",
@@ -590,10 +641,19 @@ class PageSession:
             pass
 
     def _find_via_dom(
-        self, candidates: Sequence[str], *, exact: bool = False, visible_only: bool = True
+        self,
+        candidates: Sequence[str],
+        *,
+        exact: bool = False,
+        visible_only: bool = True,
+        actionable_only: bool = False,
     ) -> Optional[UiTarget]:
         expr = f"({_SHADOW_SCAN_JS})({json.dumps(list(candidates))}, {json.dumps({'exact': exact, 'visibleOnly': visible_only})})"
         matches = self.evaluate(expr) or []
+        if actionable_only:
+            matches = [
+                match for match in matches if _is_actionable(match.get("role"), match.get("tag"))
+            ]
         if not matches:
             return None
         top = matches[0]
@@ -610,7 +670,11 @@ class PageSession:
         )
 
     def _find_via_axtree(
-        self, candidates: Sequence[str], *, exact: bool = False
+        self,
+        candidates: Sequence[str],
+        *,
+        exact: bool = False,
+        actionable_only: bool = False,
     ) -> Optional[UiTarget]:
         tree = self.send("Accessibility.getFullAXTree")
         nodes = tree.get("nodes") or []
@@ -618,6 +682,9 @@ class PageSession:
         best: Optional[Tuple[int, Dict[str, Any], str]] = None
         for node in nodes:
             if node.get("ignored"):
+                continue
+            role = str((node.get("role") or {}).get("value") or "")
+            if actionable_only and not _is_actionable(role):
                 continue
             name_obj = node.get("name") or {}
             name = str(name_obj.get("value") or "").strip()
@@ -684,6 +751,37 @@ class PageSession:
             return hit
         return self._find_via_axtree(candidates, exact=exact)
 
+    def find_actionable_target(
+        self, candidates: Sequence[str], *, exact: bool = False
+    ) -> Optional[UiTarget]:
+        """Resolve a fresh DOM control first, then fall back to the AX tree."""
+        hit = self._find_via_dom(
+            candidates, exact=exact, visible_only=True, actionable_only=True
+        )
+        if hit is not None:
+            return hit
+        return self._find_via_axtree(candidates, exact=exact, actionable_only=True)
+
+    def wait_for_actionable_target(
+        self,
+        candidates: Sequence[str],
+        *,
+        timeout: float = 25.0,
+        exact: bool = False,
+        poll_interval: float = 0.1,
+    ) -> UiTarget:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            self.ensure_accessibility()
+            hit = self.find_actionable_target(candidates, exact=exact)
+            if hit is not None:
+                return hit
+            time.sleep(poll_interval)
+        raise TimeoutError(
+            f"Timed out after {timeout:.1f}s waiting for actionable target matching "
+            f"{list(candidates)}"
+        )
+
     def wait_for_target(
         self,
         candidates: Sequence[str],
@@ -695,18 +793,50 @@ class PageSession:
     ) -> UiTarget:
         deadline = time.monotonic() + timeout
         scrolled_attempts = 0
+        previous_box: Optional[Tuple[float, float, float, float]] = None
+        stalled_hit_scrolls = 0
         while time.monotonic() < deadline:
             self.ensure_accessibility()
             hit = self.find_target(candidates, exact=exact)
             if hit is not None:
-                if scroll_into_view and (
-                    hit.y < 60 or hit.y > self.viewport[1] - 40
-                ):
-                    delta = 320.0 if hit.y > self.viewport[1] - 40 else -320.0
-                    self.scroll(self.viewport[0] / 2.0, self.viewport[1] / 2.0, delta)
-                    time.sleep(0.2)
+                if not scroll_into_view:
+                    return hit
+                width, height = self.viewport
+                centre_visible = 0 <= hit.x <= width and 0 <= hit.y <= height
+                comfortable = (
+                    centre_visible
+                    and hit.left >= 0
+                    and hit.top >= 0
+                    and hit.left + hit.width <= width
+                    and hit.top + hit.height <= height
+                    and hit.y >= 60
+                    and hit.y <= height - 40
+                )
+                if comfortable:
+                    return hit
+                box = (
+                    round(hit.left, 1),
+                    round(hit.top, 1),
+                    round(hit.width, 1),
+                    round(hit.height, 1),
+                )
+                if box == previous_box:
+                    stalled_hit_scrolls += 1
+                else:
+                    previous_box = box
+                    stalled_hit_scrolls = 0
+                # A fixed control parked in the bottom safe area is still clickable.
+                if stalled_hit_scrolls >= 1 and centre_visible:
+                    return hit
+                if stalled_hit_scrolls >= 2:
+                    time.sleep(poll_interval)
                     continue
-                return hit
+                delta = 320.0 if hit.y > height - 40 else -320.0
+                self.scroll(width / 2.0, height / 2.0, delta)
+                time.sleep(0.2)
+                continue
+            previous_box = None
+            stalled_hit_scrolls = 0
             if scroll_into_view and scrolled_attempts < 8:
                 self.scroll(self.viewport[0] / 2.0, self.viewport[1] / 2.0, 260.0)
                 scrolled_attempts += 1
