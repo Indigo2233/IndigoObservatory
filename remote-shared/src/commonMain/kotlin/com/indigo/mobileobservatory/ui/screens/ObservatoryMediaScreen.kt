@@ -779,7 +779,7 @@ fun ObservatoryMediaScreen(
                                 item = item,
                                 canControl = state.canControl,
                                 canWrite = canWrite,
-                                canTrash = extras.canBatchTrash && canTrash,
+                                canTrash = canTrash,
                                 canDownload = state.canControl && media.canDownload &&
                                     mediaItemIsFile(item),
                                 canShare = state.canControl && media.canShare &&

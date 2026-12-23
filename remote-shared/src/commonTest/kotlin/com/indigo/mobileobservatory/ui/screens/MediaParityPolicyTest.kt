@@ -123,6 +123,16 @@ class MediaParityPolicyTest {
     }
 
     @Test
+    fun stillImagesAndSingleFitsPreviewsShareNativeInspectionZoom() {
+        listOf("JPG", "jpeg", "PNG", "webp", "FIT", "fits", " fts ").forEach { kind ->
+            assertTrue(mediaKindSupportsImageZoom(kind), kind)
+        }
+        listOf("SER", "PSER", "MP4", "TXT", "").forEach { kind ->
+            assertFalse(mediaKindSupportsImageZoom(kind), kind)
+        }
+    }
+
+    @Test
     fun plateSolveAcceptsOnlySolvableImageFiles() {
         listOf("FIT", "FITS", "JPG", "JPEG", "PNG", " fits ").forEach { kind ->
             assertTrue(mediaKindSupportsPlateSolve(kind), kind)

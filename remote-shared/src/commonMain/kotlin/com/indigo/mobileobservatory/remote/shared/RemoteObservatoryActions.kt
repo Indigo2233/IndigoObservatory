@@ -1169,19 +1169,19 @@ fun remoteObservatoryActions(
             controller.findEntry(item.id)?.let { controller.openMediaPreview(it, index) }
         }
         override fun rename(item: ObservatoryMediaItem, stem: String) {
-            controller.findEntry(item.id)?.let { controller.renameFile(it, stem) }
+            controller.renameFile(item.id, stem)
         }
         override fun moveToTrash(item: ObservatoryMediaItem) {
             if (!trashAvailable()) return
-            controller.findEntry(item.id)?.let(controller::deleteFile)
+            controller.deleteFile(item.id)
         }
         override fun restoreFromTrash(item: ObservatoryMediaItem) {
             if (!trashAvailable()) return
-            controller.findEntry(item.id)?.let(controller::restoreTrashFile)
+            controller.restoreTrashFile(item.id)
         }
         override fun deleteFromTrash(item: ObservatoryMediaItem) {
             if (!trashAvailable()) return
-            controller.findEntry(item.id)?.let(controller::deleteTrashFile)
+            controller.deleteTrashFile(item.id)
         }
         override fun download(item: ObservatoryMediaItem) {
             controller.findEntry(item.id)?.let(controller::downloadFile)

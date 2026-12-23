@@ -10,6 +10,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.doubleClick
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.pinch
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
@@ -58,19 +59,38 @@ class FullscreenImageViewerInstrumentedTest {
             assertTrue("The viewer starts fitted", fitted.contains("scale=1000"))
             assertTrue("The viewer starts unrotated", fitted.contains("rotation=0"))
 
+            compose.onNodeWithTag("fullscreen-image-one-to-one").performClick()
+            compose.waitForIdle()
+            assertTrue("1:1 must change the fitted scale", state() != fitted)
+            compose.onNodeWithTag("fullscreen-image-fit").performClick()
+            compose.waitForIdle()
+            assertTrue("Fit must restore the fitted scale", state().contains("scale=1000"))
+
             compose.onNodeWithTag("fullscreen-image-rotate").performClick()
             compose.waitForIdle()
             val turned = state()
             assertTrue("The rotation button must turn the picture", turned.contains("rotation=90"))
 
-            // A drag must move the picture.
+            // Pan stays inside the displayed image bounds at fit, so zoom in first.
+            compose.onNodeWithTag("fullscreen-image-surface").performTouchInput {
+                pinch(
+                    center - Offset(24f, 0f),
+                    center - Offset(85f, 0f),
+                    center + Offset(24f, 0f),
+                    center + Offset(85f, 0f)
+                )
+            }
+            compose.waitForIdle()
+            val zoomed = state()
+            assertTrue("A pinch must change the zoom scale", !zoomed.contains("scale=1000"))
+
             compose.onNodeWithTag("fullscreen-image-surface").performTouchInput {
                 swipe(start = center + Offset(0f, -200f), end = center + Offset(0f, -100f),
                     durationMillis = 200)
             }
             compose.waitForIdle()
             val dragged = state()
-            assertTrue("A drag must move the picture", dragged != turned)
+            assertTrue("A drag must move the zoomed picture", dragged != zoomed)
 
             // A double tap returns to the fitted picture.
             compose.onNodeWithTag("fullscreen-image-surface").performTouchInput { doubleClick(center) }

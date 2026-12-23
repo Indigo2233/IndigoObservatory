@@ -53,6 +53,8 @@ class MediaParityWiringTest {
             "media_detail_recipe_save_leave",
             "media_detail_discard",
             "media_detail_linear_source",
+            "media_detail_fit",
+            "media_detail_one_to_one",
             "media_edit_action"
         ).forEach { key ->
             assertTrue("missing $key", englishDetail.getValue(key).isNotBlank())
@@ -511,6 +513,45 @@ class MediaParityWiringTest {
         assertTrue(host.contains("if (busy || stem.isBlank() || mediaItemIsDirectory(item)) return"))
         assertTrue(host.contains("if (remoteActive || mediaItemIsDirectory(item)) return"))
         assertTrue(host.contains("if (file.isFile && onPlateSolveFile != null) onPlateSolveFile(file)"))
+    }
+
+    @Test
+    fun remoteMediaAllowsSingleItemTrashAndUsesNativeZoomBehavior() {
+        val list = read(
+            "remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/ObservatoryMediaScreen.kt"
+        )
+        assertTrue(list.contains("canTrash = canTrash"))
+        assertFalse(list.contains("canTrash = extras.canBatchTrash && canTrash"))
+
+        val detail = read(
+            "remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/ObservatoryMediaDetailScreen.kt"
+        )
+        assertTrue(detail.contains("ObservatoryZoomableImage("))
+        assertTrue(detail.contains("ObservatoryImageZoomState"))
+        assertTrue(detail.contains("inlineImageZoom.resetZoomIfTransformed()"))
+        assertTrue(detail.contains("onDeleteRequested"))
+
+        val remote = read(
+            "remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/remote/shared/RemoteWorkspaceApp.kt"
+        )
+        val playerRoute = remote
+            .substringAfter("override fun player(")
+            .substringBefore("override fun preparation(")
+        assertTrue(playerRoute.contains("controller.deleteFile(detailItem.id)"))
+        assertTrue(playerRoute.contains("navigation.closePage()"))
+
+        val zoom = read(
+            "remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/components/ObservatoryImageZoom.kt"
+        )
+        assertTrue(zoom.contains("fun oneToOne("))
+        assertTrue(zoom.contains("fun applyGesture("))
+        assertTrue(zoom.contains("fun toggleDoubleTap("))
+        val viewer = read(
+            "remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/components/ObservatoryFullscreenImageViewer.kt"
+        )
+        assertTrue(viewer.contains("fullscreen-image-fit"))
+        assertTrue(viewer.contains("fullscreen-image-one-to-one"))
+        assertTrue(viewer.contains("ObservatoryImageZoomMath.fitScale("))
     }
 
     @Test

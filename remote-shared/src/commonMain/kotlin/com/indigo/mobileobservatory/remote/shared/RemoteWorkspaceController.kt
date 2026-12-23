@@ -718,31 +718,52 @@ class RemoteWorkspaceController(
         }
     }
 
-    fun deleteFile(entry: RemoteFileEntry) {
-        sendCommand(RemoteCommands.deleteRemoteFile(entry.id)) {
+    fun deleteFile(entry: RemoteFileEntry, onSuccess: (() -> Unit)? = null) {
+        deleteFile(entry.id, onSuccess)
+    }
+
+    fun deleteFile(fileId: String, onSuccess: (() -> Unit)? = null) {
+        if (fileId.isBlank()) return
+        sendCommand(RemoteCommands.deleteRemoteFile(fileId)) {
             refreshFilesAfterMutation()
+            onSuccess?.invoke()
         }
     }
 
     fun restoreTrashFile(entry: RemoteFileEntry) {
-        sendCommand(RemoteCommands.restoreRemoteFile(entry.id)) {
+        restoreTrashFile(entry.id)
+    }
+
+    fun restoreTrashFile(fileId: String) {
+        if (fileId.isBlank()) return
+        sendCommand(RemoteCommands.restoreRemoteFile(fileId)) {
             refreshFilesAfterMutation()
         }
     }
 
     fun deleteTrashFile(entry: RemoteFileEntry) {
-        sendCommand(RemoteCommands.deleteRemoteTrashFile(entry.id)) {
+        deleteTrashFile(entry.id)
+    }
+
+    fun deleteTrashFile(fileId: String) {
+        if (fileId.isBlank()) return
+        sendCommand(RemoteCommands.deleteRemoteTrashFile(fileId)) {
             refreshFilesAfterMutation()
         }
     }
 
     fun renameFile(entry: RemoteFileEntry, stem: String) {
+        renameFile(entry.id, stem)
+    }
+
+    fun renameFile(fileId: String, stem: String) {
+        if (fileId.isBlank()) return
         val normalized = stem.trim()
         if (normalized.isEmpty()) {
             publishFeedback(false, "新文件名不能为空")
             return
         }
-        sendCommand(RemoteCommands.renameRemoteFile(entry.id, normalized)) {
+        sendCommand(RemoteCommands.renameRemoteFile(fileId, normalized)) {
             refreshFilesAfterMutation()
         }
     }

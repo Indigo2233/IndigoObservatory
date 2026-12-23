@@ -15,6 +15,7 @@ import com.indigo.mobileobservatory.ui.model.ObservatoryMediaItem
 import com.indigo.mobileobservatory.ui.model.ObservatoryTargetUi
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -439,6 +440,20 @@ class RemoteCapabilityGateClientTest {
             actions.media.moveToTrash(item)
             waitCommands(trashHost, 1)
             assertEquals(listOf(RemoteCommand.DeleteRemoteFile(entry.id)), trashHost.commands.toList())
+
+            // File actions use the item id directly so a detail page never depends on a
+            // later list refresh still containing the opened entry.
+            actions.media.moveToTrash(
+                ObservatoryMediaItem("f-cap-2", "second.fit", "FIT", 64L, 2000L)
+            )
+            waitCommands(trashHost, 2)
+            assertEquals(RemoteCommand.DeleteRemoteFile("f-cap-2"), trashHost.commands[1])
+
+            val deleted = CompletableDeferred<Unit>()
+            trashController.deleteFile("f-cap-3") { deleted.complete(Unit) }
+            waitCommands(trashHost, 3)
+            withTimeout(5_000) { deleted.await() }
+            assertEquals(RemoteCommand.DeleteRemoteFile("f-cap-3"), trashHost.commands[2])
         } finally {
             trashController.close()
             trashServer.stop()

@@ -53,6 +53,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -85,10 +86,12 @@ import com.indigo.mobileobservatory.ui.components.NoticeTone
 import com.indigo.mobileobservatory.ui.components.ObservatoryActionButton
 import com.indigo.mobileobservatory.ui.components.ObservatoryCard
 import com.indigo.mobileobservatory.ui.components.ObservatoryItemLine
+import com.indigo.mobileobservatory.ui.components.ObservatoryImageZoomState
 import com.indigo.mobileobservatory.ui.components.ObservatoryMediaPlayer
 import com.indigo.mobileobservatory.ui.components.ObservatoryNotice
 import com.indigo.mobileobservatory.ui.components.ObservatoryPopupBackHandler
 import com.indigo.mobileobservatory.ui.components.ObservatoryProgressBar
+import com.indigo.mobileobservatory.ui.components.ObservatoryZoomableImage
 import com.indigo.mobileobservatory.ui.model.ObservatoryActions
 import com.indigo.mobileobservatory.ui.model.ObservatoryMediaItem
 import com.indigo.mobileobservatory.ui.model.ObservatorySessionUi
@@ -116,7 +119,8 @@ fun ObservatoryMediaDetailScreen(
     actions: ObservatoryActions,
     modifier: Modifier = Modifier,
     onOpenFullscreen: (ImageBitmap) -> Unit = {},
-    onLocalEdit: ((ObservatoryMediaItem) -> Unit)? = null
+    onLocalEdit: ((ObservatoryMediaItem) -> Unit)? = null,
+    onDeleteRequested: (() -> Unit)? = null
 ) {
     val media = state.media
     val readAllowed = state.canReadRestricted && state.capabilities.filesRead
@@ -221,6 +225,7 @@ fun ObservatoryMediaDetailScreen(
         mediaItemSupportsPlateSolve(item)
     val editEntry = canControl && fileEntry && mediaKindSupportsClientEdit(item.kind) &&
         (media.canEdit || onLocalEdit != null)
+    val deleteAllowed = canControl && state.capabilities.filesWrite && state.capabilities.filesTrash
     val openFullscreen: (ImageBitmap) -> Unit = onOpenFullscreen
 
     val detail = ObservatoryMediaDetailUi(
@@ -247,7 +252,7 @@ fun ObservatoryMediaDetailScreen(
             media.postStackKinds?.contains(item.kind.uppercase()) != false,
         canPlateSolve = plateSolveAllowed,
         canRename = canControl && state.capabilities.filesWrite && fileEntry,
-        canDelete = canControl && state.capabilities.filesWrite && state.capabilities.filesTrash,
+        canDelete = deleteAllowed,
         canOpenFullscreen = preview?.bitmap != null
     )
     val detailActions = object : ObservatoryMediaDetailActions {
@@ -294,7 +299,11 @@ fun ObservatoryMediaDetailScreen(
             if (onLocalEdit != null) onLocalEdit(item) else actions.media.edit(item)
         }
 
-        override fun onDelete() = actions.media.moveToTrash(item)
+        override fun onDelete() {
+            if (!deleteAllowed) return
+            val handler = onDeleteRequested
+            if (handler != null) handler() else actions.media.moveToTrash(item)
+        }
 
         override suspend fun rename(stem: String): String? {
             if (!canControl || !state.capabilities.filesWrite || !fileEntry) return null
@@ -328,11 +337,17 @@ fun ObservatoryMediaDetailScreen(
 ) {
     val currentUi by rememberUpdatedState(ui)
     val currentActions by rememberUpdatedState(actions)
+    val inlineImageZoomSaver = remember { ObservatoryImageZoomState.saver() }
+    val inlineImageZoom = rememberSaveable(
+        ui.item.id,
+        saver = inlineImageZoomSaver
+    ) { ObservatoryImageZoomState() }
     val previewContent: @Composable (Modifier) -> Unit = { previewModifier ->
         MediaDetailPreview(
             ui = ui,
             actions = currentActions,
             imageContentSlot = imageContentSlot,
+            inlineImageZoom = inlineImageZoom,
             modifier = previewModifier
         )
     }
@@ -372,6 +387,7 @@ fun ObservatoryMediaDetailScreen(
             showLp750Help -> { showLp750Help = false; return }
             showDiscard -> { showDiscard = false; pendingLeave = null; return }
             renameOpen -> { if (!renaming) { renameOpen = false; renameError = null }; return }
+            inlineImageZoom.resetZoomIfTransformed() -> return
             current.interceptBack() -> return
             latest.edit.exporting -> {
                 pendingLeave = { current.onBack() }
@@ -1375,9 +1391,35 @@ private fun MediaDetailPreview(
     ui: ObservatoryMediaDetailUi,
     actions: ObservatoryMediaDetailActions,
     imageContentSlot: (@Composable (Modifier) -> Unit)?,
+    inlineImageZoom: ObservatoryImageZoomState,
     modifier: Modifier = Modifier
 ) {
     val previewModifier = modifier.background(Color.Black)
+    val previewImage = ui.image
+    val zoomableImage = imageContentSlot == null && previewImage != null &&
+        ui.frameCount <= 1 && mediaKindSupportsImageZoom(ui.item.kind)
+    val imageContent: (@Composable (Modifier) -> Unit)? = when {
+        imageContentSlot != null -> imageContentSlot
+        zoomableImage -> {
+            val bitmap = requireNotNull(previewImage)
+            val content: @Composable (Modifier) -> Unit = { contentModifier ->
+                ObservatoryZoomableImage(
+                    image = bitmap,
+                    imageDescription = ui.imageDescription ?: ui.item.name,
+                    zoomState = inlineImageZoom,
+                    modifier = contentModifier,
+                    onOpenFullscreen = if (ui.canOpenFullscreen) {
+                        {
+                            inlineImageZoom.resetZoom()
+                            actions.onOpenFullscreen()
+                        }
+                    } else null
+                )
+            }
+            content
+        }
+        else -> null
+    }
     when {
         ui.availability != MediaPreviewAvailability.READY -> Box(
             modifier = previewModifier.testTag("media-preview-placeholder"),
@@ -1438,10 +1480,10 @@ private fun MediaDetailPreview(
                     style = MaterialTheme.typography.bodySmall
                 )
             },
-            onImageClick = if (ui.canOpenFullscreen && ui.image != null) {
+            onImageClick = if (!zoomableImage && ui.canOpenFullscreen && previewImage != null) {
                 actions::onOpenFullscreen
             } else null,
-            imageContent = imageContentSlot,
+            imageContent = imageContent,
             imageTestTag = "media-preview-image",
             playerTestTag = "media-preview-player"
         )

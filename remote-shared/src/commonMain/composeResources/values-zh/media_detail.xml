@@ -60,4 +60,6 @@
     <string name="media_detail_gamma">伽马</string>
     <string name="media_detail_fits_note">按原始分辨率另存副本：JPG 为每通道 8 位，PNG 和 FIT 保留每通道 16 位；彩色 FIT 使用 RGB 三平面。</string>
     <string name="media_detail_open_failed">无法打开文件。</string>
+    <string name="media_detail_fit">适应画面</string>
+    <string name="media_detail_one_to_one">1:1</string>
 </resources>

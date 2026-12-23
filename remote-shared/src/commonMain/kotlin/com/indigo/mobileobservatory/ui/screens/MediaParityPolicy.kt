@@ -59,6 +59,10 @@ fun mediaKindSupportsClientEdit(kind: String): Boolean = when (kind.trim().upper
 fun mediaKindSupportsPlateSolve(kind: String): Boolean =
     kind.trim().uppercase() in MEDIA_PLATE_SOLVE_KINDS
 
+/** Still images and single FITS frames share the native fit, 1:1 and pan inspection gestures. */
+fun mediaKindSupportsImageZoom(kind: String): Boolean =
+    mediaViewKind(kind) in setOf(MediaViewKind.STILL_IMAGE, MediaViewKind.FITS)
+
 /** A FITS sequence folder is exposed as a virtual media item with this scope. */
 fun mediaItemIsDirectory(item: ObservatoryMediaItem): Boolean =
     item.scope.equals(MEDIA_FITS_SEQUENCE_SCOPE, ignoreCase = true)

@@ -953,7 +953,9 @@ class ObservingUiWiringTest {
         // Pinch zoom, drag and rotation.
         assertTrue(viewerCore.contains("detectTransformGestures"))
         assertTrue(viewerCore.contains("detectTapGestures"))
-        assertTrue(viewerCore.contains("rotation = (rotation + 90) % 360"))
+        assertTrue(viewerCore.contains("zoomState.rotateClockwise("))
+        assertTrue(viewerCore.contains("ObservatoryImageZoomMath.fitScale("))
+        assertTrue(viewerCore.contains("fullscreen-image-fit"))
     }
 
     @Test

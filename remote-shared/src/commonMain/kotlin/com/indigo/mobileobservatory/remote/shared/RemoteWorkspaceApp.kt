@@ -21,6 +21,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
 import com.indigo.mobileobservatory.ui.model.ObservatoryMediaItem
@@ -96,6 +97,7 @@ import com.indigo.mobileobservatory.ui.screens.toPushToResultUi
 import com.indigo.mobileobservatory.ui.theme.MobileObservatoryTheme
 import com.indigo.mobileobservatory.ui.theme.ObservatoryTheme
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import org.jetbrains.compose.resources.stringResource
 
 typealias RemoteEditorSlot = @Composable (RemoteWorkspaceController, ObservatoryMediaItem, () -> Unit) -> Unit
@@ -309,13 +311,30 @@ private fun RemoteWorkspaceContent(
                                             editor(controller, checkNotNull(navigation.item), onBack)
                                         } else {
                                             ObservatoryFullHeightPage {
+                                                val detailScope = rememberCoroutineScope()
+                                                val detailItem = checkNotNull(navigation.item)
                                                 DisposableEffect(page?.id) { onDispose { controller.clearMediaPreview() } }
                                                 val preview by controller.state.collectRemote { it.mediaPreview }
                                                 ObservatoryMediaDetailScreen(
                                                     state = session.copy(mediaPreview = preview?.toMediaPreviewUi()),
-                                                    item = checkNotNull(navigation.item),
+                                                    item = detailItem,
                                                     actions = actions,
                                                     onOpenFullscreen = { navigation.fullscreen = it },
+                                                    onDeleteRequested = {
+                                                        if (session.canControl &&
+                                                            session.capabilities.filesWrite &&
+                                                            session.capabilities.filesTrash
+                                                        ) {
+                                                            controller.deleteFile(detailItem.id) {
+                                                                detailScope.launch {
+                                                                    if (navigation.item?.id == detailItem.id) {
+                                                                        navigation.fullscreen = null
+                                                                        navigation.closePage()
+                                                                    }
+                                                                }
+                                                            }
+                                                        }
+                                                    },
                                                     modifier = Modifier.fillMaxSize()
                                                 )
                                             }

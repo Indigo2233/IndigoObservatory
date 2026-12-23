@@ -60,4 +60,6 @@
     <string name="media_detail_gamma">Gamma</string>
     <string name="media_detail_fits_note">Save a full-resolution copy: JPG uses 8-bit channels; PNG and FIT retain 16-bit channels. Color FIT uses RGB planes.</string>
     <string name="media_detail_open_failed">The file could not be opened.</string>
+    <string name="media_detail_fit">Fit</string>
+    <string name="media_detail_one_to_one">1:1</string>
 </resources>
