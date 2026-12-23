@@ -201,6 +201,7 @@ fun ObservatoryMediaDetailScreen(
         if (!canControl || !media.canPreviewFrames ||
             availability != MediaPreviewAvailability.READY || frameCount <= 1
         ) return
+        if (!playing && preview?.loading == true) return
         val target = rawIndex.coerceIn(0, frameCount - 1)
         if (playing) playing = false
         playbackProblem = MediaProblem.NONE
