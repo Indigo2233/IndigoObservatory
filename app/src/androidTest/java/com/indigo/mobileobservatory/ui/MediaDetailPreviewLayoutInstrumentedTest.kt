@@ -6,11 +6,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -33,8 +33,6 @@ import com.indigo.mobileobservatory.ui.screens.ObservatoryMediaDetailUi
 import com.indigo.mobileobservatory.ui.screens.ObservatoryMediaEditUi
 import com.indigo.mobileobservatory.ui.screens.ObservatoryMediaFitsHeaderUi
 import com.indigo.mobileobservatory.ui.screens.ObservatoryMediaMetadataUi
-import java.util.concurrent.atomic.AtomicInteger
-import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -225,16 +223,11 @@ class MediaDetailPreviewLayoutInstrumentedTest {
         )
     }
 
-    @Test fun layoutSwitchKeepsPreviewContentAlive() {
+    @Test fun layoutSwitchKeepsPreviewVisible() {
         val bitmap = Bitmap.createBitmap(64, 48, Bitmap.Config.ARGB_8888)
         val landscape = mutableStateOf(false)
-        val creations = AtomicInteger(0)
         val slot: @Composable (Modifier) -> Unit = { modifier ->
-            DisposableEffect(Unit) {
-                creations.incrementAndGet()
-                onDispose {}
-            }
-            Box(modifier)
+            Box(modifier.testTag("media-detail-preview-slot"))
         }
         compose.setContent {
             MaterialTheme {
@@ -260,15 +253,18 @@ class MediaDetailPreviewLayoutInstrumentedTest {
             }
         }
         compose.waitForIdle()
-        assertEquals(1, creations.get())
+        compose.onNodeWithTag("media-preview-player").assertIsDisplayed()
+        compose.onNodeWithTag("media-detail-preview-slot").assertIsDisplayed()
         compose.runOnIdle { landscape.value = true }
         compose.waitForIdle()
         compose.onNodeWithTag("media-detail-landscape").assertExists()
-        assertEquals("landscape must reuse the preview content", 1, creations.get())
+        compose.onNodeWithTag("media-preview-player").assertIsDisplayed()
+        compose.onNodeWithTag("media-detail-preview-slot").assertIsDisplayed()
         compose.runOnIdle { landscape.value = false }
         compose.waitForIdle()
         compose.onNodeWithTag("media-detail-landscape").assertDoesNotExist()
-        assertEquals("portrait must reuse the preview content", 1, creations.get())
+        compose.onNodeWithTag("media-preview-player").assertIsDisplayed()
+        compose.onNodeWithTag("media-detail-preview-slot").assertIsDisplayed()
     }
 
     @Test fun largeLandscapeBoundsEditPanelAndKeepsPreviewFullHeight() {

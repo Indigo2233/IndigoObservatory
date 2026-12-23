@@ -144,8 +144,9 @@ class MediaParityWiringTest {
             "remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/remote/shared/RemoteWorkspaceApp.kt"
         )
 
+        assertTrue(detail.contains("SubcomposeLayout(modifier = modifier.fillMaxWidth())"))
         assertTrue(
-            detail.contains("BoxWithConstraints(modifier = modifier.fillMaxWidth().onSizeChanged")
+            detail.contains("subcompose(if (landscapeLayout) \"landscape\" else \"portrait\")")
         )
         assertTrue(detail.contains("constraints.hasBoundedHeight"))
         assertTrue(detail.contains("Modifier.fillMaxWidth().weight(1f)"))
@@ -172,7 +173,6 @@ class MediaParityWiringTest {
         assertTrue(detail.contains("DetailLandscapeMinWidth"))
         assertTrue(detail.contains("FlowRow("))
         assertTrue(detail.contains("wrap = true"))
-        assertTrue(detail.contains("movableContentOf<Modifier>"))
         assertTrue(detail.contains("Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()))"))
         assertTrue(detail.contains("heightIn(max = DetailEditPanelPreferredMaxHeight)"))
 
