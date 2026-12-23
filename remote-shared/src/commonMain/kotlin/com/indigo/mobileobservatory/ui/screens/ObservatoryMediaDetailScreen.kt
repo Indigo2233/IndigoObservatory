@@ -1232,7 +1232,7 @@ private fun MediaDetailLandscapePanel(
         contentColor = ObservatoryTheme.colors.onImage,
         shape = RoundedCornerShape(12.dp)
     ) {
-        Column(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
             MediaDetailToolbar(
                 ui = ui,
                 actions = actions,
@@ -1260,14 +1260,13 @@ private fun MediaDetailLandscapePanel(
                     onShowLp750Help = onLp750Help,
                     onViewSaved = onViewSaved,
                     onViewLinearSource = onViewLinearSource,
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth()
+                        .heightIn(max = DetailEditPanelPreferredMaxHeight),
                     compact = true
                 )
             } else {
                 Column(
-                    modifier = Modifier.fillMaxWidth().weight(1f)
-                        .verticalScroll(rememberScrollState())
-                        .padding(bottom = 4.dp)
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)
                 ) {
                     MediaDetailActionRow(
                         ui = ui,

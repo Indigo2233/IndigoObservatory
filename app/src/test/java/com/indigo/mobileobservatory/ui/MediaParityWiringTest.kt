@@ -173,6 +173,8 @@ class MediaParityWiringTest {
         assertTrue(detail.contains("FlowRow("))
         assertTrue(detail.contains("wrap = true"))
         assertTrue(detail.contains("movableContentOf<Modifier>"))
+        assertTrue(detail.contains("Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()))"))
+        assertTrue(detail.contains("heightIn(max = DetailEditPanelPreferredMaxHeight)"))
 
         assertTrue(frame.contains("fun ObservatoryFullHeightPage("))
         assertTrue(adapter.contains("private fun localDetailModifier() = Modifier"))

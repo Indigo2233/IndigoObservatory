@@ -24,6 +24,8 @@ import androidx.compose.ui.unit.width
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.indigo.mobileobservatory.ui.model.ObservatoryMediaItem
+import com.indigo.mobileobservatory.ui.model.ObservatoryMediaTransferUi
+import com.indigo.mobileobservatory.ui.screens.MediaProblem
 import com.indigo.mobileobservatory.ui.screens.MediaPreviewAvailability
 import com.indigo.mobileobservatory.ui.screens.ObservatoryMediaDetailActions
 import com.indigo.mobileobservatory.ui.screens.ObservatoryMediaDetailScreen
@@ -267,5 +269,133 @@ class MediaDetailPreviewLayoutInstrumentedTest {
         compose.waitForIdle()
         compose.onNodeWithTag("media-detail-landscape").assertDoesNotExist()
         assertEquals("portrait must reuse the preview content", 1, creations.get())
+    }
+
+    @Test fun largeLandscapeBoundsEditPanelAndKeepsPreviewFullHeight() {
+        val bitmap = Bitmap.createBitmap(64, 48, Bitmap.Config.ARGB_8888)
+        val editing = mutableStateOf(false)
+        val viewportWidth = 900.dp
+        val viewportHeight = 600.dp
+        compose.setContent {
+            MaterialTheme {
+                Box(Modifier.fillMaxSize()) {
+                    ObservatoryMediaDetailScreen(
+                        ui = ObservatoryMediaDetailUi(
+                            item = ObservatoryMediaItem("large-landscape-id", "large.png", "PNG"),
+                            availability = MediaPreviewAvailability.READY,
+                            image = bitmap.asImageBitmap(),
+                            imageDescription = "large.png",
+                            edit = ObservatoryMediaEditUi(
+                                inlineCapable = true,
+                                inlineAvailable = true,
+                                active = editing.value
+                            ),
+                            canEnterEdit = true,
+                            canPlateSolve = true,
+                            canShare = true,
+                            canRename = true,
+                            canDelete = true
+                        ),
+                        actions = object : ObservatoryMediaDetailActions {
+                            override fun onBack() {}
+                            override fun onEditActiveChange(active: Boolean) {
+                                editing.value = active
+                            }
+                        },
+                        modifier = Modifier.requiredSize(viewportWidth, viewportHeight)
+                    )
+                }
+            }
+        }
+        compose.waitForIdle()
+        compose.onNodeWithTag("media-detail-landscape").assertExists()
+        val preview = compose.onNodeWithTag("media-preview-player").getUnclippedBoundsInRoot()
+        assertTrue(
+            "large landscape preview height ${preview.height} must fill $viewportHeight",
+            preview.height >= viewportHeight - 1.dp
+        )
+        compose.onNodeWithTag("media-edit-toggle").performClick()
+        compose.waitForIdle()
+        assertTrue("edit toggle must enter large landscape editing", editing.value)
+        val editPanel = compose.onNodeWithTag("media-detail-edit-panel").getUnclippedBoundsInRoot()
+        assertTrue(
+            "large landscape edit panel height ${editPanel.height} must stay within 340dp",
+            editPanel.height <= 341.dp
+        )
+        val editingPreview = compose.onNodeWithTag("media-preview-player").getUnclippedBoundsInRoot()
+        assertTrue(
+            "large landscape editing must keep preview height ${editingPreview.height}",
+            editingPreview.height >= viewportHeight - 1.dp
+        )
+    }
+
+    @Test fun shortLandscapePanelScrollsActionsAndEditingControlsIntoView() {
+        val bitmap = Bitmap.createBitmap(64, 48, Bitmap.Config.ARGB_8888)
+        val editing = mutableStateOf(false)
+        val viewportWidth = 600.dp
+        val viewportHeight = 220.dp
+        compose.setContent {
+            MaterialTheme {
+                Box(Modifier.fillMaxSize()) {
+                    ObservatoryMediaDetailScreen(
+                        ui = ObservatoryMediaDetailUi(
+                            item = ObservatoryMediaItem("short-landscape-id", "short.png", "PNG"),
+                            availability = MediaPreviewAvailability.READY,
+                            image = bitmap.asImageBitmap(),
+                            imageDescription = "short.png",
+                            transfer = ObservatoryMediaTransferUi(
+                                itemId = "short-landscape-id",
+                                name = "short.png",
+                                doneBytes = 512,
+                                totalBytes = 1024
+                            ),
+                            previewError = "Preview failed",
+                            previewProblem = MediaProblem.GENERAL,
+                            edit = ObservatoryMediaEditUi(
+                                inlineCapable = true,
+                                inlineAvailable = true,
+                                active = editing.value
+                            ),
+                            canEnterEdit = true,
+                            canPlateSolve = true,
+                            canShare = true,
+                            canRename = true,
+                            canDelete = true
+                        ),
+                        actions = object : ObservatoryMediaDetailActions {
+                            override fun onBack() {}
+                            override fun onEditActiveChange(active: Boolean) {
+                                editing.value = active
+                            }
+                        },
+                        modifier = Modifier.requiredSize(viewportWidth, viewportHeight)
+                    )
+                }
+            }
+        }
+        compose.waitForIdle()
+        compose.onNodeWithTag("media-detail-landscape").assertExists()
+        val preview = compose.onNodeWithTag("media-preview-player").getUnclippedBoundsInRoot()
+        assertTrue(
+            "short landscape preview height ${preview.height} must fill $viewportHeight",
+            preview.height >= viewportHeight - 1.dp
+        )
+        compose.onNodeWithTag("media-detail-plate-solve")
+            .performScrollTo()
+            .assertIsDisplayed()
+        compose.onNodeWithTag("media-edit-toggle")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performClick()
+        compose.waitForIdle()
+        assertTrue("edit toggle must enter short landscape editing", editing.value)
+        compose.onNodeWithTag("media-detail-edit-panel")
+            .performScrollTo()
+            .assertIsDisplayed()
+        val editingPreview = compose.onNodeWithTag("media-preview-player").getUnclippedBoundsInRoot()
+        assertTrue(
+            "short landscape editing must keep preview height ${editingPreview.height}",
+            editingPreview.height >= viewportHeight - 1.dp
+        )
     }
 }
