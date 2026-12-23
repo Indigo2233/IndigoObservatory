@@ -121,9 +121,11 @@ class MountPointingAccessTest {
     }
 
     @Test fun wirePolicyAllowsImplementedQueriesAndStopsAndRejectsUnknownOrMotionPackets() {
-        listOf(":GR#", ":GEP#", ":MountInfo#", ":Q#", ":qR#", ":Td#", ":ST0#", ":GU#", ":GT#", ":GLS#", ":j1\r", ":i1\r", ":L2\r", ":K1\r", "Kx", "e", "t")
+        listOf(":GR#", ":GEP#", ":MountInfo#", ":Q#", ":qR#", ":Td#", ":ST0#", ":GU#", ":GT#", ":GLS#",
+            ":e1\r", ":e2\r", ":a1\r", ":a2\r", ":b1\r", ":b2\r", ":g1\r", ":g2\r", ":f1\r", ":f2\r",
+            ":j1\r", ":j2\r", ":i1\r", ":L2\r", ":K1\r", "Kx", "e", "t")
             .forEach { assertTrue(it, MountReadOnlyWirePolicy.permits(it.toByteArray())) }
-        listOf(":GUNKNOWN#", ":CM#", ":MS#", ":Sr12:00:00#", ":ST1#", ":F1\r", ":E1000000\r", ":J1\r", "r00000000,00000000", "H")
+        listOf(":GUNKNOWN#", ":CM#", ":MS#", ":Sr12:00:00#", ":ST1#", ":F1\r", ":F2\r", ":E1000000\r", ":J1\r", "r00000000,00000000", "H")
             .forEach { assertFalse(it, MountReadOnlyWirePolicy.permits(it.toByteArray())) }
         assertTrue(MountReadOnlyWirePolicy.permits(byteArrayOf('T'.code.toByte(), 0)))
         assertFalse(MountReadOnlyWirePolicy.permits(byteArrayOf('T'.code.toByte(), 2)))

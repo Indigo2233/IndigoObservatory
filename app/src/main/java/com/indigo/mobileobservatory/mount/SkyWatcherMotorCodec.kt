@@ -28,7 +28,7 @@ internal enum class SkyWatcherMotorError(val code: Int, val label: String) {
 }
 
 /**
- * Sky-Watcher motor-controller framing used by Wi-Fi modules on UDP 11880.
+ * Sky-Watcher motor-controller framing used over UDP 11880 and USB serial.
  *
  * 24-bit values are sent as little-endian hex pairs: 0x123456 → "563412".
  */

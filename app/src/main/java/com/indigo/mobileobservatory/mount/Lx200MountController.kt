@@ -314,7 +314,9 @@ class Lx200MountController(private val elapsedRealtime: () -> Long = { SystemClo
         context: Context,
         deviceId: Int?,
         baudRate: Int = 9600,
-        protocol: MountProtocolType = MountProtocolType.AUTO
+        protocol: MountProtocolType = MountProtocolType.AUTO,
+        site: MountSite? = null,
+        mode: SkyWatcherMountMode = SkyWatcherMountMode.EQUATORIAL
     ): MountCoordinates = withContext(Dispatchers.IO) {
         check(!permanentlyClosed) { "Mount controller is closed." }
         disconnect()
@@ -358,6 +360,59 @@ class Lx200MountController(private val elapsedRealtime: () -> Long = { SystemClo
                 )
                 check(!permanentlyClosed) { "Mount controller is closed." }
 
+                if (candidateBaud == baudCandidates.first() &&
+                    (protocol == MountProtocolType.AUTO ||
+                        protocol == MountProtocolType.SKYWATCHER)
+                ) {
+                    val motorBauds = skyWatcherMotorBaudCandidates(candidateBaud)
+                    for (motorBaud in motorBauds) {
+                        if (motorBaud != candidateBaud) {
+                            port.setParameters(
+                                motorBaud,
+                                UsbSerialPort.DATABITS_8,
+                                UsbSerialPort.STOPBITS_1,
+                                UsbSerialPort.PARITY_NONE
+                            )
+                        }
+                        val motorResult = runCatching {
+                            openUsbMotorSkyWatcherSession(
+                                site = site,
+                                mode = mode,
+                                retryWindowMs = if (protocol == MountProtocolType.SKYWATCHER) {
+                                    SKYWATCHER_MOTOR_PROBE_WINDOW_MS
+                                } else {
+                                    0L
+                                }
+                            )
+                        }
+                        val motorAdapter = motorResult.getOrNull()
+                        if (motorAdapter != null) {
+                            skyWatcherAdapter = motorAdapter
+                            activeProtocol = MountProtocolType.SKYWATCHER
+                            mountModel = motorAdapter.modelName
+                            FileLogger.i(
+                                TAG,
+                                "USB Sky-Watcher motor ready baud=$motorBaud model=${motorAdapter.modelName}"
+                            )
+                            publishPointingConnection()
+                            return@withContext motorAdapter.readCoordinates()
+                        }
+                        FileLogger.i(
+                            TAG,
+                            "USB Sky-Watcher motor probe missed baud=$motorBaud: " +
+                                (motorResult.exceptionOrNull()?.message ?: "no reply")
+                        )
+                    }
+                    if (motorBauds.last() != candidateBaud) {
+                        port.setParameters(
+                            candidateBaud,
+                            UsbSerialPort.DATABITS_8,
+                            UsbSerialPort.STOPBITS_1,
+                            UsbSerialPort.PARITY_NONE
+                        )
+                    }
+                }
+
                 if (protocol == MountProtocolType.AUTO ||
                     protocol == MountProtocolType.LX200_ONSTEP
                 ) {
@@ -366,6 +421,34 @@ class Lx200MountController(private val elapsedRealtime: () -> Long = { SystemClo
                         return@withContext readCoordinates()
                     }
                     FileLogger.i(TAG, "USB quick LX200 handshake missed baud=$candidateBaud")
+                }
+
+                var skyWatcherHandsetFailure: Throwable? = null
+                if (protocol != MountProtocolType.LX200_ONSTEP &&
+                    protocol != MountProtocolType.IOPTRON) {
+                    val handsetResult = if (probeSkyWatcherHandset(port)) {
+                        runCatching {
+                            SkyWatcherAdapter(::exchangeSkyWatcher).also { it.open() }
+                        }
+                    } else {
+                        null
+                    }
+                    val adapter = handsetResult?.getOrNull()
+                    if (adapter != null) {
+                        skyWatcherAdapter = adapter
+                        activeProtocol = MountProtocolType.SKYWATCHER
+                        mountModel = adapter.modelName
+                        publishPointingConnection()
+                        return@withContext adapter.readCoordinates()
+                    }
+                    skyWatcherHandsetFailure = handsetResult?.exceptionOrNull()
+                    skyWatcherHandsetFailure?.let {
+                        FileLogger.i(
+                            TAG,
+                            "USB Sky-Watcher handset probe missed baud=$candidateBaud: ${it.message}"
+                        )
+                    }
+                    drainSerialInput(port)
                 }
 
                 if (protocol != MountProtocolType.LX200_ONSTEP &&
@@ -378,19 +461,12 @@ class Lx200MountController(private val elapsedRealtime: () -> Long = { SystemClo
                     }
                 }
 
-                if (protocol != MountProtocolType.LX200_ONSTEP &&
-                    protocol != MountProtocolType.IOPTRON) {
-                    val adapter = runCatching {
-                        SkyWatcherAdapter(::exchangeSkyWatcher).also { it.open() }
-                    }.getOrNull()
-                    if (adapter != null) {
-                        skyWatcherAdapter = adapter
-                        activeProtocol = MountProtocolType.SKYWATCHER
-                        mountModel = adapter.modelName
-                        publishPointingConnection()
-                        return@withContext adapter.readCoordinates()
-                    }
-                    drainSerialInput(port)
+                if (protocol == MountProtocolType.SKYWATCHER &&
+                    skyWatcherHandsetFailure != null) {
+                    error(
+                        skyWatcherHandsetFailure.message
+                            ?: "Sky-Watcher handset rejected the connection."
+                    )
                 }
 
                 if (protocol == MountProtocolType.IOPTRON ||
@@ -1036,21 +1112,56 @@ class Lx200MountController(private val elapsedRealtime: () -> Long = { SystemClo
         mode: SkyWatcherMountMode
     ): SkyWatcherMountSession {
         drainSynScanInput()
-        val probe = runCatching {
-            exchangeSkyWatcher(SkyWatcherMotorCodec.command('e', SkyWatcherAxis.RA), null)
-        }
-        val reply = probe.getOrNull()
-        require(reply != null && SkyWatcherMotorCodec.isMotorReply(reply)) {
-            probe.exceptionOrNull()?.message ?: "No Sky-Watcher motor-controller reply"
-        }
-        val adapter = SkyWatcherMotorAdapter(
+        return openSkyWatcherMotorSession(
             exchange = { payload -> exchangeSkyWatcher(payload, null) },
-            site = site ?: MountSite(0.0, 0.0),
+            site = site,
             mode = mode,
             initializeMotors = accessMode.value == MountAccessMode.READ_WRITE
         )
-        adapter.open()
-        return adapter
+    }
+
+    private fun openUsbMotorSkyWatcherSession(
+        site: MountSite?,
+        mode: SkyWatcherMountMode,
+        retryWindowMs: Long
+    ): SkyWatcherMotorAdapter {
+        val deadline = System.currentTimeMillis() + retryWindowMs
+        var lastFailure: Throwable? = null
+        while (true) {
+            val probe = runCatching {
+                exchangeSkyWatcherMotorOnce(
+                    SkyWatcherMotorCodec.command('e', SkyWatcherAxis.RA),
+                    SKYWATCHER_MOTOR_PROBE_TIMEOUT_MS
+                )
+            }
+            val reply = probe.getOrNull()
+            if (reply != null && SkyWatcherMotorCodec.isMotorReply(reply)) {
+                return openSkyWatcherMotorSession(
+                    exchange = { payload -> exchangeSkyWatcherMotor(payload) },
+                    site = site,
+                    mode = mode,
+                    initializeMotors = accessMode.value == MountAccessMode.READ_WRITE
+                )
+            }
+            lastFailure = probe.exceptionOrNull()
+                ?: IllegalStateException("No Sky-Watcher motor-controller reply.")
+            if (System.currentTimeMillis() >= deadline) break
+            Thread.sleep(SKYWATCHER_MOTOR_PROBE_RETRY_MS)
+        }
+        throw lastFailure ?: IllegalStateException("No Sky-Watcher motor-controller reply.")
+    }
+
+    private fun probeSkyWatcherHandset(port: UsbSerialPort): Boolean {
+        drainSerialInput(port)
+        val reply = runCatching {
+            sendSerialCommand(port, "Kx", SKYWATCHER_HANDSET_PROBE_TIMEOUT_MS)
+        }.getOrNull()
+        return if (reply?.firstOrNull() == 'x') {
+            true
+        } else {
+            drainSerialInput(port)
+            false
+        }
     }
 
     private fun drainSynScanInput() {
@@ -1169,6 +1280,60 @@ class Lx200MountController(private val elapsedRealtime: () -> Long = { SystemClo
             }
         }
         error("Sky-Watcher response timeout.")
+    }
+
+    @Synchronized
+    private fun exchangeSkyWatcherMotor(payload: ByteArray): ByteArray {
+        var lastFailure: Throwable? = null
+        repeat(SKYWATCHER_MOTOR_ATTEMPTS) { attempt ->
+            try {
+                return exchangeSkyWatcherMotorOnce(payload, SKYWATCHER_MOTOR_TIMEOUT_MS)
+            } catch (failure: Throwable) {
+                lastFailure = failure
+                if (attempt + 1 < SKYWATCHER_MOTOR_ATTEMPTS) {
+                    Thread.sleep(SKYWATCHER_MOTOR_RETRY_DELAY_MS)
+                }
+            }
+        }
+        throw lastFailure ?: IllegalStateException("Sky-Watcher motor response timeout.")
+    }
+
+    private fun exchangeSkyWatcherMotorOnce(
+        payload: ByteArray,
+        timeoutMs: Int
+    ): ByteArray {
+        pointingAccess.requireWireAllowed(payload)
+        val port = serialPort ?: error("Sky-Watcher serial transport is closed.")
+        drainSerialInput(port, SKYWATCHER_MOTOR_DRAIN_MAX_MS)
+        synchronized(port) {
+            check(!permanentlyClosed) { "Mount controller is closed." }
+            port.write(payload, SERIAL_TIMEOUT_MS)
+        }
+        val response = ArrayList<Byte>(32)
+        val buffer = ByteArray(64)
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            val count = runCatching { port.read(buffer, 200) }.getOrDefault(0)
+            for (index in 0 until count) {
+                val byte = buffer[index]
+                if (byte == '\r'.code.toByte() || byte == '\n'.code.toByte()) {
+                    if (response.isNotEmpty()) {
+                        val raw = response.toByteArray()
+                        val first = raw[0].toInt() and 0xff
+                        if (first == '='.code || first == '!'.code) {
+                            return raw
+                        }
+                        response.clear()
+                    }
+                    continue
+                }
+                response += byte
+                if (response.size > 128) {
+                    error("Sky-Watcher motor response is too long.")
+                }
+            }
+        }
+        error("Sky-Watcher motor response timeout.")
     }
 
     @Synchronized
@@ -1478,12 +1643,13 @@ class Lx200MountController(private val elapsedRealtime: () -> Long = { SystemClo
         }
     }
 
-    private fun drainSerialInput(port: UsbSerialPort) {
+    private fun drainSerialInput(port: UsbSerialPort, maxMs: Long = SERIAL_DRAIN_MAX_MS) {
         val buffer = ByteArray(256)
-        val deadline = System.currentTimeMillis() + SERIAL_DRAIN_MAX_MS
+        val deadline = System.currentTimeMillis() + maxMs
         var total = 0
         while (System.currentTimeMillis() < deadline && total < SERIAL_DRAIN_MAX_BYTES) {
-            val count = runCatching { port.read(buffer, 100) }.getOrDefault(0)
+            val remainingMs = (deadline - System.currentTimeMillis()).toInt().coerceIn(1, 100)
+            val count = runCatching { port.read(buffer, remainingMs) }.getOrDefault(0)
             if (count <= 0) break
             val chunk = buffer.copyOf(count)
             FileLogger.i(TAG, "USB serial drain rx ${chunk.toHexString()} ${chunk.toPrintableString()}")
@@ -1553,6 +1719,14 @@ class Lx200MountController(private val elapsedRealtime: () -> Long = { SystemClo
         private const val USB_POLL_TIMEOUT_MS = 400
         private const val SERIAL_DRAIN_MAX_MS = 700L
         private const val SERIAL_DRAIN_MAX_BYTES = 4096
+        private const val SKYWATCHER_HANDSET_PROBE_TIMEOUT_MS = 500
+        private const val SKYWATCHER_MOTOR_PROBE_TIMEOUT_MS = 500
+        private const val SKYWATCHER_MOTOR_PROBE_WINDOW_MS = 1_500L
+        private const val SKYWATCHER_MOTOR_PROBE_RETRY_MS = 60L
+        private const val SKYWATCHER_MOTOR_TIMEOUT_MS = 500
+        private const val SKYWATCHER_MOTOR_ATTEMPTS = 3
+        private const val SKYWATCHER_MOTOR_RETRY_DELAY_MS = 60L
+        private const val SKYWATCHER_MOTOR_DRAIN_MAX_MS = 120L
         private val IOPTRON_J2000_EPOCH_MILLIS =
             Instant.parse("2000-01-01T12:00:00Z").toEpochMilli()
         private val SPP_UUID: UUID =
@@ -1608,9 +1782,14 @@ class Lx200MountController(private val elapsedRealtime: () -> Long = { SystemClo
                 .findAllDrivers(usbManager)
                 .map { driver ->
                     val device = driver.device
+                    val product = device.productName?.trim().orEmpty().take(32)
                     val label = buildString {
                         append(device.deviceName)
                         append("  ")
+                        if (product.isNotEmpty()) {
+                            append(product)
+                            append("  ")
+                        }
                         append("%04x:%04x".format(Locale.US, device.vendorId, device.productId))
                         if (driver.ports.size > 1) append("  ${driver.ports.size} ports")
                     }

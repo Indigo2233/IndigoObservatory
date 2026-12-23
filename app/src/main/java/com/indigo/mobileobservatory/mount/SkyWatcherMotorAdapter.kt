@@ -4,8 +4,8 @@ import java.time.Instant
 import com.indigo.mobileobservatory.pointing.AxisReadingKind
 
 /**
- * Direct motor-controller session for Sky-Watcher / SynScan Wi-Fi modules.
- * Talks UDP 11880 (`:e1` / `:j1` …), not the SynScan App high-level command set.
+ * Direct motor-controller session for Sky-Watcher mounts over SynScan Wi-Fi
+ * or a USB serial connection. Uses the low-level `:e1` / `:j1` … command set.
  */
 internal class SkyWatcherMotorAdapter(
     private val exchange: (payload: ByteArray) -> ByteArray,
@@ -397,3 +397,32 @@ internal class SkyWatcherMotorAdapter(
         )
     }
 }
+
+/** Opens a direct Sky-Watcher motor-controller session after validating the first reply. */
+internal fun openSkyWatcherMotorSession(
+    exchange: (ByteArray) -> ByteArray,
+    site: MountSite?,
+    mode: SkyWatcherMountMode = SkyWatcherMountMode.EQUATORIAL,
+    initializeMotors: Boolean = true
+): SkyWatcherMotorAdapter {
+    val probe = runCatching {
+        exchange(SkyWatcherMotorCodec.command('e', SkyWatcherAxis.RA))
+    }
+    val reply = probe.getOrNull()
+    require(reply != null && SkyWatcherMotorCodec.isMotorReply(reply)) {
+        probe.exceptionOrNull()?.message ?: "No Sky-Watcher motor-controller reply."
+    }
+    return SkyWatcherMotorAdapter(
+        exchange = exchange,
+        site = site ?: MountSite(0.0, 0.0),
+        mode = mode,
+        initializeMotors = initializeMotors
+    ).also { it.open() }
+}
+
+/**
+ * EQDIR/USB adapters use 9600, while Sky-Watcher mount-head USB ports use 115200.
+ * Probe the selected rate first, then both known direct-motor rates.
+ */
+internal fun skyWatcherMotorBaudCandidates(selectedBaud: Int): List<Int> =
+    listOf(selectedBaud, 115200, 9600).distinct()

@@ -169,7 +169,7 @@ class MountModule(
     private val _mountBusy = MutableStateFlow(false)
     val mountBusy: StateFlow<Boolean> = _mountBusy.asStateFlow()
 
-    /** Protocol sync is available for LX200/OnStep/iOptron and SynScan motor/Wi‑Fi, not USB handset. */
+    /** Protocol sync is available for LX200/OnStep/iOptron and SynScan motor over USB or Wi‑Fi, not the USB handset path. */
     val supportsSync: Boolean
         get() = controller.isConnected && controller.supportsSync
 
@@ -429,6 +429,8 @@ class MountModule(
         }
         val selected = devices.firstOrNull { it.deviceId == _mountUsbDeviceId.value } ?: devices.first()
         val baudRate = _mountBaudRate.value.toIntOrNull() ?: 9600
+        val site = _mountSite.value ?: storedObservatorySite()
+        val mode = _skyWatcherMountMode.value
         val context = application
         val usbManager = context.getSystemService(Context.USB_SERVICE) as UsbManager
         val usbDevice = usbManager.deviceList.values.firstOrNull { it.deviceId == selected.deviceId }
@@ -475,7 +477,9 @@ class MountModule(
                     context,
                     selected.deviceId,
                     baudRate,
-                    _mountProtocol.value
+                    _mountProtocol.value,
+                    site,
+                    mode
                 )
                 _activeUsbMountDeviceId.value = selected.deviceId
                 runCatching { controller.setMoveRate(_mountSlewRate.value) }

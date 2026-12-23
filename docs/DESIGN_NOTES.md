@@ -312,12 +312,13 @@ OnStep 的 `:SG` 偏移表示 UTC 减本地时间，例如 UTC+8 写入 `:SG-08#
 |---|---|
 | SynScan Wi‑Fi（电机协议） | 连接前用户点选「赤道仪 / 经纬仪」。该选择参与编码器 ↔ 天球换算、跟踪与方向键。手控器回报的型号（EQ6、AZ-GTi 等）只用于显示。 |
 | USB 高端 SynScan | 要求手控器已对齐，之后只读赤经赤纬；EQ/地平由手控器处理。 |
+| USB 直连电机（EQDIR / HEQ5-R Pro USB） | 探测并连接 `SkyWatcherMotorAdapter`，与 SynScan Wi‑Fi 共用电机协议；HEQ5 Pro 使用赤道仪模式，地点作为应用本地配置参与坐标换算。 |
 | iOptron | `:MountInfo#` 得到型号名（如 SkyHunter EQ / AA），协议仍走赤经赤纬。 |
 | OnStep / LX200 | 无此模式开关。 |
 
 选错 SynScan Wi‑Fi 模式时，坐标和方向键会对不上，需要断开后改芯片再连。
 
-**代码：** `SkyWatcherMountMode`、`MountControlScreen` SynScan 芯片、`SkyWatcherMotorAdapter`、`Lx200MountController.connectSynScanWifi`
+**代码：** `SkyWatcherMountMode`、`MountControlScreen` SynScan 芯片、`SkyWatcherMotorAdapter`、`Lx200MountController.connectUsb`、`Lx200MountController.connectSynScanWifi`
 
 ---
 

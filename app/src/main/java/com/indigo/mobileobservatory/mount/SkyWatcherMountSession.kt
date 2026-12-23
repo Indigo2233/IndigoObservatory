@@ -45,5 +45,5 @@ interface MountSession {
     fun close() {}
 }
 
-/** Sky-Watcher hand-controller and motor Wi-Fi adapters share the mount control surface. */
+/** Sky-Watcher hand-controller and direct motor-controller adapters share the mount control surface. */
 interface SkyWatcherMountSession : MountSession
