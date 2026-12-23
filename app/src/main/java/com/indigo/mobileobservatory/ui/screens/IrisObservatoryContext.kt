@@ -1,6 +1,7 @@
 package com.indigo.mobileobservatory.ui.screens
 
 import com.indigo.mobileobservatory.assistant.IrisStateScope
+import com.indigo.mobileobservatory.assistant.irisRemoteContext
 import com.indigo.mobileobservatory.camera.ConnectionState
 import com.indigo.mobileobservatory.mount.MountConnectionState
 import com.indigo.mobileobservatory.sequence.SequenceFeature
@@ -73,6 +74,16 @@ internal fun irisObservatoryContext(
                 append(" motion=${motion.type.name} stopping=${motion.isStopping}")
                 append(" precisionGoto=${viewModel.precisionGotoProgress.value.phase.name}")
             }
+        }
+        IrisStateScope.REMOTE -> {
+            val controller = viewModel.remoteObservatory
+            append(" ").append(
+                irisRemoteContext(
+                    host = controller.state.value,
+                    client = viewModel.remoteClient.state.value,
+                    broadcast = controller.liveBroadcast.state.value,
+                )
+            )
         }
         IrisStateScope.GUIDING -> {
             append(" guideCamera=${viewModel.guideConnectionState.value.irisStatus()} mainCamera=${viewModel.connectionState.value.irisStatus()}")

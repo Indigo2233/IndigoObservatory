@@ -1536,4 +1536,10 @@
     <string name="horizon_target_clear_now">Clear now (+%1$d°)</string>
     <string name="horizon_target_blocked_until">Blocked (%1$d°) · Clear %2$s</string>
     <string name="horizon_target_blocked_tonight">Blocked by %1$d° horizon</string>
+    <string name="remote_iris_section_title">Remote Iris questions</string>
+    <string name="remote_iris_section_hint">Remote clients ask the model configured on this Host. Questions and permitted context go to that service. Viewer questions are limited to one per 60 seconds per viewer. Capture and STOP stay independent.</string>
+    <string name="remote_iris_model_required">Enable Iris in the local assistant settings first.</string>
+    <string name="remote_iris_control_enabled">Active controller</string>
+    <string name="remote_iris_view_enabled">Workspace viewer</string>
+    <string name="remote_iris_live_enabled">Public Live viewer</string>
 </resources>

@@ -128,6 +128,7 @@ import com.indigo.mobileobservatory.settings.CoverDefaults
 import com.indigo.mobileobservatory.settings.DeviceSettingsRepository
 import com.indigo.mobileobservatory.settings.FocuserDefaults
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.Dispatchers
@@ -7059,22 +7060,69 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private data class CaptureAttempt(
+        val succeeded: Boolean,
+        val format: String,
+        val errorKey: String? = null,
+    )
+
     fun capture() {
+        requestCapture()
+    }
+
+    /** Shared occupancy guard for Iris actions that must not interrupt a pending frame or device write. */
+    internal fun irisCaptureBusyReason(): String? = when {
+        primaryCaptureOwner.get() != null || frameSnapshots.currentState != null || dslrStillBusy.get() ->
+            "iris.capture.capture_busy"
+        pendingCaptureChanges.get() != 0 || _cameraCfaApplying.value || binningSwitching || _roiApplying.value ->
+            "iris.capture.settings_busy"
+        precisionGotoProgress.value.isActive -> "iris.capture.precision_goto_active"
+        else -> null
+    }
+
+    /**
+     * Single-frame capture used by the confirmed local Iris action. The result
+     * carries only the verified format; file paths stay inside the host.
+     */
+    internal suspend fun captureSingleFrameForIris(timeoutMs: Long = 30_000L): Result<String> {
+        val deferred = CompletableDeferred<Result<String>>()
+        withContext(Dispatchers.Main.immediate) {
+            requestCapture { attempt ->
+                val outcome = if (attempt.succeeded) {
+                    Result.success(attempt.format)
+                } else {
+                    Result.failure(IllegalStateException(attempt.errorKey ?: "iris.capture.failed"))
+                }
+                deferred.complete(outcome)
+            }
+        }
+        return withTimeoutOrNull(timeoutMs) { deferred.await() }
+            ?: Result.failure(IllegalStateException("iris.capture.completion_unconfirmed"))
+    }
+
+    private fun requestCapture(onComplete: ((CaptureAttempt) -> Unit)? = null) {
+        val format = _captureFormat.value.name
+        fun unavailable(key: String) {
+            onComplete?.invoke(CaptureAttempt(false, format, key))
+        }
         if (remoteActive()) {
             remoteSubmit(RemoteCommand.CaptureSnapshot)
+            unavailable("iris.capture.remote_session_active")
             return
         }
         if (isSimulationCamera(cameraManager.activeCamera)) {
             _statusMessage.value = app.getString(R.string.sim_camera_capture_done)
+            unavailable("iris.capture.simulation_unavailable")
             return
         }
         if (primaryCaptureOwner.get() != null || cameraManager.activeCamera is QhyCamera && precisionGotoProgress.value.isActive) {
             _statusMessage.value = app.getString(R.string.polar_capture_busy)
+            unavailable("iris.capture.busy")
             return
         }
         when (_captureFormat.value) {
-            CaptureFormat.FITS -> captureFits()
-            CaptureFormat.JPG -> captureJpg()
+            CaptureFormat.FITS -> captureFits(onComplete)
+            CaptureFormat.JPG -> captureJpg(onComplete)
         }
     }
 
@@ -8181,12 +8229,16 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         return -hourAngle * 60.0
     }
 
-    private fun captureFits() {
+    private fun captureFits(onComplete: ((CaptureAttempt) -> Unit)? = null) {
         if (!License.canRecord) {
             _statusMessage.value = app.getString(R.string.trial_capture_disabled)
+            onComplete?.invoke(CaptureAttempt(false, "FITS", "iris.capture.disabled"))
             return
         }
-        val cam = cameraManager.activeCamera ?: return
+        val cam = cameraManager.activeCamera ?: run {
+            onComplete?.invoke(CaptureAttempt(false, "FITS", "iris.capture.not_connected"))
+            return
+        }
         val filterName = currentFilterName()
         val selection = _captureSelection.value // Snapshot both labels before awaiting a frame.
         val target = selection.fileLabel
@@ -8194,6 +8246,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (still != null && still.stillCaptureSupported) {
             if (!dslrStillBusy.compareAndSet(false, true)) {
                 _statusMessage.value = "正在拍摄并生成 FITS，请稍候…"
+                onComplete?.invoke(CaptureAttempt(false, "FITS", "iris.capture.busy"))
                 return
             }
             val expLabel = ImageUtils.formatExposure(cam.currentExposureUs)
@@ -8269,6 +8322,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         _statusMessage.value = ""
                         showCaptureNotice(app.getString(R.string.saved_file, fitsFile.name))
                     }
+                    onComplete?.invoke(CaptureAttempt(true, "FITS"))
                 } catch (e: Throwable) {
                     if (e is CancellationException) throw e
                     Log.e(TAG, "captureFits RAW still failed", e)
@@ -8276,6 +8330,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     withContext(Dispatchers.Main) {
                         _statusMessage.value = app.getString(R.string.capture_error_detail, e.message.orEmpty())
                     }
+                    onComplete?.invoke(CaptureAttempt(false, "FITS", "iris.capture.failed"))
                 } finally {
                     stagedRaster?.takeIf { it.exists() }?.delete()
                     dslrStillBusy.set(false)
@@ -8285,6 +8340,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
         if (!cam.recordsLiveViewAsScience || cam.currentPixelFormat == PixelFormat.RGB24) {
             _statusMessage.value = app.getString(R.string.dslr_live_view_not_science)
+            onComplete?.invoke(CaptureAttempt(false, "FITS", "iris.capture.unsupported_format"))
             return
         }
         viewModelScope.launch(Dispatchers.IO) {
@@ -8331,22 +8387,28 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 if (cam is QhyCamera && cam.isContinuous16Capture) {
                     save(captureQhyFitsFrame(cam))
                 } else awaitDisplayedScienceFrame(owner = "photo_fits", write = save)
+                onComplete?.invoke(CaptureAttempt(true, "FITS"))
             } catch (e: Throwable) {
                 if (e is CancellationException) throw e
                 Log.e(TAG, "captureFits failed", e)
                 withContext(Dispatchers.Main) {
                     _statusMessage.value = app.getString(R.string.capture_error_detail, e.message.orEmpty())
                 }
+                onComplete?.invoke(CaptureAttempt(false, "FITS", "iris.capture.failed"))
             }
         }
     }
 
-    private fun captureJpg() {
+    private fun captureJpg(onComplete: ((CaptureAttempt) -> Unit)? = null) {
         if (!License.canRecord) {
             _statusMessage.value = app.getString(R.string.trial_capture_disabled)
+            onComplete?.invoke(CaptureAttempt(false, "JPG", "iris.capture.disabled"))
             return
         }
-        val cam = cameraManager.activeCamera ?: return
+        val cam = cameraManager.activeCamera ?: run {
+            onComplete?.invoke(CaptureAttempt(false, "JPG", "iris.capture.not_connected"))
+            return
+        }
         val filterName = currentFilterName()
         val selection = _captureSelection.value
         val target = selection.fileLabel // Snapshot the capture task before awaiting a frame.
@@ -8354,6 +8416,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (still != null && still.stillCaptureSupported) {
             if (!dslrStillBusy.compareAndSet(false, true)) {
                 _statusMessage.value = "正在拍摄并从相机下载 JPG，请稍候…"
+                onComplete?.invoke(CaptureAttempt(false, "JPG", "iris.capture.busy"))
                 return
             }
             val expLabel = ImageUtils.formatExposure(cam.currentExposureUs)
@@ -8409,6 +8472,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         _statusMessage.value = ""
                         showCaptureNotice(app.getString(R.string.saved_file, fileName))
                     }
+                    onComplete?.invoke(CaptureAttempt(true, "JPG"))
                 } catch (e: Throwable) {
                     if (e is CancellationException) throw e
                     Log.e(TAG, "captureJpg still failed", e)
@@ -8416,6 +8480,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     withContext(Dispatchers.Main) {
                         _statusMessage.value = app.getString(R.string.capture_error_detail, e.message.orEmpty())
                     }
+                    onComplete?.invoke(CaptureAttempt(false, "JPG", "iris.capture.failed"))
                 } finally {
                     dslrStillBusy.set(false)
                 }
@@ -8474,6 +8539,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     withContext(Dispatchers.Main) {
                         showCaptureNotice(app.getString(R.string.saved_file, fileName))
                     }
+                    onComplete?.invoke(CaptureAttempt(true, "JPG"))
                 }
             } catch (e: Throwable) {
                 if (e is CancellationException) throw e
@@ -8481,6 +8547,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 withContext(Dispatchers.Main) {
                     _statusMessage.value = app.getString(R.string.capture_error_detail, e.message.orEmpty())
                 }
+                onComplete?.invoke(CaptureAttempt(false, "JPG", "iris.capture.failed"))
             }
         }
     }

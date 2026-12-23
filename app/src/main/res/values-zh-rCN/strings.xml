@@ -1536,4 +1536,10 @@
     <string name="horizon_target_clear_now">当前无遮挡（+%1$d°）</string>
     <string name="horizon_target_blocked_until">当前遮挡（%1$d°）· %2$s 露头</string>
     <string name="horizon_target_blocked_tonight">被 %1$d° 地平线遮挡</string>
+    <string name="remote_iris_section_title">远程铱问答</string>
+    <string name="remote_iris_section_hint">远程客户端使用本主机配置的模型服务。问题与允许的上下文会发送到该服务。观看端每个观看者每 60 秒最多一问。拍摄与 STOP 不受影响。</string>
+    <string name="remote_iris_model_required">请先在本机助手设置中启用铱。</string>
+    <string name="remote_iris_control_enabled">活动控制者问答</string>
+    <string name="remote_iris_view_enabled">工作区观看者问答</string>
+    <string name="remote_iris_live_enabled">公开 Live 观看者问答</string>
 </resources>

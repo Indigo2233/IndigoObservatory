@@ -577,7 +577,8 @@ data class RemoteSnapshot(
     val devices: RemoteDevicesInfo = RemoteDevicesInfo(),
     /** Active-controller only. Viewers and idle control roles always receive null. */
     val equipmentSettings: RemoteEquipmentSettingsProjection? = null,
-    val horizonRevision: String? = null
+    val horizonRevision: String? = null,
+    val iris: RemoteIrisAvailability? = null,
 ) {
     fun supports(capability: String): Boolean = capability in capabilities
 }
@@ -670,7 +671,8 @@ data class RemoteUiState(
     val lastUpdatedAtMs: Long? = null,
     val manualDirection: String? = null,
     val solarManualDirection: String? = null,
-    val connectedAtMs: Long? = null
+    val connectedAtMs: Long? = null,
+    val iris: RemoteIrisUiState = RemoteIrisUiState(),
 ) {
     val connected: Boolean get() = phase == RemoteConnectionPhase.CONNECTED || phase == RemoteConnectionPhase.RECONNECTING
     val canControl: Boolean get() = phase == RemoteConnectionPhase.CONNECTED && role == RemoteWorkspaceRole.CONTROL && isController

@@ -199,7 +199,8 @@ internal fun parseStateResponse(body: String): RemoteSnapshot {
         solarScan = parseSolarScan(solarScanObject, mountObject?.bool("canSolarSweep") == true),
         accessories = parseAccessories(accessoriesObject),
         devices = parseDevices(root.obj("devices")),
-        equipmentSettings = if (activeController) parseRemoteEquipmentSettingsProjection(root) else null
+        equipmentSettings = if (activeController) parseRemoteEquipmentSettingsProjection(root) else null,
+        iris = parseRemoteIrisAvailability(root.obj("iris")),
     )
 }
 

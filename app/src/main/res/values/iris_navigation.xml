@@ -15,4 +15,10 @@
     <string name="iris_guide_guiding">Check the guide camera, calibration and guiding controls.</string>
     <string name="iris_guide_polar_alignment">Follow the three-point alignment steps on this page.</string>
     <string name="iris_guide_sequence">Review saved plans in the sequence editor. Start capture manually.</string>
+    <string name="iris_guide_settings_general">Control updates, language and general application options.</string>
+    <string name="iris_guide_settings_remote">Start local network or hotspot access, inspect control and viewing links, and configure broadcasts.</string>
+    <string name="iris_guide_live_broadcast">Configure a public broadcast, inspect its status, and pause, change its viewing code or stop it when needed.</string>
+    <string name="iris_guide_settings_sequence">Adjust meridian, pause and flip-related sequence settings.</string>
+    <string name="iris_guide_settings_diagnostics">Inspect application diagnostics.</string>
+    <string name="iris_guide_horizon_profile">Inspect the active skyline profile, import an .hrz file, or scan the local horizon.</string>
 </resources>

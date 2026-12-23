@@ -48,6 +48,7 @@ internal fun IrisAction.topicReference(): String? = when (this) {
     is IrisAction.ShowPosition -> null
     is IrisAction.OpenFeature -> "feature:${destination.name}:${argument.orEmpty()}"
     is IrisAction.OpenWorkspace -> "workspace:${workspace.name}"
+    is IrisAction.OpenSettings -> "settings:${section.name}:${reference.orEmpty()}"
     is IrisAction.PushTarget -> "target:${target.id}"
 }
 

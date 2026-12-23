@@ -81,6 +81,7 @@ class RemoteWorkspaceController(
     private var lastPreviewRequestAtMs: Long = 0L
     private var lastGuideRequestAtMs: Long = 0L
     private var lastLink: String? = null
+    @Volatile private var irisViewerCookie: String? = null
     @Volatile
     private var foreground: Boolean = true
     @Volatile
@@ -96,9 +97,42 @@ class RemoteWorkspaceController(
     private var resetGuidePreviewRequest: Boolean = false
     private var closed = false
 
+    private val irisClient: RemoteIrisClient by lazy {
+        RemoteIrisClient(
+            scope = scope,
+            canAsk = { _state.value.phase == RemoteConnectionPhase.CONNECTED && _state.value.iris.available },
+            askCall = { requestId, question ->
+                val currentApi = api
+                if (currentApi == null) {
+                    RemoteIrisAskOutcome(RemoteIrisAskKind.UNAVAILABLE, errorCode = "IRIS_UNAVAILABLE")
+                } else {
+                    val outcome = currentApi.askRemoteIris(requestId, question, controlCredential)
+                    irisViewerCookie = currentApi.irisViewerCookie
+                    outcome
+                }
+            },
+            pollCall = { jobId ->
+                api?.pollRemoteIris(jobId, controlCredential)
+                    ?: RemoteIrisPollOutcome(RemoteIrisPollKind.UNAVAILABLE, errorCode = "IRIS_UNAVAILABLE")
+            },
+            cancelCall = { jobId ->
+                api?.cancelRemoteIris(jobId, controlCredential)
+                    ?: RemoteIrisCancelOutcome(RemoteIrisCancelKind.UNAVAILABLE)
+            },
+            onSessionInvalid = { handleSessionInvalid("连接已失效，请重新扫码") },
+            current = { _state.value.iris },
+            update = { transform -> _state.update { it.copy(iris = transform(it.iris)) } },
+        )
+    }
+
+    fun askIris(question: String) = irisClient.send(question)
+
+    fun cancelIris() = irisClient.cancel()
+
     fun start(link: String? = null) {
         if (closed) return
         lastLink = link
+        irisClient.reset()
         cancelConnection()
         cancelFileRequests()
         clearControlCredential()
@@ -122,6 +156,7 @@ class RemoteWorkspaceController(
     }
 
     fun disconnect() {
+        irisClient.reset()
         cancelFileRequests()
         clearManualLease(notifyHost = true)
         clearSolarManualLease(notifyHost = true)
@@ -134,6 +169,7 @@ class RemoteWorkspaceController(
     fun close() {
         if (closed) return
         closed = true
+        irisClient.reset()
         val currentApi = api
         val credential = controlCredential
         val previousRelease = pendingControlRelease?.takeIf { it.isActive }
@@ -1077,7 +1113,8 @@ class RemoteWorkspaceController(
             baseUrl = session.baseUrl,
             cookieHeader = session.cookieHeader,
             clientKind = session.clientKind,
-            instanceId = controlInstanceId
+            instanceId = controlInstanceId,
+            initialIrisViewerCookie = irisViewerCookie,
         )
         api = currentApi
         var retryDelayMs = 500L
@@ -1121,6 +1158,7 @@ class RemoteWorkspaceController(
                     )
                 }
                 if (api !== currentApi || expectedCredential != controlCredential) continue
+                irisClient.applyAvailability(snapshot.iris)
                 if (foreground && effectiveController && controlHeartbeatJob?.isActive != true) {
                     startControlHeartbeat(currentApi)
                 }
@@ -1136,6 +1174,7 @@ class RemoteWorkspaceController(
                 }
                 if (failure.statusCode in 400..499) {
                     releaseHeldMotion()
+                    irisClient.reset()
                     _state.update {
                         it.copy(
                             phase = RemoteConnectionPhase.ERROR,
@@ -1399,6 +1438,7 @@ class RemoteWorkspaceController(
     }
 
     private fun handleSessionInvalid(message: String) {
+        irisClient.reset()
         cancelConnection()
         cancelFileRequests()
         clearControlCredential()

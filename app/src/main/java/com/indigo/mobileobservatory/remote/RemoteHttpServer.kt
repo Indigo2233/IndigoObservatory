@@ -1,12 +1,29 @@
 package com.indigo.mobileobservatory.remote
 
+import com.indigo.mobileobservatory.remote.shared.REMOTE_IRIS_ASK_PATH
+import com.indigo.mobileobservatory.remote.shared.REMOTE_IRIS_CANCEL_PATH
+import com.indigo.mobileobservatory.remote.shared.REMOTE_IRIS_MAX_BODY_CHARS
+import com.indigo.mobileobservatory.remote.shared.REMOTE_IRIS_RESULT_PATH
+import com.indigo.mobileobservatory.remote.shared.REMOTE_IRIS_VIEWER_COOKIE
+import com.indigo.mobileobservatory.remote.shared.REMOTE_IRIS_VIEWER_COOKIE_MAX_AGE_SECONDS
+import com.indigo.mobileobservatory.remote.shared.REMOTE_LIVE_IRIS_ASK_PATH
+import com.indigo.mobileobservatory.remote.shared.REMOTE_LIVE_IRIS_CANCEL_PATH
+import com.indigo.mobileobservatory.remote.shared.REMOTE_LIVE_IRIS_RESULT_PATH
+import com.indigo.mobileobservatory.remote.shared.normalizeRemoteIrisQuestion
+import com.indigo.mobileobservatory.remote.shared.validRemoteIrisRequestId
 import fi.iki.elonen.NanoHTTPD
 import java.io.ByteArrayInputStream
 import java.io.FileInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.net.URLEncoder
+import java.security.MessageDigest
+import java.security.SecureRandom
 import java.time.Instant
+import java.util.Base64
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
+import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 
 internal class RemoteHttpServer(
@@ -27,8 +44,14 @@ internal class RemoteHttpServer(
         com.indigo.mobileobservatory.camera.FocusTarget
     ) -> String? = ::focusPreview,
     private val liveBroadcast: RemoteLiveBroadcast = RemoteLiveBroadcast(),
-    private val liveStackStats: () -> RemoteLiveStackStats = { RemoteLiveStackStats() }
+    private val liveStackStats: () -> RemoteLiveStackStats = { RemoteLiveStackStats() },
+    private val irisGateway: RemoteIrisGateway? = null,
+    private val irisViewerSecret: ByteArray = ByteArray(32).also { SecureRandom().nextBytes(it) },
 ) : NanoHTTPD(port) {
+    init {
+        require(irisViewerSecret.size >= 16) { "Iris viewer secret must be at least 16 bytes." }
+    }
+
     @Volatile
     private var lastClientCount = 0
 
@@ -47,6 +70,10 @@ internal class RemoteHttpServer(
                 session.method == Method.GET && session.uri == "/live" -> liveIndex(session)
                 session.method == Method.GET && session.uri == "/api/v1/live/state" -> liveState(session)
                 session.method == Method.GET && session.uri == "/api/v1/live/frame.jpg" -> liveFrame(session)
+                session.method == Method.GET && session.uri == REMOTE_IRIS_RESULT_PATH ->
+                    authenticated(session) { context, _ -> irisWorkspaceResult(session, context) }
+                session.method == Method.GET && session.uri == REMOTE_LIVE_IRIS_RESULT_PATH ->
+                    irisLiveResult(session)
                 session.method == Method.POST -> servePost(session)
                 session.method == Method.GET && session.uri == "/api/v1/state" ->
                     authenticated(session) { context, count ->
@@ -54,12 +81,16 @@ internal class RemoteHttpServer(
                         val panel = if (active && context.role == RemoteSessionRole.CONTROL) {
                             session.parameters["cameraPanel"]?.singleOrNull()?.takeIf { it == "image" || it == "device" || it == "both" }
                         } else null
+                        runBlocking { irisGateway?.enforcePolicy() }
                         val raw = host.statusJson(context.copy(cameraPanel = panel), count)
+                        // Gathering telemetry may cross an epoch handoff.
+                        val activeNow = active && context.checkControl()
+                        val projected = projectRemoteStatus(raw, context, activeNow)
+                        val body = appendIrisAvailability(projected, RemoteIrisChannel.WORKSPACE, activeNow)
                         secure(noStore(newFixedLengthResponse(
                             Response.Status.OK,
                             "application/json; charset=utf-8",
-                            // Gathering telemetry may cross an epoch handoff.
-                            projectRemoteStatus(raw, context, active && context.checkControl())
+                            body
                         )))
                     }
                 session.method == Method.GET && session.uri == "/api/v1/horizon" ->
@@ -95,11 +126,18 @@ internal class RemoteHttpServer(
             return badRequest("fixed content-length is required")
         }
         val body = PostBody(session.inputStream, length)
-        val response = authenticated(session) { context, _ ->
+        val response = if (session.uri == REMOTE_LIVE_IRIS_ASK_PATH || session.uri == REMOTE_LIVE_IRIS_CANCEL_PATH) {
+            when (session.uri) {
+                REMOTE_LIVE_IRIS_ASK_PATH -> irisLiveAsk(session, body)
+                else -> irisLiveCancel(session, body)
+            }
+        } else authenticated(session) { context, _ ->
             when {
                 session.uri == "/api/v1/files/import" -> importFile(session, context, body)
                 session.uri == "/api/v1/control" -> control(session, context, body)
                 session.uri == "/api/v1/command" -> executeCommand(session, context, body)
+                session.uri == REMOTE_IRIS_ASK_PATH -> irisWorkspaceAsk(session, context, body)
+                session.uri == REMOTE_IRIS_CANCEL_PATH -> irisWorkspaceCancel(session, context, body)
                 session.uri == HostStarMapFovEndpoint.PATH ->
                     starMapFov(session, context, body)
                 session.uri.startsWith("/api/v1/files/") && session.uri.endsWith("/ticket") ->
@@ -119,6 +157,243 @@ internal class RemoteHttpServer(
             }
         }
         return response
+    }
+
+    private data class IrisAskPayload(val requestId: String, val question: String)
+
+    private fun irisJson(status: Response.Status, body: JSONObject): Response =
+        secure(noStore(newFixedLengthResponse(status, "application/json; charset=utf-8", body.toString())))
+
+    private fun irisError(
+        status: Response.Status,
+        code: String,
+        retryAfterSeconds: Int? = null,
+    ): Response {
+        val body = JSONObject().put("ok", false).put("error", code)
+        retryAfterSeconds?.let { body.put("retryAfterSeconds", it) }
+        val response = irisJson(status, body)
+        retryAfterSeconds?.let { response.addHeader("Retry-After", it.toString()) }
+        return response
+    }
+
+    private fun irisWorkspaceScope(context: RemoteRequestContext, activeController: Boolean): String =
+        if (activeController) {
+            "controller:${context.sessionId}:${context.control.epoch}"
+        } else {
+            "workspace:${context.role.name}:${context.sessionId}"
+        }
+
+    private fun irisLiveScope(generation: Long): String = "live:$generation"
+
+    private fun validIrisJobId(value: String): Boolean =
+        value.length in 8..128 && value.all { it.isLetterOrDigit() || it in "._:-" }
+
+    private fun irisCookie(session: IHTTPSession, name: String): String? =
+        header(session, "cookie").orEmpty().split(';')
+            .map(String::trim)
+            .firstOrNull { it.startsWith("$name=") }
+            ?.substringAfter('=')
+            ?.takeIf(String::isNotEmpty)
+
+    private fun resolveIrisViewer(session: IHTTPSession, anchor: String): Pair<String, Boolean> {
+        val existing = irisCookie(session, REMOTE_IRIS_VIEWER_COOKIE)
+            ?.takeIf { isValidIrisViewerKey(irisViewerSecret, it) }
+        if (existing != null) return existing to false
+        // Unsigned or forged cookies are ignored. Requests without a valid
+        // Host-issued cookie derive one stable anonymous identity from the
+        // authenticated session or Live session, so clearing or changing the
+        // cookie cannot reset a cooldown.
+        return irisViewerKey(irisViewerSecret, "anchor:$anchor") to true
+    }
+
+    private fun withIrisViewerCookie(response: Response, viewerKey: String, created: Boolean): Response {
+        if (created) {
+            response.addHeader(
+                "Set-Cookie",
+                "$REMOTE_IRIS_VIEWER_COOKIE=$viewerKey; Path=/; Max-Age=$REMOTE_IRIS_VIEWER_COOKIE_MAX_AGE_SECONDS; HttpOnly; SameSite=Strict"
+            )
+        }
+        return response
+    }
+
+    private fun parseIrisAsk(body: PostBody): IrisAskPayload? {
+        val raw = body.json(REMOTE_IRIS_MAX_BODY_CHARS) ?: return null
+        if (raw.length > REMOTE_IRIS_MAX_BODY_CHARS) return null
+        val json = runCatching { JSONObject(raw) }.getOrNull() ?: return null
+        if (json.keys().asSequence().any { it != "requestId" && it != "question" }) return null
+        val requestId = (json.opt("requestId") as? String)?.takeIf(::validRemoteIrisRequestId) ?: return null
+        val question = (json.opt("question") as? String)?.let(::normalizeRemoteIrisQuestion) ?: return null
+        return IrisAskPayload(requestId, question)
+    }
+
+    private fun parseIrisJobId(body: PostBody): String? {
+        val raw = body.json(1_024) ?: return null
+        val json = runCatching { JSONObject(raw) }.getOrNull() ?: return null
+        if (json.keys().asSequence().any { it != "jobId" }) return null
+        return (json.opt("jobId") as? String)?.takeIf(::validIrisJobId)
+    }
+
+    private fun irisAdmissionResponse(outcome: RemoteIrisAdmitOutcome, requestId: String): Response =
+        when (outcome) {
+            is RemoteIrisAdmitOutcome.Admitted -> {
+                val body = JSONObject()
+                    .put("ok", true)
+                    .put("jobId", outcome.jobId)
+                    .put("requestId", requestId)
+                    .put("status", outcome.status)
+                    .put("duplicate", outcome.duplicate)
+                outcome.answer?.let { body.put("answer", it) }
+                irisJson(if (outcome.duplicate) Response.Status.OK else Response.Status.ACCEPTED, body)
+            }
+            is RemoteIrisAdmitOutcome.Throttled ->
+                irisError(Response.Status.TOO_MANY_REQUESTS, "IRIS_RATE_LIMITED", outcome.retryAfterSeconds)
+            RemoteIrisAdmitOutcome.Conflict -> irisError(Response.Status.CONFLICT, "IRIS_REQUEST_CONFLICT")
+            RemoteIrisAdmitOutcome.Disabled -> irisError(Response.Status.SERVICE_UNAVAILABLE, "IRIS_DISABLED")
+            RemoteIrisAdmitOutcome.Busy -> irisError(Response.Status.SERVICE_UNAVAILABLE, "IRIS_BUSY")
+            RemoteIrisAdmitOutcome.Invalid -> irisError(Response.Status.BAD_REQUEST, "IRIS_INVALID_REQUEST")
+            RemoteIrisAdmitOutcome.Unavailable -> irisError(Response.Status.SERVICE_UNAVAILABLE, "IRIS_UNAVAILABLE")
+        }
+
+    private fun irisPollResponse(outcome: RemoteIrisPollOutcome): Response = when (outcome) {
+        is RemoteIrisPollOutcome.Job -> {
+            val body = JSONObject()
+                .put("ok", true)
+                .put("jobId", outcome.jobId)
+                .put("status", outcome.status)
+            outcome.answer?.let { body.put("answer", it) }
+            outcome.errorCode?.let { body.put("error", it) }
+            irisJson(Response.Status.OK, body)
+        }
+        RemoteIrisPollOutcome.NotFound -> irisError(Response.Status.NOT_FOUND, "IRIS_JOB_NOT_FOUND")
+        RemoteIrisPollOutcome.Unavailable -> irisError(Response.Status.SERVICE_UNAVAILABLE, "IRIS_UNAVAILABLE")
+    }
+
+    private fun irisCancelResponse(outcome: RemoteIrisCancelOutcome): Response = when (outcome) {
+        is RemoteIrisCancelOutcome.Stopped -> irisJson(
+            Response.Status.OK,
+            JSONObject().put("ok", true).put("jobId", outcome.jobId).put("status", outcome.status)
+        )
+        RemoteIrisCancelOutcome.NotFound -> irisError(Response.Status.NOT_FOUND, "IRIS_JOB_NOT_FOUND")
+        RemoteIrisCancelOutcome.Unavailable -> irisError(Response.Status.SERVICE_UNAVAILABLE, "IRIS_UNAVAILABLE")
+    }
+
+    private fun irisWorkspaceAsk(
+        session: IHTTPSession,
+        context: RemoteRequestContext,
+        body: PostBody,
+    ): Response {
+        val gateway = irisGateway ?: return irisError(Response.Status.SERVICE_UNAVAILABLE, "IRIS_UNAVAILABLE")
+        if (!requestHasJsonContent(session)) return irisError(Response.Status.BAD_REQUEST, "IRIS_JSON_REQUIRED")
+        if (!requestHasSameOrigin(session)) return irisError(Response.Status.FORBIDDEN, "IRIS_ORIGIN_REJECTED")
+        val payload = parseIrisAsk(body) ?: return irisError(Response.Status.BAD_REQUEST, "IRIS_INVALID_REQUEST")
+        val active = context.role == RemoteSessionRole.CONTROL && context.checkControl()
+        val (viewerKey, created) = resolveIrisViewer(session, "ws:${context.sessionId}")
+        val outcome = runBlocking {
+            gateway.ask(RemoteIrisAdmission(
+                channel = RemoteIrisChannel.WORKSPACE,
+                ownerScope = irisWorkspaceScope(context, active),
+                viewerKey = viewerKey,
+                activeController = active,
+                requestId = payload.requestId,
+                question = payload.question,
+                fingerprint = remoteIrisFingerprint(payload.question),
+            ))
+        }
+        return withIrisViewerCookie(irisAdmissionResponse(outcome, payload.requestId), viewerKey, created)
+    }
+
+    private fun irisWorkspaceResult(session: IHTTPSession, context: RemoteRequestContext): Response {
+        val gateway = irisGateway ?: return irisError(Response.Status.SERVICE_UNAVAILABLE, "IRIS_UNAVAILABLE")
+        val jobId = session.parameters["jobId"]?.singleOrNull()?.takeIf(::validIrisJobId)
+            ?: return irisError(Response.Status.BAD_REQUEST, "IRIS_INVALID_REQUEST")
+        val active = context.role == RemoteSessionRole.CONTROL && context.checkControl()
+        val outcome = runBlocking {
+            gateway.poll(irisWorkspaceScope(context, active), jobId)
+        }
+        return irisPollResponse(outcome)
+    }
+
+    private fun irisWorkspaceCancel(
+        session: IHTTPSession,
+        context: RemoteRequestContext,
+        body: PostBody,
+    ): Response {
+        val gateway = irisGateway ?: return irisError(Response.Status.SERVICE_UNAVAILABLE, "IRIS_UNAVAILABLE")
+        if (!requestHasJsonContent(session)) return irisError(Response.Status.BAD_REQUEST, "IRIS_JSON_REQUIRED")
+        if (!requestHasSameOrigin(session)) return irisError(Response.Status.FORBIDDEN, "IRIS_ORIGIN_REJECTED")
+        val jobId = parseIrisJobId(body) ?: return irisError(Response.Status.BAD_REQUEST, "IRIS_INVALID_REQUEST")
+        val active = context.role == RemoteSessionRole.CONTROL && context.checkControl()
+        val outcome = runBlocking {
+            gateway.cancel(irisWorkspaceScope(context, active), jobId)
+        }
+        return irisCancelResponse(outcome)
+    }
+
+    private fun confirmLiveIrisSession(session: IHTTPSession): Pair<String, RemoteLiveSessionSnapshot>? {
+        val cookie = liveSessionId(session) ?: return null
+        val initial = liveBroadcast.touchLiveSession(cookie) ?: return null
+        val snapshot = liveBroadcast.confirmLiveSession(cookie, initial.generation) ?: return null
+        return cookie to snapshot
+    }
+
+    private fun irisLiveAsk(session: IHTTPSession, body: PostBody): Response {
+        val gateway = irisGateway ?: return irisError(Response.Status.SERVICE_UNAVAILABLE, "IRIS_UNAVAILABLE")
+        val (liveCookie, live) = confirmLiveIrisSession(session) ?: return liveUnauthorized()
+        if (!requestHasJsonContent(session)) return irisError(Response.Status.BAD_REQUEST, "IRIS_JSON_REQUIRED")
+        if (!requestHasSameOrigin(session)) return irisError(Response.Status.FORBIDDEN, "IRIS_ORIGIN_REJECTED")
+        if (live.status == RemoteLiveBroadcastStatus.PAUSED) {
+            return liveError(Response.Status.CONFLICT, REMOTE_LIVE_CODE_PAUSED)
+        }
+        val payload = parseIrisAsk(body) ?: return irisError(Response.Status.BAD_REQUEST, "IRIS_INVALID_REQUEST")
+        val (viewerKey, created) = resolveIrisViewer(session, "live:$liveCookie")
+        val outcome = runBlocking {
+            gateway.ask(RemoteIrisAdmission(
+                channel = RemoteIrisChannel.LIVE,
+                ownerScope = irisLiveScope(live.generation),
+                viewerKey = viewerKey,
+                activeController = false,
+                requestId = payload.requestId,
+                question = payload.question,
+                fingerprint = remoteIrisFingerprint(payload.question),
+            ))
+        }
+        return withIrisViewerCookie(irisAdmissionResponse(outcome, payload.requestId), viewerKey, created)
+    }
+
+    private fun irisLiveResult(session: IHTTPSession): Response {
+        val gateway = irisGateway ?: return irisError(Response.Status.SERVICE_UNAVAILABLE, "IRIS_UNAVAILABLE")
+        val (_, live) = confirmLiveIrisSession(session) ?: return liveUnauthorized()
+        if (live.status == RemoteLiveBroadcastStatus.PAUSED) {
+            return liveError(Response.Status.CONFLICT, REMOTE_LIVE_CODE_PAUSED)
+        }
+        val jobId = session.parameters["jobId"]?.singleOrNull()?.takeIf(::validIrisJobId)
+            ?: return irisError(Response.Status.BAD_REQUEST, "IRIS_INVALID_REQUEST")
+        val outcome = runBlocking { gateway.poll(irisLiveScope(live.generation), jobId) }
+        return irisPollResponse(outcome)
+    }
+
+    private fun irisLiveCancel(session: IHTTPSession, body: PostBody): Response {
+        val gateway = irisGateway ?: return irisError(Response.Status.SERVICE_UNAVAILABLE, "IRIS_UNAVAILABLE")
+        val (_, live) = confirmLiveIrisSession(session) ?: return liveUnauthorized()
+        if (!requestHasJsonContent(session)) return irisError(Response.Status.BAD_REQUEST, "IRIS_JSON_REQUIRED")
+        if (!requestHasSameOrigin(session)) return irisError(Response.Status.FORBIDDEN, "IRIS_ORIGIN_REJECTED")
+        val jobId = parseIrisJobId(body) ?: return irisError(Response.Status.BAD_REQUEST, "IRIS_INVALID_REQUEST")
+        val outcome = runBlocking { gateway.cancel(irisLiveScope(live.generation), jobId) }
+        return irisCancelResponse(outcome)
+    }
+
+    private fun appendIrisAvailability(
+        body: String,
+        channel: RemoteIrisChannel,
+        activeController: Boolean,
+    ): String {
+        val availability = irisGateway?.availability(channel, activeController) ?: return body
+        val root = runCatching { JSONObject(body) }.getOrNull() ?: return body
+        root.put("iris", JSONObject()
+            .put("version", availability.version)
+            .put("cooldownSeconds", availability.cooldownSeconds)
+            .put("cooldownApplies", availability.cooldownApplies))
+        return root.toString()
     }
 
     // The media importer reads in small blocks. Track partial consumption as it
@@ -240,12 +515,17 @@ internal class RemoteHttpServer(
         val current = liveBroadcast.confirmLiveSession(cookie, initial.generation)
             ?: return liveUnauthorized()
         val stats = if (current.config.showStackStats) liveStackStats() else RemoteLiveStackStats()
-        val body = buildRemoteLiveStateJson(
-            snapshot = current,
-            nowMs = liveBroadcast.nowMs(),
-            mainFrame = mainFrame,
-            stackFrame = stackFrame,
-            stackStats = stats
+        runBlocking { irisGateway?.enforcePolicy() }
+        val body = appendIrisAvailability(
+            buildRemoteLiveStateJson(
+                snapshot = current,
+                nowMs = liveBroadcast.nowMs(),
+                mainFrame = mainFrame,
+                stackFrame = stackFrame,
+                stackStats = stats
+            ),
+            RemoteIrisChannel.LIVE,
+            activeController = false,
         )
         return secure(noStore(newFixedLengthResponse(
             Response.Status.OK,
@@ -855,4 +1135,33 @@ internal class RemoteHttpServer(
         const val INSTANCE_HEADER = "x-indigo-instance"
         const val MAX_UPLOAD_BYTES = 8L * 1024L * 1024L * 1024L
     }
+}
+
+internal fun irisViewerKey(secret: ByteArray, subject: String): String {
+    require(secret.size >= 16) { "Iris viewer secret must be at least 16 bytes." }
+    val digest = MessageDigest.getInstance("SHA-256")
+        .digest("indigo-iris-viewer\n$subject".toByteArray(Charsets.UTF_8))
+        .copyOf(16)
+    val encoded = Base64.getUrlEncoder().withoutPadding().encodeToString(digest)
+    return "iv1.$encoded.${irisViewerSignature(secret, encoded)}"
+}
+
+internal fun isValidIrisViewerKey(secret: ByteArray, value: String): Boolean {
+    if (secret.size < 16) return false
+    val parts = value.split('.')
+    if (parts.size != 3 || parts[0] != "iv1" || parts[1].length != 22 || parts[2].length != 22) {
+        return false
+    }
+    val expected = irisViewerSignature(secret, parts[1])
+    return MessageDigest.isEqual(
+        expected.toByteArray(Charsets.US_ASCII),
+        parts[2].toByteArray(Charsets.US_ASCII),
+    )
+}
+
+private fun irisViewerSignature(secret: ByteArray, encodedSubject: String): String {
+    val mac = Mac.getInstance("HmacSHA256")
+    mac.init(SecretKeySpec(secret, "HmacSHA256"))
+    val signature = mac.doFinal(encodedSubject.toByteArray(Charsets.US_ASCII)).copyOf(16)
+    return Base64.getUrlEncoder().withoutPadding().encodeToString(signature)
 }

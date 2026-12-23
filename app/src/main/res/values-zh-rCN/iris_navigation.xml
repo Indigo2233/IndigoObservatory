@@ -15,4 +15,10 @@
     <string name="iris_guide_guiding">查看导星相机、校准状态和导星控制。</string>
     <string name="iris_guide_polar_alignment">按页面提示完成三点极轴校准。</string>
     <string name="iris_guide_sequence">在序列编辑器里检查已保存的计划，确认后手动开始拍摄。</string>
+    <string name="iris_guide_settings_general">控制更新、语言和常规应用选项。</string>
+    <string name="iris_guide_settings_remote">启动局域网或热点访问，查看控制与只读观看连接，并配置公开广播。</string>
+    <string name="iris_guide_live_broadcast">设置公开广播内容，查看状态，并在需要时暂停、换码或停止。</string>
+    <string name="iris_guide_settings_sequence">调整跨中天、暂停和换向相关的序列设置。</string>
+    <string name="iris_guide_settings_diagnostics">查看应用诊断信息。</string>
+    <string name="iris_guide_horizon_profile">查看活动地平档案，导入 .hrz 文件，或扫描周边遮挡。</string>
 </resources>

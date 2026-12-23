@@ -3,9 +3,13 @@ package com.indigo.mobileobservatory.remote.shared
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
 import io.ktor.client.request.header
+import io.ktor.client.request.post
+import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
 import io.ktor.client.statement.readRawBytes
+import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
+import io.ktor.http.contentType
 
 internal sealed interface RemoteLiveStateResult {
     data class Success(val snapshot: RemoteLiveSnapshot) : RemoteLiveStateResult
@@ -34,6 +38,15 @@ internal interface RemoteLiveTransport {
         source: RemoteLiveSource,
         expectedGeneration: Long,
     ): RemoteLiveFrameResult
+
+    suspend fun askRemoteIris(requestId: String, question: String): RemoteIrisAskOutcome =
+        RemoteIrisAskOutcome(RemoteIrisAskKind.UNAVAILABLE, errorCode = "IRIS_UNAVAILABLE")
+
+    suspend fun pollRemoteIris(jobId: String): RemoteIrisPollOutcome =
+        RemoteIrisPollOutcome(RemoteIrisPollKind.UNAVAILABLE, errorCode = "IRIS_UNAVAILABLE")
+
+    suspend fun cancelRemoteIris(jobId: String): RemoteIrisCancelOutcome =
+        RemoteIrisCancelOutcome(RemoteIrisCancelKind.UNAVAILABLE)
 }
 
 /**
@@ -55,6 +68,31 @@ internal class RemoteLiveApi(
             statusCode = response.status.value,
             body = response.bodyAsText(),
         )
+    }
+
+    override suspend fun askRemoteIris(requestId: String, question: String): RemoteIrisAskOutcome {
+        val response = httpClient.post("$rootUrl$REMOTE_LIVE_IRIS_ASK_PATH") {
+            header(HttpHeaders.Accept, "application/json")
+            contentType(ContentType.Application.Json)
+            setBody(encodeRemoteIrisAskRequest(requestId, question))
+        }
+        return parseRemoteIrisAskOutcome(response.status.value, response.bodyAsText(), response.headers["Retry-After"])
+    }
+
+    override suspend fun pollRemoteIris(jobId: String): RemoteIrisPollOutcome {
+        val response = httpClient.get("$rootUrl$REMOTE_LIVE_IRIS_RESULT_PATH?jobId=$jobId") {
+            header(HttpHeaders.Accept, "application/json")
+        }
+        return parseRemoteIrisPollOutcome(response.status.value, response.bodyAsText())
+    }
+
+    override suspend fun cancelRemoteIris(jobId: String): RemoteIrisCancelOutcome {
+        val response = httpClient.post("$rootUrl$REMOTE_LIVE_IRIS_CANCEL_PATH") {
+            header(HttpHeaders.Accept, "application/json")
+            contentType(ContentType.Application.Json)
+            setBody(encodeRemoteIrisJobRequest(jobId))
+        }
+        return parseRemoteIrisCancelOutcome(response.status.value, response.bodyAsText())
     }
 
     override suspend fun fetchFrame(

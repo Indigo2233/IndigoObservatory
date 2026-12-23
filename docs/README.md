@@ -34,6 +34,8 @@
 | [`DSO_SEQUENCE_PLAN.md`](DSO_SEQUENCE_PLAN.md) | `[~]` | M7 夜间验收 |
 | [`NINA_ADVANCED_SEQUENCER_PLAN.md`](NINA_ADVANCED_SEQUENCER_PLAN.md) | `[~]` | N6 真机和导入导出验收 |
 | [`IRIS_FIELD_ASSISTANT.md`](IRIS_FIELD_ASSISTANT.md) | `[~]` | API、现场设备和角色交互验证 |
+| [`IRIS_CAPABILITY_INVENTORY.md`](IRIS_CAPABILITY_INVENTORY.md) | `[~]` | 20 项功能已登记并通过覆盖审计，七类状态资源与三项本机确认动作已接入，其余绑定待继续补齐 |
+| [`IRIS_APP_INTEGRATION_PLAN.md`](IRIS_APP_INTEGRATION_PLAN.md) | `[~]` | I1 契约、I2 功能目录与资源读取、I3 Rust 计算与 JNI 桥、I4 确认式本机动作、I5 远程只读问答与限频已落地；异步调度、持久标准、真实模型/设备验收与 I6 远程操作待完成 |
 | [`wanderer-support-plan.md`](wanderer-support-plan.md) | `[~]` | 旋转器真机，Cover、滤镜轮和 Box 支持 |
 | [`OASIS_ACCESSORY_INTEGRATION_PLAN.md`](OASIS_ACCESSORY_INTEGRATION_PLAN.md) | `[~]` | 一代电调焦和两款滤镜轮真机 |
 

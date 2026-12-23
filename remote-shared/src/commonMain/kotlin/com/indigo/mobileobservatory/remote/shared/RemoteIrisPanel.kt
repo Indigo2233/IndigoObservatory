@@ -1,0 +1,227 @@
+package com.indigo.mobileobservatory.remote.shared
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedCard
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import org.jetbrains.compose.resources.stringResource
+import androidx.compose.ui.unit.dp
+import com.indigo.mobileobservatory.remote.shared.resources.Res
+import com.indigo.mobileobservatory.remote.shared.resources.iris_remote_cancel
+import com.indigo.mobileobservatory.remote.shared.resources.iris_remote_close
+import com.indigo.mobileobservatory.remote.shared.resources.iris_remote_controller_role
+import com.indigo.mobileobservatory.remote.shared.resources.iris_remote_cooldown
+import com.indigo.mobileobservatory.remote.shared.resources.iris_remote_error_busy
+import com.indigo.mobileobservatory.remote.shared.resources.iris_remote_error_disabled
+import com.indigo.mobileobservatory.remote.shared.resources.iris_remote_error_general
+import com.indigo.mobileobservatory.remote.shared.resources.iris_remote_error_paused
+import com.indigo.mobileobservatory.remote.shared.resources.iris_remote_error_rate
+import com.indigo.mobileobservatory.remote.shared.resources.iris_remote_error_unauthorized
+import com.indigo.mobileobservatory.remote.shared.resources.iris_remote_input
+import com.indigo.mobileobservatory.remote.shared.resources.iris_remote_paused_role
+import com.indigo.mobileobservatory.remote.shared.resources.iris_remote_send
+import com.indigo.mobileobservatory.remote.shared.resources.iris_remote_thinking
+import com.indigo.mobileobservatory.remote.shared.resources.iris_remote_title
+import com.indigo.mobileobservatory.remote.shared.resources.iris_remote_viewer_role
+
+/**
+ * Shared floating assistant used by the remote workspace and the public Live
+ * page. Availability and cooldown timing come from Host declarations; an old
+ * Host that omits the declaration shows no entry point.
+ */
+@Composable
+internal fun RemoteIrisOverlay(
+    state: RemoteIrisUiState,
+    canAsk: Boolean,
+    paused: Boolean = false,
+    onAsk: (String) -> Unit,
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    var input by rememberSaveable { mutableStateOf("") }
+    var submitted by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(state.available) {
+        if (!state.available) {
+            expanded = false
+            submitted = null
+        }
+    }
+    LaunchedEffect(state.answer, state.answerQuestion) {
+        val question = submitted ?: return@LaunchedEffect
+        if (state.answer != null && state.answerQuestion == question) input = ""
+    }
+    LaunchedEffect(state.busy) {
+        if (state.busy) submitted = state.pendingQuestion ?: submitted
+    }
+    if (!state.available) return
+    if (!expanded) {
+        Box(modifier) {
+            OutlinedButton(
+                onClick = { expanded = true },
+                modifier = Modifier.testTag("remote-iris-open"),
+            ) {
+                Text(stringResource(Res.string.iris_remote_title))
+            }
+        }
+        return
+    }
+
+    val busy = state.busy
+    val cooldown = if (state.cooldownApplies) state.cooldownRemainingSeconds else 0
+    val canSend = canAsk && !busy && cooldown == 0 && input.isNotBlank()
+    Surface(
+        modifier = modifier.widthIn(max = 360.dp).testTag("remote-iris-panel"),
+        shape = RoundedCornerShape(14.dp),
+        tonalElevation = 4.dp,
+        shadowElevation = 8.dp,
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(Res.string.iris_remote_title),
+                        style = MaterialTheme.typography.titleMedium,
+                    )
+                    val role = when {
+                        paused -> stringResource(Res.string.iris_remote_paused_role)
+                        !canAsk -> stringResource(Res.string.iris_remote_paused_role)
+                        state.cooldownApplies -> stringResource(
+                            Res.string.iris_remote_viewer_role,
+                            state.cooldownSeconds.coerceAtLeast(1),
+                        )
+                        else -> stringResource(Res.string.iris_remote_controller_role)
+                    }
+                    Text(
+                        text = role,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                TextButton(
+                    onClick = {
+                        if (busy) onCancel()
+                        expanded = false
+                    },
+                    modifier = Modifier.testTag("remote-iris-close"),
+                ) {
+                    Text(stringResource(Res.string.iris_remote_close))
+                }
+            }
+            state.answer?.let { answer ->
+                OutlinedCard(Modifier.fillMaxWidth()) {
+                    Text(
+                        text = answer,
+                        modifier = Modifier.padding(10.dp).testTag("remote-iris-answer"),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            }
+            state.errorCode?.let { code ->
+                Text(
+                    text = irisRemoteErrorText(code),
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.testTag("remote-iris-error"),
+                )
+            }
+            if (busy) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(Res.string.iris_remote_thinking),
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    TextButton(
+                        onClick = onCancel,
+                        modifier = Modifier.testTag("remote-iris-cancel"),
+                    ) {
+                        Text(stringResource(Res.string.iris_remote_cancel))
+                    }
+                }
+            } else {
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = { if (it.length <= REMOTE_IRIS_MAX_QUESTION_CHARS) input = it },
+                    enabled = canAsk,
+                    modifier = Modifier.fillMaxWidth().testTag("remote-iris-input"),
+                    placeholder = { Text(stringResource(Res.string.iris_remote_input)) },
+                    maxLines = 3,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (cooldown > 0) {
+                        Text(
+                            text = stringResource(Res.string.iris_remote_cooldown, cooldown),
+                            modifier = Modifier.weight(1f).testTag("remote-iris-cooldown"),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        Spacer(Modifier.weight(1f))
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Button(
+                        onClick = {
+                            val question = input.trim()
+                            if (question.isNotEmpty()) {
+                                submitted = question
+                                onAsk(question)
+                            }
+                        },
+                        enabled = canSend,
+                        modifier = Modifier.testTag("remote-iris-send"),
+                    ) {
+                        Text(stringResource(Res.string.iris_remote_send))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun irisRemoteErrorText(code: String): String = when (code) {
+    "IRIS_RATE_LIMITED" -> stringResource(Res.string.iris_remote_error_rate)
+    "IRIS_DISABLED" -> stringResource(Res.string.iris_remote_error_disabled)
+    "LIVE_PAUSED", "IRIS_PAUSED" -> stringResource(Res.string.iris_remote_error_paused)
+    "IRIS_UNAUTHORIZED" -> stringResource(Res.string.iris_remote_error_unauthorized)
+    "IRIS_BUSY", "IRIS_UNAVAILABLE", "IRIS_NETWORK_ERROR", "IRIS_TIMEOUT", "IRIS_JOB_NOT_FOUND" ->
+        stringResource(Res.string.iris_remote_error_busy)
+    else -> stringResource(Res.string.iris_remote_error_general)
+}

@@ -1,5 +1,16 @@
 # Mobile Observatory TODO
 
+## Iris（铱）应用交互与远程助手（2026-12-23）
+
+范围、权限、依赖和验收用例见 [Iris 应用交互与远程助手计划](docs/IRIS_APP_INTEGRATION_PLAN.md)。现有功能见[随身观测助手](docs/IRIS_FIELD_ASSISTANT.md)。
+
+- [x] **I1 契约、通用计算层与覆盖清单**。共享模块已定义功能、资源、动作、计算内核、组合方法和结果证据，以及发现、读取、计算、预检、提交、跟踪接口。注册审计检查缺失处理器和引用，内存分发器校验权限、字段裁剪、输入输出类型、证据和异步任务归属。模拟模块无模型、无设备测试通过，20 个实际业务功能的清单见 [能力覆盖基线](docs/IRIS_CAPABILITY_INVENTORY.md)。
+- [~] **I2 读取与导航**。共享功能目录已声明 20 项实际功能，Android 由目录生成本地化帮助与导航；已接入设置分区直达、远程服务/角色/广播状态读取和隔离测试。`read_state` 现经统一资源注册表、分发器和证据装配读取 `iris.state.*` 资源，现有投影仍为文本。其余业务域的结构化资源绑定、远程共享目录、旧状态文本迁移及全量验收仍待完成。
+- [~] **I3 通用计算内核与组合执行**。Rust `observatory_domain::computation` 已统一注册 14 个内核，提供类型、单位、误差、组合图、输入修订、预算和有界执行，8 项新增测试使该 crate 共 70 项通过。Android `RustObservatoryComputationExecutor` 已把共享计划执行器、资源解析与 JNI 连通，装配算法版本、输入修订和策略证据，缺失策略版本或来源时拒绝判定，5 项 JNI 单元测试通过；Iris 已开放 `list_computations` 和只读 `compute` 工具，模型仅可提交登记内核、类型化值、参数与完整策略引用，6 项工具测试通过。`current_draft`、`current_capture`、`current_remote`、`current_sequence`、`current_guiding`、`current_stacking` 与 `current_mount` 已作为带修订号的类型化只读资源接入计算计划，可引用草稿曝光、相机状态/曝光/增益/ROI、远程角色/广播、序列运行、导星、叠加和赤道仪状态；`list_computations` 返回七类资源的完整字段类型和绑定别名；6 项工具测试通过。待完成异步调度、取消、缓存、持久标准、二维平场端到端方法、其他业务资源绑定和远程调用。
+- [~] **I4 本机操作**。已接入 `capture.set_exposure`、`capture.set_gain` 和 `capture.capture_single` 三个共享契约动作：准备阶段校验连接、范围、离散增益、手动曝光和任务占用；本机 Iris 面板内联确认后才提交，绑定复用 `CameraViewModel` 设置与单张拍摄路径并返回读回或保存格式证据；预览 60 秒过期、状态修订变化、拒绝确认和无确认回调均不写入，超时读回返回不自动重试。新增 `IrisCaptureActionsTest` 7 项与 `IrisObservatoryActionsTest` 1 项通过。待完成序列草稿应用、任务动作、确认取消与全局 STOP 的界面验收及真机验证。
+- [~] **I5 远程只读与问答**。已实现 Host 侧 `RemoteIrisRateLimiter` 与 `RemoteIrisGateway`，按观看者共享 60 秒冷却，按授权/广播范围隔离请求去重，校验指纹、预算容量、时钟回退与并发准入；`/api/v1/iris` 与 `/api/v1/live/iris` 已提供提问、结果和取消端点，Host 签名验证的匿名观看端 Cookie、90 秒模型超时、取消和开关关闭时终止任务已接入。共享 `RemoteIrisOverlay` 已挂入远程工作区与公开 Live 页面，`RemoteApi`/`RemoteLiveApi` 和 `RemoteIrisClient` 支持轮询、取消与 429 倒计时；Host 设置页增加默认关闭的三项远程问答开关。限频器 7 项、协议 4 项、客户端 4 项、Host 7 项与既有 HTTP 回归通过，Android/Wasm 编译通过。观看端 Cookie 由 Host 签名验证，活动控制者请求携带控制凭据，观看者只接收公开模型上下文。待完成真实模型、浏览器/真机、负载验收、活动控制者远程写入与授权计算。
+- [ ] **I6 远程操作与扩展验证**。当前控制端复用已验证的操作与计算，复验控制权、修订和任务状态。验证私有数据隔离、独立模块接入、越权防护、断线恢复、并发和真机表现。
+
 ## 远程观测 P0–P2
 
 共享页面、Host 权威边界和平台限制见[远程客户端架构](docs/remote-client/README.md)，现场验收边界见[远程观测](docs/REMOTE_OBSERVATORY.md)。最终代码为 `HEAD 8b67033f69c0a29cdaef056b2bef1eac0d46bf1d`，第三轮复审 `cr-20261221-150216-b1214b` 为 `completed`、`findings=[]`。最终验收、签名包与 S22 验证结果见[验证顺序与退出条件](docs/remote-client/05-validation.md)：最终签名 Release 包 60,589,928 字节，SHA-256 `da6878266a790a39077513d8460a246033e6206c113fbd7ea1f739d7a05a26a8`；Android 模拟器 Extra 76/76、Rest 117/117、Push 31/31、Star 15/15，导航/生命周期 52 项 51 通过、1 项预期跳过、0 失败；S22 正式包安装后浏览器远控与扫描设备检查通过。

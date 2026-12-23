@@ -2,6 +2,8 @@
 
 后续产品设计、Client 工作区、控制权和分阶段验收目标见[远程观测设计与发展目标](REMOTE_OBSERVATORY_ROADMAP.md)。
 
+[Iris 远程助手计划](IRIS_APP_INTEGRATION_PLAN.md)覆盖 Android 远程、浏览器工作区和公开 Live。Host 校验计算与操作权限，并限制每个观看端每 60 秒最多提问一次。Android 主机助手已能发现远程观测入口并读取主机服务、控制连接、当前角色和公开广播状态；共享远程工作区与公开 Live 已接入只读问答面板，活动控制者远程写入与真实负载验收仍按 I5/I6 推进。
+
 实现以共享 Compose 业务页面、Host 权威边界和只读隔离为基线。架构与平台限制见[远程客户端架构](remote-client/README.md)，验证范围与最终验收结果见[验证记录](remote-client/05-validation.md)。最终代码为 `HEAD 8b67033f69c0a29cdaef056b2bef1eac0d46bf1d`，第三轮复审 `cr-20261221-150216-b1214b` 为 `completed`、`findings=[]`。最终验收已确认 Rust `observatory_domain` 62 项通过、`remote-shared` 与 `app` JVM 测试通过、严格 CSP Chromium 15/15、Playwright WebKit smoke 2/2、Android 模拟器 Extra 76/76、Rest 117/117、Push 31/31、Star 15/15、导航 52 项 51 通过 + 1 预期跳过、0 失败，S22 正式包安装与浏览器远控验收 PASS。
 
 ## 共享远程工作区
@@ -79,6 +81,8 @@ Host 运行且存在已连接远程客户端时，设置页显示“收回远程
 | `/api/v1/focus/preview?sequence=&target=&x=&y=&w=&h=` | GET | 仅活动控制端 | 对指定序号主画面 ROI 调用 Host Rust `planetary_stack` 的焦点测量，返回 `detail`、`brightness`、`issue`；能力 `camera.preview.focus` |
 | `/api/v1/star-map/fov` | POST | 仅活动控制端 | 同源 `application/json`（上限 8,192 字符）。无 `operation` 时调用 Rust `observatory_domain` 的 `optics.computeFov`（`EYEPIECE` 或 `SENSOR`）；`operation:"sensorAngle"` 时调用 `optics.computeSensorAngle` 处理旋转器角度映射、误差和校准；返回 `{ok,value}`。旧 Host 不支持时客户端显示不可用 |
 | `/api/v1/command` | POST | 仅控制 | 远程控制命令 |
+| `/api/v1/iris/ask`、`/api/v1/iris/result`、`/api/v1/iris/cancel` | POST、GET、POST | 有效 `indigo_remote` 会话；结果与取消按当前会话/授权范围隔离 | Host 配置的远程问答；`ask` 校验 JSON 与 2,000 字符问题，返回 202/200 与 `jobId`，429 携带 `Retry-After`，409 处理请求 ID 冲突。观看端由 Host 签名验证的 `indigo_iris_viewer` Cookie 计 60 秒冷却，活动控制者携带控制凭据后豁免且结果绑定控制代次 |
+| `/api/v1/live/iris/ask`、`/api/v1/live/iris/result`、`/api/v1/live/iris/cancel` | POST、GET、POST | 有效 `indigo_live` Cookie，且当前广播代号与观看端一致 | 公开 Live 只读问答；与工作区共用观看端冷却，暂停时提问与查询结果返回 409 `LIVE_PAUSED`，换码或停止后旧会话返回 401，取消在暂停时仍可用 |
 
 共享客户端按会话轮询状态。可见预览需要图像时，客户端在没有历史帧时允许用 `frameSeq=0` 请求首帧，之后每 2 秒使用最后已解码序号作为 `If-None-Match` 发出条件帧请求，以续期 Host 的 5 秒帧需求并避免在 304 响应时重复解码。切出预览、页面后台、断线、Host 切换或撤权会取消请求并清除需求与旧预览。纯状态轮询、不可见导星和只读设备或序列页面不创建帧需求。Host 只在有直接帧请求需求或存在活动 Live 观众时编码远程 JPEG，同一来源的缓存由预览与 Live 共用，同一通道最多一个在途编码。Live 默认约 1 FPS，热状态升高时降低频率或暂停 Live 编码。页面使用退避重连。服务端没有要求持久 WebSocket，因此控制端离开、锁屏或网络短时中断不会结束 Host 会话。
 
@@ -87,6 +91,8 @@ Host 运行且存在已连接远程客户端时，设置页显示“收回远程
 控制命令必须包含长度 8～96 的 `commandId`，并使用范围内的字符 `[A-Za-z0-9._:-]`。命令只接受 `Content-Type: application/json`，并必须携带当前活动控制凭据 `X-Indigo-Control`。浏览器携带 `Origin` 时，Host 要求它与当前局域网地址同源。幂等缓存按会话、授权代次和 `commandId` 隔离：相同请求重复提交时返回首次结果，并由响应头 `X-Indigo-Command-Replayed: true` 标明；同一 `commandId` 携带不同请求内容时返回 409 拒绝。接管、释放或租约到期后旧代次缓存不可再用，避免网络超时后重复曝光或转轴。
 
 共享 `RemoteApi` 为一次逻辑命令只生成一个 `commandId` 和一份请求正文。仅在暂态传输异常或 HTTP 408、425、429、500、502、503、504 时按退避间隔重试同一请求，并在等待后重新核对会话、控制凭据和授权代次。确定性 4xx、业务 `ok=false`、主动释放、撤权或会话切换后不重试，迟到响应不会写入当前反馈或页面状态。
+
+远程 Iris 默认关闭。状态响应控制对象外的可选 `iris` 声明只包含 `version`、`cooldownSeconds` 与 `cooldownApplies`；旧 Host 缺失声明时客户端隐藏共享面板。Host 设置页分别开启活动控制者、工作区观看者和公开 Live 问答，并提示问题及允许的上下文会交到本机配置的模型服务；关闭时网关取消在途模型任务。模型请求在 Host 异步执行（单个 90 秒上限、并发 4 个槽位并预留 1 个给活动控制者），独立于状态轮询、控制心跳、帧传输与 STOP。观看端由 Host 签名验证的匿名 HttpOnly Cookie 标识，客户端伪造或清除 Cookie 不能重置已认证会话的冷却。远程问答首期只读：工作区问答可使用 Host 登记的只读 `list_computations` 与 `compute`，模型不能调用白名单外工具；活动控制者请求携带控制凭据并可绑定实时资源，工作区观看者只接收公开上下文，公开 Live 不使用工具。不提供设备写入、截图、原片、精确位置、私有诊断或外部在线查询；活动控制者远程操作仍按 I6 分阶段启用。
 
 服务优先使用 `37821`，端口占用时依次尝试至 `37830`。访问地址由当前 Wi-Fi 或以太网 IPv4 地址生成。微信等外部扫码工具缺少可验证的本地 HTTPS App Link，日常连接应从靛空台 App 启动扫描；二维码仍使用 Host 当前控制链接。
 

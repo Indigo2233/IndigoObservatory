@@ -2,6 +2,7 @@
 
 mod astro;
 mod blind_solver;
+mod computation;
 mod gemini;
 mod horizon;
 mod mount_protocol;
@@ -20,6 +21,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 fn dispatch(operation: &str, input: &Value) -> Result<Value, String> {
     match operation {
+        "computation.registry" => computation::registry(input),
+        "computation.execute" => computation::execute(input),
         "gemini.identity" => gemini::parse_identity(input),
         "gemini.firmware" => gemini::parse_firmware(input),
         "gemini.status" => gemini::parse_status(input),

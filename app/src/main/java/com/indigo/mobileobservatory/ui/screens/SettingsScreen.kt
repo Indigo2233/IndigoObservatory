@@ -36,8 +36,15 @@ private enum class SettingsSection { GENERAL, REMOTE, SEQUENCE, DIAGNOSTICS, CAM
 /** Application preferences only. Device defaults have one home in equipment details. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(viewModel: CameraViewModel, onBack: () -> Unit) {
-    var selectedSection by rememberSaveable { mutableStateOf(SettingsSection.GENERAL) }
+fun SettingsScreen(
+    viewModel: CameraViewModel,
+    onBack: () -> Unit,
+    initialSectionName: String? = null,
+    navigationRevision: Int = 0,
+) {
+    var selectedSection by rememberSaveable(initialSectionName, navigationRevision) {
+        mutableStateOf(SettingsSection.entries.firstOrNull { it.name == initialSectionName } ?: SettingsSection.GENERAL)
+    }
     val updates: UpdateViewModel = viewModel()
     val exit = rememberSettingsExitState()
     com.indigo.mobileobservatory.ui.components.RegisterSettingsExitGuard(exit)

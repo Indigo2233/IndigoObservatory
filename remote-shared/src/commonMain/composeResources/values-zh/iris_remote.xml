@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="iris_remote_title">问问铱</string>
+    <string name="iris_remote_input">向铱提问</string>
+    <string name="iris_remote_send">发送</string>
+    <string name="iris_remote_thinking">铱正在查询…</string>
+    <string name="iris_remote_cancel">取消</string>
+    <string name="iris_remote_close">收起</string>
+    <string name="iris_remote_cooldown">%1$d 秒后可再次提问</string>
+    <string name="iris_remote_viewer_role">观看端 · 每 %1$d 秒可问一次</string>
+    <string name="iris_remote_controller_role">活动控制者</string>
+    <string name="iris_remote_paused_role">直播已暂停</string>
+    <string name="iris_remote_error_rate">提问过快，请等待倒计时结束。</string>
+    <string name="iris_remote_error_busy">主机繁忙，请稍后再试。</string>
+    <string name="iris_remote_error_disabled">远程助手当前不可用。</string>
+    <string name="iris_remote_error_paused">直播暂停期间不能提问。</string>
+    <string name="iris_remote_error_unauthorized">连接已失效，请重新连接主机。</string>
+    <string name="iris_remote_error_general">暂时无法回答，请重试。</string>
+</resources>

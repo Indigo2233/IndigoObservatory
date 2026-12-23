@@ -1,6 +1,7 @@
 package com.indigo.mobileobservatory.assistant
 
 import com.indigo.mobileobservatory.R
+import com.indigo.mobileobservatory.iris.capability.IrisApplicationFeatureIds
 import com.indigo.mobileobservatory.astro.CoordinateTransform
 import com.indigo.mobileobservatory.astro.EquatorialCoordinates
 import com.indigo.mobileobservatory.astro.ObserverSite
@@ -282,7 +283,7 @@ class IrisHorizonTest {
 
         val findFeature = iris.call(
             "find_feature",
-            JSONObject().put("feature", "HORIZON_PROFILE"),
+            JSONObject().put("feature", IrisApplicationFeatureIds.HORIZON_PROFILE.value),
             "feature-check"
         )
         assertFalse(findFeature.output.toString(), findFeature.output.has("error"))

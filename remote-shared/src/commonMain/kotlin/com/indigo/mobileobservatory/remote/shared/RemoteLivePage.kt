@@ -162,6 +162,16 @@ internal fun RemoteLivePage(
                         modifier = Modifier.fillMaxSize().zIndex(2f),
                     )
                 }
+                if (!fullscreen) {
+                    RemoteIrisOverlay(
+                        state = state.iris,
+                        canAsk = state.phase == RemoteLivePhase.LIVE,
+                        paused = state.phase == RemoteLivePhase.PAUSED,
+                        onAsk = controller::askIris,
+                        onCancel = controller::cancelIris,
+                        modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp).zIndex(3f),
+                    )
+                }
             }
         }
     }

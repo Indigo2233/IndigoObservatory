@@ -40,11 +40,13 @@ import androidx.lifecycle.LifecycleEventObserver
 import com.indigo.mobileobservatory.BuildConfig
 import com.indigo.mobileobservatory.R
 import com.indigo.mobileobservatory.assistant.*
+import com.indigo.mobileobservatory.iris.capability.IrisObservatoryActionIds
 import com.indigo.mobileobservatory.sequence.toJson
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -92,6 +94,8 @@ internal fun IrisAssistantOverlay(
     var request by remember(tools) { mutableStateOf<Job?>(null) }
     val latestCapture by rememberUpdatedState(captureScreen)
     var shareDecision by remember(tools) { mutableStateOf<CompletableDeferred<Boolean>?>(null) }
+    var pendingCaptureAction by remember(tools) { mutableStateOf<IrisCaptureActionPreview?>(null) }
+    var captureDecision by remember(tools) { mutableStateOf<CompletableDeferred<Boolean>?>(null) }
     var lookup by remember(tools) { mutableStateOf<IrisLookupApproval?>(null) }
     var position by remember(library, topic?.id, expanded) { mutableStateOf<IrisAction.ShowPosition?>(null) }
     var hiddenForCapture by remember(tools) { mutableStateOf<CompletableDeferred<Unit>?>(null) }
@@ -134,6 +138,9 @@ internal fun IrisAssistantOverlay(
         generation++
         request?.cancel()
         shareDecision = null
+        captureDecision?.complete(false)
+        captureDecision = null
+        pendingCaptureAction = null
         lookup = null
         position = null
         hiddenForCapture = null
@@ -280,6 +287,28 @@ internal fun IrisAssistantOverlay(
             var expectedTurns = topic.turns
             fun stillHere() = store.enabled.value && revision == store.connectionRevision.value &&
                 generation == current && topics?.activeId == topic.id
+            suspend fun confirmCaptureAction(preview: IrisCaptureActionPreview): Boolean {
+                val decision = CompletableDeferred<Boolean>()
+                val displayed = withContext(Dispatchers.Main.immediate) {
+                    if (!stillHere()) false else {
+                        pendingCaptureAction = preview
+                        captureDecision = decision
+                        true
+                    }
+                }
+                if (!displayed) return false
+                val approved = try {
+                    decision.await()
+                } finally {
+                    withContext(Dispatchers.Main.immediate + NonCancellable) {
+                        if (captureDecision === decision) {
+                            captureDecision = null
+                            pendingCaptureAction = null
+                        }
+                    }
+                }
+                return withContext(Dispatchers.Main.immediate) { approved && stillHere() }
+            }
             suspend fun shareCurrentWorkspace(): String? {
                 if (!stillHere() || latestCapture == null) return null
                 val decision = CompletableDeferred<Boolean>()
@@ -341,7 +370,13 @@ internal fun IrisAssistantOverlay(
                     }
                     ensureActive()
                     if (!stillHere()) throw CancellationException()
-                    val result = tools.call(name, args, topicId = topic.id, previousDraft = previousDraft) { committed ->
+                    val result = tools.call(
+                        name = name,
+                        args = args,
+                        topicId = topic.id,
+                        previousDraft = previousDraft,
+                        confirmCaptureAction = { preview -> confirmCaptureAction(preview) },
+                    ) { committed ->
                         // A completed native write belongs to its sender even if they just changed topics.
                         previousDraft = committed
                         savedDraft = committed
@@ -478,6 +513,14 @@ internal fun IrisAssistantOverlay(
                             }
                         }
                     }
+                    pendingCaptureAction?.let { preview ->
+                        IrisCaptureConfirmationCard(preview) { approved ->
+                            val decision = captureDecision
+                            captureDecision = null
+                            pendingCaptureAction = null
+                            decision?.complete(approved)
+                        }
+                    }
                     if (legacyReadFailed) {
                         TextButton(onClick = { legacyRetry++ }) { Text(stringResource(R.string.iris_retry_sequence)) }
                     }
@@ -587,6 +630,72 @@ internal fun IrisAssistantOverlay(
                             Icon(Icons.Default.ArrowUpward, stringResource(R.string.iris_send))
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun IrisCaptureConfirmationCard(
+    preview: IrisCaptureActionPreview,
+    onDecision: (Boolean) -> Unit,
+) {
+    val number = remember { NumberFormat.getNumberInstance().apply { maximumFractionDigits = 4 } }
+    val title: String
+    val current: String
+    val requested: String
+    val detail: String
+    val confirm: String
+    when (preview.actionId) {
+        IrisObservatoryActionIds.CAPTURE_SET_EXPOSURE -> {
+            title = stringResource(R.string.iris_action_exposure_title)
+            current = stringResource(R.string.iris_action_exposure_current, number.format(preview.currentExposureSeconds ?: 0.0))
+            requested = stringResource(R.string.iris_action_exposure_requested, number.format(preview.requestedExposureSeconds ?: 0.0))
+            detail = stringResource(R.string.iris_action_effect)
+            confirm = stringResource(R.string.iris_action_confirm)
+        }
+        IrisObservatoryActionIds.CAPTURE_SET_GAIN -> {
+            title = stringResource(R.string.iris_action_gain_title)
+            current = stringResource(R.string.iris_action_gain_current, number.format(preview.currentGain ?: 0.0))
+            requested = stringResource(R.string.iris_action_gain_requested, number.format(preview.requestedGain ?: 0.0))
+            detail = stringResource(R.string.iris_action_effect)
+            confirm = stringResource(R.string.iris_action_confirm)
+        }
+        IrisObservatoryActionIds.CAPTURE_SINGLE -> {
+            val format = preview.captureFormat.orEmpty()
+            title = stringResource(R.string.iris_action_capture_title)
+            current = stringResource(
+                R.string.iris_action_capture_current,
+                format,
+                number.format(preview.currentExposureSeconds ?: 0.0),
+                number.format(preview.currentGain ?: 0.0),
+            )
+            requested = stringResource(R.string.iris_action_capture_requested, format)
+            detail = stringResource(R.string.iris_action_capture_effect)
+            confirm = stringResource(R.string.iris_action_capture_confirm)
+        }
+        else -> {
+            title = ""
+            current = ""
+            requested = ""
+            detail = ""
+            confirm = ""
+        }
+    }
+    OutlinedCard(Modifier.fillMaxWidth().testTag("iris-capture-confirmation")) {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            Text(current, style = MaterialTheme.typography.bodyMedium)
+            Text(requested, style = MaterialTheme.typography.bodyMedium)
+            Text(detail, style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(onClick = { onDecision(false) }, modifier = Modifier.testTag("iris-capture-cancel")) {
+                    Text(stringResource(R.string.iris_action_cancel))
+                }
+                Button(onClick = { onDecision(true) }, modifier = Modifier.testTag("iris-capture-confirm")) {
+                    Text(confirm)
                 }
             }
         }

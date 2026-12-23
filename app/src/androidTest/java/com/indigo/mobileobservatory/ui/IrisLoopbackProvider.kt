@@ -274,7 +274,7 @@ internal class IrisLoopbackProvider : Closeable {
                 return JSONObject().put("status", "completed").put("output", calls)
             }
             "inspect this image" -> call("view_workspace")
-            "find plate solve" -> call("find_feature", JSONObject().put("feature", "PLATE_SOLVE"))
+            "find plate solve" -> call("find_feature", JSONObject().put("feature", "iris.feature.plate-solve"))
             "recommend targets" -> call("recommend_targets")
             "create m31" -> call("write_draft", JSONObject().put("target", "M31").put("count", 20).put("exposure_seconds", 30))
             "create m42" -> call("write_draft", JSONObject().put("target", "M42").put("count", 7).put("exposure_seconds", 60))

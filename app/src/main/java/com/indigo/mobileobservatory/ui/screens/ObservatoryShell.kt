@@ -30,6 +30,8 @@ import com.indigo.mobileobservatory.assistant.IrisConfigStore
 import com.indigo.mobileobservatory.assistant.IrisDraft
 import com.indigo.mobileobservatory.assistant.IrisStateScope
 import com.indigo.mobileobservatory.assistant.IrisTools
+import com.indigo.mobileobservatory.assistant.CameraViewModelCaptureActionController
+import com.indigo.mobileobservatory.assistant.irisLiveComputationResources
 import com.indigo.mobileobservatory.astrometry.PlateSolveOptics
 import com.indigo.mobileobservatory.astrometry.SolvedFrameFraming
 import com.indigo.mobileobservatory.astro.EquatorialEpoch
@@ -118,6 +120,7 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
     var stackMode by rememberSaveable { mutableStateOf(StackMode.LIVE) }
     var pendingOpen by rememberSaveable { mutableStateOf<List<String>?>(null) }
     val savedScreens = rememberSaveableStateHolder()
+    var settingsNavigationRevision by rememberSaveable { mutableIntStateOf(0) }
     val settingsExits = remember { SettingsExitRegistry() }
     val immersion = remember { ObservatoryImmersion() }
     val stackDestination by viewModel.stacking.destination.collectAsStateWithPageLifecycle()
@@ -197,6 +200,9 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
         }
         focus.clearFocus()
         val previousPages = navigation.allPages
+        if (destination == ObservatoryDestination.SETTINGS && argument != null) {
+            settingsNavigationRevision += 1
+        }
         navigation = navigation.open(destination, argument, category)
         if (navigation.current == ObservatoryDestination.STACK) {
             navigation.pages.last().argument?.takeIf { it != viewModel.stacking.destination.value?.name }
@@ -470,7 +476,8 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
                                             playerStartInEdit = false
                                             playerEditFile = null
                                         },
-                                        onDeviceControl = { key -> quickDevice = key })
+                                        onDeviceControl = { key -> quickDevice = key },
+                                        settingsNavigationRevision = settingsNavigationRevision)
                                 }
                             }
                         }
@@ -494,7 +501,13 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
                                         } else state
                                     }
                                 },
-                                activeHorizonProvider = { viewModel.horizonRepository.activeProfile.value }
+                                activeHorizonProvider = { viewModel.horizonRepository.activeProfile.value },
+                                liveResources = {
+                                    withContext(Dispatchers.Main.immediate) {
+                                        irisLiveComputationResources(viewModel)
+                                    }
+                                },
+                                captureActions = CameraViewModelCaptureActionController(viewModel),
                             ) {
                                 com.indigo.mobileobservatory.pointing.PhoneSiteProvider.savedSite(context)?.site
                                     ?: viewModel.mountSite.value?.let {
@@ -543,6 +556,9 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
                                     if (irisStore.enabled.value) {
                                         when (action) {
                                             is IrisAction.OpenFeature -> performOpen(action.destination, action.argument, null)
+                                            is IrisAction.OpenSettings -> performOpen(
+                                                ObservatoryDestination.SETTINGS, action.section.name, null,
+                                            )
                                             is IrisAction.OpenWorkspace -> {
                                                 focus.clearFocus()
                                                 navigation = navigation.visitRoot(action.workspace)
@@ -652,7 +668,8 @@ private fun ObservatoryContent(
     onDeviceControl: (String) -> Unit,
     onEditPlayer: ((File, MediaCategory) -> Unit)? = null,
     startInEdit: Boolean = false,
-    onStartInEditConsumed: () -> Unit = {}
+    onStartInEditConsumed: () -> Unit = {},
+    settingsNavigationRevision: Int = 0,
 ) {
     val context = LocalContext.current
     val pointingPreferences = remember(context) { context.getSharedPreferences("mobile_observatory", android.content.Context.MODE_PRIVATE) }
@@ -769,7 +786,12 @@ private fun ObservatoryContent(
 
         @Composable
         override fun settings(route: ObservatoryResolvedRoute, onBack: () -> Unit) {
-            SettingsScreen(vm, onBack)
+            SettingsScreen(
+                vm,
+                onBack,
+                initialSectionName = route.page?.argument,
+                navigationRevision = settingsNavigationRevision,
+            )
         }
 
         @Composable

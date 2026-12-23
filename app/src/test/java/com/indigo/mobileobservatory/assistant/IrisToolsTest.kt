@@ -13,6 +13,8 @@ import org.junit.Assert.*
 import org.junit.Test
 import java.time.Clock
 import com.indigo.mobileobservatory.R
+import com.indigo.mobileobservatory.iris.capability.IrisApplicationFeatureIds
+import com.indigo.mobileobservatory.ui.navigation.ObservatorySettingsSection
 import java.time.Instant
 import java.time.ZoneId
 
@@ -31,7 +33,7 @@ class IrisToolsTest {
         val reads = mutableListOf<IrisStateScope>()
         val tools = IrisTools(DemoCatalog, store, { null }, { "label" }, clock, false) { scope ->
             reads += scope
-            "exposure_ms=30000"
+            if (scope == IrisStateScope.REMOTE) "remote=host_running" else "exposure_ms=30000"
         }
         assertTrue(tools.definitions().any { it.name == "read_state" })
         assertTrue(reads.isEmpty())
@@ -45,25 +47,47 @@ class IrisToolsTest {
         assertEquals("exposure_ms=30000", result.output.getString("state"))
         assertTrue(result.actions.isEmpty())
         assertTrue(store.saved.isEmpty())
+        assertEquals("remote=host_running", tools.call("read_state", JSONObject().put("scope", "REMOTE"), "topic").output.getString("state"))
+        assertEquals(listOf(IrisStateScope.CAPTURE, IrisStateScope.REMOTE), reads)
+        assertTrue(tools.definitions().first { it.name == "read_state" }.parameters
+            .getJSONObject("properties").getJSONObject("scope").getJSONArray("enum")
+            .let { values -> (0 until values.length()).any { values.getString(it) == "REMOTE" } })
     }
 
     @Test fun featureSelectionOffersOnlyNativeRoutesAndHonorsBuildFlag() = runBlocking {
         val tools = tools()
-        suspend fun select(id: String) = tools.call("find_feature", JSONObject().put("feature", id), "test")
-        val plate = select("PLATE_SOLVE")
+        suspend fun select(id: com.indigo.mobileobservatory.iris.capability.IrisFeatureId) =
+            tools.call("find_feature", JSONObject().put("feature", id.value), "test")
+        val plate = select(IrisApplicationFeatureIds.PLATE_SOLVE)
         assertEquals("label-${R.string.iris_guide_plate_solve}", plate.output.getString("guide"))
         assertEquals(listOf(R.string.star_map, R.string.wf_star_map_preparation, R.string.solve_and_offline_database)
             .joinToString(" → ") { "label-$it" }, plate.output.getString("path"))
         assertEquals(ObservatoryDestination.PLATE_SOLVE, (plate.actions.single() as IrisAction.OpenFeature).destination)
-        assertEquals(ObservatoryWorkspace.MEDIA, (select("MEDIA").actions.single() as IrisAction.OpenWorkspace).workspace)
-        assertEquals("LIVE", (select("LIVE_STACK").actions.single() as IrisAction.OpenFeature).argument)
-        assertEquals("PLANETARY", (select("POST_STACK").actions.single() as IrisAction.OpenFeature).argument)
-        assertTrue(select("SEQUENCE").actions.isEmpty())
-        assertTrue(select("SEQUENCE").output.has("error"))
-        assertTrue(select("GOTO").actions.isEmpty())
-        assertTrue(tools.call("find_feature", JSONObject().put("feature", "PLATE_SOLVE").put("file", "/bad"), "test").actions.isEmpty())
+        assertEquals(ObservatoryWorkspace.MEDIA, (select(IrisApplicationFeatureIds.MEDIA).actions.single() as IrisAction.OpenWorkspace).workspace)
+        assertEquals("LIVE", (select(IrisApplicationFeatureIds.LIVE_STACK).actions.single() as IrisAction.OpenFeature).argument)
+        assertEquals("PLANETARY", (select(IrisApplicationFeatureIds.POST_STACK).actions.single() as IrisAction.OpenFeature).argument)
+        assertTrue(select(IrisApplicationFeatureIds.SEQUENCE).actions.isEmpty())
+        assertTrue(select(IrisApplicationFeatureIds.SEQUENCE).output.has("error"))
+        assertTrue(select(com.indigo.mobileobservatory.iris.capability.IrisFeatureId("GOTO")).actions.isEmpty())
+        assertTrue(tools.call("find_feature", JSONObject().put("feature", IrisApplicationFeatureIds.PLATE_SOLVE.value).put("file", "/bad"), "test").actions.isEmpty())
         assertEquals(ObservatoryDestination.SEQUENCE,
-            (this@IrisToolsTest.tools(sequence = true).call("find_feature", JSONObject().put("feature", "SEQUENCE"), "test").actions.single() as IrisAction.OpenFeature).destination)
+            (this@IrisToolsTest.tools(sequence = true).call("find_feature", JSONObject().put("feature", IrisApplicationFeatureIds.SEQUENCE.value), "test").actions.single() as IrisAction.OpenFeature).destination)
+        val remote = select(IrisApplicationFeatureIds.SETTINGS_REMOTE)
+        assertTrue(remote.output.getString("path").endsWith("label-${R.string.remote_settings}"))
+        assertEquals("label-${R.string.iris_guide_settings_remote}", remote.output.getString("guide"))
+        val settingsAction = remote.actions.single() as IrisAction.OpenSettings
+        assertEquals(ObservatorySettingsSection.REMOTE, settingsAction.section)
+        assertEquals(IrisApplicationFeatureIds.SETTINGS_REMOTE.value, settingsAction.reference)
+        val broadcast = select(IrisApplicationFeatureIds.LIVE_BROADCAST).actions.single() as IrisAction.OpenSettings
+        assertEquals(ObservatorySettingsSection.REMOTE, broadcast.section)
+        assertEquals(IrisApplicationFeatureIds.LIVE_BROADCAST.value, broadcast.reference)
+        assertNotEquals(settingsAction.topicReference(), broadcast.topicReference())
+        val directory = tools.navigationContext("settings")
+        assertTrue(directory.contains("label-${R.string.settings} → label-${R.string.remote_settings}"))
+        assertTrue(directory.contains("label-${R.string.settings} → label-${R.string.remote_settings} → label-${R.string.remote_live_broadcast_title}"))
+        assertTrue(tools.definitions().first { it.name == "find_feature" }.parameters
+            .getJSONObject("properties").getJSONObject("feature").getJSONArray("enum")
+            .let { values -> (0 until values.length()).any { values.getString(it) == IrisApplicationFeatureIds.SETTINGS_REMOTE.value } })
     }
 
     @Test fun suggestedTargetsMatchLocalSiteAndRequestedTimeAndCarryCatalogCoordinates() = runBlocking {

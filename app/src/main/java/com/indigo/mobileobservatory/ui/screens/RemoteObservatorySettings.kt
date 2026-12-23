@@ -14,6 +14,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -30,6 +31,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -59,10 +61,12 @@ import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 import com.indigo.mobileobservatory.R
+import com.indigo.mobileobservatory.assistant.IrisConfigStore
 import com.indigo.mobileobservatory.permissions.AppSettingsNavigator
 import com.indigo.mobileobservatory.remote.RemoteClientPhase
 import com.indigo.mobileobservatory.remote.RemoteClientState
 import com.indigo.mobileobservatory.remote.RemoteHostPhase
+import com.indigo.mobileobservatory.remote.RemoteIrisHostSettings
 import com.indigo.mobileobservatory.remote.RemoteObservatoryState
 import com.indigo.mobileobservatory.remote.RemoteSessionRole
 import com.indigo.mobileobservatory.remote.shared.RemoteHostSummaryUi
@@ -81,6 +85,10 @@ internal fun RemoteObservatorySettingsPage(viewModel: CameraViewModel) {
     val clientState by viewModel.remoteClient.state.collectAsStateWithPageLifecycle()
     val liveBroadcast = viewModel.remoteObservatory.liveBroadcast
     val liveBroadcastState by liveBroadcast.state.collectAsStateWithPageLifecycle()
+    val irisSettingsStore = remember(context) { RemoteIrisHostSettings.get(context) }
+    val irisSettings by irisSettingsStore.state.collectAsStateWithPageLifecycle()
+    val irisConfigStore = remember(context) { IrisConfigStore.get(context) }
+    val irisModelEnabled by irisConfigStore.enabled.collectAsStateWithPageLifecycle()
     val liveStack by viewModel.liveStackState.collectAsStateWithPageLifecycle()
     val chineseUi = context.resources.configuration.locales[0].language.startsWith("zh")
     val liveActionFailed = if (chineseUi) {
@@ -388,6 +396,57 @@ internal fun RemoteObservatorySettingsPage(viewModel: CameraViewModel) {
             )
         }
 
+        Card(Modifier.fillMaxWidth().testTag("remote-iris-settings")) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    stringResource(R.string.remote_iris_section_title),
+                    style = MaterialTheme.typography.titleMedium
+                )
+                Text(
+                    stringResource(R.string.remote_iris_section_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (!irisModelEnabled) {
+                    Text(
+                        stringResource(R.string.remote_iris_model_required),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+                IrisScopeSwitch(
+                    title = stringResource(R.string.remote_iris_control_enabled),
+                    checked = irisSettings.controlEnabled,
+                    enabled = irisModelEnabled,
+                    testTag = "remote-iris-control",
+                    onCheckedChange = {
+                        irisSettingsStore.setControlEnabled(it)
+                        viewModel.remoteObservatory.onIrisPolicyChanged()
+                    },
+                )
+                IrisScopeSwitch(
+                    title = stringResource(R.string.remote_iris_view_enabled),
+                    checked = irisSettings.workspaceViewEnabled,
+                    enabled = irisModelEnabled,
+                    testTag = "remote-iris-view",
+                    onCheckedChange = {
+                        irisSettingsStore.setWorkspaceViewEnabled(it)
+                        viewModel.remoteObservatory.onIrisPolicyChanged()
+                    },
+                )
+                IrisScopeSwitch(
+                    title = stringResource(R.string.remote_iris_live_enabled),
+                    checked = irisSettings.liveEnabled,
+                    enabled = irisModelEnabled,
+                    testTag = "remote-iris-live",
+                    onCheckedChange = {
+                        irisSettingsStore.setLiveEnabled(it)
+                        viewModel.remoteObservatory.onIrisPolicyChanged()
+                    },
+                )
+            }
+        }
+
         if (state.phase == RemoteHostPhase.RUNNING) {
             SharedRemoteHostPowerCard(hostSummary)
             Card(
@@ -498,6 +557,29 @@ internal fun RemoteObservatorySettingsPage(viewModel: CameraViewModel) {
                     Text(stringResource(R.string.cancel))
                 }
             }
+        )
+    }
+}
+
+@Composable
+private fun IrisScopeSwitch(
+    title: String,
+    checked: Boolean,
+    enabled: Boolean,
+    testTag: String,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            enabled = enabled,
+            modifier = Modifier.testTag(testTag),
         )
     }
 }

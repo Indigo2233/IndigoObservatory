@@ -62,9 +62,13 @@ class RemoteApi(
     private val clientKind: String,
     private val commandIdFactory: () -> String = { generateRemoteCommandId(clientKind) },
     val instanceId: String = generateRemoteInstanceId(clientKind),
-    private val commandRetryDelaysMs: List<Long> = DEFAULT_COMMAND_RETRY_DELAYS_MS
+    private val commandRetryDelaysMs: List<Long> = DEFAULT_COMMAND_RETRY_DELAYS_MS,
+    initialIrisViewerCookie: String? = null,
 ) {
     private val rootUrl: String = baseUrl.trimEnd('/')
+
+    private var irisViewerCookieHeader: String? = initialIrisViewerCookie
+    internal val irisViewerCookie: String? get() = irisViewerCookieHeader
 
     suspend fun fetchState(
         controlCredential: String? = null,
@@ -320,12 +324,67 @@ class RemoteApi(
             applySessionHeaders(controlCredential)
         }
 
+    private fun sessionCookieHeader(): String? =
+        listOfNotNull(cookieHeader, irisViewerCookieHeader)
+            .filter(String::isNotBlank)
+            .joinToString("; ")
+            .takeIf(String::isNotBlank)
+
+    private fun rememberIrisViewer(response: HttpResponse) {
+        if (cookieHeader == null) return
+        val header = response.headers.getAll(HttpHeaders.SetCookie).orEmpty().firstNotNullOfOrNull { value ->
+            val pair = value.substringBefore(';').trim()
+            if (!pair.startsWith("$REMOTE_IRIS_VIEWER_COOKIE=")) return@firstNotNullOfOrNull null
+            pair.substringAfter('=').takeIf { token ->
+                token.length in 8..128 && token.all { it.isLetterOrDigit() || it in "_-." }
+            }
+        } ?: return
+        irisViewerCookieHeader = "$REMOTE_IRIS_VIEWER_COOKIE=$header"
+    }
+
     private fun HttpRequestBuilder.applySessionHeaders(controlCredential: String?) {
-        cookieHeader?.let { header(HttpHeaders.Cookie, it) }
+        sessionCookieHeader()?.let { header(HttpHeaders.Cookie, it) }
         header(REMOTE_INSTANCE_HEADER, instanceId)
         controlCredential?.takeIf(String::isNotBlank)?.let {
             header(REMOTE_CONTROL_HEADER, it)
         }
+    }
+
+    suspend fun askRemoteIris(
+        requestId: String,
+        question: String,
+        controlCredential: String? = null,
+    ): RemoteIrisAskOutcome {
+        val response = httpClient.post("$rootUrl$REMOTE_IRIS_ASK_PATH") {
+            applySessionHeaders(controlCredential)
+            contentType(ContentType.Application.Json)
+            setBody(encodeRemoteIrisAskRequest(requestId, question))
+        }
+        rememberIrisViewer(response)
+        val body = response.bodyAsText()
+        return parseRemoteIrisAskOutcome(response.status.value, body, response.headers["Retry-After"])
+    }
+
+    suspend fun pollRemoteIris(
+        jobId: String,
+        controlCredential: String? = null,
+    ): RemoteIrisPollOutcome {
+        val response = httpClient.get("$rootUrl$REMOTE_IRIS_RESULT_PATH?jobId=$jobId") {
+            applySessionHeaders(controlCredential)
+        }
+        return parseRemoteIrisPollOutcome(response.status.value, response.bodyAsText())
+    }
+
+    suspend fun cancelRemoteIris(
+        jobId: String,
+        controlCredential: String? = null,
+    ): RemoteIrisCancelOutcome {
+        val response = httpClient.post("$rootUrl$REMOTE_IRIS_CANCEL_PATH") {
+            applySessionHeaders(controlCredential)
+            contentType(ContentType.Application.Json)
+            setBody(encodeRemoteIrisJobRequest(jobId))
+        }
+        return parseRemoteIrisCancelOutcome(response.status.value, response.bodyAsText())
     }
 
     private fun checkResponse(response: HttpResponse, body: String) {

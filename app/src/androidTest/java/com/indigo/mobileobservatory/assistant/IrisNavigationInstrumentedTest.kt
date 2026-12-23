@@ -3,6 +3,7 @@ package com.indigo.mobileobservatory.assistant
 import android.content.res.Configuration
 import androidx.test.platform.app.InstrumentationRegistry
 import com.indigo.mobileobservatory.R
+import com.indigo.mobileobservatory.iris.capability.IrisApplicationFeatureIds
 import com.indigo.mobileobservatory.sequence.SequenceFeature
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
@@ -29,9 +30,9 @@ class IrisNavigationInstrumentedTest {
             assertTrue(directory.contains(if (isZh) "工具 → 实时叠加" else "Tools → Live stacking"))
             assertTrue(directory.contains(if (isZh) "影像 → 后期叠加" else "Media → Post stacking"))
             assertEquals(SequenceFeature.ENABLED, directory.contains(ctx.getString(R.string.iris_open_saved_sequence)))
-            for (feature in IrisFeature.entries) {
-                val result = tools.call("find_feature", JSONObject().put("feature", feature.name), "topic")
-                if (feature == IrisFeature.SEQUENCE && !SequenceFeature.ENABLED) {
+            for (feature in IrisAppFeatureCatalog.forBuild(SequenceFeature.ENABLED)) {
+                val result = tools.call("find_feature", JSONObject().put("feature", feature.id.value), "topic")
+                if (feature.id == IrisApplicationFeatureIds.SEQUENCE && !SequenceFeature.ENABLED) {
                     assertTrue(result.output.has("error"))
                     continue
                 }
@@ -42,7 +43,7 @@ class IrisNavigationInstrumentedTest {
                 assertTrue(directory.contains(action.label))
                 val guide = result.output.getString("guide")
                 assertEquals(isZh, guide.any { it in '\u4e00'..'\u9fff' })
-                if (feature == IrisFeature.PLATE_SOLVE) assertTrue(guide.contains("D20/D50"))
+                if (feature.id == IrisApplicationFeatureIds.PLATE_SOLVE) assertTrue(guide.contains("D20/D50"))
                 val restored = other.restoreAction(requireNotNull(action.topicReference()))
                 assertNotNull(restored)
                 assertNotEquals(action.label, restored!!.label)

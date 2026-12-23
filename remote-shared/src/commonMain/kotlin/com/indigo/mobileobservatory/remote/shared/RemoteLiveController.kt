@@ -39,6 +39,10 @@ internal class RemoteLiveStateStore<P : Any> {
     val state: StateFlow<RemoteLiveUiState<P>> = mutableState.asStateFlow()
     val value: RemoteLiveUiState<P> get() = mutableState.value
 
+    fun updateIris(transform: (RemoteIrisUiState) -> RemoteIrisUiState) {
+        mutableState.update { current -> current.copy(iris = transform(current.iris)) }
+    }
+
     fun selectSource(source: RemoteLiveSource) {
         mutableState.update { current ->
             val broadcast = current.snapshot?.broadcast
@@ -221,6 +225,37 @@ internal class RemoteLiveController(
     @Volatile private var closed = false
     private var observation: RemoteForegroundObservation? = null
     private var job: Job? = null
+    @Volatile private var activeTransport: RemoteLiveTransport? = null
+
+    private val irisClient: RemoteIrisClient by lazy {
+        RemoteIrisClient(
+            scope = scope,
+            canAsk = { stateStore.value.phase == RemoteLivePhase.LIVE && stateStore.value.iris.available },
+            askCall = { requestId, question ->
+                activeTransport?.askRemoteIris(requestId, question)
+                    ?: RemoteIrisAskOutcome(RemoteIrisAskKind.UNAVAILABLE, errorCode = "IRIS_UNAVAILABLE")
+            },
+            pollCall = { jobId ->
+                activeTransport?.pollRemoteIris(jobId)
+                    ?: RemoteIrisPollOutcome(RemoteIrisPollKind.UNAVAILABLE, errorCode = "IRIS_UNAVAILABLE")
+            },
+            cancelCall = { jobId ->
+                activeTransport?.cancelRemoteIris(jobId)
+                    ?: RemoteIrisCancelOutcome(RemoteIrisCancelKind.UNAVAILABLE)
+            },
+            onSessionInvalid = {
+                irisClient.applyAvailability(null)
+                stateStore.clearTo(RemoteLivePhase.ENDED)
+                wakeSignal.trySend(Unit)
+            },
+            current = { stateStore.value.iris },
+            update = { transform -> stateStore.updateIris(transform) },
+        )
+    }
+
+    fun askIris(question: String) = irisClient.send(question)
+
+    fun cancelIris() = irisClient.cancel()
 
     fun start() {
         if (started || closed) return
@@ -235,6 +270,7 @@ internal class RemoteLiveController(
     fun close() {
         if (closed) return
         closed = true
+        irisClient.applyAvailability(null)
         stateStore.clearTo(RemoteLivePhase.ENDED)
         observation?.dispose()
         observation = null
@@ -311,6 +347,8 @@ internal class RemoteLiveController(
         fun clearToUnavailable() {
             generation = null
             attemptedFrame = null
+            activeTransport = null
+            irisClient.applyAvailability(null)
             stateStore.clearTo(RemoteLivePhase.UNAVAILABLE)
         }
 
@@ -318,6 +356,8 @@ internal class RemoteLiveController(
             generation = null
             attemptedFrame = null
             transport = null
+            activeTransport = null
+            irisClient.applyAvailability(null)
             stateStore.clearTo(RemoteLivePhase.ENDED)
         }
 
@@ -344,9 +384,11 @@ internal class RemoteLiveController(
                     awaitDelay(nextRetryDelay())
                     continue@liveLoop
                 }
+                activeTransport = transport
             }
 
             val currentTransport = transport ?: continue@liveLoop
+            activeTransport = currentTransport
             val stateResult = try {
                 currentTransport.fetchState()
             } catch (cancel: CancellationException) {
@@ -384,6 +426,7 @@ internal class RemoteLiveController(
                     }
                     generation = nextGeneration
                     retryDelayMs = retryBaseMs
+                    irisClient.applyAvailability(snapshot.iris)
 
                     if (snapshot.broadcast.status == RemoteLiveBroadcastStatus.LIVE) {
                         val source = applied.selectedSource

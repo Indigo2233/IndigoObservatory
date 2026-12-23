@@ -82,6 +82,7 @@ internal data class RemoteLiveSnapshot(
     val viewerCount: Int?,
     val stackCount: Int?,
     val totalExposureSeconds: Double?,
+    val iris: RemoteIrisAvailability? = null,
 )
 
 /** UI state parameterized by its validated preview handle. */
@@ -94,6 +95,7 @@ internal data class RemoteLiveUiState<P : Any>(
     val previewFrameSeq: Long? = null,
     val previewCapturedAtMs: Long? = null,
     val selectionVersion: Long = 0L,
+    val iris: RemoteIrisUiState = RemoteIrisUiState(),
 ) {
     val publicSources: List<RemoteLiveSource>
         get() = snapshot?.broadcast?.publicSources.orEmpty()
@@ -204,6 +206,7 @@ internal fun parseRemoteLiveState(body: String): RemoteLiveSnapshot? {
         viewerCount = viewerCount,
         stackCount = stackCount,
         totalExposureSeconds = totalExposureSeconds,
+        iris = parseRemoteIrisAvailability(root.liveObject("iris")),
     )
 }
 

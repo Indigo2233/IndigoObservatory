@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="iris_remote_title">Ask Iris</string>
+    <string name="iris_remote_input">Question for Iris</string>
+    <string name="iris_remote_send">Send</string>
+    <string name="iris_remote_thinking">Iris is checking…</string>
+    <string name="iris_remote_cancel">Cancel</string>
+    <string name="iris_remote_close">Close</string>
+    <string name="iris_remote_cooldown">Next question in %1$d s</string>
+    <string name="iris_remote_viewer_role">Viewer · one question per %1$d s</string>
+    <string name="iris_remote_controller_role">Active controller</string>
+    <string name="iris_remote_paused_role">Live paused</string>
+    <string name="iris_remote_error_rate">Too soon. Wait for the countdown.</string>
+    <string name="iris_remote_error_busy">Host is busy. Try again shortly.</string>
+    <string name="iris_remote_error_disabled">Remote assistant is unavailable.</string>
+    <string name="iris_remote_error_paused">Questions are paused with the Live broadcast.</string>
+    <string name="iris_remote_error_unauthorized">Connection expired. Reconnect to the Host.</string>
+    <string name="iris_remote_error_general">Could not get an answer. Try again.</string>
+</resources>

@@ -9,6 +9,32 @@ import com.indigo.mobileobservatory.catalog.AssetDeepSkyCatalog
 import com.indigo.mobileobservatory.catalog.CatalogObject
 import com.indigo.mobileobservatory.catalog.DeepSkyCatalog
 import com.indigo.mobileobservatory.catalog.VisibilityRanker
+import com.indigo.mobileobservatory.domain.IrisComputeValueJson
+import com.indigo.mobileobservatory.iris.capability.IrisAccessLevel
+import com.indigo.mobileobservatory.iris.capability.IrisAuthority
+import com.indigo.mobileobservatory.iris.capability.IrisCallContext
+import com.indigo.mobileobservatory.iris.capability.IrisCapabilityDispatcher
+import com.indigo.mobileobservatory.iris.capability.IrisCapabilityErrorCode
+import com.indigo.mobileobservatory.iris.capability.IrisCapabilityRuntime
+import com.indigo.mobileobservatory.iris.capability.IrisCapabilityVersion
+import com.indigo.mobileobservatory.iris.capability.IrisEvidence
+import com.indigo.mobileobservatory.iris.capability.IrisModuleBindings
+import com.indigo.mobileobservatory.iris.capability.IrisModuleId
+import com.indigo.mobileobservatory.iris.capability.IrisModuleRegistration
+import com.indigo.mobileobservatory.iris.capability.IrisObservatoryActionIds
+import com.indigo.mobileobservatory.iris.capability.IrisOutcome
+import com.indigo.mobileobservatory.iris.capability.IrisReadRequest
+import com.indigo.mobileobservatory.iris.capability.IrisReadResult
+import com.indigo.mobileobservatory.iris.capability.IrisResourceBinding
+import com.indigo.mobileobservatory.iris.capability.IrisResourceDescriptor
+import com.indigo.mobileobservatory.iris.capability.IrisResolvedComputationResource
+import com.indigo.mobileobservatory.iris.capability.IrisResourceId
+import com.indigo.mobileobservatory.iris.capability.IrisResourceRef
+import com.indigo.mobileobservatory.iris.capability.IrisResourceValidity
+import com.indigo.mobileobservatory.iris.capability.IrisResultBasis
+import com.indigo.mobileobservatory.iris.capability.IrisSurface
+import com.indigo.mobileobservatory.iris.capability.IrisTypeSpec
+import com.indigo.mobileobservatory.iris.capability.IrisValue
 import com.indigo.mobileobservatory.horizon.HorizonDomainBridge
 import com.indigo.mobileobservatory.horizon.HorizonProfile
 import com.indigo.mobileobservatory.horizon.HorizonProfileRepository
@@ -52,6 +78,11 @@ internal sealed interface IrisAction {
     ) : IrisAction
 
     data class OpenWorkspace(val workspace: ObservatoryWorkspace, override val label: String) : IrisAction
+    data class OpenSettings(
+        val section: com.indigo.mobileobservatory.ui.navigation.ObservatorySettingsSection,
+        override val label: String,
+        val reference: String? = null,
+    ) : IrisAction
     data class PushTarget(val target: CatalogObject, override val label: String) : IrisAction
     data class Citation(val feed: IrisFeed, val utc: String) : IrisAction {
         override val label get() = "${feed.source} · $utc UTC"
@@ -65,6 +96,15 @@ internal data class IrisToolResult(
     val output: JSONObject,
     val actions: List<IrisAction> = emptyList(),
     val savedDraft: IrisDraft? = null
+)
+
+/** Presentation values for one pending device change. Confirmation proofs stay inside the tool runtime. */
+internal data class IrisActionConfirmation(
+    val actionId: String,
+    val title: String,
+    val current: String,
+    val requested: String,
+    val detail: String,
 )
 
 internal data class IrisDraft(
@@ -102,29 +142,9 @@ internal interface IrisDraftStore {
     fun save(topicId: String, draft: IrisDraft)
 }
 
-internal enum class IrisStateScope { PAGE, EQUIPMENT, CAPTURE, MOUNT, GUIDING, SEQUENCE, STACKING, SOLAR_SCAN, PLATE_SOLVE }
+internal enum class IrisStateScope { PAGE, EQUIPMENT, CAPTURE, MOUNT, REMOTE, GUIDING, SEQUENCE, STACKING, SOLAR_SCAN, PLATE_SOLVE }
 
-/** Versioned skill index. Keys and destinations stay local; the model cannot supply a route argument. */
-internal enum class IrisFeature(val title: Int, val guide: Int, vararg val parents: Int) {
-    CAPTURE(R.string.wf_capture, R.string.iris_guide_capture),
-    MEDIA(R.string.wf_media, R.string.iris_guide_media),
-    EQUIPMENT(R.string.wf_equipment, R.string.iris_guide_equipment),
-    SKY(R.string.star_map, R.string.iris_guide_sky),
-    PUSH_TO(R.string.sse_find_with_scope, R.string.iris_guide_push_to, R.string.star_map, R.string.wf_star_map_preparation),
-    CALIBRATION(R.string.wf_pointing_setup, R.string.iris_guide_calibration, R.string.star_map, R.string.wf_star_map_preparation),
-    PLATE_SOLVE(R.string.solve_and_offline_database, R.string.iris_guide_plate_solve, R.string.star_map, R.string.wf_star_map_preparation),
-    TARGETS(R.string.target_library_title, R.string.iris_guide_targets, R.string.star_map),
-    LIVE_STACK(R.string.stack_live, R.string.iris_guide_live_stack, R.string.cockpit_tab_tools),
-    POST_STACK(R.string.stack_offline_title, R.string.iris_guide_post_stack, R.string.wf_media),
-    SOLAR_SCAN(R.string.solar_scan, R.string.iris_guide_solar_scan, R.string.cockpit_tab_tools),
-    GUIDING(R.string.guiding, R.string.iris_guide_guiding, R.string.cockpit_tab_tools),
-    POLAR_ALIGNMENT(R.string.polar_alignment, R.string.iris_guide_polar_alignment, R.string.star_map, R.string.wf_star_map_preparation),
-    HORIZON_PROFILE(R.string.horizon_profiles_title, R.string.horizon_empty_hint, R.string.cockpit_tab_tools),
-    SEQUENCE(R.string.tab_sequence, R.string.iris_guide_sequence, R.string.cockpit_tab_tools);
-
-    fun labels(string: (Int) -> String): List<String> = parents.map(string) + string(title)
-    fun path(string: (Int) -> String): String = labels(string).joinToString(" → ")
-}
+/** Feature definitions are registered in shared capabilities; Android binds localization and routes here. */
 
 internal class IrisTools internal constructor(
     private val catalog: DeepSkyCatalog,
@@ -134,20 +154,75 @@ internal class IrisTools internal constructor(
     private val clock: Clock,
     private val sequencerEnabled: Boolean,
     private val activeHorizonProvider: () -> HorizonProfile? = { null },
-    private val readState: (suspend (IrisStateScope) -> String)? = null
+    private val liveResources: (suspend () -> Map<IrisResourceId, IrisResolvedComputationResource>)? = null,
+    private val captureActions: IrisCaptureActionController? = null,
+    private val readState: (suspend (IrisStateScope) -> String)? = null,
 ) {
     constructor(
         context: Context,
         readState: (suspend (IrisStateScope) -> String)? = null,
         activeHorizonProvider: () -> HorizonProfile? = { HorizonProfileRepository.shared(context).activeProfile() },
+        liveResources: (suspend () -> Map<IrisResourceId, IrisResolvedComputationResource>)? = null,
+        captureActions: IrisCaptureActionController? = null,
         site: () -> ObserverSite? = { PhoneSiteProvider.savedSite(context)?.site }
     ) : this(
         AssetDeepSkyCatalog(context.applicationContext), IrisDraftLibrary(context.applicationContext), site,
-        context::getString, Clock.systemDefaultZone(), SequenceFeature.ENABLED, activeHorizonProvider, readState
+        context::getString, Clock.systemDefaultZone(), SequenceFeature.ENABLED, activeHorizonProvider,
+        liveResources, captureActions, readState
     )
 
     private companion object { val draftMutex = Mutex() }
-    private val features get() = IrisFeature.entries.filter { sequencerEnabled || it != IrisFeature.SEQUENCE }
+    private val features get() = IrisAppFeatureCatalog.forBuild(sequencerEnabled)
+    private val stateRuntime: IrisCapabilityRuntime? = readState?.let(::stateCapabilityRuntime)
+    private val computationTool = IrisComputationTool(clock)
+
+    private fun stateCapabilityRuntime(reader: suspend (IrisStateScope) -> String): IrisCapabilityRuntime {
+        val resources = IrisStateScope.entries.map { scope ->
+            IrisResourceDescriptor(
+                id = irisStateResourceId(scope),
+                version = IrisCapabilityVersion(1, 0),
+                labelKey = "iris.state.${scope.name.lowercase()}.label",
+                descriptionKey = "iris.state.${scope.name.lowercase()}.description",
+                surfaces = setOf(IrisSurface.ANDROID_HOST),
+                minimumAccess = IrisAccessLevel.HOST,
+                sourceKey = "iris.observatory.context",
+                type = IrisTypeSpec.Text(4_096),
+            )
+        }
+        val bindings = IrisStateScope.entries.associate { scope ->
+            val id = irisStateResourceId(scope)
+            id to IrisResourceBinding(read = { _, _ ->
+                val sampledAt = clock.millis().coerceAtLeast(0)
+                val state = reader(scope).take(1_200)
+                IrisOutcome.Success(
+                    IrisReadResult(
+                        resourceId = id,
+                        revision = clock.millis().coerceAtLeast(0),
+                        sampledAtEpochMs = sampledAt,
+                        validity = IrisResourceValidity.VALID,
+                        value = IrisValue.Text(state),
+                        evidence = IrisEvidence(
+                            source = "iris.observatory.context",
+                            sourceVersion = IrisCapabilityVersion(1, 0),
+                            basis = IrisResultBasis.MEASURED,
+                            sampledAtEpochMs = sampledAt,
+                            limitations = listOf("Text projection of live observatory state."),
+                        ),
+                    )
+                )
+            })
+        }
+        return IrisCapabilityDispatcher(
+            modules = listOf(
+                IrisModuleRegistration(
+                    moduleId = IrisModuleId("iris.android.host-state"),
+                    resources = resources,
+                    bindings = IrisModuleBindings(resources = bindings),
+                )
+            ),
+            nowMillis = clock::millis,
+        )
+    }
 
     // Text-only endpoints also need accurate labels. Group siblings to keep this context small.
     fun navigationContext(screen: String): String = buildString {
@@ -175,9 +250,9 @@ internal class IrisTools internal constructor(
                 required = listOf("scope")
             ))
         }
-        return listOfNotNull(stateTool,
-            IrisTool("find_feature", "Read current app instructions and offer the real page for this feature. Choose MEDIA for saved recordings, CAPTURE for focus/ROI.", schema(
-                "feature" to field("string", "App feature").put("enum", JSONArray(features.map { it.name })),
+        val answerTools = listOfNotNull(stateTool,
+            IrisTool("find_feature", "Read current app instructions and offer the real page for a registered feature. Use a feature ID from the enum.", schema(
+                "feature" to field("string", "Registered application feature").put("enum", JSONArray(features.map { it.id.value })),
                 required = listOf("feature")
             )),
             IrisTool("recommend_targets", "Suggest three visual deep-sky/stellar targets for manual push-to. Local catalog computes visibility using the saved site and active site horizon profile when available; never guess weather or visibility.", schema(
@@ -195,14 +270,32 @@ internal class IrisTools internal constructor(
                 "exposure_seconds" to field("number", "Seconds per light frame.").put("exclusiveMinimum", 0.0).put("maximum", 3600),
                 "respect_site_horizon" to field("boolean", "Stop target when below the active site horizon. Defaults to true when an active horizon profile is set.")
             ))
+        ) + listOfNotNull(
+            captureActions?.let {
+                IrisTool("capture_set_exposure", "Ask to change the main camera exposure on this local device. Shows a confirmation with current and requested values before applying. Does not capture a frame. Requires a connected idle camera, manual exposure and no active recording, stack or sequence.", schema(
+                    "exposure_seconds" to field("number", "Requested exposure in seconds within the camera range.").put("exclusiveMinimum", 0.0).put("maximum", 3600),
+                    required = listOf("exposure_seconds")
+                ))
+            },
+            captureActions?.let {
+                IrisTool("capture_set_gain", "Ask to change the main camera gain or ISO on this local device. Shows a confirmation with current and requested values before applying. Requires a connected idle camera, manual exposure and no active recording, stack or sequence.", schema(
+                    "gain" to field("number", "Requested native gain or ISO within the camera range and allowed steps."),
+                    required = listOf("gain")
+                ))
+            },
+            captureActions?.let {
+                IrisTool("capture_single_frame", "Ask to capture one frame with the current local camera settings in the current FITS or JPG format. Shows a confirmation before saving. Requires a connected idle camera, manual exposure and no active recording, stack or sequence. Does not start a sequence.", schema())
+            },
         )
+        return answerTools + computationTool.definitions()
     }
 
     fun migrateLegacyDraft() = store.migrateLegacyDraft()
 
     suspend fun call(
         name: String, args: JSONObject, topicId: String, previousDraft: IrisDraft? = null,
-        onDraftSaved: (suspend (IrisDraft) -> Unit)? = null
+        confirmCaptureAction: (suspend (IrisCaptureActionPreview) -> Boolean)? = null,
+        onDraftSaved: (suspend (IrisDraft) -> Unit)? = null,
     ): IrisToolResult = withContext(Dispatchers.IO) {
         currentCoroutineContext().ensureActive()
         try {
@@ -210,8 +303,26 @@ internal class IrisTools internal constructor(
                 "read_state" -> {
                     args.allowOnly("scope")
                     val scope = IrisStateScope.entries.firstOrNull { it.name == args.opt("scope") }
-                    if (readState == null || scope == null) errorResult("State scope unavailable.")
-                    else IrisToolResult(JSONObject().put("state", readState.invoke(scope).take(1200)))
+                    val runtime = stateRuntime
+                    if (runtime == null || scope == null) errorResult("State scope unavailable.")
+                    else {
+                        val sampledAt = clock.millis().coerceAtLeast(0)
+                        val context = IrisCallContext(
+                            surface = IrisSurface.ANDROID_HOST,
+                            authority = IrisAuthority.HOST,
+                            scopeKey = "android-host-tool",
+                            sessionRevision = sampledAt,
+                            requestId = "iris-read-${scope.name.lowercase()}",
+                        )
+                        when (val outcome = runtime.read(IrisReadRequest(IrisResourceRef(irisStateResourceId(scope))), context)) {
+                            is IrisOutcome.Success -> {
+                                val value = outcome.value.value
+                                if (value is IrisValue.Text) IrisToolResult(JSONObject().put("state", value.value))
+                                else errorResult("State scope unavailable.")
+                            }
+                            is IrisOutcome.Failure -> errorResult("State scope unavailable.")
+                        }
+                    }
                 }
                 "find_feature" -> {
                     args.allowOnly("feature")
@@ -234,6 +345,44 @@ internal class IrisTools internal constructor(
                     args.allowOnly("target", "count", "exposure_seconds", "respect_site_horizon")
                     draftMutex.withLock { writeDraft(args, topicId, previousDraft, onDraftSaved) }
                 }
+                "list_computations" -> {
+                    args.allowOnly()
+                    computationTool.registry()
+                }
+                "compute" -> {
+                    args.allowOnly("plan", "parameters", "policy", "budget")
+                    computationTool.execute(args, previousDraft, liveResources?.invoke().orEmpty())
+                }
+                "capture_set_exposure" -> {
+                    args.allowOnly("exposure_seconds")
+                    val seconds = (args.opt("exposure_seconds") as? Number)?.toDouble()
+                        ?: throw IllegalArgumentException("exposure_seconds is required.")
+                    require(seconds.isFinite() && seconds > 0.0) { "exposure_seconds must be positive." }
+                    runCaptureAction(
+                        IrisObservatoryActionIds.CAPTURE_SET_EXPOSURE,
+                        IrisValue.Record(mapOf("exposure_seconds" to IrisValue.Quantity(seconds, "s"))),
+                        confirmCaptureAction,
+                    )
+                }
+                "capture_set_gain" -> {
+                    args.allowOnly("gain")
+                    val gain = (args.opt("gain") as? Number)?.toDouble()
+                        ?: throw IllegalArgumentException("gain is required.")
+                    require(gain.isFinite()) { "gain must be finite." }
+                    runCaptureAction(
+                        IrisObservatoryActionIds.CAPTURE_SET_GAIN,
+                        IrisValue.Record(mapOf("gain" to IrisValue.Quantity(gain, "gain"))),
+                        confirmCaptureAction,
+                    )
+                }
+                "capture_single_frame" -> {
+                    args.allowOnly()
+                    runCaptureAction(
+                        IrisObservatoryActionIds.CAPTURE_SINGLE,
+                        IrisValue.Record(mapOf("count" to IrisValue.Quantity(1.0, "count"))),
+                        confirmCaptureAction,
+                    )
+                }
                 else -> errorResult("Unknown tool.")
             }
         } catch (e: IllegalArgumentException) {
@@ -243,37 +392,90 @@ internal class IrisTools internal constructor(
         }
     }
 
+    private suspend fun runCaptureAction(
+        actionId: com.indigo.mobileobservatory.iris.capability.IrisActionId,
+        parameters: IrisValue.Record,
+        confirm: (suspend (IrisCaptureActionPreview) -> Boolean)?,
+    ): IrisToolResult {
+        val controller = captureActions
+            ?: return IrisToolResult(JSONObject()
+                .put("error", "iris.action.capture_unavailable")
+                .put("error_code", IrisCapabilityErrorCode.UNAVAILABLE.name))
+        if (confirm == null) {
+            return IrisToolResult(JSONObject()
+                .put("error", "iris.action.confirmation_unavailable")
+                .put("error_code", IrisCapabilityErrorCode.UNAVAILABLE.name))
+        }
+        val runtime = IrisCaptureActionRuntime(controller, liveResources, clock::millis)
+        return when (val outcome = runtime.execute(actionId, parameters, confirm)) {
+            is IrisCaptureActionOutcome.Completed -> {
+                val result = outcome.result
+                val output = JSONObject()
+                    .put("applied", true)
+                    .put("action", actionId.value)
+                    .put("value", IrisComputeValueJson.encode(result.value))
+                    .put("basis", "measured")
+                    .put("source", result.evidence.source)
+                    .put("sampled_at_epoch_ms", result.evidence.sampledAtEpochMs)
+                result.evidence.sourceVersion?.let { output.put("source_version", it.toString()) }
+                if (result.evidence.inputRevisions.isNotEmpty()) {
+                    output.put("input_revisions", JSONObject().apply {
+                        result.evidence.inputRevisions.forEach { (id, revision) -> put(id.value, revision) }
+                    })
+                }
+                if (result.evidence.limitations.isNotEmpty()) {
+                    output.put("limitations", JSONArray(result.evidence.limitations))
+                }
+                IrisToolResult(output)
+            }
+            IrisCaptureActionOutcome.Cancelled -> IrisToolResult(JSONObject()
+                .put("applied", false)
+                .put("status", "cancelled")
+                .put("message_key", "iris.action.cancelled"))
+            is IrisCaptureActionOutcome.NeedsInput -> {
+                val issue = outcome.issues.first()
+                val output = JSONObject()
+                    .put("error", issue.messageKey)
+                    .put("error_code", IrisCapabilityErrorCode.INVALID_INPUT.name)
+                    .put("field", issue.field)
+                val state = controller.state()
+                if (issue.field == "exposure_seconds") {
+                    output.put("min_seconds", minOf(state.exposureMinMicroseconds, state.exposureMaxMicroseconds) / 1_000_000.0)
+                    output.put("max_seconds", maxOf(state.exposureMinMicroseconds, state.exposureMaxMicroseconds) / 1_000_000.0)
+                } else if (issue.field == "gain") {
+                    state.gainCapability?.let { capability ->
+                        output.put("min_gain", minOf(capability.min, capability.max).toDouble())
+                        output.put("max_gain", maxOf(capability.min, capability.max).toDouble())
+                        if (capability.isDiscrete) {
+                            output.put("allowed_values", JSONArray(capability.allowedValues.map { it.toDouble() }))
+                        }
+                    }
+                }
+                IrisToolResult(output)
+            }
+            is IrisCaptureActionOutcome.Rejected -> IrisToolResult(JSONObject()
+                .put("error", outcome.error.messageKey)
+                .put("error_code", outcome.error.code.name)
+                .apply { outcome.error.field?.let { put("field", it) } }
+                .apply { if (outcome.error.retryable) put("retryable", true) })
+        }
+    }
+
     private fun JSONObject.withEditorInfo(): JSONObject = put("editor_available", sequencerEnabled).apply {
         if (sequencerEnabled) put("open_button", string(R.string.iris_open_saved_sequence))
     }
 
     private fun feature(id: String?): IrisToolResult {
-        val item = features.firstOrNull { it.name == id } ?: return errorResult("Feature unavailable in this build.")
+        val item = features.firstOrNull { it.id.value == id } ?: return errorResult("Feature unavailable in this build.")
         val action = featureAction(item)
         return IrisToolResult(JSONObject().put("entry", action.label)
             .put("path", item.path(string)).put("guide", string(item.guide)), listOf(action))
     }
 
-    private fun featureAction(item: IrisFeature): IrisAction {
-        val title = string(item.title)
-        return when (item) {
-            IrisFeature.CAPTURE -> IrisAction.OpenWorkspace(ObservatoryWorkspace.CAPTURE, title)
-            IrisFeature.MEDIA -> IrisAction.OpenWorkspace(ObservatoryWorkspace.MEDIA, title)
-            IrisFeature.EQUIPMENT -> IrisAction.OpenWorkspace(ObservatoryWorkspace.EQUIPMENT, title)
-            IrisFeature.SKY -> IrisAction.OpenWorkspace(ObservatoryWorkspace.STAR_MAP, title)
-            IrisFeature.LIVE_STACK -> IrisAction.OpenFeature(ObservatoryDestination.STACK, title, StackMode.LIVE.name)
-            IrisFeature.POST_STACK -> IrisAction.OpenFeature(ObservatoryDestination.STACK, title, StackMode.PLANETARY.name)
-            IrisFeature.CALIBRATION -> IrisAction.OpenFeature(ObservatoryDestination.POINTING_SETUP, title)
-            IrisFeature.PUSH_TO -> IrisAction.OpenFeature(ObservatoryDestination.PUSH_TO, title)
-            IrisFeature.PLATE_SOLVE -> IrisAction.OpenFeature(ObservatoryDestination.PLATE_SOLVE, title)
-            IrisFeature.TARGETS -> IrisAction.OpenFeature(ObservatoryDestination.TARGETS, title)
-            IrisFeature.SOLAR_SCAN -> IrisAction.OpenFeature(ObservatoryDestination.SOLAR_SCAN, title)
-            IrisFeature.GUIDING -> IrisAction.OpenFeature(ObservatoryDestination.GUIDE, title)
-            IrisFeature.POLAR_ALIGNMENT -> IrisAction.OpenFeature(ObservatoryDestination.POLAR_ALIGNMENT, title)
-            IrisFeature.HORIZON_PROFILE -> IrisAction.OpenFeature(ObservatoryDestination.HORIZON_PROFILE, title)
-            IrisFeature.SEQUENCE -> IrisAction.OpenFeature(ObservatoryDestination.SEQUENCE, title)
-        }
-    }
+    private fun featureAction(item: IrisAppFeature): IrisAction = item.action(string)
+
+    private fun navigationAction(id: com.indigo.mobileobservatory.iris.capability.IrisFeatureId): IrisAction =
+        featureAction(IrisAppFeatureCatalog.find(id) ?: error("Missing registered application feature ${id.value}"))
 
     /** Rebuild a historical card only if this build still offers its native destination or target. */
     fun restoreAction(reference: String): IrisAction? = if (reference.startsWith("target:")) {
@@ -376,7 +578,7 @@ internal class IrisTools internal constructor(
                 JSONObject()
                     .put("has_active_horizon", false)
                     .put("note", "No active site horizon profile is configured."),
-                listOf(featureAction(IrisFeature.HORIZON_PROFILE))
+                listOf(navigationAction(com.indigo.mobileobservatory.iris.capability.IrisApplicationFeatureIds.HORIZON_PROFILE))
             )
 
         val summary = HorizonDomainBridge.summarizeProfile(profile.points)
@@ -411,7 +613,7 @@ internal class IrisTools internal constructor(
             .put("summary", summaryJson)
 
         if (requestedTarget == null) {
-            return IrisToolResult(output, listOf(featureAction(IrisFeature.HORIZON_PROFILE)))
+            return IrisToolResult(output, listOf(navigationAction(com.indigo.mobileobservatory.iris.capability.IrisApplicationFeatureIds.HORIZON_PROFILE)))
         }
 
         val target = catalog.findById(requestedTarget)
@@ -520,3 +722,6 @@ internal class IrisTools internal constructor(
 
     private fun errorResult(message: String) = IrisToolResult(JSONObject().put("error", message))
 }
+
+private fun irisStateResourceId(scope: IrisStateScope): IrisResourceId =
+    IrisResourceId("iris.state.${scope.name.lowercase()}")

@@ -69,4 +69,18 @@
     <string name="iris_transfer_title">Continue with a different service?</string>
     <string name="iris_transfer_body">This topic belongs to another service or an older version. Sending will share recent messages and any relevant draft details with %1$s. This topic will then use that service. To keep them private, cancel and start a new topic.</string>
     <string name="iris_transfer_send">Continue and send</string>
+    <string name="iris_action_exposure_title">Change main camera exposure?</string>
+    <string name="iris_action_exposure_current">Current: %1$s s</string>
+    <string name="iris_action_exposure_requested">Requested: %1$s s</string>
+    <string name="iris_action_gain_title">Change main camera gain?</string>
+    <string name="iris_action_gain_current">Current: %1$s</string>
+    <string name="iris_action_gain_requested">Requested: %1$s</string>
+    <string name="iris_action_effect">Applies to the main camera only. No frame is captured.</string>
+    <string name="iris_action_confirm">Confirm</string>
+    <string name="iris_action_cancel">Cancel</string>
+    <string name="iris_action_capture_title">Capture one frame?</string>
+    <string name="iris_action_capture_current">Current: %1$s · %2$s s · gain %3$s</string>
+    <string name="iris_action_capture_requested">Save one %1$s frame</string>
+    <string name="iris_action_capture_effect">Uses the current camera settings. Does not start a sequence.</string>
+    <string name="iris_action_capture_confirm">Capture</string>
 </resources>

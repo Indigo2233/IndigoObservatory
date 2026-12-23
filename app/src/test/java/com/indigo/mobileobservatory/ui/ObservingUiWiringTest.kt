@@ -811,7 +811,7 @@ class ObservingUiWiringTest {
         // A failed save is logged; it never covers the picture.
         val fitsCatch = viewModel.substring(
             viewModel.indexOf("Log.e(TAG, \"captureFits failed\""),
-            viewModel.indexOf("private fun captureJpg()")
+            viewModel.indexOf("private fun captureJpg(")
         )
         assertTrue(!fitsCatch.contains("showCaptureNotice"))
         val jpgCatch = viewModel.substring(
@@ -833,7 +833,7 @@ class ObservingUiWiringTest {
         // user without a file and without a reason.
         val fitsCatch = viewModel.substring(
             viewModel.indexOf("Log.e(TAG, \"captureFits failed\""),
-            viewModel.indexOf("private fun captureJpg()")
+            viewModel.indexOf("private fun captureJpg(")
         )
         assertTrue(fitsCatch.contains("_statusMessage.value = app.getString(R.string.capture_error_detail"))
         val stillCatch = viewModel.substring(
@@ -893,7 +893,7 @@ class ObservingUiWiringTest {
         val processor = read(
             "src/main/java/com/indigo/mobileobservatory/camera/FrameProcessor.kt"
         )
-        val fits = viewModel.substringAfter("private fun captureFits()").substringBefore("private fun captureJpg()")
+        val fits = viewModel.substringAfter("private fun captureFits(").substringBefore("private fun captureJpg(")
         // QHY600M continuous preview needs a fresh, separately triggered FITS exposure.
         assertTrue(fits.contains("if (cam is QhyCamera && cam.isContinuous16Capture)"))
         assertTrue(fits.contains("save(captureQhyFitsFrame(cam))"))

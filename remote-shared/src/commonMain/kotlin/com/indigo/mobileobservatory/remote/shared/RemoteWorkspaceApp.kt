@@ -557,6 +557,15 @@ private fun RemoteWorkspaceContent(
                         modifier = Modifier.fillMaxSize().zIndex(2f)
                     )
                 }
+                if (navigation.fullscreen == null) {
+                    RemoteIrisOverlay(
+                        state = state.iris,
+                        canAsk = state.phase == RemoteConnectionPhase.CONNECTED,
+                        onAsk = controller::askIris,
+                        onCancel = controller::cancelIris,
+                        modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp).zIndex(4f),
+                    )
+                }
             }
         }
     }

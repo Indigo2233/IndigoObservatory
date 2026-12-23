@@ -69,4 +69,18 @@
     <string name="iris_transfer_title">换一个服务继续聊？</string>
     <string name="iris_transfer_body">这个话题来自其他服务或旧版本。继续会把最近的对话和相关草稿信息发给 %1$s，以后这个话题也会使用该服务。想保留原对话的隐私，可以取消后新建话题。</string>
     <string name="iris_transfer_send">继续并发送</string>
+    <string name="iris_action_exposure_title">更改主相机曝光？</string>
+    <string name="iris_action_exposure_current">当前：%1$s 秒</string>
+    <string name="iris_action_exposure_requested">调整为：%1$s 秒</string>
+    <string name="iris_action_gain_title">更改主相机增益？</string>
+    <string name="iris_action_gain_current">当前：%1$s</string>
+    <string name="iris_action_gain_requested">调整为：%1$s</string>
+    <string name="iris_action_effect">仅应用到主相机，不会拍摄画面。</string>
+    <string name="iris_action_confirm">确认应用</string>
+    <string name="iris_action_cancel">取消</string>
+    <string name="iris_action_capture_title">拍摄一张画面？</string>
+    <string name="iris_action_capture_current">当前：%1$s · %2$s 秒 · 增益 %3$s</string>
+    <string name="iris_action_capture_requested">保存一张 %1$s 画面</string>
+    <string name="iris_action_capture_effect">使用当前相机设置，不会启动序列。</string>
+    <string name="iris_action_capture_confirm">拍摄</string>
 </resources>
