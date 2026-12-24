@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -132,6 +133,8 @@ fun SharedSequenceAdvancedEditor(
     runNodeId: String? = null,
     nodeStatus: Map<String, String> = emptyMap(),
     enabled: Boolean,
+    canToggleLock: Boolean = enabled,
+    showEditorBar: Boolean = true,
     hardware: SequenceHardwareSnapshot = SequenceHardwareSnapshot(),
     altitudeCurve: (Double, Double) -> List<Double> = { _, _ -> emptyList() },
     horizonCurve: (Double, Double) -> List<Double> = { _, _ -> emptyList() },
@@ -267,19 +270,39 @@ fun SharedSequenceAdvancedEditor(
     CompositionLocalProvider(LocalSequenceDrag provides drag) {
         Column(
             modifier.fillMaxSize().onGloballyPositioned { editorOrigin = it.positionInRoot() },
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            EditorBar(
-                root = root,
-                editing = editing,
-                enabled = enabled,
-                locked = locked,
-                canUndo = canUndo,
-                canRedo = canRedo,
-                templateAction = templateAction,
-                fileAction = fileAction,
-                runtime = runtime
-            )
+            if (showEditorBar) {
+                EditorBar(
+                    root = root,
+                    editing = editing,
+                    enabled = enabled,
+                    canToggleLock = canToggleLock,
+                    locked = locked,
+                    canUndo = canUndo,
+                    canRedo = canRedo,
+                    templateAction = templateAction,
+                    fileAction = fileAction,
+                    runtime = runtime
+                )
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    TextButton(
+                        onClick = { setAllNodesExpanded(false) },
+                        modifier = Modifier.testTag("sequence_collapse_all")
+                    ) {
+                        Text(stringResource(Res.string.sequence_collapse_all))
+                    }
+                    TextButton(
+                        onClick = { setAllNodesExpanded(true) },
+                        modifier = Modifier.testTag("sequence_expand_all")
+                    ) {
+                        Text(stringResource(Res.string.sequence_expand_all))
+                    }
+                }
+            }
             Box(
                 Modifier
                     .weight(1f)
@@ -306,24 +329,7 @@ fun SharedSequenceAdvancedEditor(
                             .onGloballyPositioned { viewport = it.boundsInRoot() }
                             .verticalScroll(treeScroll)
                     ) {
-                        Column(Modifier.fillMaxWidth().padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                            Row(
-                                Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.End
-                            ) {
-                                TextButton(
-                                    onClick = { setAllNodesExpanded(false) },
-                                    modifier = Modifier.testTag("sequence_collapse_all")
-                                ) {
-                                    Text(stringResource(Res.string.sequence_collapse_all))
-                                }
-                                TextButton(
-                                    onClick = { setAllNodesExpanded(true) },
-                                    modifier = Modifier.testTag("sequence_expand_all")
-                                ) {
-                                    Text(stringResource(Res.string.sequence_expand_all))
-                                }
-                            }
+                        Column(Modifier.fillMaxWidth().padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             SequenceGlobalTriggers(root, actions)
                             if (start != null) {
                                 SequenceArea(
@@ -505,6 +511,7 @@ private fun SequenceNodeEditorDialog(
     val nodeKey = node.id ?: node.className
     var draft by remember(nodeKey) { mutableStateOf(copySequenceNodeForEdit(node)) }
     var changedVersion by remember(nodeKey) { mutableStateOf(0) }
+    var importRevision by remember(nodeKey) { mutableStateOf(0) }
     val changed = changedVersion > 0
     var confirmDiscard by remember(nodeKey) { mutableStateOf(false) }
     val draftId = draft.id
@@ -528,7 +535,12 @@ private fun SequenceNodeEditorDialog(
                     sky.raHours,
                     sky.decDeg,
                     sky.positionAngleDeg
-                ).also { if (it) changedVersion += 1 }
+                ).also {
+                    if (it) {
+                        changedVersion += 1
+                        importRevision += 1
+                    }
+                }
             }
         },
         onApplyPointing = { id ->
@@ -542,7 +554,12 @@ private fun SequenceNodeEditorDialog(
                     ra,
                     dec,
                     com.indigo.mobileobservatory.sequence.dsoPositionAngle(draft) ?: 0.0
-                ).also { if (it) changedVersion += 1 }
+                ).also {
+                    if (it) {
+                        changedVersion += 1
+                        importRevision += 1
+                    }
+                }
             }
         }
     )
@@ -571,7 +588,7 @@ private fun SequenceNodeEditorDialog(
                     )
                     HorizontalDivider()
                 }
-                SequenceNodeEditFields(draft, draftActions)
+                SequenceNodeEditFields(draft, draftActions, refreshKey = importRevision)
                 if (draft.className == "SmartExposure" || draft.className == "TakeManyExposures") {
                     draft.childItems()
                         .firstOrNull {
@@ -730,6 +747,7 @@ private fun EditorBar(
     root: NinaNode,
     editing: Boolean,
     enabled: Boolean,
+    canToggleLock: Boolean,
     locked: Boolean,
     canUndo: Boolean,
     canRedo: Boolean,
@@ -743,7 +761,7 @@ private fun EditorBar(
     Row(
         Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(2.dp)
+        horizontalArrangement = Arrangement.spacedBy(0.dp)
     ) {
         Row(
             Modifier.weight(1f).clickable(enabled = editing) { editingTitle = true }.padding(end = 4.dp),
@@ -753,7 +771,7 @@ private fun EditorBar(
             Text(
                 name.ifBlank { stringResource(Res.string.sequence_target_name) },
                 modifier = Modifier.weight(1f),
-                style = MaterialTheme.typography.titleMedium,
+                style = MaterialTheme.typography.titleSmall,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -761,7 +779,7 @@ private fun EditorBar(
                 Icon(
                     Icons.Default.Edit,
                     contentDescription = stringResource(Res.string.sequence_target_name),
-                    modifier = Modifier.width(18.dp),
+                    modifier = Modifier.width(16.dp),
                     tint = MaterialTheme.colorScheme.primary
                 )
             }
@@ -772,7 +790,10 @@ private fun EditorBar(
         IconButton(onClick = runtime.redoEdit, enabled = editing && canRedo) {
             Icon(Icons.AutoMirrored.Filled.Redo, contentDescription = stringResource(Res.string.sequence_redo))
         }
-        IconButton(onClick = { runtime.setLocked(!locked) }, enabled = enabled) {
+        IconButton(
+            onClick = { runtime.setLocked(!locked) },
+            enabled = canToggleLock
+        ) {
             Icon(
                 if (locked) Icons.Default.Lock else Icons.Default.LockOpen,
                 contentDescription = stringResource(if (locked) Res.string.sequence_unlock else Res.string.sequence_lock)

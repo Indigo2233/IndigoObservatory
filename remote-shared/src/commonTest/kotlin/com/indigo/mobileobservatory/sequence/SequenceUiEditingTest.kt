@@ -79,4 +79,14 @@ class SequenceUiEditingTest {
         assertFalse(setSmartExposureFilter(root, smart.id!!, null))
         assertEquals(before, smart.editorJson())
     }
+
+    @Test
+    fun negativeNumberPrefixesRemainEditableExpressionInput() {
+        assertTrue(sequenceExpressionInputIsIntermediate("-"))
+        assertTrue(sequenceExpressionInputIsIntermediate("-."))
+        assertFalse(sequenceExpressionInputIsUnsupported("-"))
+        assertFalse(sequenceExpressionInputIsUnsupported("-5"))
+        assertFalse(sequenceExpressionInputIsUnsupported("-5.5"))
+        assertTrue(sequenceExpressionInputIsUnsupported("1+2"))
+    }
 }

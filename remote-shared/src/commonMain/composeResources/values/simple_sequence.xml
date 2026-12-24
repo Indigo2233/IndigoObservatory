@@ -80,4 +80,6 @@
     <string name="sequence_use_current_filter">Use current filter</string>
     <string name="sequence_dialog_stale">The plan changed while this dialog was open. Load the latest values before applying.</string>
     <string name="sequence_reload_latest">Load latest</string>
+    <string name="sequence_show_top_controls">Show top bar</string>
+    <string name="sequence_hide_top_controls">Hide top bar</string>
 </resources>

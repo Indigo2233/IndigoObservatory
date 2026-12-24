@@ -80,4 +80,6 @@
     <string name="sequence_use_current_filter">改为当前滤镜</string>
     <string name="sequence_dialog_stale">对话框打开期间计划已更新，请先载入最新内容再应用。</string>
     <string name="sequence_reload_latest">载入最新</string>
+    <string name="sequence_show_top_controls">展开顶部</string>
+    <string name="sequence_hide_top_controls">收起顶部</string>
 </resources>

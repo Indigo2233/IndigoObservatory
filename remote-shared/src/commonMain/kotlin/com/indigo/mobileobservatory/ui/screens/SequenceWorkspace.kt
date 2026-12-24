@@ -19,6 +19,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -59,6 +60,7 @@ import com.indigo.mobileobservatory.sequence.catalog.SequenceHardwareSnapshot
 import com.indigo.mobileobservatory.sequence.catalog.SequenceIssue
 import com.indigo.mobileobservatory.ui.components.formatDecimal
 import com.indigo.mobileobservatory.ui.components.ObservatoryActionButton
+import com.indigo.mobileobservatory.ui.components.ObservatoryBackButton
 import com.indigo.mobileobservatory.ui.components.ObservatorySectionHeader
 import com.indigo.mobileobservatory.ui.components.ObservatorySubpageHeader
 import com.indigo.mobileobservatory.ui.model.ObservatoryAutofocusProgressUi
@@ -321,20 +323,29 @@ fun SequencePage(
     modifier: Modifier = Modifier,
     notificationOption: @Composable () -> Unit = {}
 ) {
+    var compactChrome by rememberSaveable { mutableStateOf(true) }
     BoxWithConstraints(modifier.fillMaxWidth()) {
         val bounded = constraints.hasBoundedHeight
         Column(
             if (bounded) Modifier.fillMaxSize() else Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            actions.onBack?.let { onBack ->
+            if (!compactChrome) actions.onBack?.let { onBack ->
                 ObservatorySubpageHeader(
                     title = stringResource(Res.string.tab_sequence),
                     onBack = onBack,
                     modifier = Modifier.padding(horizontal = 4.dp)
                 )
             }
-            SequenceWorkspaceContent(state, actions, bounded, notificationOption)
+            SequenceWorkspaceContent(
+                state = state,
+                actions = actions,
+                bounded = bounded,
+                notificationOption = notificationOption,
+                compactChrome = compactChrome,
+                onToggleCompactChrome = { compactChrome = !compactChrome },
+                onBack = actions.onBack
+            )
         }
     }
 }
@@ -344,7 +355,10 @@ private fun ColumnScope.SequenceWorkspaceContent(
     state: SequenceWorkspaceUi,
     actions: SequenceWorkspaceActions,
     bounded: Boolean,
-    notificationOption: @Composable () -> Unit
+    notificationOption: @Composable () -> Unit,
+    compactChrome: Boolean,
+    onToggleCompactChrome: () -> Unit,
+    onBack: (() -> Unit)?
 ) {
     val active = state.isActive()
     val interrupted = sequencePhaseKind(state.phase) == SequencePhaseKind.Interrupted
@@ -413,41 +427,60 @@ private fun ColumnScope.SequenceWorkspaceContent(
         )
     }
     if (page == "edit") {
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            SequenceModeMenu(
-                advanced = advanced,
-                enabled = canEdit && state.advancedSupported,
-                onSelect = { actions.setMode(it) }
-            )
-            SequencePageTabs(
-                page,
-                stringResource(Res.string.sequence_edit),
-                stringResource(Res.string.sequence_status)
-            ) { page = it }
-            Spacer(Modifier.weight(1f))
-            SequenceFileMenu(
-                state = state,
-                actions = actions,
-                enabled = canEdit,
-                onSaveTemplate = {
-                    if (currentGuard.editableFor(state)) {
-                        pending = PendingSequenceAction.SaveTemplate(currentGuard, state.draft?.title.orEmpty())
-                    }
-                },
-                onConvertToAdvanced = {
-                    val guard = state.actionGuard()
-                    if (state.advancedSupported && guard.editableFor(state) &&
-                        !guard.simpleDirty && !guard.advancedDirty
-                    ) {
-                        if (advanced) pending = PendingSequenceAction.ImportSimple(guard)
-                        else actions.setMode("import")
+        if (compactChrome) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                if (onBack != null) ObservatoryBackButton(onBack)
+                Row(
+                    Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(onClick = { page = "status" }) {
+                        Text(stringResource(Res.string.sequence_status))
                     }
                 }
-            )
+                SequenceChromeToggle(compactChrome, onToggleCompactChrome)
+            }
+        } else {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    SequenceModeMenu(
+                        advanced = advanced,
+                        enabled = canEdit && state.advancedSupported,
+                        onSelect = { actions.setMode(it) }
+                    )
+                    SequencePageTabs(
+                        page,
+                        stringResource(Res.string.sequence_edit),
+                        stringResource(Res.string.sequence_status)
+                    ) { page = it }
+                    SequenceFileMenu(
+                        state = state,
+                        actions = actions,
+                        enabled = canEdit,
+                        onSaveTemplate = {
+                            if (currentGuard.editableFor(state)) {
+                                pending = PendingSequenceAction.SaveTemplate(currentGuard, state.draft?.title.orEmpty())
+                            }
+                        },
+                        onConvertToAdvanced = {
+                            val guard = state.actionGuard()
+                            if (state.advancedSupported && guard.editableFor(state) &&
+                                !guard.simpleDirty && !guard.advancedDirty
+                            ) {
+                                if (advanced) pending = PendingSequenceAction.ImportSimple(guard)
+                                else actions.setMode("import")
+                            }
+                        }
+                    )
+                }
+                SequenceChromeToggle(compactChrome, onToggleCompactChrome)
+            }
         }
         if (!state.canControl) {
             return@SequenceWorkspaceContent
@@ -513,6 +546,12 @@ private fun ColumnScope.SequenceWorkspaceContent(
                     ui = state.advanced,
                     actions = actions.advanced,
                     enabled = canEdit,
+                    canToggleLock = state.canControl && !state.applying &&
+                        sequencePhaseKind(state.phase) !in listOf(
+                            SequencePhaseKind.Running,
+                            SequencePhaseKind.Paused
+                        ),
+                    compactChrome = compactChrome,
                     actionGuard = currentGuard,
                     hardware = state.hardware,
                     skyTarget = state.skyTarget,
@@ -598,11 +637,37 @@ private fun ColumnScope.SequenceWorkspaceContent(
             }
         }
     } else {
-        SequencePageTabs(
-            page,
-            stringResource(Res.string.sequence_edit),
-            stringResource(Res.string.sequence_status)
-        ) { page = it }
+        if (compactChrome) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                if (onBack != null) ObservatoryBackButton(onBack)
+                Row(
+                    Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(onClick = { page = "edit" }) {
+                        Text(stringResource(Res.string.sequence_edit))
+                    }
+                }
+                SequenceChromeToggle(compactChrome, onToggleCompactChrome)
+            }
+        } else {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    SequencePageTabs(
+                        page,
+                        stringResource(Res.string.sequence_edit),
+                        stringResource(Res.string.sequence_status)
+                    ) { page = it }
+                }
+                SequenceChromeToggle(compactChrome, onToggleCompactChrome)
+            }
+        }
         val statusModifier = if (bounded) Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
         else Modifier.fillMaxWidth()
         Column(statusModifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -961,6 +1026,25 @@ private fun ColumnScope.SequenceWorkspaceContent(
 }
 
 @Composable
+private fun SequenceChromeToggle(compact: Boolean, onToggle: () -> Unit) {
+    TextButton(
+        onClick = onToggle,
+        modifier = Modifier.testTag("sequence_chrome_toggle")
+    ) {
+        Text(
+            stringResource(
+                if (compact) Res.string.sequence_show_top_controls
+                else Res.string.sequence_hide_top_controls
+            )
+        )
+        Icon(
+            if (compact) Icons.Default.ExpandMore else Icons.Default.ExpandLess,
+            contentDescription = null
+        )
+    }
+}
+
+@Composable
 private fun SequenceModeMenu(
     advanced: Boolean,
     enabled: Boolean,
@@ -1025,7 +1109,10 @@ private fun SequenceFileMenu(
         }
     }
     Box {
-        IconButton(onClick = { expanded = true }, enabled = enabled && items.isNotEmpty()) {
+        IconButton(
+            onClick = { expanded = true },
+            enabled = enabled && items.isNotEmpty()
+        ) {
             Icon(
                 Icons.Default.MoreVert,
                 contentDescription = stringResource(Res.string.seq_file)
@@ -1059,6 +1146,8 @@ fun SequenceAdvancedEditorHost(
     ui: SequenceAdvancedUi,
     actions: SequenceAdvancedActions,
     enabled: Boolean,
+    canToggleLock: Boolean = enabled,
+    compactChrome: Boolean = false,
     actionGuard: SequenceActionGuard,
     hardware: SequenceHardwareSnapshot,
     skyTarget: SequenceSkyTarget?,
@@ -1179,6 +1268,8 @@ fun SequenceAdvancedEditorHost(
             runNodeId = ui.runNodeId,
             nodeStatus = ui.nodeStatus,
             enabled = enabled,
+            canToggleLock = canToggleLock,
+            showEditorBar = !compactChrome,
             hardware = hardware,
             altitudeCurve = actions.altitudeCurve,
             horizonCurve = actions.horizonCurve,
@@ -1212,9 +1303,19 @@ fun SequenceAdvancedEditorHost(
 
 @Composable
 fun SequencePageTabs(page: String, edit: String, status: String, select: (String) -> Unit) {
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        FilterChip(selected = page == "edit", onClick = { select("edit") }, label = { Text(edit) })
-        FilterChip(selected = page == "status", onClick = { select("status") }, label = { Text(status) })
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+        FilterChip(
+            selected = page == "edit",
+            onClick = { select("edit") },
+            label = { Text(edit) },
+            modifier = Modifier.height(48.dp)
+        )
+        FilterChip(
+            selected = page == "status",
+            onClick = { select("status") },
+            label = { Text(status) },
+            modifier = Modifier.height(48.dp)
+        )
     }
 }
 

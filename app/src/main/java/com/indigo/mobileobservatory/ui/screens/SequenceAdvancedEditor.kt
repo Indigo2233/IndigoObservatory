@@ -37,6 +37,7 @@ fun SequenceAdvancedEditor(
         ui = ui,
         actions = binding.actions,
         enabled = enabled,
+        canToggleLock = enabled,
         actionGuard = guard,
         hardware = hardware,
         skyTarget = skyTarget,

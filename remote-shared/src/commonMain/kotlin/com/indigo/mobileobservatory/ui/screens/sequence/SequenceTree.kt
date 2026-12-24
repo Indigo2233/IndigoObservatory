@@ -37,6 +37,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -90,6 +91,7 @@ import com.indigo.mobileobservatory.sequence.moveSequenceNode
 import com.indigo.mobileobservatory.sequence.relocateSequenceNode
 import com.indigo.mobileobservatory.sequence.resetSequenceProgress
 import com.indigo.mobileobservatory.sequence.sequenceExpanded
+import com.indigo.mobileobservatory.sequence.sequenceExpressionInputIsUnsupported
 import com.indigo.mobileobservatory.sequence.sequenceFieldText
 import com.indigo.mobileobservatory.sequence.sequenceHidesLoopSections
 import com.indigo.mobileobservatory.sequence.sequenceInherited
@@ -149,10 +151,14 @@ internal fun SequenceArea(
     actions: SequenceTreeActions
 ) {
     val areaId = area.id
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
             Text("◆", color = MaterialTheme.colorScheme.primary)
-            Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+            Text(title, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
             if (areaId != null) {
                 if (targetArea) {
                     TextButton(
@@ -173,9 +179,14 @@ internal fun SequenceArea(
 @Composable
 internal fun SequenceGlobalTriggers(root: NinaNode, actions: SequenceTreeActions) {
     val rootId = root.id
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("◆ ${stringResource(Res.string.sequence_global_triggers)}", modifier = Modifier.weight(1f))
+    val triggers = root.collectionNodes("Triggers")
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "◆ ${stringResource(Res.string.sequence_global_triggers)}",
+                style = MaterialTheme.typography.labelLarge,
+                modifier = Modifier.weight(1f)
+            )
             if (rootId != null) {
                 TextButton(
                     onClick = { actions.onAdd(rootId, SequenceSlot.Trigger) },
@@ -186,7 +197,7 @@ internal fun SequenceGlobalTriggers(root: NinaNode, actions: SequenceTreeActions
         NodeList(
             rootId,
             "Triggers",
-            root.collectionNodes("Triggers"),
+            triggers,
             stringResource(Res.string.sequence_empty_triggers),
             0,
             actions
@@ -210,10 +221,13 @@ private fun SectionBlock(
     slot: SequenceSlot,
     actions: SequenceTreeActions
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(title, style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
-            TextButton(onClick = { actions.onAdd(parentId, slot) }, enabled = actions.enabled) { Text("＋") }
+            TextButton(
+                onClick = { actions.onAdd(parentId, slot) },
+                enabled = actions.enabled
+            ) { Text("＋") }
         }
         NodeList(
             parentId,
@@ -241,7 +255,7 @@ private fun NodeList(
     val highlight = if (armed) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else Color.Transparent
     Column(
         Modifier.fillMaxWidth().dropList(parentId, field, nodes.size).drawBehind { drawRect(highlight) },
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         if (nodes.isEmpty() && !emptyLabel.isNullOrBlank()) {
             Box(Modifier.fillMaxWidth().height(36.dp), contentAlignment = Alignment.CenterStart) {
@@ -275,8 +289,8 @@ private fun NestedSet(node: NinaNode, depth: Int, actions: SequenceTreeActions) 
             .drawBehind {
                 drawRect(nestColors[depth % nestColors.size], size = Size(4.dp.toPx(), size.height))
             }
-            .padding(start = 12.dp, top = 4.dp, bottom = 4.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+            .padding(start = 12.dp, top = 2.dp, bottom = 2.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         InstructionRow(node, "Items", actions, showFields = expanded, showFold = true)
         if (expanded && id != null) {
@@ -311,8 +325,8 @@ private fun TargetBlock(target: NinaNode, depth: Int, actions: SequenceTreeActio
             .drawBehind {
                 drawRect(nestColors[depth % nestColors.size], size = Size(4.dp.toPx(), size.height))
             }
-            .padding(start = 12.dp, top = 4.dp, bottom = 4.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+            .padding(start = 12.dp, top = 2.dp, bottom = 2.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
             InstructionRow(
                 node = target,
@@ -404,13 +418,14 @@ private fun formatCompactNumber(value: Double): String =
 @Composable
 internal fun SequenceNodeEditFields(
     node: NinaNode,
-    actions: SequenceTreeActions
+    actions: SequenceTreeActions,
+    refreshKey: Int = 0
 ) {
     val id = node.id ?: return
     if (node.className == "DeepSkyObjectContainer") {
-        FieldEditor(node, SequenceEditField("TargetName", "目标名", "Target name"), actions)
-        CoordinateHmsEditor(node, id, actions)
-        FieldEditor(node, SequenceEditField("PositionAngle", "位置角", "Position angle"), actions)
+        FieldEditor(node, SequenceEditField("TargetName", "目标名", "Target name"), actions, refreshKey = refreshKey)
+        CoordinateHmsEditor(node, id, actions, refreshKey)
+        FieldEditor(node, SequenceEditField("PositionAngle", "位置角", "Position angle"), actions, refreshKey = refreshKey)
         val sky = actions.skyTarget
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             TextButton(
@@ -437,7 +452,7 @@ internal fun SequenceNodeEditFields(
             spec.path != "Attempts" &&
             !(inherited && spec.path in setOf("RAHours", "DecDegrees"))
     }
-    EditableFieldGrid(node, fields, actions)
+    EditableFieldGrid(node, fields, actions, refreshKey)
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -457,7 +472,7 @@ private fun InstructionRow(
     val title = customTitle ?: sequenceNodeTitle(node, actions.chinese)
     val summary = customSummary ?: sequenceNodeSummary(node, actions)
     val nodeIssues = id?.let { actions.issues[it] }.orEmpty()
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (id != null) DragHandle(node, field, title, actions.enabled, actions.onEdit)
             if (showFold && id != null) {
@@ -487,6 +502,7 @@ private fun InstructionRow(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         title,
+                        style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.onSurface,
                         textDecoration = if (disabled) TextDecoration.LineThrough else TextDecoration.None,
                         maxLines = 1,
@@ -496,17 +512,17 @@ private fun InstructionRow(
                     Icon(
                         Icons.Default.Edit,
                         contentDescription = if (actions.chinese) "编辑" else "Edit",
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier.size(16.dp),
                         tint = MaterialTheme.colorScheme.primary
                     )
                 }
                 if (summary.isNotBlank()) {
                     Text(
                         summary,
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.labelSmall,
                         color = if (disabled) MaterialTheme.colorScheme.outline
                         else MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -646,7 +662,8 @@ internal fun SequenceErrorBehaviorEditor(
 private fun EditableFieldGrid(
     node: NinaNode,
     fields: List<SequenceEditField>,
-    actions: SequenceTreeActions
+    actions: SequenceTreeActions,
+    refreshKey: Int = 0
 ) {
     if (fields.isEmpty()) return
     BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -670,7 +687,7 @@ private fun EditableFieldGrid(
                 } else {
                     Modifier.fillMaxWidth()
                 }
-                FieldEditor(node, field, actions, modifier)
+                FieldEditor(node, field, actions, modifier, refreshKey)
             }
         }
     }
@@ -692,11 +709,15 @@ private fun FieldEditor(
     node: NinaNode,
     field: SequenceEditField,
     actions: SequenceTreeActions,
-    modifier: Modifier = Modifier.fillMaxWidth()
+    modifier: Modifier = Modifier.fillMaxWidth(),
+    refreshKey: Int = 0
 ) {
     val id = node.id ?: return
     val spec = SequenceCatalog.specByClass(node.className)?.fields?.firstOrNull { it.editPath == field.path }
     var text by remember(node, field.path) { mutableStateOf(sequenceFieldText(node, field.path)) }
+    LaunchedEffect(refreshKey) {
+        text = sequenceFieldText(node, field.path)
+    }
     val label = (if (actions.chinese) field.labelZh else field.labelEn) + (spec?.unit?.let { " ($it)" } ?: "")
     if (field.path == "ImageType") {
         ChoiceChips(
@@ -787,14 +808,15 @@ private fun FieldEditor(
         }
         return
     }
-    val unsupported = spec?.kind == FieldKind.Expression && text.isNotBlank() && text.toDoubleOrNull() == null
+    val unsupported = spec?.kind == FieldKind.Expression &&
+        sequenceExpressionInputIsUnsupported(text)
     OutlinedTextField(
         value = text,
         onValueChange = { next ->
             text = next
             if (actions.enabled) actions.onEdit { setSequenceField(it, id, field.path, next) }
         },
-        enabled = actions.enabled && !unsupported,
+        enabled = actions.enabled,
         label = { Text(label) },
         supportingText = if (unsupported) {
             { Text(stringResource(Res.string.sequence_expression_unsupported)) }
@@ -830,18 +852,23 @@ private fun ChoiceChips(
 }
 
 @Composable
-private fun CoordinateHmsEditor(target: NinaNode, id: String, actions: SequenceTreeActions) {
+private fun CoordinateHmsEditor(
+    target: NinaNode,
+    id: String,
+    actions: SequenceTreeActions,
+    refreshKey: Int = 0
+) {
     Text(stringResource(Res.string.sequence_ra_hms), style = MaterialTheme.typography.labelLarge)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        CoordinatePartField(target, id, "RAHours", "h", actions, Modifier.weight(1f))
-        CoordinatePartField(target, id, "RAMinutes", "m", actions, Modifier.weight(1f))
-        CoordinatePartField(target, id, "RASeconds", "s", actions, Modifier.weight(1f))
+        CoordinatePartField(target, id, "RAHours", "h", actions, Modifier.weight(1f), refreshKey)
+        CoordinatePartField(target, id, "RAMinutes", "m", actions, Modifier.weight(1f), refreshKey)
+        CoordinatePartField(target, id, "RASeconds", "s", actions, Modifier.weight(1f), refreshKey)
     }
     Text(stringResource(Res.string.sequence_dec_dms), style = MaterialTheme.typography.labelLarge)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        CoordinatePartField(target, id, "DecDegrees", "°", actions, Modifier.weight(1f))
-        CoordinatePartField(target, id, "DecMinutes", "′", actions, Modifier.weight(1f))
-        CoordinatePartField(target, id, "DecSeconds", "″", actions, Modifier.weight(1f))
+        CoordinatePartField(target, id, "DecDegrees", "°", actions, Modifier.weight(1f), refreshKey)
+        CoordinatePartField(target, id, "DecMinutes", "′", actions, Modifier.weight(1f), refreshKey)
+        CoordinatePartField(target, id, "DecSeconds", "″", actions, Modifier.weight(1f), refreshKey)
     }
 }
 
@@ -852,9 +879,13 @@ private fun CoordinatePartField(
     part: String,
     unit: String,
     actions: SequenceTreeActions,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    refreshKey: Int = 0
 ) {
     var text by remember(target, part) { mutableStateOf(dsoCoordinateText(target, part)) }
+    LaunchedEffect(refreshKey) {
+        text = dsoCoordinateText(target, part)
+    }
     OutlinedTextField(
         value = text,
         onValueChange = { next ->
@@ -921,7 +952,12 @@ private fun DragHandle(
         },
         contentAlignment = Alignment.Center
     ) {
-        Icon(Icons.Default.DragHandle, contentDescription = stringResource(Res.string.sequence_drag), tint = MaterialTheme.colorScheme.outline)
+        Icon(
+            Icons.Default.DragHandle,
+            contentDescription = stringResource(Res.string.sequence_drag),
+            modifier = Modifier.size(18.dp),
+            tint = MaterialTheme.colorScheme.outline
+        )
     }
 }
 

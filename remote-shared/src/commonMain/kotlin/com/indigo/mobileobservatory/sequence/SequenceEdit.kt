@@ -447,6 +447,14 @@ fun sequenceFieldText(node: NinaNode, path: String): String {
     }
 }
 
+internal fun sequenceExpressionInputIsIntermediate(text: String): Boolean =
+    text.trim() in setOf("-", "+", ".", "-.", "+.")
+
+internal fun sequenceExpressionInputIsUnsupported(text: String): Boolean =
+    text.isNotBlank() &&
+        !sequenceExpressionInputIsIntermediate(text) &&
+        text.toDoubleOrNull() == null
+
 fun findSequenceNode(root: NinaNode, id: String): NinaNode? {
     if (root.id == id) return root
     for (field in listOf("Items", "Conditions", "Triggers")) {
