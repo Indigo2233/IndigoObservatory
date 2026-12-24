@@ -74,4 +74,10 @@
     <string name="sequence_snippets_host">请在主机的高级编辑器中插入拍摄组或目标。</string>
     <string name="sequence_overview">%1$s</string>
     <string name="sequence_edits_offline">修改已保留，连接恢复后可继续。</string>
+    <string name="sequence_current_filter">当前滤镜</string>
+    <string name="sequence_filter_wheel_required">需要滤镜轮</string>
+    <string name="sequence_filter_wheel_missing_detail">当前计划指定 %1$s，但滤镜轮未连接。</string>
+    <string name="sequence_use_current_filter">改为当前滤镜</string>
+    <string name="sequence_dialog_stale">对话框打开期间计划已更新，请先载入最新内容再应用。</string>
+    <string name="sequence_reload_latest">载入最新</string>
 </resources>

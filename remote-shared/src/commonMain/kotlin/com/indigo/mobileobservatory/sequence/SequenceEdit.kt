@@ -380,9 +380,10 @@ fun addSequenceNodeAt(
     parentId: String,
     catalogId: String,
     field: String,
-    index: Int
+    index: Int,
+    currentFilterOnly: Boolean = false
 ): Boolean {
-    if (!addSequenceNode(root, parentId, catalogId)) return false
+    if (!addSequenceNode(root, parentId, catalogId, currentFilterOnly)) return false
     val added = findSequenceNode(root, parentId)?.collectionNodes(field)?.lastOrNull() ?: return true
     val id = added.id ?: return true
     relocateSequenceNode(root, id, parentId, field, index)
@@ -456,7 +457,118 @@ fun findSequenceNode(root: NinaNode, id: String): NinaNode? {
     return null
 }
 
-fun addSequenceNode(root: NinaNode, parentId: String, catalogId: String): Boolean {
+/** Deep copy for an edit dialog. IDs stay identical so existing edit helpers can target the draft. */
+fun copySequenceNodeForEdit(node: NinaNode): NinaNode = NinaNode(
+    node.type,
+    node.id,
+    LinkedHashMap<String, NinaValue>().also { fields ->
+        node.fields.forEach { (key, value) -> fields[key] = copySequenceValueForEdit(value) }
+    }
+)
+
+private fun copySequenceValueForEdit(value: NinaValue): NinaValue = when (value) {
+    NinaValue.Null -> NinaValue.Null
+    is NinaValue.Bool -> value
+    is NinaValue.Num -> value
+    is NinaValue.Text -> value
+    is NinaValue.Ref -> value
+    is NinaValue.Obj -> NinaValue.Obj(copySequenceNodeForEdit(value.node))
+    is NinaValue.Array -> NinaValue.Array(value.values.map(::copySequenceValueForEdit))
+    is NinaValue.Collection -> NinaValue.Collection(
+        value.type,
+        value.id,
+        value.values.map(::copySequenceValueForEdit)
+    )
+}
+
+/**
+ * Commits only editable fields from a dialog draft. Child collections stay owned by the host
+ * document so reordering or adding instructions while a dialog is open cannot be overwritten.
+ */
+fun applySequenceNodeEdit(root: NinaNode, draft: NinaNode): Boolean {
+    val id = draft.id ?: return false
+    val target = findSequenceNode(root, id) ?: return false
+    fun applyFields(real: NinaNode, edited: NinaNode) {
+        edited.fields.forEach { (key, value) ->
+            if (key !in setOf("Items", "Conditions", "Triggers")) {
+                real.fields[key] = value
+            }
+        }
+        for (field in listOf("Items", "Conditions", "Triggers")) {
+            val editedChildren = edited.collectionNodes(field)
+            if (editedChildren.isEmpty()) continue
+            val realChildren = real.collectionNodes(field)
+            editedChildren.forEach { editedChild ->
+                val childId = editedChild.id ?: return@forEach
+                realChildren.firstOrNull { it.id == childId }?.let { realChild ->
+                    applyFields(realChild, editedChild)
+                }
+            }
+        }
+    }
+    applyFields(target, draft)
+    return true
+}
+
+/**
+ * Updates the optional SwitchFilter child of SmartExposure without changing the
+ * NINA JSON schema. A null filter removes that optional step so the exposure uses
+ * the optical path as-is.
+ */
+fun smartExposureFilterNode(node: NinaNode): NinaNode? {
+    if (node.className != "SmartExposure") return null
+    val children = node.childItems()
+    val switchIndices = children.indices.filter { children[it].className == "SwitchFilter" }
+    if (switchIndices.size != 1) return null
+    val switchIndex = switchIndices.single()
+    val exposureIndex = children.indexOfFirst {
+        it.className == "TakeExposure" || it.className == "TakeSubframeExposure"
+    }
+    return if (switchIndex == 0 && exposureIndex == 1) children[switchIndex] else null
+}
+
+fun setSmartExposureFilter(root: NinaNode, id: String, filterName: String?): Boolean {
+    val node = findSequenceNode(root, id) ?: return false
+    if (node.className != "SmartExposure") return false
+    val items = node.fields["Items"] as? NinaValue.Collection ?: return false
+    val hasAnySwitch = items.values.any {
+        (it as? NinaValue.Obj)?.node?.className == "SwitchFilter"
+    }
+    val standardSwitch = smartExposureFilterNode(node)
+    if (filterName.isNullOrBlank()) {
+        if (hasAnySwitch && standardSwitch == null) return false
+        node.fields["Items"] = items.copy(
+            values = items.values.filterNot { value ->
+                val child = (value as? NinaValue.Obj)?.node
+                child != null && child === standardSwitch
+            }
+        )
+        return true
+    }
+    if (hasAnySwitch && standardSwitch == null) return false
+    if (standardSwitch != null) {
+        val switch = standardSwitch
+        switch.fields["ComboBoxText"] = NinaValue.Text(filterName)
+        ((switch.fields["Filter"] as? NinaValue.Obj)?.node)?.let { filter ->
+            filter.fields["_name"] = NinaValue.Text(filterName)
+        }
+        return true
+    }
+    val first = node.childItems().firstOrNull()
+    if (first?.className !in setOf("TakeExposure", "TakeSubframeExposure")) return false
+    val switch = SequenceCatalog.create("SwitchFilter")
+    switch.fields["ComboBoxText"] = NinaValue.Text(filterName)
+    switch.fields["Parent"] = NinaValue.Ref(id)
+    node.fields["Items"] = items.copy(values = listOf(NinaValue.Obj(switch)) + items.values)
+    return true
+}
+
+fun addSequenceNode(
+    root: NinaNode,
+    parentId: String,
+    catalogId: String,
+    currentFilterOnly: Boolean = false
+): Boolean {
     val parent = findSequenceNode(root, parentId) ?: return false
     val entry = catalogEntry(catalogId) ?: return false
     if (!sequenceAcceptsSlot(parent, entry.slot)) return false
@@ -465,7 +577,7 @@ fun addSequenceNode(root: NinaNode, parentId: String, catalogId: String): Boolea
         SequenceSlot.Condition -> "Conditions"
         SequenceSlot.Item -> "Items"
     }
-    val child = createCatalogNode(entry)
+    val child = createCatalogNode(entry, currentFilterOnly)
     child.fields["Parent"] = NinaValue.Ref(parentId)
     val collection = ensureCollection(parent, field, entry.slot)
     parent.fields[field] = collection.copy(values = collection.values + NinaValue.Obj(child))
@@ -625,7 +737,10 @@ private fun findSlot(root: NinaNode, id: String): NodeSlot? {
     return null
 }
 
-private fun createCatalogNode(entry: SequenceCatalogEntry): NinaNode = SequenceCatalog.create(entry.id)
+private fun createCatalogNode(
+    entry: SequenceCatalogEntry,
+    currentFilterOnly: Boolean
+): NinaNode = SequenceCatalog.create(entry.id, currentFilterOnly)
 
 private fun ensureCollection(parent: NinaNode, field: String, slot: SequenceSlot): NinaValue.Collection {
     val existing = parent.fields[field] as? NinaValue.Collection

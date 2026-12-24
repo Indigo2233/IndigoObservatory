@@ -3,8 +3,13 @@
 package com.indigo.mobileobservatory.ui.screens
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material3.*
@@ -37,58 +42,57 @@ fun SequenceDisclosure(title: String, summary: String = "", content: @Composable
 }
 
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 fun SimpleEditor(
     draft: SimpleSequenceDraft,
     enabled: Boolean,
     rotatorConnected: Boolean,
+    filterWheelConnected: Boolean = true,
     skyTarget: SequenceSkyTarget? = null,
     filterNames: List<String> = emptyList(),
     onChange: (SimpleSequenceDraft) -> Unit
 ) {
-    OutlinedTextField(
-        value = draft.title,
-        onValueChange = { onChange(draft.copy(title = it)) },
-        enabled = enabled,
-        label = { Text(stringResource(Res.string.sequence_target_name)) },
-        modifier = Modifier.fillMaxWidth().testTag("sequence-title")
-    )
-    skyTarget?.let { sky ->
-        TextButton(onClick = {
-            onChange(draft.copy(title = sky.name, raHours = sky.raHours,
-                decDegrees = sky.decDeg, positionAngleDeg = sky.positionAngleDeg))
-        }, enabled = enabled && draft.targets.isEmpty()) {
-            Text(stringResource(Res.string.sequence_from_star_map, sky.name))
+    var targetEditorOpen by remember { mutableStateOf(false) }
+    var editingRowIndex by remember { mutableStateOf<Int?>(null) }
+    var editingRowSnapshot by remember { mutableStateOf<SimpleExposureRow?>(null) }
+    var expandedRows by remember { mutableStateOf<Set<Int>>(emptySet()) }
+    Card(
+        modifier = Modifier.fillMaxWidth().testTag("sequence-title").clickable {
+            targetEditorOpen = true
         }
-    }
-    SequenceDisclosure(stringResource(Res.string.seq_coordinates),
-        if (draft.slewBefore || draft.centerBefore) stringResource(Res.string.sequence_sky_target_summary,
-            formatDecimal(draft.raHours, 4), formatDecimal(draft.decDegrees, 3),
-            formatDecimal(draft.positionAngleDeg, 1)) else "") {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            DecimalInputField(
-                value = draft.raHours,
-                onValueChange = { onChange(draft.copy(raHours = it)) },
-                enabled = enabled,
-                label = { Text("RA") },
-                modifier = Modifier.weight(1f)
-            )
-            DecimalInputField(
-                value = draft.decDegrees,
-                onValueChange = { onChange(draft.copy(decDegrees = it)) },
-                enabled = enabled,
-                label = { Text("Dec") },
-                modifier = Modifier.weight(1f)
-            )
-            if (rotatorConnected || draft.rotateBefore) {
-                DecimalInputField(
-                    value = draft.positionAngleDeg,
-                    onValueChange = { onChange(draft.copy(positionAngleDeg = it)) },
-                    enabled = enabled,
-                    label = { Text(stringResource(Res.string.sequence_position_angle)) },
-                    modifier = Modifier.weight(1f)
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    draft.title.ifBlank { stringResource(Res.string.sequence_target_name) },
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1
+                )
+                Text(
+                    "${formatDecimal(draft.raHours, 4)} h  ${formatDecimal(draft.decDegrees, 3)}°  J2000",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+            Icon(Icons.Default.Edit, contentDescription = stringResource(Res.string.sequence_edit))
         }
+    }
+    if (targetEditorOpen) {
+        SimpleTargetDialog(
+            initial = draft,
+            enabled = enabled,
+            rotatorConnected = rotatorConnected,
+            skyTarget = skyTarget,
+            onApply = {
+                onChange(it)
+                targetEditorOpen = false
+            },
+            onDismiss = { targetEditorOpen = false }
+        )
     }
     if (draft.targets.isNotEmpty()) {
         SequenceDisclosure(stringResource(Res.string.sequence_mosaic_panel_summary,
@@ -177,94 +181,149 @@ fun SimpleEditor(
     }
     draft.rows.forEachIndexed { index, row ->
         Card(Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    DecimalInputField(
-                        value = row.exposureSeconds,
-                        onValueChange = { updateRow(draft, index, row.copy(exposureSeconds = it), onChange) },
-                        enabled = enabled && row.enabled,
-                        label = { Text(stringResource(Res.string.sequence_exposure)) },
-                        modifier = Modifier.weight(1f)
-                    )
-                    IntegerInputField(
-                        value = row.count,
-                        onValueChange = { updateRow(draft, index, row.copy(count = it), onChange) },
-                        enabled = enabled && row.enabled,
-                        label = { Text(stringResource(Res.string.sequence_count)) },
-                        modifier = Modifier.weight(1f)
-                    )
+            val expanded = index in expandedRows
+            val filterLabel = if (!filterWheelConnected) {
+                row.filterName?.takeIf(String::isNotBlank)?.let {
+                    "$it · ${stringResource(Res.string.sequence_filter_wheel_required)}"
+                } ?: stringResource(Res.string.sequence_current_filter)
+            } else row.filterName?.takeIf(String::isNotBlank)
+                ?: stringResource(Res.string.sequence_current_filter)
+            val summary = listOfNotNull(
+                filterLabel,
+                "${row.count} × ${simpleNumber(row.exposureSeconds)} s",
+                row.imageType.takeUnless { it == "LIGHT" },
+                stringResource(Res.string.sequence_disabled).takeUnless { row.enabled }
+            ).joinToString(" · ")
+            Column(Modifier.fillMaxWidth()) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = {
+                        expandedRows = if (expanded) expandedRows - index else expandedRows + index
+                    }) {
+                        Icon(
+                            if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = stringResource(
+                                if (expanded) Res.string.seq_collapse else Res.string.seq_expand
+                            )
+                        )
+                    }
+                    Column(
+                        Modifier.weight(1f).clickable {
+                            editingRowSnapshot = row
+                            editingRowIndex = index
+                        }
+                    ) {
+                        Text(
+                            stringResource(Res.string.seq_exposure_options, index + 1),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = if (row.enabled) MaterialTheme.colorScheme.onSurface
+                            else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            summary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (!filterWheelConnected && !row.filterName.isNullOrBlank())
+                                MaterialTheme.colorScheme.error
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2
+                        )
+                    }
+                    IconButton(onClick = {
+                        editingRowSnapshot = row
+                        editingRowIndex = index
+                    }) {
+                        Icon(Icons.Default.Edit, contentDescription = stringResource(Res.string.sequence_edit))
+                    }
                 }
-                val rowSummary = listOfNotNull(
-                    row.filterName, row.imageType.takeUnless { it == "LIGHT" },
-                    stringResource(Res.string.sequence_disabled).takeUnless { row.enabled },
-                    "Bin ${row.binX}×${row.binY}".takeUnless { row.binX == 1 && row.binY == 1 }
-                ).joinToString(" · ")
-                SequenceDisclosure(stringResource(Res.string.seq_exposure_options, index + 1), rowSummary) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = row.enabled,
-                            onClick = {
-                                if (enabled) updateRow(draft, index, row.copy(enabled = !row.enabled), onChange)
-                            },
-                            enabled = enabled,
-                            label = {
-                                Text(stringResource(if (row.enabled) Res.string.sequence_enabled else Res.string.sequence_disabled))
+                if (expanded) {
+                    FlowRow(
+                        Modifier.fillMaxWidth().padding(start = 8.dp, bottom = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        TextButton(onClick = {
+                            if (enabled) updateRow(draft, index, row.copy(enabled = !row.enabled), onChange)
+                        }, enabled = enabled) {
+                            Text(
+                                stringResource(
+                                    if (row.enabled) Res.string.sequence_disable
+                                    else Res.string.sequence_enable
+                                )
+                            )
+                        }
+                        TextButton(onClick = {
+                            if (enabled) {
+                                val rows = draft.rows.toMutableList()
+                                rows.add(index + 1, row)
+                                onChange(draft.copy(rows = rows))
                             }
-                        )
-                        TextButton(
-                            onClick = {
+                        }, enabled = enabled) {
+                            Text(stringResource(Res.string.sequence_copy))
+                        }
+                        TextButton(onClick = {
+                            if (enabled && index > 0) {
+                                val rows = draft.rows.toMutableList()
+                                val item = rows.removeAt(index)
+                                rows.add(index - 1, item)
+                                onChange(draft.copy(rows = rows))
+                                expandedRows = emptySet()
+                            }
+                        }, enabled = enabled && index > 0) {
+                            Text(stringResource(Res.string.sequence_move_up))
+                        }
+                        TextButton(onClick = {
+                            if (enabled && index < draft.rows.lastIndex) {
+                                val rows = draft.rows.toMutableList()
+                                val item = rows.removeAt(index)
+                                rows.add(index + 1, item)
+                                onChange(draft.copy(rows = rows))
+                                expandedRows = emptySet()
+                            }
+                        }, enabled = enabled && index < draft.rows.lastIndex) {
+                            Text(stringResource(Res.string.sequence_move_down))
+                        }
+                        TextButton(onClick = {
+                            if (enabled) {
                                 onChange(draft.copy(rows = draft.rows.filterIndexed { rowIndex, _ -> rowIndex != index }))
-                            },
-                            enabled = enabled
-                        ) { Text(stringResource(Res.string.sequence_remove)) }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SimpleChoiceField(
-                            value = row.filterName.orEmpty(),
-                            options = listOf("", row.filterName.orEmpty()) + filterNames,
-                            optionLabel = { it.ifBlank { stringResource(Res.string.sequence_camera_default) } },
-                            onSelect = { updateRow(draft, index, row.copy(filterName = it.ifBlank { null }), onChange) },
-                            enabled = enabled && row.enabled,
-                            label = stringResource(Res.string.sequence_filter),
-                            modifier = Modifier.weight(1f)
-                        )
-                        SimpleChoiceField(
-                            value = row.imageType,
-                            options = listOf("LIGHT", "FLAT", "DARK", "BIAS", "SNAPSHOT"),
-                            onSelect = { updateRow(draft, index, row.copy(imageType = it), onChange) },
-                            enabled = enabled && row.enabled,
-                            label = stringResource(Res.string.sequence_image_type),
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    IntegerInputField(
-                        value = row.binX,
-                        onValueChange = {
-                            val bin = it.coerceAtLeast(1)
-                            updateRow(draft, index, row.copy(binX = bin, binY = bin), onChange)
-                        },
-                        enabled = enabled && row.enabled,
-                        label = { Text(stringResource(Res.string.sequence_binning)) },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OptionalIntegerInputField(
-                            value = row.gain.takeIf { it >= 0 },
-                            onValueChange = { updateRow(draft, index, row.copy(gain = it ?: -1), onChange) },
-                            enabled = enabled && row.enabled,
-                            label = { Text(stringResource(Res.string.gain)) },
-                            modifier = Modifier.weight(1f)
-                        )
-                        OptionalIntegerInputField(
-                            value = row.offset.takeIf { it >= 0 },
-                            onValueChange = { updateRow(draft, index, row.copy(offset = it ?: -1), onChange) },
-                            enabled = enabled && row.enabled,
-                            label = { Text(stringResource(Res.string.sequence_offset)) },
-                            modifier = Modifier.weight(1f)
-                        )
+                                expandedRows = emptySet()
+                            }
+                        }, enabled = enabled) {
+                            Icon(Icons.Default.Delete, contentDescription = null)
+                            Text(stringResource(Res.string.sequence_remove))
+                        }
                     }
                 }
             }
+        }
+    }
+    val editIndex = editingRowIndex
+    val editSnapshot = editingRowSnapshot
+    if (editIndex != null && editSnapshot != null) {
+        val currentRow = draft.rows.getOrNull(editIndex)
+        if (currentRow == null) {
+            LaunchedEffect(editIndex) {
+                editingRowIndex = null
+                editingRowSnapshot = null
+            }
+        } else {
+            SimpleRowDialog(
+                index = editIndex,
+                initial = editSnapshot,
+                current = currentRow,
+                enabled = enabled,
+                filterWheelConnected = filterWheelConnected,
+                filterNames = filterNames,
+                onApply = { next ->
+                    updateRow(draft, editIndex, next, onChange)
+                    editingRowIndex = null
+                    editingRowSnapshot = null
+                },
+                onDismiss = {
+                    editingRowIndex = null
+                    editingRowSnapshot = null
+                }
+            )
         }
     }
     TextButton(onClick = {
@@ -342,6 +401,229 @@ fun SimpleEditor(
         ToggleLine(stringResource(Res.string.sequence_end_home), draft.endGoHome, enabled) { onChange(draft.copy(endGoHome = it)) }
         ToggleLine(stringResource(Res.string.sequence_end_cover), draft.endCloseCover, enabled) { onChange(draft.copy(endCloseCover = it)) }
     }
+}
+
+@Composable
+private fun SimpleTargetDialog(
+    initial: SimpleSequenceDraft,
+    enabled: Boolean,
+    rotatorConnected: Boolean,
+    skyTarget: SequenceSkyTarget?,
+    onApply: (SimpleSequenceDraft) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var snapshot by remember { mutableStateOf(initial) }
+    var edited by remember { mutableStateOf(initial) }
+    val conflict = initial != snapshot
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(Res.string.seq_coordinates)) },
+        text = {
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = edited.title,
+                    onValueChange = { edited = edited.copy(title = it) },
+                    enabled = enabled,
+                    label = { Text(stringResource(Res.string.sequence_target_name)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (skyTarget != null) {
+                    TextButton(
+                        onClick = {
+                            edited = edited.copy(
+                                title = skyTarget.name,
+                                raHours = skyTarget.raHours,
+                                decDegrees = skyTarget.decDeg,
+                                positionAngleDeg = skyTarget.positionAngleDeg
+                            )
+                        },
+                        enabled = enabled && edited.targets.isEmpty(),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(stringResource(Res.string.sequence_from_star_map, skyTarget.name))
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    DecimalInputField(
+                        value = edited.raHours,
+                        onValueChange = { edited = edited.copy(raHours = it) },
+                        enabled = enabled,
+                        label = { Text("RA (h)") },
+                        modifier = Modifier.weight(1f)
+                    )
+                    DecimalInputField(
+                        value = edited.decDegrees,
+                        onValueChange = { edited = edited.copy(decDegrees = it) },
+                        enabled = enabled,
+                        label = { Text("Dec (°)") },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                if (rotatorConnected || edited.rotateBefore) {
+                    DecimalInputField(
+                        value = edited.positionAngleDeg,
+                        onValueChange = { edited = edited.copy(positionAngleDeg = it) },
+                        enabled = enabled,
+                        label = { Text(stringResource(Res.string.sequence_position_angle)) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                if (conflict) {
+                    Text(
+                        stringResource(Res.string.sequence_dialog_stale),
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    TextButton(onClick = {
+                        snapshot = initial
+                        edited = initial
+                    }) {
+                        Text(stringResource(Res.string.sequence_reload_latest))
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onApply(edited) },
+                enabled = enabled && !conflict && edited.title.isNotBlank()
+            ) { Text(stringResource(Res.string.sequence_tree_apply)) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(Res.string.cancel)) }
+        }
+    )
+}
+
+@Composable
+private fun SimpleRowDialog(
+    index: Int,
+    initial: SimpleExposureRow,
+    current: SimpleExposureRow,
+    enabled: Boolean,
+    filterWheelConnected: Boolean,
+    filterNames: List<String>,
+    onApply: (SimpleExposureRow) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var snapshot by remember { mutableStateOf(initial) }
+    var edited by remember { mutableStateOf(initial) }
+    val conflict = current != snapshot
+    val filterOptions = if (filterWheelConnected) {
+        (listOf("") + filterNames).distinct()
+    } else {
+        listOf("")
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(Res.string.seq_exposure_options, index + 1)) },
+        text = {
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (!filterWheelConnected && !edited.filterName.isNullOrBlank()) {
+                    Text(
+                        stringResource(Res.string.sequence_filter_wheel_missing_detail, edited.filterName.orEmpty()),
+                        color = MaterialTheme.colorScheme.error
+                    )
+                    TextButton(
+                        onClick = { edited = edited.copy(filterName = null) },
+                        enabled = enabled
+                    ) {
+                        Text(stringResource(Res.string.sequence_use_current_filter))
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SimpleChoiceField(
+                        value = edited.filterName.orEmpty(),
+                        options = filterOptions,
+                        optionLabel = { it.ifBlank { stringResource(Res.string.sequence_current_filter) } },
+                        onSelect = { edited = edited.copy(filterName = it.ifBlank { null }) },
+                        enabled = enabled && edited.enabled,
+                        label = stringResource(Res.string.sequence_filter),
+                        modifier = Modifier.weight(1f)
+                    )
+                    SimpleChoiceField(
+                        value = edited.imageType,
+                        options = listOf("LIGHT", "FLAT", "DARK", "BIAS", "SNAPSHOT"),
+                        onSelect = { edited = edited.copy(imageType = it) },
+                        enabled = enabled && edited.enabled,
+                        label = stringResource(Res.string.sequence_image_type),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    DecimalInputField(
+                        value = edited.exposureSeconds,
+                        onValueChange = { edited = edited.copy(exposureSeconds = it) },
+                        enabled = enabled && edited.enabled,
+                        label = { Text(stringResource(Res.string.sequence_exposure)) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    IntegerInputField(
+                        value = edited.count,
+                        onValueChange = { edited = edited.copy(count = it.coerceAtLeast(1)) },
+                        enabled = enabled && edited.enabled,
+                        label = { Text(stringResource(Res.string.sequence_count)) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                IntegerInputField(
+                    value = edited.binX,
+                    onValueChange = {
+                        val bin = it.coerceAtLeast(1)
+                        edited = edited.copy(binX = bin, binY = bin)
+                    },
+                    enabled = enabled && edited.enabled,
+                    label = { Text(stringResource(Res.string.sequence_binning)) },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OptionalIntegerInputField(
+                        value = edited.gain.takeIf { it >= 0 },
+                        onValueChange = { edited = edited.copy(gain = it ?: -1) },
+                        enabled = enabled && edited.enabled,
+                        label = { Text(stringResource(Res.string.gain)) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    OptionalIntegerInputField(
+                        value = edited.offset.takeIf { it >= 0 },
+                        onValueChange = { edited = edited.copy(offset = it ?: -1) },
+                        enabled = enabled && edited.enabled,
+                        label = { Text(stringResource(Res.string.sequence_offset)) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                if (conflict) {
+                    Text(
+                        stringResource(Res.string.sequence_dialog_stale),
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    TextButton(onClick = {
+                        snapshot = current
+                        edited = current
+                    }) {
+                        Text(stringResource(Res.string.sequence_reload_latest))
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onApply(edited) },
+                enabled = enabled && !conflict && edited.exposureSeconds > 0.0 && edited.count >= 1
+            ) { Text(stringResource(Res.string.sequence_tree_apply)) }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(Res.string.cancel)) }
+        }
+    )
 }
 
 @Composable
@@ -479,7 +761,8 @@ private fun SimpleChoiceField(
     ) {
         OutlinedTextField(
             value = value,
-            onValueChange = onSelect,
+            onValueChange = {},
+            readOnly = true,
             enabled = enabled,
             label = { Text(label) },
             placeholder = {

@@ -101,7 +101,8 @@ fun ObservatoryStarMapScreen(
     exposure: com.indigo.mobileobservatory.ui.model.ObservatoryExposureFrame? = null,
     platform: StarMapPlatform? = null,
     optics: StarMapConnectedOptics = StarMapConnectedOptics(),
-    horizonProfileJson: String? = null
+    horizonProfileJson: String? = null,
+    uiSessionKey: String? = null
 ) {
     var showHorizon by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(true) }
     val controls = StarMapHorizonControls(
@@ -117,7 +118,8 @@ fun ObservatoryStarMapScreen(
                 exposure = exposure,
                 platform = platform,
                 optics = optics,
-                horizonProfileJson = horizonProfileJson
+                horizonProfileJson = horizonProfileJson,
+                uiSessionKey = uiSessionKey
             )
         }
     }
@@ -130,8 +132,13 @@ private fun ObservatoryStarMapContent(
     exposure: com.indigo.mobileobservatory.ui.model.ObservatoryExposureFrame? = null,
     platform: StarMapPlatform? = null,
     optics: StarMapConnectedOptics = StarMapConnectedOptics(),
-    horizonProfileJson: String? = null
+    horizonProfileJson: String? = null,
+    uiSessionKey: String? = null
 ) {
+    val baseSessionUiKey = uiSessionKey ?: observatoryUiSessionKey(state)
+    val sessionUiKey = if (exposure != null) "$baseSessionUiKey|solved-framing" else baseSessionUiKey
+    val restoredMap = remember(sessionUiKey) { StarMapUiSessionStore.load(sessionUiKey) }
+    var initialSavedView by remember(sessionUiKey) { mutableStateOf(restoredMap.view) }
     val mount = state.mount
     val catalog = state.targets.catalog
     val starMapType = stringResource(Res.string.observatory_sky_title)
@@ -171,13 +178,22 @@ private fun ObservatoryStarMapContent(
     val resolvedOptics = remember(state.camera, state.plateSolve.hints, optics, connectedSensorName) {
         optics.withSessionGeometry(state.camera, state.plateSolve.hints, connectedSensorName)
     }
-    var selectedTarget by remember { mutableStateOf(state.targets.selected) }
-    var interaction by remember {
-        mutableStateOf(StarMapInteractionState(targetCardVisible = exposure == null && state.targets.selected != null))
+    var selectedTarget by remember(sessionUiKey) {
+        mutableStateOf(restoredMap.selectedTarget ?: state.targets.selected)
+    }
+    var selectedByUi by remember(sessionUiKey) { mutableStateOf(restoredMap.selectedByUi) }
+    var interaction by remember(sessionUiKey, exposure) {
+        mutableStateOf(
+            if (restoredMap.interaction.hasInformationLayer) restoredMap.interaction
+            else StarMapInteractionState(
+                targetCardVisible = exposure == null &&
+                    (restoredMap.selectedTarget ?: state.targets.selected) != null
+            )
+        )
     }
     var showPicker by remember { mutableStateOf(false) }
     var searchDialogVisible by remember { mutableStateOf(false) }
-    var searchQuery by remember { mutableStateOf("") }
+    var searchQuery by remember(sessionUiKey) { mutableStateOf(restoredMap.searchQuery) }
     var focusRequest by remember { mutableIntStateOf(0) }
     var mountFocusRequest by remember { mutableIntStateOf(0) }
     var mapReloadKey by remember { mutableIntStateOf(0) }
@@ -185,10 +201,10 @@ private fun ObservatoryStarMapContent(
     var precisionTolerance by remember(resolvedPlatform) {
         mutableStateOf(StarMapPrecisionTolerance.initialText(resolvedPlatform))
     }
-    var skyStyle by remember { mutableStateOf(ObservatorySkyStyle()) }
-    var atmosphereVisible by remember { mutableStateOf(false) }
-    var landscapeVisible by remember { mutableStateOf(false) }
-    var overlaysLocked by remember { mutableStateOf(false) }
+    var skyStyle by remember(sessionUiKey) { mutableStateOf(restoredMap.skyStyle) }
+    var atmosphereVisible by remember(sessionUiKey) { mutableStateOf(restoredMap.atmosphereVisible) }
+    var landscapeVisible by remember(sessionUiKey) { mutableStateOf(restoredMap.landscapeVisible) }
+    var overlaysLocked by remember(sessionUiKey) { mutableStateOf(restoredMap.overlaysLocked) }
     var hudPointerActive by remember { mutableStateOf(false) }
     var gotoConfirmation by remember { mutableStateOf<ObservatoryTargetUi?>(null) }
     var syncConfirmation by remember { mutableStateOf<ObservatoryTargetUi?>(null) }
@@ -373,10 +389,61 @@ private fun ObservatoryStarMapContent(
         )
     }
 
-    LaunchedEffect(state.targets.selected?.id, state.targets.selected?.name) {
+    LaunchedEffect(
+        sessionUiKey,
+        selectedTarget,
+        selectedByUi,
+        interaction,
+        searchQuery,
+        skyStyle,
+        atmosphereVisible,
+        landscapeVisible,
+        overlaysLocked
+    ) {
+        StarMapUiSessionStore.save(
+            sessionUiKey,
+            StarMapRestoredState(
+                selectedTarget = selectedTarget,
+                selectedByUi = selectedByUi,
+                interaction = interaction,
+                searchQuery = searchQuery,
+                skyStyle = skyStyle,
+                atmosphereVisible = atmosphereVisible,
+                landscapeVisible = landscapeVisible,
+                overlaysLocked = overlaysLocked
+            )
+        )
+    }
+    LaunchedEffect(
+        state.targets.selected?.id,
+        state.targets.selected?.name,
+        state.targets.selected?.raHours,
+        state.targets.selected?.decDegrees,
+        state.targets.selected?.frame,
+        state.targets.selected?.hasPosition
+    ) {
         val incoming = state.targets.selected ?: return@LaunchedEffect
-        if (selectedTarget?.id != incoming.id || selectedTarget?.name != incoming.name) {
+        fun normalized(value: String) = value.lowercase().filter { it.isLetterOrDigit() }
+        val current = selectedTarget
+        val sameUiTarget = selectedByUi && current != null &&
+            listOf(
+                normalized(current.name),
+                normalized(current.id.removePrefix("sky:"))
+            ).filter(String::isNotEmpty).any { key ->
+                listOf(incoming.name, incoming.id).plus(incoming.aliases)
+                    .any { candidate -> normalized(candidate) == key }
+            }
+        if (sameUiTarget) {
+            return@LaunchedEffect
+        }
+        if (selectedTarget?.id != incoming.id ||
+            selectedTarget?.name != incoming.name ||
+            selectedTarget?.raHours != incoming.raHours ||
+            selectedTarget?.decDegrees != incoming.decDegrees ||
+            selectedTarget?.frame != incoming.frame
+        ) {
             selectedTarget = incoming
+            selectedByUi = false
             interaction = interaction.selectTarget()
             focusRequest += 1
         }
@@ -400,6 +467,9 @@ private fun ObservatoryStarMapContent(
         (!mount.busy || mount.manualMotion || mount.manualDirection != null)
     val canHome = state.canControl && mount.connected && mount.canHome && !mount.busy
     val followAvailable = mountConnectedWithPosition(mount)
+    val effectiveFollowMount = followMount && followAvailable
+    val effectivePhoneFollow = followPhone &&
+        resolvedPlatform.supportsOrientationSensor && !phoneFollowFailed
     val tolerance = StarMapPrecisionTolerance.currentArcmin(precisionTolerance)
     val slewRate = remember(mount.slewRate) { MountSlewRate.fromStoredName(mount.slewRate) }
     val motionState = mount.toMountMotionState()
@@ -597,8 +667,11 @@ private fun ObservatoryStarMapContent(
             results = searchResults.map { it.toStarMapSearchItem() },
             onSelect = { item ->
                 catalog.firstOrNull { it.id == item.id }?.let { target ->
+                    val nextInteraction = interaction.selectTarget()
                     selectedTarget = target
-                    interaction = interaction.selectTarget()
+                    selectedByUi = true
+                    interaction = nextInteraction
+                    StarMapUiSessionStore.selectTarget(sessionUiKey, target, nextInteraction)
                     focusRequest += 1
                     actions.mount.selectTarget(target)
                 }
@@ -707,15 +780,16 @@ private fun ObservatoryStarMapContent(
                     horizonProfileJson = horizonProfileJson,
                     showHorizonProfile = horizonProfileJson != null && LocalStarMapHorizonControls.current.showCustomHorizon,
                     timeEpochMillis = starMapEpochMillis,
-                    followMount = followMount,
+                    followMount = effectiveFollowMount,
                     mountFocusRequest = mountFocusRequest,
+                    savedView = initialSavedView.takeIf { exposure == null },
                     cutouts = cuts,
                     visible = !dialogsVisible,
                     focusRequest = focusRequest,
                     exposure = exposure,
                     onlineSurveyEnabled = onlineDssEnabled,
                     overlayRequest = overlayRequest,
-                    phoneFollow = followPhone,
+                    phoneFollow = effectivePhoneFollow,
                     phoneOrientation = phoneOrientation,
                     onBlankTap = {
                         if (!overlaysVisible) {
@@ -731,6 +805,11 @@ private fun ObservatoryStarMapContent(
                         followPhone = enabled && resolvedPlatform.supportsOrientationSensor
                         if (!followPhone) resolvedPlatform.stopOrientationFollow()
                     },
+                    onViewChanged = if (exposure == null) {
+                        { view -> StarMapUiSessionStore.updateView(sessionUiKey, view) }
+                    } else {
+                        {}
+                    },
                     onSelection = { selection ->
                         val target = ObservatoryTargetUi(
                             id = "sky:${selection.name}",
@@ -744,8 +823,11 @@ private fun ObservatoryStarMapContent(
                                 .distinct(),
                             frame = selection.frame
                         )
+                        val nextInteraction = interaction.selectTarget()
                         selectedTarget = target
-                        interaction = interaction.selectTarget()
+                        selectedByUi = true
+                        interaction = nextInteraction
+                        StarMapUiSessionStore.selectTarget(sessionUiKey, target, nextInteraction)
                         actions.mount.selectTarget(target)
                     },
                     modifier = mapModifier.testTag("stellarium-map")
@@ -848,6 +930,7 @@ private fun ObservatoryStarMapContent(
                 wakeHud()
             },
             onReloadMap = {
+                initialSavedView = StarMapUiSessionStore.load(sessionUiKey).view
                 mapReloadKey += 1
                 wakeHud()
             },
@@ -1158,16 +1241,22 @@ private fun ObservatoryStarMapContent(
             selectedId = selectedTarget?.id,
             showSequenceActions = state.canAddTargetToSequence,
             onGuideTo = { target ->
+                val nextInteraction = interaction.selectTarget()
                 selectedTarget = target
-                interaction = interaction.selectTarget()
+                selectedByUi = true
+                interaction = nextInteraction
+                StarMapUiSessionStore.selectTarget(sessionUiKey, target, nextInteraction)
                 focusRequest += 1
                 actions.mount.selectTarget(target)
                 showPicker = false
                 actions.navigation.openPushTo()
             },
             onSelect = { target ->
+                val nextInteraction = interaction.selectTarget()
                 selectedTarget = target
-                interaction = interaction.selectTarget()
+                selectedByUi = true
+                interaction = nextInteraction
+                StarMapUiSessionStore.selectTarget(sessionUiKey, target, nextInteraction)
                 focusRequest += 1
                 actions.mount.selectTarget(target)
                 showPicker = false

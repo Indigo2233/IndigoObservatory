@@ -60,6 +60,7 @@ internal actual fun ObservatoryStellariumMapHost(
     timeEpochMillis: Long?,
     followMount: Boolean,
     mountFocusRequest: Int,
+    savedView: ObservatoryMapViewState?,
     cutouts: List<ObservatoryMapCutout>,
     visible: Boolean,
     focusRequest: Int,
@@ -71,6 +72,7 @@ internal actual fun ObservatoryStellariumMapHost(
     onBlankTap: () -> Unit,
     onFollowMountChanged: (Boolean) -> Unit,
     onPhoneFollowChanged: (Boolean) -> Unit,
+    onViewChanged: (ObservatoryMapViewState) -> Unit,
     onSelection: (ObservatorySkySelection) -> Unit,
     modifier: Modifier
 ) {
@@ -85,6 +87,9 @@ internal actual fun ObservatoryStellariumMapHost(
     val latestBlankTap = rememberUpdatedState(onBlankTap)
     val latestFollowMountChanged = rememberUpdatedState(onFollowMountChanged)
     val latestPhoneFollowChanged = rememberUpdatedState(onPhoneFollowChanged)
+    val latestViewChanged = rememberUpdatedState(onViewChanged)
+    val latestFollowMount = rememberUpdatedState(followMount)
+    val latestPhoneFollow = rememberUpdatedState(phoneFollow)
     var lastMountFocusRequest by remember { mutableStateOf(0) }
     var webView by remember { mutableStateOf<WebView?>(null) }
     val bridge = remember {
@@ -102,7 +107,10 @@ internal actual fun ObservatoryStellariumMapHost(
             },
             onBlankTap = { latestBlankTap.value() },
             onFollowMountChanged = { latestFollowMountChanged.value(it) },
-            onPhoneFollowChanged = { latestPhoneFollowChanged.value(it) }
+            onPhoneFollowChanged = { latestPhoneFollowChanged.value(it) },
+            onViewChanged = { payload ->
+                parseObservatoryMapView(payload)?.let { latestViewChanged.value(it) }
+            }
         )
     }
     val hipsCache = remember(assetsContext) { AndroidStarMapRuntime.tileCache(assetsContext) }
@@ -288,6 +296,24 @@ internal actual fun ObservatoryStellariumMapHost(
     LaunchedEffect(
         webView,
         ready.value,
+        savedView
+    ) {
+        val view = webView ?: return@LaunchedEffect
+        val saved = savedView ?: return@LaunchedEffect
+        if (!ready.value) return@LaunchedEffect
+        if (latestFollowMount.value || latestPhoneFollow.value) return@LaunchedEffect
+        view.evaluateJavascript(
+            "window.MercStarMap && (function(){" +
+                "MercStarMap.centerOnRaDec(${saved.raHours},${saved.decDegrees},0,\"${saved.frame}\");" +
+                "MercStarMap.setFovDegrees(${saved.fovDegrees},0);" +
+                "})();",
+            null
+        )
+    }
+
+    LaunchedEffect(
+        webView,
+        ready.value,
         selectedTarget?.id,
         selectedTarget?.raHours,
         selectedTarget?.decDegrees,
@@ -295,6 +321,7 @@ internal actual fun ObservatoryStellariumMapHost(
         focusRequest
     ) {
         if (!ready.value) return@LaunchedEffect
+        if (savedView != null && focusRequest == 0) return@LaunchedEffect
         val view = webView ?: return@LaunchedEffect
         if (exposure != null && focusRequest == 0) return@LaunchedEffect
         val target = selectedTarget ?: return@LaunchedEffect
@@ -411,7 +438,8 @@ private class AndroidStellariumBridge(
     private val onSelection: (String) -> Unit,
     private val onBlankTap: () -> Unit,
     private val onFollowMountChanged: (Boolean) -> Unit,
-    private val onPhoneFollowChanged: (Boolean) -> Unit
+    private val onPhoneFollowChanged: (Boolean) -> Unit,
+    private val onViewChanged: (String) -> Unit
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var lastTargetKey: String? = null
@@ -438,7 +466,9 @@ private class AndroidStellariumBridge(
     }
 
     @JavascriptInterface
-    fun onViewChanged(@Suppress("UNUSED_PARAMETER") payload: String) = Unit
+    fun onViewChanged(payload: String) {
+        mainHandler.post { onViewChanged(payload) }
+    }
 
     @JavascriptInterface
     fun onFollowMountChanged(value: String) {

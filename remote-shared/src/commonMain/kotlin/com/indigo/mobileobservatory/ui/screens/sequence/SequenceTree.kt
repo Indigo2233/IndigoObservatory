@@ -22,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DragHandle
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.SkipNext
@@ -67,6 +68,7 @@ import com.indigo.mobileobservatory.sequence.SequenceSlot
 import com.indigo.mobileobservatory.sequence.addSequenceNode
 import com.indigo.mobileobservatory.sequence.catalog.FieldKind
 import com.indigo.mobileobservatory.sequence.catalog.SequenceCatalog
+import com.indigo.mobileobservatory.sequence.childItems
 import com.indigo.mobileobservatory.sequence.collectionNodes
 import com.indigo.mobileobservatory.sequence.deleteSequenceNode
 import com.indigo.mobileobservatory.sequence.SEQUENCE_TIME_PROVIDER_IDS
@@ -80,6 +82,7 @@ import com.indigo.mobileobservatory.sequence.dsoTargetName
 import com.indigo.mobileobservatory.sequence.duplicateSequenceNode
 import com.indigo.mobileobservatory.sequence.editableFields
 import com.indigo.mobileobservatory.sequence.enableOnlyMosaicPanel
+import com.indigo.mobileobservatory.sequence.expressionNumber
 import com.indigo.mobileobservatory.sequence.formatDecDegrees
 import com.indigo.mobileobservatory.sequence.formatRaHours
 import com.indigo.mobileobservatory.sequence.intField
@@ -95,6 +98,8 @@ import com.indigo.mobileobservatory.sequence.sequenceNodeTitle
 import com.indigo.mobileobservatory.sequence.sequenceParamSummary
 import com.indigo.mobileobservatory.sequence.sequenceTimeProviderLabel
 import com.indigo.mobileobservatory.sequence.setDsoCoordinatePart
+import com.indigo.mobileobservatory.sequence.smartExposureFilterNode
+import com.indigo.mobileobservatory.sequence.textField
 import com.indigo.mobileobservatory.sequence.setSequenceDisabled
 import com.indigo.mobileobservatory.sequence.setSequenceExpanded
 import com.indigo.mobileobservatory.sequence.setSequenceField
@@ -109,6 +114,7 @@ internal data class SequenceTreeActions(
     val readAltitude: ((Double, Double, (List<Double>) -> Unit) -> Unit)? = null,
     val chartColor: Color,
     val skyTarget: SequenceSkyTarget? = null,
+    val filterWheelConnected: Boolean = true,
     val filterNames: List<String> = emptyList(),
     val pointingRaHours: Double? = null,
     val pointingDecDeg: Double? = null,
@@ -117,6 +123,9 @@ internal data class SequenceTreeActions(
     val onSelect: (String) -> Unit,
     val onAdd: (String, SequenceSlot) -> Unit,
     val onEdit: ((NinaNode) -> Boolean) -> Unit,
+    val isExpanded: (NinaNode) -> Boolean = ::sequenceExpanded,
+    val onToggleExpanded: (String) -> Unit = {},
+    val onEditDetails: (String) -> Unit = {},
     val onApplySkyTarget: (String) -> Unit = {},
     val onApplyPointing: (String) -> Unit = {},
     val onSaveTemplate: (String) -> Unit = {},
@@ -259,7 +268,7 @@ private fun NodeList(
 @Composable
 private fun NestedSet(node: NinaNode, depth: Int, actions: SequenceTreeActions) {
     val id = node.id
-    val expanded = sequenceExpanded(node)
+    val expanded = actions.isExpanded(node)
     Column(
         Modifier
             .fillMaxWidth()
@@ -286,11 +295,16 @@ private fun NestedSet(node: NinaNode, depth: Int, actions: SequenceTreeActions) 
 @Composable
 private fun TargetBlock(target: NinaNode, depth: Int, actions: SequenceTreeActions) {
     val id = target.id
-    val expanded = sequenceExpanded(target)
+    val expanded = actions.isExpanded(target)
     val name = dsoTargetName(target) ?: sequenceNodeTitle(target, actions.chinese)
     val ra = dsoRaHours(target)
     val dec = dsoDecDegrees(target)
-    val positionAngle = dsoPositionAngle(target)
+    val coordinateSummary = buildString {
+        if (ra != null) append(formatRaHours(ra)) else append("—")
+        append("  ")
+        if (dec != null) append(formatDecDegrees(dec))
+        if (ra != null && dec != null) append("  ·  J2000")
+    }
     Column(
         Modifier
             .fillMaxWidth()
@@ -300,42 +314,16 @@ private fun TargetBlock(target: NinaNode, depth: Int, actions: SequenceTreeActio
             .padding(start = 12.dp, top = 4.dp, bottom = 4.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-            InstructionRow(target, "Items", actions, showFields = false, showFold = true)
-            Text(
-                buildString {
-                    append(name)
-                    if (ra != null) append("  |  ${formatRaHours(ra)}")
-                    if (dec != null) append("  |  ${formatDecDegrees(dec)}")
-                    if (positionAngle != null) append("  |  ${positionAngle}°")
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.outline
+            InstructionRow(
+                node = target,
+                field = "Items",
+                actions = actions,
+                showFields = false,
+                showFold = true,
+                customTitle = name,
+                customSummary = coordinateSummary
             )
             if (expanded && id != null) {
-                FieldEditor(target, SequenceEditField("TargetName", "目标名", "Target name"), actions)
-                CoordinateHmsEditor(target, id, actions)
-                FieldEditor(target, SequenceEditField("PositionAngle", "位置角", "Position angle"), actions)
-                val sky = actions.skyTarget
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(
-                        onClick = { actions.onApplySkyTarget(id) },
-                        enabled = actions.enabled && sky != null
-                    ) {
-                        Text(
-                            if (sky == null) {
-                                stringResource(Res.string.sequence_from_star_map_empty)
-                            } else {
-                                stringResource(Res.string.sequence_from_star_map, sky.name)
-                            }
-                        )
-                    }
-                    TextButton(
-                        onClick = { actions.onApplyPointing(id) },
-                        enabled = actions.enabled && actions.pointingRaHours != null && actions.pointingDecDeg != null
-                    ) {
-                        Text(stringResource(Res.string.sequence_from_pointing))
-                    }
-                }
                 val exposures = dsoExposureSummary(target)
                 if (exposures.isNotEmpty()) {
                     Text(stringResource(Res.string.sequence_exposure_summary), style = MaterialTheme.typography.labelLarge)
@@ -381,6 +369,77 @@ private fun TargetBlock(target: NinaNode, depth: Int, actions: SequenceTreeActio
     }
 }
 
+internal fun sequenceNodeSummary(node: NinaNode, actions: SequenceTreeActions): String {
+    val chinese = actions.chinese
+    if (node.className == "SmartExposure" || node.className == "TakeManyExposures") {
+        val filterNode = smartExposureFilterNode(node)
+        val exposure = node.childItems().firstOrNull {
+            it.className == "TakeExposure" || it.className == "TakeSubframeExposure"
+        }
+        val filter = filterNode?.textField("ComboBoxText")?.takeIf(String::isNotBlank)
+        val customFilterSteps = filterNode == null &&
+            node.childItems().any { it.className == "SwitchFilter" }
+        val filterLabel = when {
+            customFilterSteps -> if (chinese) "自定义滤镜步骤" else "Custom filter steps"
+            filterNode != null && !actions.filterWheelConnected ->
+                if (chinese) "需要滤镜轮" else "Filter wheel required"
+            filter != null -> filter
+            else -> if (chinese) "当前滤镜" else "Current filter"
+        }
+        val count = (expressionNumber(node, "Iterations") ?: 1.0).toInt()
+        val seconds = exposure?.let { expressionNumber(it, "ExposureTime") } ?: 0.0
+        val imageType = exposure?.textField("ImageType")?.takeIf { it != "LIGHT" }
+        return buildList {
+            add(filterLabel)
+            if (seconds > 0.0) add("$count × ${formatCompactNumber(seconds)} s")
+            if (imageType != null) add(imageType)
+        }.joinToString(" · ")
+    }
+    return sequenceParamSummary(node, chinese)
+}
+
+private fun formatCompactNumber(value: Double): String =
+    if (value % 1.0 == 0.0) value.toLong().toString() else value.toString()
+
+@Composable
+internal fun SequenceNodeEditFields(
+    node: NinaNode,
+    actions: SequenceTreeActions
+) {
+    val id = node.id ?: return
+    if (node.className == "DeepSkyObjectContainer") {
+        FieldEditor(node, SequenceEditField("TargetName", "目标名", "Target name"), actions)
+        CoordinateHmsEditor(node, id, actions)
+        FieldEditor(node, SequenceEditField("PositionAngle", "位置角", "Position angle"), actions)
+        val sky = actions.skyTarget
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(
+                onClick = { actions.onApplySkyTarget(id) },
+                enabled = actions.enabled && sky != null
+            ) {
+                Text(
+                    if (sky == null) stringResource(Res.string.sequence_from_star_map_empty)
+                    else stringResource(Res.string.sequence_from_star_map, sky.name)
+                )
+            }
+            TextButton(
+                onClick = { actions.onApplyPointing(id) },
+                enabled = actions.enabled && actions.pointingRaHours != null && actions.pointingDecDeg != null
+            ) {
+                Text(stringResource(Res.string.sequence_from_pointing))
+            }
+        }
+        return
+    }
+    val inherited = sequenceInherited(node)
+    val fields = editableFields(node).filter { spec ->
+        spec.path != "ErrorBehavior" &&
+            spec.path != "Attempts" &&
+            !(inherited && spec.path in setOf("RAHours", "DecDegrees"))
+    }
+    EditableFieldGrid(node, fields, actions)
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun InstructionRow(
@@ -388,25 +447,29 @@ private fun InstructionRow(
     field: String,
     actions: SequenceTreeActions,
     showFields: Boolean,
-    showFold: Boolean = false
+    showFold: Boolean = true,
+    customTitle: String? = null,
+    customSummary: String? = null
 ) {
     val id = node.id
     val disabled = sequenceNodeDisabled(node)
-    val title = sequenceNodeTitle(node, actions.chinese)
-    val summary = sequenceParamSummary(node, actions.chinese)
-    val selected = id != null && id == actions.selectedId
+    val expanded = id != null && actions.isExpanded(node)
+    val title = customTitle ?: sequenceNodeTitle(node, actions.chinese)
+    val summary = customSummary ?: sequenceNodeSummary(node, actions)
     val nodeIssues = id?.let { actions.issues[it] }.orEmpty()
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (id != null) DragHandle(node, field, title, actions.enabled, actions.onEdit)
             if (showFold && id != null) {
                 IconButton(
-                    onClick = { actions.onEdit { setSequenceExpanded(it, id, !sequenceExpanded(node)) } },
-                    enabled = actions.enabled
+                    onClick = { actions.onToggleExpanded(id) },
+                    modifier = Modifier.testTag("sequence_fold_$id")
                 ) {
                     Icon(
-                        if (sequenceExpanded(node)) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                        contentDescription = null
+                        if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = if (actions.chinese) {
+                            if (expanded) "收起" else "展开"
+                        } else if (expanded) "Collapse" else "Expand"
                     )
                 }
             }
@@ -414,22 +477,36 @@ private fun InstructionRow(
                 Modifier
                     .weight(1f)
                     .testTag("sequence_node_$id")
-                    .clickable(enabled = id != null) { if (id != null) actions.onSelect(id) }
+                    .clickable(enabled = id != null) {
+                        if (id != null) {
+                            actions.onSelect(id)
+                            actions.onEditDetails(id)
+                        }
+                    }
             ) {
-                Text(
-                    title,
-                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                    textDecoration = if (disabled) TextDecoration.LineThrough else TextDecoration.None,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.alpha(if (disabled) 0.55f else 1f)
-                )
-                if (!disabled && summary.isNotBlank()) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        title,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        textDecoration = if (disabled) TextDecoration.LineThrough else TextDecoration.None,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f).alpha(if (disabled) 0.55f else 1f)
+                    )
+                    Icon(
+                        Icons.Default.Edit,
+                        contentDescription = if (actions.chinese) "编辑" else "Edit",
+                        modifier = Modifier.size(18.dp),
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
+                if (summary.isNotBlank()) {
                     Text(
                         summary,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.outline,
-                        maxLines = 1,
+                        color = if (disabled) MaterialTheme.colorScheme.outline
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -444,20 +521,17 @@ private fun InstructionRow(
             }
             RunStatusIcon(id?.let { actions.nodeStatus[it] }, id == actions.runNodeId)
         }
-        if (selected && id != null) {
-            ActionBar(node, id, actions)
-            if (showFields && !disabled) {
-                val inherited = sequenceInherited(node)
-                val fields = editableFields(node).filter { spec ->
-                    spec.path != "ErrorBehavior" &&
-                        spec.path != "Attempts" &&
-                        !(inherited && spec.path in setOf("RAHours", "DecDegrees"))
-                }
-                EditableFieldGrid(node, fields, actions)
-            }
-            nodeIssues.forEach {
-                Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-            }
+        nodeIssues.take(2).forEach {
+            Text(
+                it,
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (expanded) {
+            ActionBar(node, requireNotNull(id), actions)
         }
     }
 }
@@ -472,59 +546,53 @@ private fun ActionBar(node: NinaNode, id: String, actions: SequenceTreeActions) 
                 Text(stringResource(Res.string.sequence_enable))
             }
         } else {
-            FieldEditor(
-                node,
-                SequenceEditField("Attempts", "重试", "Attempts"),
-                actions,
-                Modifier.width(132.dp)
-            )
-            ErrorBehaviorChips(node, id, actions)
             TextButton(onClick = { actions.onEdit { setSequenceDisabled(it, id, true) } }, enabled = actions.enabled) {
                 Text(stringResource(Res.string.sequence_disable))
             }
-            TextButton(onClick = { actions.onEdit { resetSequenceProgress(it, id) } }, enabled = actions.enabled) {
-                Text(stringResource(Res.string.sequence_reset_progress))
-            }
-            if (node.className == "DeepSkyObjectContainer" && node.intField("MosaicPanelNumber") != null) {
-                TextButton(
-                    onClick = { actions.onEdit { enableOnlyMosaicPanel(it, id) } },
-                    enabled = actions.enabled
-                ) {
-                    Text(stringResource(Res.string.sequence_only_this_panel))
-                }
-            }
-            TextButton(onClick = { actions.onEdit { duplicateSequenceNode(it, id) } }, enabled = actions.enabled) {
-                Text(stringResource(Res.string.sequence_copy))
-            }
-            TextButton(onClick = { actions.onEdit { moveSequenceNode(it, id, true) } }, enabled = actions.enabled) {
-                Text(stringResource(Res.string.sequence_move_up))
-            }
-            TextButton(onClick = { actions.onEdit { moveSequenceNode(it, id, false) } }, enabled = actions.enabled) {
-                Text(stringResource(Res.string.sequence_move_down))
-            }
-            TextButton(onClick = { actions.onEdit { deleteSequenceNode(it, id) } }, enabled = actions.enabled) {
-                Text(stringResource(Res.string.sequence_delete))
-            }
-            if (SequenceCatalog.isSet(node.className) && node.className !in setOf(
-                    "SequenceRootContainer",
-                    "StartAreaContainer",
-                    "TargetAreaContainer",
-                    "EndAreaContainer"
-                )
+        }
+        TextButton(onClick = { actions.onEdit { resetSequenceProgress(it, id) } }, enabled = actions.enabled) {
+            Text(stringResource(Res.string.sequence_reset_progress))
+        }
+        if (node.className == "DeepSkyObjectContainer" && node.intField("MosaicPanelNumber") != null) {
+            TextButton(
+                onClick = { actions.onEdit { enableOnlyMosaicPanel(it, id) } },
+                enabled = actions.enabled
             ) {
-                TextButton(onClick = { actions.onSaveTemplate(id) }, enabled = actions.enabled) {
-                    Text(stringResource(Res.string.sequence_save_as_template))
-                }
+                Text(stringResource(Res.string.sequence_only_this_panel))
             }
-            if (node.className == "DeepSkyObjectContainer") {
-                TextButton(onClick = { actions.onSaveTarget(id) }, enabled = actions.enabled) {
-                    Text(stringResource(Res.string.sequence_save_as_target))
-                }
+        }
+        TextButton(onClick = { actions.onEdit { duplicateSequenceNode(it, id) } }, enabled = actions.enabled) {
+            Text(stringResource(Res.string.sequence_copy))
+        }
+        TextButton(onClick = { actions.onEdit { moveSequenceNode(it, id, true) } }, enabled = actions.enabled) {
+            Text(stringResource(Res.string.sequence_move_up))
+        }
+        TextButton(onClick = { actions.onEdit { moveSequenceNode(it, id, false) } }, enabled = actions.enabled) {
+            Text(stringResource(Res.string.sequence_move_down))
+        }
+        TextButton(onClick = { actions.onEdit { deleteSequenceNode(it, id) } }, enabled = actions.enabled) {
+            Text(stringResource(Res.string.sequence_delete))
+        }
+        if (SequenceCatalog.isSet(node.className) && node.className !in setOf(
+                "SequenceRootContainer",
+                "StartAreaContainer",
+                "TargetAreaContainer",
+                "EndAreaContainer"
+            )
+        ) {
+            TextButton(onClick = { actions.onSaveTemplate(id) }, enabled = actions.enabled) {
+                Text(stringResource(Res.string.sequence_save_as_template))
+            }
+        }
+        if (node.className == "DeepSkyObjectContainer") {
+            TextButton(onClick = { actions.onSaveTarget(id) }, enabled = actions.enabled) {
+                Text(stringResource(Res.string.sequence_save_as_target))
             }
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ErrorBehaviorChips(node: NinaNode, id: String, actions: SequenceTreeActions) {
     val current = sequenceFieldText(node, "ErrorBehavior").ifBlank { "0" }
@@ -534,7 +602,7 @@ private fun ErrorBehaviorChips(node: NinaNode, id: String, actions: SequenceTree
         "2" to stringResource(Res.string.sequence_error_abort),
         "3" to stringResource(Res.string.sequence_error_skip_end)
     )
-    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         options.forEach { (value, label) ->
             FilterChip(
                 selected = current == value,
@@ -544,6 +612,33 @@ private fun ErrorBehaviorChips(node: NinaNode, id: String, actions: SequenceTree
             )
         }
     }
+}
+
+@Composable
+internal fun SequenceErrorBehaviorEditor(
+    node: NinaNode,
+    actions: SequenceTreeActions
+) {
+    val id = node.id ?: return
+    if (node.className in setOf(
+            "SequenceRootContainer",
+            "StartAreaContainer",
+            "TargetAreaContainer",
+            "EndAreaContainer",
+            "LoopCondition"
+        )
+    ) return
+    Text(
+        if (actions.chinese) "出错后" else "On error",
+        style = MaterialTheme.typography.labelLarge
+    )
+    ErrorBehaviorChips(node, id, actions)
+    FieldEditor(
+        node,
+        SequenceEditField("Attempts", "重试", "Attempts"),
+        actions,
+        Modifier.fillMaxWidth()
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)

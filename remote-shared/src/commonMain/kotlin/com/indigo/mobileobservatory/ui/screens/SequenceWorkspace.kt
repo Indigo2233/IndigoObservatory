@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -18,6 +19,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -25,6 +27,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -409,37 +412,23 @@ private fun ColumnScope.SequenceWorkspaceContent(
             style = MaterialTheme.typography.labelMedium
         )
     }
-    SequencePageTabs(page, stringResource(Res.string.sequence_edit), stringResource(Res.string.sequence_status)) {
-        page = it
-    }
-
     if (page == "edit") {
-        if (!state.canControl) {
-            return@SequenceWorkspaceContent
-        }
-        if (active) {
-            Text(stringResource(Res.string.sequence_running_readonly), style = MaterialTheme.typography.bodyMedium)
-            TextButton(onClick = { page = "status" }) {
-                Text(stringResource(Res.string.sequence_open_status))
-            }
-        }
         Row(
             Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            FilterChip(
-                selected = !advanced,
-                onClick = { actions.setMode("simple") },
-                enabled = canEdit && advanced,
-                label = { Text(stringResource(Res.string.sequence_simple)) }
+            SequenceModeMenu(
+                advanced = advanced,
+                enabled = canEdit && state.advancedSupported,
+                onSelect = { actions.setMode(it) }
             )
-            FilterChip(
-                selected = advanced,
-                onClick = { actions.setMode("advanced") },
-                enabled = canEdit && !advanced && state.advancedSupported,
-                label = { Text(stringResource(Res.string.sequence_advanced)) }
-            )
+            SequencePageTabs(
+                page,
+                stringResource(Res.string.sequence_edit),
+                stringResource(Res.string.sequence_status)
+            ) { page = it }
+            Spacer(Modifier.weight(1f))
             SequenceFileMenu(
                 state = state,
                 actions = actions,
@@ -459,6 +448,15 @@ private fun ColumnScope.SequenceWorkspaceContent(
                     }
                 }
             )
+        }
+        if (!state.canControl) {
+            return@SequenceWorkspaceContent
+        }
+        if (active) {
+            Text(stringResource(Res.string.sequence_running_readonly), style = MaterialTheme.typography.bodyMedium)
+            TextButton(onClick = { page = "status" }) {
+                Text(stringResource(Res.string.sequence_open_status))
+            }
         }
         state.fileMessage?.takeIf(String::isNotBlank)?.let {
             Text(it, style = MaterialTheme.typography.bodySmall)
@@ -552,6 +550,7 @@ private fun ColumnScope.SequenceWorkspaceContent(
                         draft = draft,
                         enabled = canEdit,
                         rotatorConnected = state.hardware.rotatorConnected,
+                        filterWheelConnected = state.hardware.filterWheelConnected,
                         skyTarget = state.skyTarget,
                         filterNames = state.filters
                     ) { actions.onDraftChange(it) }
@@ -599,6 +598,11 @@ private fun ColumnScope.SequenceWorkspaceContent(
             }
         }
     } else {
+        SequencePageTabs(
+            page,
+            stringResource(Res.string.sequence_edit),
+            stringResource(Res.string.sequence_status)
+        ) { page = it }
         val statusModifier = if (bounded) Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
         else Modifier.fillMaxWidth()
         Column(statusModifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -904,6 +908,8 @@ private fun ColumnScope.SequenceWorkspaceContent(
             )
             is PendingSequenceAction.ReviewIssues -> {
                 val chinese = stringResource(Res.string.sequence_tree_zh) == "true"
+                val missingFilterWheel = !state.hardware.filterWheelConnected &&
+                    item.issues.any { it.className == "SwitchFilter" }
                 AlertDialog(
                     onDismissRequest = { pending = null },
                     title = { Text(stringResource(Res.string.sequence_preflight_title)) },
@@ -919,11 +925,20 @@ private fun ColumnScope.SequenceWorkspaceContent(
                                     style = MaterialTheme.typography.bodySmall
                                 )
                             }
+                            if (missingFilterWheel) {
+                                Text(
+                                    if (chinese) "计划需要切换滤镜，请连接滤镜轮或先移除切换滤镜步骤。"
+                                    else "This plan switches filters. Connect the wheel or remove the switch step first.",
+                                    color = MaterialTheme.colorScheme.error,
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
                         }
                     },
                     confirmButton = {
                         TextButton(
-                            enabled = item.guard.startableFor(state) && !state.checkingRecovery,
+                            enabled = item.guard.startableFor(state) &&
+                                !state.checkingRecovery && !missingFilterWheel,
                             onClick = {
                                 val guard = item.guard
                                 val restart = item.restart
@@ -941,6 +956,45 @@ private fun ColumnScope.SequenceWorkspaceContent(
                     }
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun SequenceModeMenu(
+    advanced: Boolean,
+    enabled: Boolean,
+    onSelect: (String) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        TextButton(
+            onClick = { expanded = true },
+            enabled = enabled,
+            modifier = Modifier.testTag("sequence_mode")
+        ) {
+            Text(
+                stringResource(
+                    if (advanced) Res.string.sequence_advanced else Res.string.sequence_simple
+                )
+            )
+            Icon(Icons.Default.ExpandMore, contentDescription = null)
+        }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            DropdownMenuItem(
+                text = { Text(stringResource(Res.string.sequence_simple)) },
+                onClick = {
+                    expanded = false
+                    if (advanced) onSelect("simple")
+                }
+            )
+            DropdownMenuItem(
+                text = { Text(stringResource(Res.string.sequence_advanced)) },
+                onClick = {
+                    expanded = false
+                    if (!advanced) onSelect("advanced")
+                }
+            )
         }
     }
 }
@@ -971,9 +1025,11 @@ private fun SequenceFileMenu(
         }
     }
     Box {
-        TextButton(onClick = { expanded = true }, enabled = enabled && items.isNotEmpty()) {
-            Text(stringResource(Res.string.seq_file))
-            Icon(Icons.Default.ExpandMore, contentDescription = null)
+        IconButton(onClick = { expanded = true }, enabled = enabled && items.isNotEmpty()) {
+            Icon(
+                Icons.Default.MoreVert,
+                contentDescription = stringResource(Res.string.seq_file)
+            )
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             items.forEach { (label, action) ->

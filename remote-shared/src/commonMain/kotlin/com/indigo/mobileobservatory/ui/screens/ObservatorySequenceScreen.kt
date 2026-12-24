@@ -23,8 +23,41 @@ import com.indigo.mobileobservatory.sequence.findSequenceNode
 import com.indigo.mobileobservatory.ui.model.ObservatoryActions
 import com.indigo.mobileobservatory.ui.model.ObservatorySessionUi
 import com.indigo.mobileobservatory.ui.model.ObservatorySequenceUi
+import com.indigo.mobileobservatory.ui.model.ObservatoryTargetUi
 import com.indigo.mobileobservatory.ui.model.sequenceAllowsEditing
 import org.jetbrains.compose.resources.stringResource
+
+internal fun sequenceSkyTargetForUi(state: ObservatorySessionUi): SequenceSkyTarget? {
+    val restored = StarMapUiSessionStore.load(observatoryUiSessionKey(state))
+    fun normalize(value: String): String = value.lowercase().filter { it.isLetterOrDigit() }
+    fun matches(a: ObservatoryTargetUi?, b: ObservatoryTargetUi?): Boolean {
+        if (a == null || b == null) return false
+        val left = listOf(a.name, a.id.removePrefix("sky:")).map(::normalize).filter(String::isNotEmpty)
+        val right = (listOf(b.name, b.id) + b.aliases).map(::normalize).filter(String::isNotEmpty)
+        return left.any { it in right }
+    }
+    val live = state.targets.selected
+    val restoredTarget = restored.selectedTarget?.takeIf { restored.selectedByUi }
+    val restoredStillCurrent = restoredTarget != null &&
+        (live == null || matches(restoredTarget, live))
+    val selected = (if (restoredStillCurrent) restoredTarget else live) ?: return null
+    if (!selected.hasPosition) return null
+    if (selected.frame.equals("J2000", true) || selected.frame.equals("ICRF", true)) {
+        return SequenceSkyTarget(selected.name, selected.raHours, selected.decDegrees)
+    }
+    val catalog = state.targets.catalog
+    val selectedNames = listOf(selected.name, selected.id.removePrefix("sky:"))
+        .map(::normalize)
+        .filter(String::isNotEmpty)
+    val match = catalog.firstOrNull { candidate ->
+        candidate.hasPosition &&
+            (candidate.frame.equals("J2000", true) || candidate.frame.equals("ICRF", true)) &&
+            (listOf(candidate.name, candidate.id) + candidate.aliases).any { name ->
+                normalize(name) in selectedNames
+            }
+    }
+    return match?.let { SequenceSkyTarget(selected.name, it.raHours, it.decDegrees) }
+}
 
 internal data class PendingSequenceEdit(
     val base: Int?,
@@ -390,7 +423,7 @@ fun ObservatorySequenceScreen(
         simpleDirty = edit != null,
         simpleConflict = simpleConflict,
         simpleSaveEnabled = canEdit && !simpleConflict && revision != null && draft != null,
-        simpleValid = draft?.validForUpload() == true,
+        simpleValid = draft?.validForUpload(hardware.filterWheelConnected) == true,
         canStart = canStart,
         confirmStart = true,
         title = sequence.title,
@@ -406,9 +439,7 @@ fun ObservatorySequenceScreen(
         setTemplates = sequence.setTemplates,
         savedTargets = sequence.savedTargets,
         showEditTemplates = true,
-        skyTarget = state.targets.selected?.takeIf { it.hasPosition && it.frame == "J2000" }?.let {
-            SequenceSkyTarget(it.name, it.raHours, it.decDegrees)
-        },
+        skyTarget = sequenceSkyTargetForUi(state),
         hardware = hardware,
         mount = state.mount,
         camera = state.camera,
@@ -508,7 +539,7 @@ fun ObservatorySequenceScreen(
             val currentEdit = pending?.takeUnless { !seq.mode.equals("simple", true) || it.draft == seq.draft }
             if (live.canControl && live.capabilities.sequence && currentEdit != null && seq.revision != null &&
                 !seq.active && !seq.locked && !seq.applying && !currentEdit.conflicts(seq) &&
-                currentEdit.draft.validForUpload()
+                currentEdit.draft.validForUpload(hardware.filterWheelConnected)
             ) {
                 actions.tasks.configureSequence(currentEdit.draft, seq.revision)
             } else if (currentEdit == null) pending = null
@@ -638,7 +669,7 @@ private fun remoteSequenceHardware(state: ObservatorySessionUi) = SequenceHardwa
 )
 
 // Match the Host command wire limits. Scientific validation and execution stay on the Host.
-internal fun SimpleSequenceDraft.validForUpload(): Boolean =
+internal fun SimpleSequenceDraft.validForUpload(filterWheelConnected: Boolean = true): Boolean =
     title.isNotBlank() && title.length <= 80 && raHours in 0.0..24.0 && decDegrees in -90.0..90.0 &&
         positionAngleDeg in -360.0..360.0 && (coolToC == null || coolToC in -273.15..1000.0) &&
         (ditherEvery == null || ditherEvery in 1..1_000_000) && ditherPixels in 0.0..1000.0 &&
@@ -646,5 +677,6 @@ internal fun SimpleSequenceDraft.validForUpload(): Boolean =
         targets.size <= 500 && rows.size in 1..64 && rows.all {
             it.exposureSeconds in 0.001..86400.0 && it.count in 1..10000 && it.gain in -1..10000 &&
                 it.offset in -1..1_000_000 && it.binX in 1..16 && it.binY in 1..16 &&
-                it.filterName.orEmpty().length <= 80
+                it.filterName.orEmpty().length <= 80 &&
+                (filterWheelConnected || it.filterName.isNullOrBlank())
         }

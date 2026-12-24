@@ -74,4 +74,10 @@
     <string name="sequence_snippets_host">Insert sets or targets in the advanced editor on the host.</string>
     <string name="sequence_overview">%2$s</string>
     <string name="sequence_edits_offline">Your edits are kept until the connection returns.</string>
+    <string name="sequence_current_filter">Current filter</string>
+    <string name="sequence_filter_wheel_required">Filter wheel required</string>
+    <string name="sequence_filter_wheel_missing_detail">This plan requires %1$s, but the filter wheel is disconnected.</string>
+    <string name="sequence_use_current_filter">Use current filter</string>
+    <string name="sequence_dialog_stale">The plan changed while this dialog was open. Load the latest values before applying.</string>
+    <string name="sequence_reload_latest">Load latest</string>
 </resources>

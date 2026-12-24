@@ -49,6 +49,7 @@ internal expect fun ObservatoryStellariumMapHost(
     timeEpochMillis: Long? = null,
     followMount: Boolean = false,
     mountFocusRequest: Int = 0,
+    savedView: ObservatoryMapViewState? = null,
     cutouts: List<ObservatoryMapCutout> = emptyList(),
     visible: Boolean,
     focusRequest: Int,
@@ -60,6 +61,7 @@ internal expect fun ObservatoryStellariumMapHost(
     onBlankTap: () -> Unit = {},
     onFollowMountChanged: (Boolean) -> Unit = {},
     onPhoneFollowChanged: (Boolean) -> Unit = {},
+    onViewChanged: (ObservatoryMapViewState) -> Unit = {},
     onSelection: (ObservatorySkySelection) -> Unit,
     modifier: Modifier = Modifier
 )
@@ -83,6 +85,24 @@ internal fun parseObservatorySkySelection(payload: String): ObservatorySkySelect
         decDegrees = dec,
         frame = frame,
         designations = designations
+    )
+}
+
+internal fun parseObservatoryMapView(payload: String): ObservatoryMapViewState? {
+    val root = runCatching { Json.parseToJsonElement(payload).jsonObject }.getOrNull() ?: return null
+    val ra = root["raHours"]?.jsonPrimitive?.doubleOrNull ?: return null
+    val dec = root["decDegrees"]?.jsonPrimitive?.doubleOrNull ?: return null
+    val fov = root["fovDegrees"]?.jsonPrimitive?.doubleOrNull ?: return null
+    if (!ra.isFinite() || !dec.isFinite() || dec !in -90.0..90.0 || !fov.isFinite() || fov <= 0.0) return null
+    val frame = root["frame"]?.jsonPrimitive?.contentOrNull
+        ?.takeIf { it.equals("ICRF", true) || it.equals("J2000", true) }
+        ?.let { "ICRF" }
+        ?: "JNOW"
+    return ObservatoryMapViewState(
+        raHours = ((ra % 24.0) + 24.0) % 24.0,
+        decDegrees = dec,
+        fovDegrees = fov,
+        frame = frame
     )
 }
 

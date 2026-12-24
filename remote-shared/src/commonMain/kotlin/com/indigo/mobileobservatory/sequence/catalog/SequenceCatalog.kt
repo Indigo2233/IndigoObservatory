@@ -12,8 +12,24 @@ object SequenceCatalog {
 
     fun specByClass(className: String): SequenceTypeSpec? = spec(className)
 
-    fun create(id: String): NinaNode = spec(id)?.factory?.invoke()
-        ?: throw IllegalArgumentException("Unknown sequence catalog id $id")
+    fun create(id: String, currentFilterOnly: Boolean = false): NinaNode {
+        val node = spec(id)?.factory?.invoke()
+            ?: throw IllegalArgumentException("Unknown sequence catalog id $id")
+        if (currentFilterOnly && id == "SmartExposure") {
+            // Keep the existing NINA JSON schema. When no wheel is connected, the
+            // editor simply omits the optional SwitchFilter child so the exposure
+            // uses the optical path as it is.
+            val items = node.fields["Items"] as? NinaValue.Collection
+            if (items != null) {
+                node.fields["Items"] = items.copy(
+                    values = items.values.filterNot { value ->
+                        (value as? NinaValue.Obj)?.node?.className == "SwitchFilter"
+                    }
+                )
+            }
+        }
+        return node
+    }
 
     fun isSet(className: String): Boolean =
         spec(className)?.isSet == true || className.endsWith("Container")

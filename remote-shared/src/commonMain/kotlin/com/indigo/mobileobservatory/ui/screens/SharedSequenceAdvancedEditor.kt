@@ -3,9 +3,12 @@
 package com.indigo.mobileobservatory.ui.screens
 
 import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -18,12 +21,17 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -35,6 +43,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -48,6 +57,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import org.jetbrains.compose.resources.stringResource
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -59,20 +69,31 @@ import com.indigo.mobileobservatory.sequence.SequenceSkyTarget
 import com.indigo.mobileobservatory.sequence.SequenceSlot
 import com.indigo.mobileobservatory.sequence.addSequenceNode
 import com.indigo.mobileobservatory.sequence.addSequenceNodeAt
+import com.indigo.mobileobservatory.sequence.applySequenceNodeEdit
 import com.indigo.mobileobservatory.sequence.applyDsoSkyTarget
+import com.indigo.mobileobservatory.sequence.childItems
+import com.indigo.mobileobservatory.sequence.catalog.SequenceCatalog
 import com.indigo.mobileobservatory.sequence.catalog.SequenceHardwareSnapshot
 import com.indigo.mobileobservatory.sequence.catalog.validateSequence
 import com.indigo.mobileobservatory.sequence.collectionNodes
+import com.indigo.mobileobservatory.sequence.copySequenceNodeForEdit
 import com.indigo.mobileobservatory.sequence.dsoPositionAngle
 import com.indigo.mobileobservatory.sequence.dsoTargetName
 import com.indigo.mobileobservatory.sequence.findSequenceNode
 import com.indigo.mobileobservatory.sequence.setAllSequenceExpanded
 import com.indigo.mobileobservatory.sequence.setSequenceField
+import com.indigo.mobileobservatory.sequence.smartExposureFilterNode
+import com.indigo.mobileobservatory.sequence.sequenceExpanded
+import com.indigo.mobileobservatory.sequence.sequenceNodeTitle
+import com.indigo.mobileobservatory.sequence.setSmartExposureFilter
+import com.indigo.mobileobservatory.sequence.textField
 import com.indigo.mobileobservatory.ui.screens.sequence.LocalSequenceDrag
 import com.indigo.mobileobservatory.ui.screens.sequence.SequenceAddPanel
 import com.indigo.mobileobservatory.ui.screens.sequence.SequenceArea
 import com.indigo.mobileobservatory.ui.screens.sequence.SequenceDragState
 import com.indigo.mobileobservatory.ui.screens.sequence.SequenceGlobalTriggers
+import com.indigo.mobileobservatory.ui.screens.sequence.SequenceErrorBehaviorEditor
+import com.indigo.mobileobservatory.ui.screens.sequence.SequenceNodeEditFields
 import com.indigo.mobileobservatory.ui.screens.sequence.SequenceTreeActions
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -130,6 +151,8 @@ fun SharedSequenceAdvancedEditor(
     val deleteRailWidthPx = with(density) { deleteRailWidth.toPx() }
     val treeScroll = rememberScrollState()
     var selectedId by remember { mutableStateOf<String?>(null) }
+    var editingNodeId by remember(root) { mutableStateOf<String?>(null) }
+    val expandedOverrides = remember(root) { mutableStateMapOf<String, Boolean>() }
     var adding by remember { mutableStateOf<AddRequest?>(null) }
     var editorOrigin by remember { mutableStateOf(Offset.Zero) }
     var viewport by remember { mutableStateOf(Rect.Zero) }
@@ -149,6 +172,26 @@ fun SharedSequenceAdvancedEditor(
                 entry.value.map { if (chinese) it.messageZh else it.messageEn }
             }
     }
+    fun isNodeExpanded(node: NinaNode): Boolean =
+        node.id?.let { expandedOverrides[it] }
+            ?: (node.fields["IsExpanded"] as? com.indigo.mobileobservatory.sequence.NinaValue.Bool)?.value
+            ?: false
+    fun toggleNodeExpanded(id: String) {
+        val node = findSequenceNode(root, id) ?: return
+        expandedOverrides[id] = !isNodeExpanded(node)
+    }
+    fun setAllNodesExpanded(expanded: Boolean) {
+        fun walk(node: NinaNode) {
+            val id = node.id
+            if (id != null && (node.className.endsWith("Container") || SequenceCatalog.isSet(node.className))) {
+                expandedOverrides[id] = expanded
+            }
+            listOf("Items", "Conditions", "Triggers").forEach { field ->
+                node.collectionNodes(field).forEach(::walk)
+            }
+        }
+        walk(root)
+    }
     val actions = SequenceTreeActions(
         chinese = chinese,
         enabled = editing,
@@ -159,7 +202,8 @@ fun SharedSequenceAdvancedEditor(
         readAltitude = readAltitude,
         chartColor = chartColor,
         skyTarget = skyTarget,
-        filterNames = hardware.filterNames,
+        filterWheelConnected = hardware.filterWheelConnected,
+        filterNames = if (hardware.filterWheelConnected) hardware.filterNames else emptyList(),
         pointingRaHours = pointingRaHours,
         pointingDecDeg = pointingDecDeg,
         runNodeId = runNodeId,
@@ -167,6 +211,12 @@ fun SharedSequenceAdvancedEditor(
         onSelect = { id -> selectedId = if (selectedId == id) null else id },
         onAdd = { parent, slot -> adding = AddRequest(parent, slot) },
         onEdit = { runtime.editSequence(it) },
+        isExpanded = ::isNodeExpanded,
+        onToggleExpanded = ::toggleNodeExpanded,
+        onEditDetails = { id ->
+            selectedId = id
+            editingNodeId = id
+        },
         onApplySkyTarget = { id ->
             if (skyTarget != null) runtime.editSequence {
                 applyDsoSkyTarget(it, id, skyTarget.name, skyTarget.raHours, skyTarget.decDeg, skyTarget.positionAngleDeg)
@@ -262,15 +312,13 @@ fun SharedSequenceAdvancedEditor(
                                 horizontalArrangement = Arrangement.End
                             ) {
                                 TextButton(
-                                    onClick = { runtime.editSequence { setAllSequenceExpanded(it, false) } },
-                                    enabled = editing,
+                                    onClick = { setAllNodesExpanded(false) },
                                     modifier = Modifier.testTag("sequence_collapse_all")
                                 ) {
                                     Text(stringResource(Res.string.sequence_collapse_all))
                                 }
                                 TextButton(
-                                    onClick = { runtime.editSequence { setAllSequenceExpanded(it, true) } },
-                                    enabled = editing,
+                                    onClick = { setAllNodesExpanded(true) },
                                     modifier = Modifier.testTag("sequence_expand_all")
                                 ) {
                                     Text(stringResource(Res.string.sequence_expand_all))
@@ -317,7 +365,14 @@ fun SharedSequenceAdvancedEditor(
                             onPickInstruction = { entry ->
                                 val parent = adding?.parentId ?: start?.id
                                 if (parent != null && editing) {
-                                    runtime.editSequence { addSequenceNode(it, parent, entry.id) }
+                                    runtime.editSequence {
+                                        addSequenceNode(
+                                            it,
+                                            parent,
+                                            entry.id,
+                                            currentFilterOnly = !hardware.filterWheelConnected
+                                        )
+                                    }
                                 }
                             },
                             onPickTemplate = { name -> if (editing) fileAction { runtime.load(name) } },
@@ -340,7 +395,16 @@ fun SharedSequenceAdvancedEditor(
                             dragEnabled = editing,
                             onDropCatalog = { catalogId, parent, field, index ->
                                 if (editing) {
-                                    runtime.editSequence { addSequenceNodeAt(it, parent, catalogId, field, index) }
+                                    runtime.editSequence {
+                                        addSequenceNodeAt(
+                                            it,
+                                            parent,
+                                            catalogId,
+                                            field,
+                                            index,
+                                            currentFilterOnly = !hardware.filterWheelConnected
+                                        )
+                                    }
                                 }
                             },
                             modifier = Modifier.weight(0.3f).fillMaxHeight().padding(start = 8.dp)
@@ -372,6 +436,16 @@ fun SharedSequenceAdvancedEditor(
         }
     }
 
+    val editingNode = editingNodeId?.let { findSequenceNode(root, it) }
+    if (editingNode != null) {
+        SequenceNodeEditorDialog(
+            node = editingNode,
+            actions = actions,
+            runtime = runtime,
+            onDismiss = { editingNodeId = null }
+        )
+    }
+
     val request = adding
     if (!landscape && request != null) {
         ModalBottomSheet(
@@ -383,7 +457,14 @@ fun SharedSequenceAdvancedEditor(
                 chinese = chinese,
                 templates = templateNames,
                 onPickInstruction = { entry ->
-                    if (editing) runtime.editSequence { addSequenceNode(it, request.parentId, entry.id) }
+                    if (editing) runtime.editSequence {
+                        addSequenceNode(
+                            it,
+                            request.parentId,
+                            entry.id,
+                            currentFilterOnly = !hardware.filterWheelConnected
+                        )
+                    }
                     adding = null
                 },
                 onPickTemplate = { name ->
@@ -413,6 +494,237 @@ fun SharedSequenceAdvancedEditor(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SequenceNodeEditorDialog(
+    node: NinaNode,
+    actions: SequenceTreeActions,
+    runtime: AdvancedEditorActions,
+    onDismiss: () -> Unit
+) {
+    val nodeKey = node.id ?: node.className
+    var draft by remember(nodeKey) { mutableStateOf(copySequenceNodeForEdit(node)) }
+    var changedVersion by remember(nodeKey) { mutableStateOf(0) }
+    val changed = changedVersion > 0
+    var confirmDiscard by remember(nodeKey) { mutableStateOf(false) }
+    val draftId = draft.id
+    val draftActions = actions.copy(
+        onSelect = {},
+        onAdd = { _, _ -> },
+        isExpanded = { false },
+        onEditDetails = {},
+        onEdit = { block ->
+            val applied = draftId != null && block(draft)
+            if (applied) changedVersion += 1
+            applied
+        },
+        onApplySkyTarget = { id ->
+            val sky = actions.skyTarget
+            if (sky != null && id == draftId) {
+                applyDsoSkyTarget(
+                    draft,
+                    id,
+                    sky.name,
+                    sky.raHours,
+                    sky.decDeg,
+                    sky.positionAngleDeg
+                ).also { if (it) changedVersion += 1 }
+            }
+        },
+        onApplyPointing = { id ->
+            val ra = actions.pointingRaHours
+            val dec = actions.pointingDecDeg
+            if (ra != null && dec != null && id == draftId) {
+                applyDsoSkyTarget(
+                    draft,
+                    id,
+                    dsoTargetName(draft) ?: if (actions.chinese) "目标" else "Target",
+                    ra,
+                    dec,
+                    com.indigo.mobileobservatory.sequence.dsoPositionAngle(draft) ?: 0.0
+                ).also { if (it) changedVersion += 1 }
+            }
+        }
+    )
+    val chinese = actions.chinese
+    fun requestDismiss() {
+        if (changed) confirmDiscard = true else onDismiss()
+    }
+    AlertDialog(
+        onDismissRequest = ::requestDismiss,
+        title = {
+            Text(
+                text = sequenceNodeTitle(draft, chinese),
+                maxLines = 1
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (draft.className == "SmartExposure") {
+                    SmartExposureFilterEditor(
+                        node = draft,
+                        actions = draftActions,
+                        onChanged = { changedVersion += 1 }
+                    )
+                    HorizontalDivider()
+                }
+                SequenceNodeEditFields(draft, draftActions)
+                if (draft.className == "SmartExposure" || draft.className == "TakeManyExposures") {
+                    draft.childItems()
+                        .firstOrNull {
+                            it.className == "TakeExposure" || it.className == "TakeSubframeExposure"
+                        }
+                        ?.let { exposure ->
+                            HorizontalDivider()
+                            Text(
+                                if (chinese) "曝光参数" else "Exposure",
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                            SequenceNodeEditFields(exposure, draftActions)
+                        }
+                }
+                if (draft.className == "DeepSkyObjectContainer") {
+                    if (actions.skyTarget == null) {
+                        Text(
+                            if (chinese) "星图中当前没有可导入的 J2000 坐标目标"
+                            else "No importable J2000 target is selected in the star map",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                HorizontalDivider()
+                SequenceErrorBehaviorEditor(draft, draftActions)
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (actions.enabled) {
+                        val draftFilter = if (draft.className == "SmartExposure") {
+                            smartExposureFilterNode(draft)
+                                ?.textField("ComboBoxText")
+                                ?.takeIf(String::isNotBlank)
+                        } else null
+                        runtime.editSequence { root ->
+                            val applied = applySequenceNodeEdit(root, draft)
+                            if (draft.className == "SmartExposure" && draftId != null) {
+                                setSmartExposureFilter(root, draftId, draftFilter)
+                            }
+                            applied
+                        }
+                    }
+                    onDismiss()
+                },
+                enabled = actions.enabled && changed
+            ) {
+                Text(if (chinese) "应用" else "Apply")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = ::requestDismiss) {
+                Text(if (changed) stringResource(Res.string.cancel) else if (chinese) "关闭" else "Close")
+            }
+        }
+    )
+    if (confirmDiscard) {
+        AlertDialog(
+            onDismissRequest = { confirmDiscard = false },
+            title = { Text(if (chinese) "放弃修改？" else "Discard changes?") },
+            confirmButton = {
+                Button(onClick = onDismiss) {
+                    Text(if (chinese) "放弃" else "Discard")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDiscard = false }) {
+                    Text(if (chinese) "继续编辑" else "Keep editing")
+                }
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SmartExposureFilterEditor(
+    node: NinaNode,
+    actions: SequenceTreeActions,
+    onChanged: () -> Unit
+) {
+    val id = node.id ?: return
+    val chinese = actions.chinese
+    val switch = smartExposureFilterNode(node)
+    val current = switch?.textField("ComboBoxText")?.takeIf(String::isNotBlank)
+    Text(
+        if (chinese) "滤镜" else "Filter",
+        style = MaterialTheme.typography.labelLarge
+    )
+    if (switch == null && node.childItems().any { it.className == "SwitchFilter" }) {
+        Text(
+            if (chinese) "此模块包含自定义滤镜步骤，请展开后单独编辑。"
+            else "This module has custom filter steps. Expand it and edit those steps separately.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        return
+    }
+    if (!actions.filterWheelConnected) {
+        Text(
+            if (current != null) {
+                if (chinese) "当前计划指定 $current，但滤镜轮未连接"
+                else "Plan requires $current, but the filter wheel is disconnected"
+            } else {
+                if (chinese) "当前滤镜（不发送切换指令）"
+                else "Current filter (no switch command)"
+            },
+            color = if (current != null) MaterialTheme.colorScheme.error
+            else MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        if (current != null) {
+            TextButton(
+                onClick = {
+                    if (setSmartExposureFilter(node, id, null)) onChanged()
+                },
+                enabled = actions.enabled
+            ) {
+                Text(if (chinese) "改为当前滤镜" else "Use current filter")
+            }
+        }
+        return
+    }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        FilterChip(
+            selected = current == null,
+            onClick = {
+                if (actions.enabled && setSmartExposureFilter(node, id, null)) onChanged()
+            },
+            enabled = actions.enabled,
+            label = { Text(if (chinese) "当前滤镜" else "Current filter") }
+        )
+        actions.filterNames.forEach { name ->
+            FilterChip(
+                selected = current.equals(name, ignoreCase = true),
+                onClick = {
+                    if (actions.enabled && setSmartExposureFilter(node, id, name)) onChanged()
+                },
+                enabled = actions.enabled,
+                label = { Text(name) }
+            )
+        }
+    }
+    if (actions.filterNames.isEmpty()) {
+        Text(
+            if (chinese) "尚未读取滤镜槽位" else "Filter slots are not available yet",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
 @Composable
 private fun EditorBar(
     root: NinaNode,
@@ -427,19 +739,33 @@ private fun EditorBar(
 ) {
     val id = root.id
     var name by remember(id, root.textFieldSafe("Name")) { mutableStateOf(root.textFieldSafe("Name")) }
-    val title: @Composable (Modifier) -> Unit = { modifier ->
-        OutlinedTextField(
-            value = name,
-            onValueChange = { next ->
-                name = next
-                if (id != null && editing) runtime.editSequence { setSequenceField(it, id, "Name", next) }
-            },
-            enabled = editing,
-            label = { Text(stringResource(Res.string.sequence_target_name)) },
-            modifier = modifier, singleLine = true
-        )
-    }
-    val tools: @Composable () -> Unit = {
+    var editingTitle by remember(root) { mutableStateOf(false) }
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Row(
+            Modifier.weight(1f).clickable(enabled = editing) { editingTitle = true }.padding(end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                name.ifBlank { stringResource(Res.string.sequence_target_name) },
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (editing) {
+                Icon(
+                    Icons.Default.Edit,
+                    contentDescription = stringResource(Res.string.sequence_target_name),
+                    modifier = Modifier.width(18.dp),
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
         IconButton(onClick = runtime.undoEdit, enabled = editing && canUndo) {
             Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = stringResource(Res.string.sequence_undo))
         }
@@ -457,20 +783,35 @@ private fun EditorBar(
             enabled = editing
         ) { Text(templateAction) }
     }
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        if (maxWidth < 480.dp) {
-            Column {
-                title(Modifier.fillMaxWidth())
-                Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
-                    tools()
+    if (editingTitle) {
+        var draftName by remember(name) { mutableStateOf(name) }
+        AlertDialog(
+            onDismissRequest = { editingTitle = false },
+            title = { Text(stringResource(Res.string.sequence_target_name)) },
+            text = {
+                OutlinedTextField(
+                    value = draftName,
+                    onValueChange = { draftName = it },
+                    singleLine = true,
+                    label = { Text(stringResource(Res.string.sequence_target_name)) },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        name = draftName
+                        if (id != null) runtime.editSequence { setSequenceField(it, id, "Name", draftName) }
+                        editingTitle = false
+                    }
+                ) { Text(stringResource(Res.string.sequence_tree_apply)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingTitle = false }) {
+                    Text(stringResource(Res.string.cancel))
                 }
             }
-        } else {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                title(Modifier.weight(1f))
-                tools()
-            }
-        }
+        )
     }
 }
 

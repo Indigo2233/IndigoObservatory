@@ -192,6 +192,7 @@ internal actual fun ObservatoryStellariumMapHost(
     timeEpochMillis: Long?,
     followMount: Boolean,
     mountFocusRequest: Int,
+    savedView: ObservatoryMapViewState?,
     cutouts: List<ObservatoryMapCutout>,
     visible: Boolean,
     focusRequest: Int,
@@ -203,6 +204,7 @@ internal actual fun ObservatoryStellariumMapHost(
     onBlankTap: () -> Unit,
     onFollowMountChanged: (Boolean) -> Unit,
     onPhoneFollowChanged: (Boolean) -> Unit,
+    onViewChanged: (ObservatoryMapViewState) -> Unit,
     onSelection: (ObservatorySkySelection) -> Unit,
     modifier: Modifier
 ) {
@@ -213,6 +215,9 @@ internal actual fun ObservatoryStellariumMapHost(
     val latestBlankTap = rememberUpdatedState(onBlankTap)
     val latestFollowMountChanged = rememberUpdatedState(onFollowMountChanged)
     val latestPhoneFollowChanged = rememberUpdatedState(onPhoneFollowChanged)
+    val latestViewChanged = rememberUpdatedState(onViewChanged)
+    val latestFollowMount = rememberUpdatedState(followMount)
+    val latestPhoneFollow = rememberUpdatedState(phoneFollow)
     val loadingLabel = stringResource(Res.string.observatory_sky_loading)
     val unavailableLabel = stringResource(Res.string.observatory_sky_unavailable)
     var engineReady by remember { mutableStateOf(false) }
@@ -237,6 +242,7 @@ internal actual fun ObservatoryStellariumMapHost(
                 "onBlankTapped" -> latestBlankTap.value()
                 "onFollowMountChanged" -> latestFollowMountChanged.value(value == "true")
                 "onPhoneFollowChanged" -> latestPhoneFollowChanged.value(value == "true")
+                "onViewChanged" -> parseObservatoryMapView(value)?.let { latestViewChanged.value(it) }
             }
         }
         onDispose {
@@ -321,6 +327,18 @@ internal actual fun ObservatoryStellariumMapHost(
     LaunchedEffect(hostId, engineReady, timeEpochMillis) {
         if (!engineReady) return@LaunchedEffect
         jsSetTime((timeEpochMillis ?: jsNow().toLong()).toDouble())
+    }
+
+    LaunchedEffect(hostId, engineReady, savedView) {
+        if (!engineReady) return@LaunchedEffect
+        if (latestFollowMount.value || latestPhoneFollow.value) return@LaunchedEffect
+        val saved = savedView ?: return@LaunchedEffect
+        withFrameNanos { }
+        jsHostCall(
+            "centerOnRaDec",
+            "[${saved.raHours},${saved.decDegrees},0,\"${saved.frame}\"]"
+        )
+        jsHostCall("setFovDegrees", "[${saved.fovDegrees},0]")
     }
 
     LaunchedEffect(hostId, engineReady, onlineSurveyEnabled) {
@@ -430,6 +448,7 @@ internal actual fun ObservatoryStellariumMapHost(
     ) {
         if (!engineReady) return@LaunchedEffect
         if (exposure != null && focusRequest == 0) return@LaunchedEffect
+        if (savedView != null && focusRequest == 0) return@LaunchedEffect
         val target = selectedTarget ?: return@LaunchedEffect
         if (target.raHours == 0.0 && target.decDegrees == 0.0) return@LaunchedEffect
         jsCenterOnRaDec(target.raHours, target.decDegrees, target.engineFrame())
