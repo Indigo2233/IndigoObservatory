@@ -1553,7 +1553,7 @@ const FLAT_MAX_LOW_CLIPPED_PERCENT: f64 = 20.0;
 fn ratio_percent(value: &ComputeValue, field_name: &str) -> Result<f64, String> {
     let raw = quantity(value, field_name)?;
     let percent = convert_quantity(&raw, "%")?.value;
-    if !percent.is_finite() || percent < 0.0 || percent > 100.0 {
+    if !percent.is_finite() || !(0.0..=100.0).contains(&percent) {
         return Err(format!("{field_name} must be between 0% and 100%"));
     }
     Ok(percent)
@@ -1587,7 +1587,7 @@ fn median_of(mut values: Vec<f64>, field_name: &str) -> Result<f64, String> {
     }
     values.sort_by(f64::total_cmp);
     let middle = values.len() / 2;
-    let value = if values.len() % 2 == 0 {
+    let value = if values.len().is_multiple_of(2) {
         (values[middle - 1] + values[middle]) / 2.0
     } else {
         values[middle]
@@ -1659,10 +1659,10 @@ fn image_flat_measure(
     if ring_inner.is_some() != ring_outer.is_some() {
         return Err("ringInnerPercent and ringOuterPercent must be supplied together".to_string());
     }
-    if let (Some(inner), Some(outer)) = (ring_inner, ring_outer) {
-        if inner >= outer || outer > 100.0 {
-            return Err("ring bounds require 0 <= inner < outer <= 100".to_string());
-        }
+    if let (Some(inner), Some(outer)) = (ring_inner, ring_outer)
+        && (inner >= outer || outer > 100.0)
+    {
+        return Err("ring bounds require 0 <= inner < outer <= 100".to_string());
     }
     let metadata_complete = flag(
         input

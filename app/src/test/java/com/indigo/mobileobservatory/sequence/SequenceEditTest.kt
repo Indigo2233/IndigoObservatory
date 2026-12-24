@@ -256,7 +256,7 @@ class SequenceEditTest {
         val exposure = root.childItems()[0].childItems().single()
         val summary = sequenceParamSummary(exposure, true)
         assertTrue(summary.contains("60"))
-        assertTrue(summary.contains("LIGHT"))
+        assertTrue(summary.contains("亮场"))
         assertTrue(summary.contains("相机"))
     }
 

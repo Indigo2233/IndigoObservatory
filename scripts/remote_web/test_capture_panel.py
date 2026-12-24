@@ -74,6 +74,23 @@ def exercise(page, host, artifacts):
         time.sleep(.2)
         return item
 
+    def open_preview_menu_item(menu_labels, item_labels, attempts=3):
+        last_error = None
+        for _ in range(attempts):
+            click(*menu_labels)
+            try:
+                item = page.wait_for_actionable_target(item_labels, timeout=3.0, exact=True)
+            except TimeoutError as error:
+                last_error = error
+                time.sleep(.35)
+                continue
+            page.click(item.x, item.y)
+            time.sleep(.2)
+            return item
+        raise TimeoutError(
+            f"Preview menu did not expose {list(item_labels)} after {attempts} attempts"
+        ) from last_error
+
     # Encode a synthetic fixture on about:blank before opening the unmodified production app.
     host.jpeg = base64.b64decode(page.evaluate("""(() => {
         const canvas = document.createElement('canvas');
@@ -174,8 +191,7 @@ def exercise(page, host, artifacts):
     page.screenshot(artifacts / "portrait-settings.png")
     resize(1400, 1100)
 
-    click("预览工具", "Preview tools")
-    click("行星跟拍", "Planet tracking")
+    open_preview_menu_item(("预览工具", "Preview tools"), ("行星跟拍", "Planet tracking"))
     page.screenshot(artifacts / "planet.png")
     click("录像框跟随行星", "Follow the planet in recordings")
     wait_until(lambda: host.state.snapshot_commands(since_seq=count), timeout=3, description="enable software tracking")

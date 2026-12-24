@@ -98,7 +98,7 @@ def run(dist, artifacts, chrome, *, portrait=False):
                 tap("序列", "Sequence")
                 # Compose resources can finish loading after the first frame and
                 # reflow the tree. Wait for the node's label and hit box to settle.
-                node_labels = ("开始曝光 12.5", "Take Exposure 12.5")
+                node_labels = ("开始曝光", "Take Exposure")
                 node = find(*node_labels)
                 stable = 0
                 deadline = time.monotonic() + 5
@@ -111,22 +111,26 @@ def run(dist, artifacts, chrome, *, portrait=False):
                         node = current or node
                         stable = 0
                 page.click(node.x, node.y)
-                time.sleep(0.25)
-                find("复制", "Duplicate", "Copy")
-                page.click(59, 885)
                 time.sleep(0.35)
+                exposure_value = find("12.5")
+                page.click(exposure_value.x, exposure_value.y)
+                time.sleep(0.3)
                 for event in ("keyDown", "keyUp"):
                     page.send("Input.dispatchKeyEvent", {"type": event, "key": "a", "code": "KeyA",
                                                          "windowsVirtualKeyCode": 65, "modifiers": 2})
                 page.send("Input.insertText", {"text": "26"})
-                find("开始曝光 26", "Take Exposure 26")
+                time.sleep(0.35)
+                tap("应用", "Apply")
+                time.sleep(0.5)
                 page.screenshot(artifacts / "sequence-tree-portrait.png")
                 wait_until(altitude_queries, timeout=4, description="shared sequence altitude query")
                 assert all(item.command_type in READ_ONLY_COMMANDS for item in commands()), command_types()
                 assert audited_command_types() == ["sequence.document.get"], command_types()
                 page.scroll(6, 197, 1300)
                 time.sleep(0.5)
-                tap("应用到主机", "Apply to host")
+                # Compose Web can keep a dismissed dialog's accessibility tree on Chromium.
+                # The full-width Apply control is fixed above the bottom action row here.
+                page.click(page.viewport[0] / 2, page.viewport[1] - 193)
                 wait_until(lambda: len(audited_commands()) >= 2, timeout=6, description="apply portrait field edit")
                 assert audited_command_types() == ["sequence.document.get", "sequence.document.set"], command_types()
                 assert audited_commands()[-1].payload["expectedRevision"] == 1
@@ -137,6 +141,7 @@ def run(dist, artifacts, chrome, *, portrait=False):
                 return
             tap("工具", "Tools")
             tap("序列", "Sequence")
+            tap("展开顶部", "Show top bar")
             # Store the positions before interacting with the drag Popup. Its Skiko
             # accessibility subtree can outlive the actual popup after pointer-up.
             undo = find("撤销", "Undo")
@@ -201,7 +206,10 @@ def run(dist, artifacts, chrome, *, portrait=False):
             find(*LABELS_RELEASE)
             tap("工具", "Tools")
             tap("序列", "Sequence")
-            tap("全部折叠", "Collapse all")
+            tap("展开顶部", "Show top bar")
+            tap("展开", "Expand")
+            tap("复制", "Duplicate", "Copy")
+            time.sleep(0.4)
             page.scroll(150, 250, 950)
             time.sleep(0.4)
             find("应用到主机", "Apply to host", scroll=True)

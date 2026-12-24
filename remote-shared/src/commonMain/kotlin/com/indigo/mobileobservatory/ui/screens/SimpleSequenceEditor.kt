@@ -23,6 +23,12 @@ import androidx.compose.ui.unit.dp
 import com.indigo.mobileobservatory.remote.shared.resources.*
 import com.indigo.mobileobservatory.sequence.*
 import com.indigo.mobileobservatory.ui.components.formatDecimal
+import com.indigo.mobileobservatory.ui.components.SequenceDropdownField
+import com.indigo.mobileobservatory.ui.components.SequenceEditorDialog
+import com.indigo.mobileobservatory.ui.components.SequenceFormCard
+import com.indigo.mobileobservatory.ui.components.SequenceFormSection
+import com.indigo.mobileobservatory.ui.components.SequenceInlineNotice
+import com.indigo.mobileobservatory.ui.components.SequenceInputField
 import org.jetbrains.compose.resources.stringResource
 
 @Composable
@@ -351,7 +357,7 @@ fun SimpleEditor(
             value = draft.coolToC,
             onValueChange = { onChange(draft.copy(coolToC = it)) },
             enabled = enabled,
-            label = { Text(stringResource(Res.string.sequence_cool)) },
+            label = stringResource(Res.string.sequence_cool),
             modifier = Modifier.fillMaxWidth()
         )
     }
@@ -362,14 +368,14 @@ fun SimpleEditor(
             value = draft.ditherEvery,
             onValueChange = { onChange(draft.copy(ditherEvery = it)) },
             enabled = enabled,
-            label = { Text(stringResource(Res.string.sequence_dither_every)) },
+            label = stringResource(Res.string.sequence_dither_every),
             modifier = Modifier.fillMaxWidth()
         )
         DecimalInputField(
             value = draft.ditherPixels,
             onValueChange = { onChange(draft.copy(ditherPixels = it)) },
             enabled = enabled && draft.ditherEvery != null,
-            label = { Text(stringResource(Res.string.sequence_dither_pixels)) },
+            label = stringResource(Res.string.sequence_dither_pixels),
             modifier = Modifier.fillMaxWidth()
         )
     }
@@ -392,7 +398,7 @@ fun SimpleEditor(
             value = draft.altitudeEndDeg,
             onValueChange = { onChange(draft.copy(altitudeEndDeg = it)) },
             enabled = enabled,
-            label = { Text(stringResource(Res.string.sequence_altitude_end)) },
+            label = stringResource(Res.string.sequence_altitude_end),
             modifier = Modifier.fillMaxWidth()
         )
         ToggleLine(stringResource(Res.string.sequence_end_guide), draft.endStopGuide, enabled) { onChange(draft.copy(endStopGuide = it)) }
@@ -414,70 +420,82 @@ private fun SimpleTargetDialog(
 ) {
     var snapshot by remember { mutableStateOf(initial) }
     var edited by remember { mutableStateOf(initial) }
+    val invalidFields = remember { mutableStateMapOf<String, Boolean>() }
+    fun reportValidity(key: String, valid: Boolean) {
+        if (valid) invalidFields.remove(key) else invalidFields[key] = true
+    }
     val conflict = initial != snapshot
-    AlertDialog(
+    SequenceEditorDialog(
+        title = stringResource(Res.string.seq_coordinates),
+        subtitle = edited.title.takeIf(String::isNotBlank),
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(Res.string.seq_coordinates)) },
-        text = {
-            Column(
-                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+        confirmText = stringResource(Res.string.sequence_apply_changes),
+        confirmEnabled = enabled && !conflict && edited.title.isNotBlank() && invalidFields.isEmpty(),
+        onConfirm = { onApply(edited) },
+        dismissText = stringResource(Res.string.cancel),
+        modifier = Modifier.testTag("simple_target_dialog")
+    ) {
+        SequenceFormSection(stringResource(Res.string.sequence_target_name))
+        SequenceInputField(
+            value = edited.title,
+            onValueChange = { edited = edited.copy(title = it) },
+            label = stringResource(Res.string.sequence_target_name),
+            enabled = enabled,
+            modifier = Modifier.fillMaxWidth()
+        )
+        if (skyTarget != null) {
+            OutlinedButton(
+                onClick = {
+                    edited = edited.copy(
+                        title = skyTarget.name,
+                        raHours = skyTarget.raHours,
+                        decDegrees = skyTarget.decDeg,
+                        positionAngleDeg = skyTarget.positionAngleDeg
+                    )
+                },
+                enabled = enabled && edited.targets.isEmpty(),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                OutlinedTextField(
-                    value = edited.title,
-                    onValueChange = { edited = edited.copy(title = it) },
+                Text(stringResource(Res.string.sequence_from_star_map, skyTarget.name))
+            }
+        }
+        SequenceFormSection(stringResource(Res.string.seq_coordinates), subtitle = "J2000")
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            DecimalInputField(
+                value = edited.raHours,
+                onValueChange = { edited = edited.copy(raHours = it) },
+                enabled = enabled,
+                label = "RA (h)",
+                modifier = Modifier.weight(1f),
+                onValidChange = { reportValidity("ra", it) }
+            )
+            DecimalInputField(
+                value = edited.decDegrees,
+                onValueChange = { edited = edited.copy(decDegrees = it) },
+                enabled = enabled,
+                label = "Dec (°)",
+                modifier = Modifier.weight(1f),
+                onValidChange = { reportValidity("dec", it) }
+            )
+        }
+        if (rotatorConnected || edited.rotateBefore) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                DecimalInputField(
+                    value = edited.positionAngleDeg,
+                    onValueChange = { edited = edited.copy(positionAngleDeg = it) },
                     enabled = enabled,
-                    label = { Text(stringResource(Res.string.sequence_target_name)) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    label = stringResource(Res.string.sequence_position_angle),
+                    modifier = Modifier.weight(1f),
+                    onValidChange = { reportValidity("positionAngle", it) }
                 )
-                if (skyTarget != null) {
-                    TextButton(
-                        onClick = {
-                            edited = edited.copy(
-                                title = skyTarget.name,
-                                raHours = skyTarget.raHours,
-                                decDegrees = skyTarget.decDeg,
-                                positionAngleDeg = skyTarget.positionAngleDeg
-                            )
-                        },
-                        enabled = enabled && edited.targets.isEmpty(),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(stringResource(Res.string.sequence_from_star_map, skyTarget.name))
-                    }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    DecimalInputField(
-                        value = edited.raHours,
-                        onValueChange = { edited = edited.copy(raHours = it) },
-                        enabled = enabled,
-                        label = { Text("RA (h)") },
-                        modifier = Modifier.weight(1f)
-                    )
-                    DecimalInputField(
-                        value = edited.decDegrees,
-                        onValueChange = { edited = edited.copy(decDegrees = it) },
-                        enabled = enabled,
-                        label = { Text("Dec (°)") },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                if (rotatorConnected || edited.rotateBefore) {
-                    DecimalInputField(
-                        value = edited.positionAngleDeg,
-                        onValueChange = { edited = edited.copy(positionAngleDeg = it) },
-                        enabled = enabled,
-                        label = { Text(stringResource(Res.string.sequence_position_angle)) },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-                if (conflict) {
-                    Text(
-                        stringResource(Res.string.sequence_dialog_stale),
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall
-                    )
+                Spacer(Modifier.weight(1f))
+            }
+        }
+        if (conflict) {
+            SequenceInlineNotice(
+                text = stringResource(Res.string.sequence_dialog_stale),
+                isError = true,
+                action = {
                     TextButton(onClick = {
                         snapshot = initial
                         edited = initial
@@ -485,18 +503,9 @@ private fun SimpleTargetDialog(
                         Text(stringResource(Res.string.sequence_reload_latest))
                     }
                 }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = { onApply(edited) },
-                enabled = enabled && !conflict && edited.title.isNotBlank()
-            ) { Text(stringResource(Res.string.sequence_tree_apply)) }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(Res.string.cancel)) }
+            )
         }
-    )
+    }
 }
 
 @Composable
@@ -512,99 +521,138 @@ private fun SimpleRowDialog(
 ) {
     var snapshot by remember { mutableStateOf(initial) }
     var edited by remember { mutableStateOf(initial) }
-    val conflict = current != snapshot
-    val filterOptions = if (filterWheelConnected) {
-        (listOf("") + filterNames).distinct()
-    } else {
-        listOf("")
+    val invalidFields = remember { mutableStateMapOf<String, Boolean>() }
+    fun reportValidity(key: String, valid: Boolean) {
+        if (valid) invalidFields.remove(key) else invalidFields[key] = true
     }
-    AlertDialog(
+    val conflict = current != snapshot
+    val currentFilterText = stringResource(Res.string.sequence_current_filter)
+    val rowEnabled = enabled && edited.enabled
+    SequenceEditorDialog(
+        title = stringResource(Res.string.seq_exposure_options, index + 1),
+        subtitle = buildString {
+            append(edited.filterName ?: currentFilterText)
+            append(" · ${simpleNumber(edited.exposureSeconds)} s")
+            if (edited.imageType != "LIGHT") append(" · ${edited.imageType}")
+        },
         onDismissRequest = onDismiss,
-        title = { Text(stringResource(Res.string.seq_exposure_options, index + 1)) },
-        text = {
-            Column(
-                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                if (!filterWheelConnected && !edited.filterName.isNullOrBlank()) {
-                    Text(
-                        stringResource(Res.string.sequence_filter_wheel_missing_detail, edited.filterName.orEmpty()),
-                        color = MaterialTheme.colorScheme.error
-                    )
+        confirmText = stringResource(Res.string.sequence_apply_changes),
+        confirmEnabled = enabled && !conflict && edited.exposureSeconds > 0.0 && edited.count >= 1 && invalidFields.isEmpty(),
+        onConfirm = { onApply(edited) },
+        dismissText = stringResource(Res.string.cancel),
+        modifier = Modifier.testTag("simple_exposure_dialog")
+    ) {
+        if (!filterWheelConnected && !edited.filterName.isNullOrBlank()) {
+            SequenceInlineNotice(
+                text = stringResource(Res.string.sequence_filter_wheel_missing_detail, edited.filterName.orEmpty()),
+                isError = true,
+                action = {
                     TextButton(
                         onClick = { edited = edited.copy(filterName = null) },
-                        enabled = enabled
+                        enabled = rowEnabled
                     ) {
                         Text(stringResource(Res.string.sequence_use_current_filter))
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    SimpleChoiceField(
-                        value = edited.filterName.orEmpty(),
-                        options = filterOptions,
-                        optionLabel = { it.ifBlank { stringResource(Res.string.sequence_current_filter) } },
-                        onSelect = { edited = edited.copy(filterName = it.ifBlank { null }) },
-                        enabled = enabled && edited.enabled,
-                        label = stringResource(Res.string.sequence_filter),
-                        modifier = Modifier.weight(1f)
-                    )
-                    SimpleChoiceField(
-                        value = edited.imageType,
-                        options = listOf("LIGHT", "FLAT", "DARK", "BIAS", "SNAPSHOT"),
-                        onSelect = { edited = edited.copy(imageType = it) },
-                        enabled = enabled && edited.enabled,
-                        label = stringResource(Res.string.sequence_image_type),
-                        modifier = Modifier.weight(1f)
-                    )
+            )
+        }
+        SequenceFormSection(stringResource(Res.string.seq_exposure_options, index + 1))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            val filterOptions = buildList {
+                add("" to currentFilterText)
+                if (filterWheelConnected) {
+                    filterNames.distinct().forEach { add(it to it) }
+                } else if (!edited.filterName.isNullOrBlank()) {
+                    add(edited.filterName.orEmpty() to edited.filterName.orEmpty())
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    DecimalInputField(
-                        value = edited.exposureSeconds,
-                        onValueChange = { edited = edited.copy(exposureSeconds = it) },
-                        enabled = enabled && edited.enabled,
-                        label = { Text(stringResource(Res.string.sequence_exposure)) },
-                        modifier = Modifier.weight(1f)
-                    )
-                    IntegerInputField(
-                        value = edited.count,
-                        onValueChange = { edited = edited.copy(count = it.coerceAtLeast(1)) },
-                        enabled = enabled && edited.enabled,
-                        label = { Text(stringResource(Res.string.sequence_count)) },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                IntegerInputField(
-                    value = edited.binX,
-                    onValueChange = {
-                        val bin = it.coerceAtLeast(1)
-                        edited = edited.copy(binX = bin, binY = bin)
-                    },
-                    enabled = enabled && edited.enabled,
-                    label = { Text(stringResource(Res.string.sequence_binning)) },
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OptionalIntegerInputField(
-                        value = edited.gain.takeIf { it >= 0 },
-                        onValueChange = { edited = edited.copy(gain = it ?: -1) },
-                        enabled = enabled && edited.enabled,
-                        label = { Text(stringResource(Res.string.gain)) },
-                        modifier = Modifier.weight(1f)
-                    )
-                    OptionalIntegerInputField(
-                        value = edited.offset.takeIf { it >= 0 },
-                        onValueChange = { edited = edited.copy(offset = it ?: -1) },
-                        enabled = enabled && edited.enabled,
-                        label = { Text(stringResource(Res.string.sequence_offset)) },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                if (conflict) {
-                    Text(
-                        stringResource(Res.string.sequence_dialog_stale),
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall
-                    )
+            }
+            SequenceDropdownField(
+                value = edited.filterName.orEmpty(),
+                valueLabel = edited.filterName ?: currentFilterText,
+                options = filterOptions,
+                label = stringResource(Res.string.sequence_filter),
+                enabled = rowEnabled && filterWheelConnected,
+                onSelect = { edited = edited.copy(filterName = it.ifBlank { null }) },
+                modifier = Modifier.weight(1f)
+            )
+            val imageOptions = listOf(
+                "LIGHT" to stringResource(Res.string.sequence_image_light),
+                "FLAT" to stringResource(Res.string.sequence_image_flat),
+                "DARK" to stringResource(Res.string.sequence_image_dark),
+                "BIAS" to stringResource(Res.string.sequence_image_bias),
+                "SNAPSHOT" to stringResource(Res.string.sequence_image_snapshot)
+            )
+            SequenceDropdownField(
+                value = edited.imageType,
+                valueLabel = imageOptions.firstOrNull { it.first == edited.imageType }?.second ?: edited.imageType,
+                options = imageOptions,
+                label = stringResource(Res.string.sequence_image_type),
+                enabled = rowEnabled,
+                onSelect = { edited = edited.copy(imageType = it) },
+                modifier = Modifier.weight(1f)
+            )
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            DecimalInputField(
+                value = edited.exposureSeconds,
+                onValueChange = { edited = edited.copy(exposureSeconds = it) },
+                enabled = rowEnabled,
+                label = stringResource(Res.string.sequence_exposure),
+                modifier = Modifier.weight(1f),
+                onValidChange = { reportValidity("exposure", it) }
+            )
+            IntegerInputField(
+                value = edited.count,
+                onValueChange = { edited = edited.copy(count = it.coerceAtLeast(1)) },
+                enabled = rowEnabled,
+                label = stringResource(Res.string.sequence_count),
+                modifier = Modifier.weight(1f),
+                onValidChange = { reportValidity("count", it) }
+            )
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            val binOptions = buildList {
+                (1..4).map { "$it×$it" }.forEach { add(it to it) }
+                val current = "${edited.binX}×${edited.binY}"
+                if (current !in setOf("1×1", "2×2", "3×3", "4×4")) add(current to current)
+            }
+            SequenceDropdownField(
+                value = "${edited.binX}×${edited.binY}",
+                valueLabel = "${edited.binX}×${edited.binY}",
+                options = binOptions,
+                label = stringResource(Res.string.sequence_binning),
+                enabled = rowEnabled,
+                onSelect = { value ->
+                    val bin = value.substringBefore('×').toIntOrNull()?.coerceAtLeast(1) ?: 1
+                    edited = edited.copy(binX = bin, binY = bin)
+                },
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(Modifier.weight(1f))
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            OptionalIntegerInputField(
+                value = edited.gain.takeIf { it >= 0 },
+                onValueChange = { edited = edited.copy(gain = it ?: -1) },
+                enabled = rowEnabled,
+                label = stringResource(Res.string.gain),
+                modifier = Modifier.weight(1f),
+                onValidChange = { reportValidity("gain", it) }
+            )
+            OptionalIntegerInputField(
+                value = edited.offset.takeIf { it >= 0 },
+                onValueChange = { edited = edited.copy(offset = it ?: -1) },
+                enabled = rowEnabled,
+                label = stringResource(Res.string.sequence_offset),
+                modifier = Modifier.weight(1f),
+                onValidChange = { reportValidity("offset", it) }
+            )
+        }
+        if (conflict) {
+            SequenceInlineNotice(
+                text = stringResource(Res.string.sequence_dialog_stale),
+                isError = true,
+                action = {
                     TextButton(onClick = {
                         snapshot = current
                         edited = current
@@ -612,18 +660,9 @@ private fun SimpleRowDialog(
                         Text(stringResource(Res.string.sequence_reload_latest))
                     }
                 }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = { onApply(edited) },
-                enabled = enabled && !conflict && edited.exposureSeconds > 0.0 && edited.count >= 1
-            ) { Text(stringResource(Res.string.sequence_tree_apply)) }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(Res.string.cancel)) }
+            )
         }
-    )
+    }
 }
 
 @Composable
@@ -631,15 +670,17 @@ private fun DecimalInputField(
     value: Double,
     onValueChange: (Double) -> Unit,
     enabled: Boolean,
-    label: @Composable () -> Unit,
-    modifier: Modifier = Modifier
+    label: String,
+    modifier: Modifier = Modifier,
+    onValidChange: (Boolean) -> Unit = {}
 ) {
     var text by rememberSaveable { mutableStateOf(simpleNumber(value)) }
     val parsed = text.toDoubleOrNull()?.takeIf { it.isFinite() }
+    LaunchedEffect(parsed != null) { onValidChange(parsed != null) }
     LaunchedEffect(value) {
         if (text.toDoubleOrNull()?.takeIf { it.isFinite() } != value) text = simpleNumber(value)
     }
-    OutlinedTextField(
+    SequenceInputField(
         value = text,
         onValueChange = { next ->
             text = next
@@ -647,9 +688,9 @@ private fun DecimalInputField(
         },
         enabled = enabled,
         label = label,
-        isError = text.isNotBlank() && parsed == null,
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-        singleLine = true,
+        isError = parsed == null,
+        errorText = if (parsed == null) stringResource(Res.string.sequence_invalid_number) else null,
+        keyboardType = KeyboardType.Decimal,
         modifier = modifier
     )
 }
@@ -659,18 +700,20 @@ private fun OptionalDecimalInputField(
     value: Double?,
     onValueChange: (Double?) -> Unit,
     enabled: Boolean,
-    label: @Composable () -> Unit,
-    modifier: Modifier = Modifier
+    label: String,
+    modifier: Modifier = Modifier,
+    onValidChange: (Boolean) -> Unit = {}
 ) {
     var text by rememberSaveable { mutableStateOf(value?.let(::simpleNumber).orEmpty()) }
     val valid = text.isBlank() || text.toDoubleOrNull()?.isFinite() == true
+    LaunchedEffect(valid) { onValidChange(valid) }
     LaunchedEffect(value) {
         val current = text.toDoubleOrNull()?.takeIf { it.isFinite() }
         if ((text.isBlank() && value != null) || (text.isNotBlank() && current != value)) {
             text = value?.let(::simpleNumber).orEmpty()
         }
     }
-    OutlinedTextField(
+    SequenceInputField(
         value = text,
         onValueChange = { next ->
             text = next
@@ -680,8 +723,8 @@ private fun OptionalDecimalInputField(
         enabled = enabled,
         label = label,
         isError = !valid,
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-        singleLine = true,
+        errorText = if (!valid) stringResource(Res.string.sequence_invalid_number) else null,
+        keyboardType = KeyboardType.Decimal,
         modifier = modifier
     )
 }
@@ -691,14 +734,17 @@ private fun IntegerInputField(
     value: Int,
     onValueChange: (Int) -> Unit,
     enabled: Boolean,
-    label: @Composable () -> Unit,
-    modifier: Modifier = Modifier
+    label: String,
+    modifier: Modifier = Modifier,
+    onValidChange: (Boolean) -> Unit = {}
 ) {
     var text by rememberSaveable { mutableStateOf(value.toString()) }
+    val parsed = text.toIntOrNull()
+    LaunchedEffect(parsed != null) { onValidChange(parsed != null) }
     LaunchedEffect(value) {
         if (text.toIntOrNull() != value) text = value.toString()
     }
-    OutlinedTextField(
+    SequenceInputField(
         value = text,
         onValueChange = { next ->
             text = next
@@ -706,9 +752,9 @@ private fun IntegerInputField(
         },
         enabled = enabled,
         label = label,
-        isError = text.isNotBlank() && text.toIntOrNull() == null,
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-        singleLine = true,
+        isError = parsed == null,
+        errorText = if (parsed == null) stringResource(Res.string.sequence_invalid_integer) else null,
+        keyboardType = KeyboardType.Number,
         modifier = modifier
     )
 }
@@ -718,17 +764,20 @@ private fun OptionalIntegerInputField(
     value: Int?,
     onValueChange: (Int?) -> Unit,
     enabled: Boolean,
-    label: @Composable () -> Unit,
-    modifier: Modifier = Modifier
+    label: String,
+    modifier: Modifier = Modifier,
+    onValidChange: (Boolean) -> Unit = {}
 ) {
     var text by rememberSaveable { mutableStateOf(value?.toString().orEmpty()) }
+    val valid = text.isBlank() || text.toIntOrNull() != null
+    LaunchedEffect(valid) { onValidChange(valid) }
     LaunchedEffect(value) {
         val current = text.toIntOrNull()
         if ((text.isBlank() && value != null) || (text.isNotBlank() && current != value)) {
             text = value?.toString().orEmpty()
         }
     }
-    OutlinedTextField(
+    SequenceInputField(
         value = text,
         onValueChange = { next ->
             text = next
@@ -736,58 +785,16 @@ private fun OptionalIntegerInputField(
         },
         enabled = enabled,
         label = label,
-        isError = text.isNotBlank() && text.toIntOrNull() == null,
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-        singleLine = true,
+        isError = !valid,
+        errorText = if (!valid) stringResource(Res.string.sequence_invalid_integer) else null,
+        keyboardType = KeyboardType.Number,
         modifier = modifier
     )
 }
 
-@Composable
-private fun SimpleChoiceField(
-    value: String,
-    options: List<String>,
-    onSelect: (String) -> Unit,
-    enabled: Boolean,
-    label: String,
-    modifier: Modifier = Modifier,
-    optionLabel: @Composable (String) -> String = { it }
-) {
-    var expanded by remember { mutableStateOf(false) }
-    ExposedDropdownMenuBox(
-        expanded = expanded,
-        onExpandedChange = { if (enabled) expanded = !expanded },
-        modifier = modifier
-    ) {
-        OutlinedTextField(
-            value = value,
-            onValueChange = {},
-            readOnly = true,
-            enabled = enabled,
-            label = { Text(label) },
-            placeholder = {
-                if (value.isBlank()) Text(optionLabel(value))
-            },
-            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded) },
-            singleLine = true,
-            modifier = Modifier.menuAnchor().fillMaxWidth()
-        )
-        ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            options.distinct().forEach { option ->
-                DropdownMenuItem(
-                    text = { Text(optionLabel(option)) },
-                    onClick = {
-                        expanded = false
-                        onSelect(option)
-                    }
-                )
-            }
-        }
-    }
-}
-
 fun simpleNumber(value: Double): String =
     if (value % 1.0 == 0.0) value.toLong().toString() else value.toString()
+
 
 @Composable
 private fun ToggleLine(label: String, checked: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {

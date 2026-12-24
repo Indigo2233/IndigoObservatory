@@ -542,7 +542,17 @@ private fun waitAltitudeSpec(id: String, titleZh: String, titleEn: String, offse
         titleZh = titleZh,
         titleEn = titleEn,
         level = SupportLevel.Execute,
-        fields = listOf(FieldSpec("Offset", FieldKind.Number, "高度", "Altitude", defaultNumber = offset, proxyPath = "Data.Offset")),
+        fields = listOf(
+            FieldSpec(
+                "Offset",
+                FieldKind.Number,
+                "高度",
+                "Altitude",
+                defaultNumber = offset,
+                integral = false,
+                proxyPath = "Data.Offset"
+            )
+        ),
         device = SequenceDevice.Mount
     ) {
         catalogInstruction(type, linkedMapOf("Data" to waitLoopData(offset)))
@@ -561,7 +571,15 @@ private fun sunMoonWait(id: String, titleZh: String, titleEn: String): SequenceT
         titleEn = titleEn,
         level = SupportLevel.Execute,
         fields = listOf(
-            FieldSpec("Offset", FieldKind.Number, "高度", "Altitude", defaultNumber = 0.0, proxyPath = "Data.Offset"),
+            FieldSpec(
+                "Offset",
+                FieldKind.Number,
+                "高度",
+                "Altitude",
+                defaultNumber = 0.0,
+                integral = false,
+                proxyPath = "Data.Offset"
+            ),
             FieldSpec("Comparator", FieldKind.Number, "比较", "Comparator", defaultNumber = 3.0, proxyPath = "Data.Comparator")
         )
     ) {
@@ -580,7 +598,17 @@ private fun altitudeCondition(id: String, titleZh: String, titleEn: String, offs
         titleZh = titleZh,
         titleEn = titleEn,
         level = level,
-        fields = listOf(FieldSpec("Offset", FieldKind.Number, "高度", "Altitude", defaultNumber = offset, proxyPath = "Data.Offset"))
+        fields = listOf(
+            FieldSpec(
+                "Offset",
+                FieldKind.Number,
+                "高度",
+                "Altitude",
+                defaultNumber = offset,
+                integral = false,
+                proxyPath = "Data.Offset"
+            )
+        )
     ) {
         catalogInstruction(type, linkedMapOf("Data" to waitLoopData(offset)))
     }
@@ -598,7 +626,15 @@ private fun sunMoonCondition(id: String, titleZh: String, titleEn: String, level
         titleEn = titleEn,
         level = level,
         fields = listOf(
-            FieldSpec("Offset", FieldKind.Number, "高度", "Altitude", defaultNumber = 0.0, proxyPath = "Data.Offset"),
+            FieldSpec(
+                "Offset",
+                FieldKind.Number,
+                "高度",
+                "Altitude",
+                defaultNumber = 0.0,
+                integral = false,
+                proxyPath = "Data.Offset"
+            ),
             FieldSpec("Comparator", FieldKind.Number, "比较", "Comparator", defaultNumber = 3.0, proxyPath = "Data.Comparator")
         )
     ) {

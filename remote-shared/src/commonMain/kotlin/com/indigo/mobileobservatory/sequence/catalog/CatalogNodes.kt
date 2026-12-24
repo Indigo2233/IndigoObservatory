@@ -65,7 +65,9 @@ fun triggerRunner(items: List<NinaNode>): NinaNode {
 }
 
 fun waitLoopData(offset: Double, comparator: Int? = null): NinaValue.Obj {
-    val fields = linkedMapOf<String, NinaValue>("Offset" to NinaValue.Num(offset, true))
+    val fields = linkedMapOf<String, NinaValue>(
+        "Offset" to NinaValue.Num(offset, integral = offset % 1.0 == 0.0)
+    )
     if (comparator != null) fields["Comparator"] = NinaValue.Num(comparator.toDouble(), true)
     return NinaValue.Obj(
         catalogInstruction("NINA.Sequencer.Utility.WaitLoopData, NINA.Sequencer", fields)

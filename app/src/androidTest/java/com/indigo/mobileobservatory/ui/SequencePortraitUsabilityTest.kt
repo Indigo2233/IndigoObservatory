@@ -189,6 +189,14 @@ class SequencePortraitUsabilityTest {
             .assertIsDisplayed()
             .performClick()
         compose.waitUntil(timeoutMillis = 5_000) {
+            compose.onAllNodesWithTag("sequence_add_category_Workflow")
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithTag("sequence_add_category_Workflow")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performClick()
+        compose.waitUntil(timeoutMillis = 5_000) {
             compose.onAllNodesWithTag("sequence_catalog_MessageBox")
                 .fetchSemanticsNodes().isNotEmpty()
         }

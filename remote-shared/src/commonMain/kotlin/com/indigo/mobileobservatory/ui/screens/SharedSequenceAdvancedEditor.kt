@@ -85,6 +85,7 @@ import com.indigo.mobileobservatory.sequence.setAllSequenceExpanded
 import com.indigo.mobileobservatory.sequence.setSequenceField
 import com.indigo.mobileobservatory.sequence.smartExposureFilterNode
 import com.indigo.mobileobservatory.sequence.sequenceExpanded
+import com.indigo.mobileobservatory.sequence.sequenceEnclosingTarget
 import com.indigo.mobileobservatory.sequence.sequenceNodeTitle
 import com.indigo.mobileobservatory.sequence.setSmartExposureFilter
 import com.indigo.mobileobservatory.sequence.textField
@@ -95,6 +96,12 @@ import com.indigo.mobileobservatory.ui.screens.sequence.SequenceDragState
 import com.indigo.mobileobservatory.ui.screens.sequence.SequenceGlobalTriggers
 import com.indigo.mobileobservatory.ui.screens.sequence.SequenceErrorBehaviorEditor
 import com.indigo.mobileobservatory.ui.screens.sequence.SequenceNodeEditFields
+import com.indigo.mobileobservatory.ui.screens.sequence.sequenceNodeSummary
+import com.indigo.mobileobservatory.ui.components.SequenceDropdownField
+import com.indigo.mobileobservatory.ui.components.SequenceEditorDialog
+import com.indigo.mobileobservatory.ui.components.SequenceFormCard
+import com.indigo.mobileobservatory.ui.components.SequenceFormSection
+import com.indigo.mobileobservatory.ui.components.SequenceInlineNotice
 import com.indigo.mobileobservatory.ui.screens.sequence.SequenceTreeActions
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -209,6 +216,7 @@ fun SharedSequenceAdvancedEditor(
         filterNames = if (hardware.filterWheelConnected) hardware.filterNames else emptyList(),
         pointingRaHours = pointingRaHours,
         pointingDecDeg = pointingDecDeg,
+        enclosingTarget = { id -> sequenceEnclosingTarget(root, id) },
         runNodeId = runNodeId,
         nodeStatus = nodeStatus,
         onSelect = { id -> selectedId = if (selectedId == id) null else id },
@@ -446,6 +454,7 @@ fun SharedSequenceAdvancedEditor(
     if (editingNode != null) {
         SequenceNodeEditorDialog(
             node = editingNode,
+            targetContext = editingNodeId?.let { sequenceEnclosingTarget(root, it) },
             actions = actions,
             runtime = runtime,
             onDismiss = { editingNodeId = null }
@@ -504,6 +513,7 @@ fun SharedSequenceAdvancedEditor(
 @Composable
 private fun SequenceNodeEditorDialog(
     node: NinaNode,
+    targetContext: NinaNode?,
     actions: SequenceTreeActions,
     runtime: AdvancedEditorActions,
     onDismiss: () -> Unit
@@ -512,6 +522,7 @@ private fun SequenceNodeEditorDialog(
     var draft by remember(nodeKey) { mutableStateOf(copySequenceNodeForEdit(node)) }
     var changedVersion by remember(nodeKey) { mutableStateOf(0) }
     var importRevision by remember(nodeKey) { mutableStateOf(0) }
+    val invalidFields = remember(nodeKey) { mutableStateMapOf<String, Boolean>() }
     val changed = changedVersion > 0
     var confirmDiscard by remember(nodeKey) { mutableStateOf(false) }
     val draftId = draft.id
@@ -564,89 +575,87 @@ private fun SequenceNodeEditorDialog(
         }
     )
     val chinese = actions.chinese
+    val liveSummary = sequenceNodeSummary(draft, draftActions)
     fun requestDismiss() {
         if (changed) confirmDiscard = true else onDismiss()
     }
-    AlertDialog(
+    fun reportValidity(key: String, invalid: Boolean) {
+        if (invalid) invalidFields[key] = true else invalidFields.remove(key)
+    }
+    fun applyDraft() {
+        if (actions.enabled) {
+            val draftFilter = if (draft.className == "SmartExposure") {
+                smartExposureFilterNode(draft)
+                    ?.textField("ComboBoxText")
+                    ?.takeIf(String::isNotBlank)
+            } else null
+            runtime.editSequence { root ->
+                val applied = applySequenceNodeEdit(root, draft)
+                if (draft.className == "SmartExposure" && draftId != null) {
+                    setSmartExposureFilter(root, draftId, draftFilter)
+                }
+                applied
+            }
+        }
+        onDismiss()
+    }
+
+    SequenceEditorDialog(
+        title = sequenceNodeTitle(draft, chinese),
+        subtitle = liveSummary.takeIf(String::isNotBlank),
         onDismissRequest = ::requestDismiss,
-        title = {
-            Text(
-                text = sequenceNodeTitle(draft, chinese),
-                maxLines = 1
+        confirmText = stringResource(Res.string.sequence_apply_changes),
+        confirmEnabled = actions.enabled && changed && invalidFields.isEmpty(),
+        onConfirm = ::applyDraft,
+        dismissText = stringResource(if (changed) Res.string.cancel else Res.string.close),
+        modifier = Modifier.testTag("sequence_node_editor")
+    ) {
+        if (draft.className == "SmartExposure") {
+            SmartExposureFilterEditor(
+                node = draft,
+                actions = draftActions,
+                onChanged = { changedVersion += 1 }
             )
-        },
-        text = {
-            Column(
-                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                if (draft.className == "SmartExposure") {
-                    SmartExposureFilterEditor(
-                        node = draft,
-                        actions = draftActions,
-                        onChanged = { changedVersion += 1 }
-                    )
-                    HorizontalDivider()
+        }
+        SequenceNodeEditFields(
+            node = draft,
+            actions = draftActions,
+            refreshKey = importRevision,
+            targetContext = targetContext,
+            onValidationChange = ::reportValidity
+        )
+        if (draft.className == "SmartExposure" || draft.className == "TakeManyExposures") {
+            draft.childItems()
+                .firstOrNull {
+                    it.className == "TakeExposure" || it.className == "TakeSubframeExposure"
                 }
-                SequenceNodeEditFields(draft, draftActions, refreshKey = importRevision)
-                if (draft.className == "SmartExposure" || draft.className == "TakeManyExposures") {
-                    draft.childItems()
-                        .firstOrNull {
-                            it.className == "TakeExposure" || it.className == "TakeSubframeExposure"
-                        }
-                        ?.let { exposure ->
-                            HorizontalDivider()
-                            Text(
-                                if (chinese) "曝光参数" else "Exposure",
-                                style = MaterialTheme.typography.labelLarge
-                            )
-                            SequenceNodeEditFields(exposure, draftActions)
-                        }
-                }
-                if (draft.className == "DeepSkyObjectContainer") {
-                    if (actions.skyTarget == null) {
-                        Text(
-                            if (chinese) "星图中当前没有可导入的 J2000 坐标目标"
-                            else "No importable J2000 target is selected in the star map",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                ?.let { exposure ->
+                    SequenceFormSection(if (chinese) "曝光参数" else "Exposure")
+                    SequenceFormCard {
+                        SequenceNodeEditFields(
+                            node = exposure,
+                            actions = draftActions,
+                            onValidationChange = ::reportValidity
                         )
                     }
                 }
-                HorizontalDivider()
-                SequenceErrorBehaviorEditor(draft, draftActions)
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    if (actions.enabled) {
-                        val draftFilter = if (draft.className == "SmartExposure") {
-                            smartExposureFilterNode(draft)
-                                ?.textField("ComboBoxText")
-                                ?.takeIf(String::isNotBlank)
-                        } else null
-                        runtime.editSequence { root ->
-                            val applied = applySequenceNodeEdit(root, draft)
-                            if (draft.className == "SmartExposure" && draftId != null) {
-                                setSmartExposureFilter(root, draftId, draftFilter)
-                            }
-                            applied
-                        }
-                    }
-                    onDismiss()
-                },
-                enabled = actions.enabled && changed
-            ) {
-                Text(if (chinese) "应用" else "Apply")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = ::requestDismiss) {
-                Text(if (changed) stringResource(Res.string.cancel) else if (chinese) "关闭" else "Close")
-            }
         }
-    )
+        val showsErrorBehavior = draft.className !in setOf(
+            "SequenceRootContainer",
+            "StartAreaContainer",
+            "TargetAreaContainer",
+            "EndAreaContainer"
+        ) && SequenceCatalog.specByClass(draft.className)?.slot != SequenceSlot.Condition
+        if (showsErrorBehavior) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f))
+            SequenceErrorBehaviorEditor(
+                node = draft,
+                actions = draftActions,
+                onValidationChange = ::reportValidity
+            )
+        }
+    }
+
     if (confirmDiscard) {
         AlertDialog(
             onDismissRequest = { confirmDiscard = false },
@@ -665,7 +674,6 @@ private fun SequenceNodeEditorDialog(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SmartExposureFilterEditor(
     node: NinaNode,
@@ -676,72 +684,54 @@ private fun SmartExposureFilterEditor(
     val chinese = actions.chinese
     val switch = smartExposureFilterNode(node)
     val current = switch?.textField("ComboBoxText")?.takeIf(String::isNotBlank)
-    Text(
-        if (chinese) "滤镜" else "Filter",
-        style = MaterialTheme.typography.labelLarge
-    )
+    SequenceFormSection(if (chinese) "滤镜" else "Filter")
     if (switch == null && node.childItems().any { it.className == "SwitchFilter" }) {
-        Text(
-            if (chinese) "此模块包含自定义滤镜步骤，请展开后单独编辑。"
-            else "This module has custom filter steps. Expand it and edit those steps separately.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+        SequenceInlineNotice(stringResource(Res.string.sequence_filter_custom_steps))
         return
     }
     if (!actions.filterWheelConnected) {
-        Text(
-            if (current != null) {
-                if (chinese) "当前计划指定 $current，但滤镜轮未连接"
-                else "Plan requires $current, but the filter wheel is disconnected"
-            } else {
-                if (chinese) "当前滤镜（不发送切换指令）"
-                else "Current filter (no switch command)"
-            },
-            color = if (current != null) MaterialTheme.colorScheme.error
-            else MaterialTheme.colorScheme.onSurfaceVariant
-        )
         if (current != null) {
-            TextButton(
-                onClick = {
-                    if (setSmartExposureFilter(node, id, null)) onChanged()
-                },
-                enabled = actions.enabled
-            ) {
-                Text(if (chinese) "改为当前滤镜" else "Use current filter")
-            }
+            SequenceInlineNotice(
+                text = stringResource(Res.string.sequence_filter_wheel_disconnected_plan, current),
+                isError = true,
+                action = {
+                    TextButton(
+                        onClick = {
+                            if (actions.enabled && setSmartExposureFilter(node, id, null)) onChanged()
+                        },
+                        enabled = actions.enabled
+                    ) {
+                        Text(stringResource(Res.string.sequence_use_current_filter))
+                    }
+                }
+            )
+        } else {
+            SequenceInlineNotice(stringResource(Res.string.sequence_filter_current_note))
         }
         return
     }
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        FilterChip(
-            selected = current == null,
-            onClick = {
-                if (actions.enabled && setSmartExposureFilter(node, id, null)) onChanged()
-            },
-            enabled = actions.enabled,
-            label = { Text(if (chinese) "当前滤镜" else "Current filter") }
-        )
-        actions.filterNames.forEach { name ->
-            FilterChip(
-                selected = current.equals(name, ignoreCase = true),
-                onClick = {
-                    if (actions.enabled && setSmartExposureFilter(node, id, name)) onChanged()
-                },
-                enabled = actions.enabled,
-                label = { Text(name) }
-            )
-        }
+    val options = buildList {
+        add("" to stringResource(Res.string.sequence_current_filter))
+        if (current != null && current !in actions.filterNames) add(current to current)
+        actions.filterNames.forEach { name -> add(name to name) }
     }
+    SequenceDropdownField(
+        value = current.orEmpty(),
+        valueLabel = current ?: stringResource(Res.string.sequence_current_filter),
+        options = options,
+        label = if (chinese) "滤镜" else "Filter",
+        enabled = actions.enabled,
+        onSelect = { next ->
+            if (actions.enabled && setSmartExposureFilter(node, id, next.ifBlank { null })) {
+                onChanged()
+            }
+        },
+        modifier = Modifier.fillMaxWidth()
+    )
     if (actions.filterNames.isEmpty()) {
-        Text(
-            if (chinese) "尚未读取滤镜槽位" else "Filter slots are not available yet",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+        SequenceInlineNotice(stringResource(Res.string.sequence_filters_unavailable))
     }
 }
-
 @Composable
 private fun EditorBar(
     root: NinaNode,

@@ -26,6 +26,19 @@ def run(dist, artifacts, chrome, sequence_only, safety):
     with MockRemoteHost(dist) as host, ChromeBrowser(
         chrome_path=chrome, headless=True, viewport=(1280, 900)
     ) as browser:
+        base_build_state = host.state.build_state_json
+
+        def build_state_with_filter_wheel(grant, credential):
+            state = base_build_state(grant, credential)
+            state["accessories"]["filterWheel"] = {
+                "connected": True,
+                "slotNames": ["L", "R"],
+            }
+            return state
+
+        # The fixture holds a persisted L-filter exposure. Connect the wheel so the
+        # shared preflight accepts that existing plan instead of treating it as stale.
+        host.state.build_state_json = build_state_with_filter_wheel
         page = browser.new_page(isolated_context=True)
 
         def find(*labels, scroll=False):
@@ -60,6 +73,7 @@ def run(dist, artifacts, chrome, sequence_only, safety):
             find(*LABELS_RELEASE)
             tap("工具", "Tools")
             tap("序列", "Sequence")
+            tap("展开顶部", "Show top bar")
             tap("状态", "Status")
             find("设备与观测状态", "Equipment and observing conditions")
             tap("编辑", "Edit")

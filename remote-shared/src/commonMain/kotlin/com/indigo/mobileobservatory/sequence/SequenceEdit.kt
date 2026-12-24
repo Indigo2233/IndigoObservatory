@@ -1,6 +1,9 @@
 package com.indigo.mobileobservatory.sequence
 
+import com.indigo.mobileobservatory.sequence.catalog.FieldKind
+import com.indigo.mobileobservatory.sequence.catalog.FieldSpec
 import com.indigo.mobileobservatory.sequence.catalog.SequenceCatalog
+import com.indigo.mobileobservatory.sequence.catalog.SequenceDevice
 import com.indigo.mobileobservatory.sequence.catalog.SupportLevel
 import com.indigo.mobileobservatory.sequence.catalog.binningMode
 import com.indigo.mobileobservatory.sequence.catalog.catalogAreaContainer
@@ -36,6 +39,63 @@ data class SequenceEditField(
     val labelZh: String,
     val labelEn: String
 )
+
+/** Coarse equipment/task categories used by the instruction picker. */
+enum class SequenceInstructionCategory {
+    Camera,
+    Mount,
+    FilterWheel,
+    Focuser,
+    Guider,
+    Rotator,
+    Workflow,
+    Other
+}
+
+fun sequenceInstructionCategory(entry: SequenceCatalogEntry): SequenceInstructionCategory {
+    val spec = SequenceCatalog.spec(entry.id)
+    val device = spec?.device
+    val deviceCategory = when (device) {
+        SequenceDevice.Camera,
+        SequenceDevice.CameraCooling,
+        SequenceDevice.CameraUsbBandwidth,
+        SequenceDevice.DewHeater -> SequenceInstructionCategory.Camera
+        SequenceDevice.Mount -> SequenceInstructionCategory.Mount
+        SequenceDevice.FilterWheel -> SequenceInstructionCategory.FilterWheel
+        SequenceDevice.Focuser,
+        SequenceDevice.FocuserTemperature -> SequenceInstructionCategory.Focuser
+        SequenceDevice.Guider -> SequenceInstructionCategory.Guider
+        SequenceDevice.Rotator -> SequenceInstructionCategory.Rotator
+        SequenceDevice.Cover,
+        SequenceDevice.FlatPanel,
+        SequenceDevice.Dome,
+        SequenceDevice.SafetyMonitor,
+        SequenceDevice.Switch -> SequenceInstructionCategory.Other
+        null -> null
+    }
+    if (entry.id == "SwitchFilter") return SequenceInstructionCategory.FilterWheel
+    if (entry.id in setOf("TakeExposure", "TakeSubframeExposure", "SmartExposure", "TakeManyExposures")) {
+        return SequenceInstructionCategory.Camera
+    }
+    if (entry.id == "MoveRotatorMechanical") return SequenceInstructionCategory.Rotator
+    if (entry.slot == SequenceSlot.Condition || entry.groupZh == "循环条件") {
+        return SequenceInstructionCategory.Workflow
+    }
+    if (entry.groupZh == "工具" || entry.id.endsWith("Container")) {
+        return SequenceInstructionCategory.Workflow
+    }
+    if (deviceCategory != null) return deviceCategory
+    return when (entry.groupZh) {
+        "相机" -> SequenceInstructionCategory.Camera
+        "滤镜轮" -> SequenceInstructionCategory.FilterWheel
+        "电调" -> SequenceInstructionCategory.Focuser
+        "导星" -> SequenceInstructionCategory.Guider
+        "望远镜" -> SequenceInstructionCategory.Mount
+        "旋转器" -> SequenceInstructionCategory.Rotator
+        "平场设备", "圆顶", "安全监视器", "开关" -> SequenceInstructionCategory.Other
+        else -> SequenceInstructionCategory.Workflow
+    }
+}
 
 private val sequenceIds = MutableStateFlow(remoteEpochMillis())
 
@@ -114,22 +174,195 @@ fun editableFields(node: NinaNode): List<SequenceEditField> {
     return fields.distinctBy { it.path }
 }
 
+fun sequenceIsTimeInstruction(node: NinaNode): Boolean =
+    node.className == "TimeCondition" || node.className == "WaitForTime"
+
 fun sequenceParamSummary(node: NinaNode, chinese: Boolean): String {
-    val spec = SequenceCatalog.specByClass(node.className) ?: return ""
-    val parts = ArrayList<String>()
-    spec.fields.take(4).forEach { field ->
-        val text = sequenceFieldText(node, field.editPath)
-        if (text.isBlank()) return@forEach
-        val cameraDefault = field.key == "Gain" || field.key == "Offset"
-        if (cameraDefault && (text == "-1" || text.isBlank())) {
-            parts += if (chinese) "${field.labelZh} 相机" else "${field.labelEn} camera"
-            return@forEach
+    if (sequenceIsTimeInstruction(node)) return sequenceTimeInstructionSummary(node, chinese)
+    if (node.className == "DeepSkyObjectContainer") {
+        val parts = ArrayList<String>()
+        dsoTargetName(node)?.takeIf(String::isNotBlank)?.let { parts += it }
+        val ra = dsoRaHours(node)
+        val dec = dsoDecDegrees(node)
+        if (ra != null && dec != null) {
+            parts += if (chinese) "赤经 ${formatDecimal(ra, 4)} h" else "RA ${formatDecimal(ra, 4)} h"
+            parts += if (chinese) "赤纬 ${signedDegrees(dec)}" else "Dec ${signedDegrees(dec)}"
         }
-        val unit = field.unit.orEmpty()
-        parts += if (unit.isBlank()) text else "$text $unit"
+        return parts.joinToString(" · ")
+    }
+    val spec = SequenceCatalog.specByClass(node.className) ?: return ""
+    if (spec.fields.any { it.key == "Inherited" }) {
+        val inheritedLabel = if (chinese) "使用目标坐标" else "Use target coordinates"
+        val manualLabel = if (chinese) "手动坐标" else "Manual coordinates"
+        if (sequenceInherited(node)) return inheritedLabel
+        val parts = ArrayList<String>()
+        parts += manualLabel
+        manualCoordinateSummary(node, chinese).takeIf(String::isNotBlank)?.let { parts += it }
+        spec.fields
+            .filterNot { it.key in setOf("Inherited", "RAHours", "DecDegrees") }
+            .forEach { field ->
+                fieldSummaryPart(node, field, chinese)?.takeIf(String::isNotBlank)?.let { parts += it }
+            }
+        return parts.take(4).joinToString(" · ")
+    }
+    val parts = ArrayList<String>()
+    spec.fields.forEach { field ->
+        val part = fieldSummaryPart(node, field, chinese) ?: return@forEach
+        if (part.isNotBlank()) parts += part
+        if (parts.size >= 4) return@forEach
+    }
+    return parts.take(4).joinToString(" · ")
+}
+
+private fun manualCoordinateSummary(node: NinaNode, chinese: Boolean): String {
+    val spec = SequenceCatalog.specByClass(node.className) ?: return ""
+    val raSpec = spec.fields.firstOrNull { it.key == "RAHours" }
+    val decSpec = spec.fields.firstOrNull { it.key == "DecDegrees" }
+    if (raSpec == null && decSpec == null) return ""
+    val parts = ArrayList<String>()
+    raSpec?.let { field ->
+        sequenceFieldDisplayText(node, field).toDoubleOrNull()?.let { ra ->
+            parts += if (chinese) "赤经 ${formatSummaryNumber(ra)} h" else "RA ${formatSummaryNumber(ra)} h"
+        }
+    }
+    decSpec?.let { field ->
+        sequenceFieldDisplayText(node, field).toDoubleOrNull()?.let { dec ->
+            parts += if (chinese) "赤纬 ${signedDegrees(dec)}" else "Dec ${signedDegrees(dec)}"
+        }
     }
     return parts.joinToString(" · ")
 }
+
+private fun fieldSummaryPart(
+    node: NinaNode,
+    field: FieldSpec,
+    chinese: Boolean
+): String? {
+    val text = sequenceFieldDisplayText(node, field)
+    if (text.isBlank()) return null
+    val label = if (chinese) field.labelZh else field.labelEn
+    if (field.kind == FieldKind.Bool) {
+        val enabled = text.equals("true", ignoreCase = true)
+        return when (field.key) {
+            "Inherited" -> if (enabled) {
+                if (chinese) "使用目标坐标" else "Use target coordinates"
+            } else {
+                if (chinese) "手动坐标" else "Manual coordinates"
+            }
+            "OnOff" -> if (chinese) { if (enabled) "打开" else "关闭" }
+                else { if (enabled) "On" else "Off" }
+            "Absolute" -> if (chinese) { if (enabled) "绝对" else "相对" }
+                else { if (enabled) "Absolute" else "Relative" }
+            "ForceCalibration" -> if (enabled) {
+                if (chinese) "强制校准" else "Force calibration"
+            } else {
+                if (chinese) "沿用已有校准" else "Keep existing calibration"
+            }
+            "TrendPerFilter" -> if (enabled) {
+                if (chinese) "按滤镜统计" else "Per filter"
+            } else {
+                if (chinese) "不按滤镜统计" else "All filters"
+            }
+            else -> if (enabled) label else null
+        }
+    }
+    val numeric = text.toDoubleOrNull()
+    return when (field.key) {
+        "ImageType" -> when (text.uppercase()) {
+            "LIGHT" -> if (chinese) "亮场" else "Light"
+            "FLAT" -> if (chinese) "平场" else "Flat"
+            "DARK" -> if (chinese) "暗场" else "Dark"
+            "BIAS" -> if (chinese) "偏置场" else "Bias"
+            "SNAPSHOT" -> if (chinese) "快照" else "Snapshot"
+            else -> text
+        }
+        "TrackingMode" -> when (text) {
+            "0" -> if (chinese) "恒星速" else "Sidereal"
+            "1" -> if (chinese) "月球速" else "Lunar"
+            "2" -> if (chinese) "太阳速" else "Solar"
+            "3" -> "King"
+            "5" -> if (chinese) "停止跟踪" else "Tracking stopped"
+            else -> "$label $text"
+        }
+        "Comparator" -> when (text) {
+            "0" -> if (chinese) "约等于" else "Within 0.5"
+            "1" -> if (chinese) "小于" else "Below"
+            "2" -> if (chinese) "小于或等于" else "At or below"
+            "3" -> if (chinese) "大于" else "Above"
+            "4" -> if (chinese) "大于或等于" else "At or above"
+            "5" -> if (chinese) "不等于" else "Not equal"
+            else -> "$label $text"
+        }
+        "Binning" -> text.replace("x", "×")
+        "Gain", "Offset" -> if (text == "-1" || text == "-1.0") {
+            if (chinese) "$label 相机" else "$label camera"
+        } else if (numeric != null) "$label ${formatSummaryNumber(numeric)}" else "$label $text"
+        "ExposureTime" -> if (numeric != null) "${formatSummaryNumber(numeric)} s" else "$label $text"
+        "Iterations" -> if (numeric != null) {
+            if (chinese) "${formatSummaryNumber(numeric)} 次" else "${formatSummaryNumber(numeric)} times"
+        } else "$label $text"
+        "AfterExposures" -> if (numeric != null) {
+            if (chinese) "每 ${formatSummaryNumber(numeric)} 张" else "Every ${formatSummaryNumber(numeric)} exposures"
+        } else "$label $text"
+        "Duration" -> if (numeric != null) "${formatSummaryNumber(numeric)} ${field.unit ?: "min"}"
+            else if (field.unit.isNullOrBlank()) "$label $text" else "$label $text ${field.unit}"
+        "Temperature" -> if (numeric != null) "${formatSummaryNumber(numeric)} °C" else "$label $text"
+        "PositionAngle", "MechanicalAngle" -> if (numeric != null) "$label ${formatSummaryNumber(numeric)}°"
+            else "$label $text"
+        "ROIPct" -> if (numeric != null) "$label ${formatSummaryNumber(numeric)}%" else "$label $text"
+        "USBLimit" -> "$label $text"
+        else -> when {
+            field.unit != null && numeric != null -> "$label ${formatSummaryNumber(numeric)} ${field.unit}"
+            else -> "$label $text"
+        }
+    }
+}
+
+private fun formatSummaryNumber(value: Double): String {
+    if (!value.isFinite()) return value.toString()
+    val text = formatDecimal(value, 4)
+    return if ('.' in text) text.trimEnd('0').trimEnd('.') else text
+}
+
+private fun signedDegrees(value: Double): String =
+    (if (value >= 0.0) "+" else "") + formatSummaryNumber(value) + "°"
+
+fun sequenceTimeInstructionSummary(node: NinaNode, chinese: Boolean): String {
+    val provider = sequenceTimeProviderId(node)
+    val offset = node.intField("MinutesOffset") ?: 0
+    if (provider == "TimeProvider") {
+        val clock = sequenceClockTimeText(node)
+        val label = sequenceTimeProviderLabel(provider, chinese)
+        return when {
+            offset > 0 && chinese -> "$label $clock · 另加 $offset 分钟"
+            offset < 0 && chinese -> "$label $clock · 另减 ${kotlin.math.abs(offset)} 分钟"
+            offset > 0 -> "$label $clock · plus ${kotlin.math.abs(offset)} min"
+            offset < 0 -> "$label $clock · minus ${kotlin.math.abs(offset)} min"
+            else -> "$label $clock"
+        }
+    }
+    val label = sequenceTimeProviderLabel(provider, chinese)
+    return sequenceTimeOffsetPhrase(label, offset, chinese)
+}
+
+fun sequenceClockTimeText(node: NinaNode): String {
+    val hours = (node.intField("Hours") ?: 0).coerceAtLeast(0)
+    val minutes = (node.intField("Minutes") ?: 0).coerceAtLeast(0)
+    val seconds = (node.intField("Seconds") ?: 0).coerceAtLeast(0)
+    return hours.toString().padStart(2, '0') + ":" +
+        minutes.toString().padStart(2, '0') + ":" +
+        seconds.toString().padStart(2, '0')
+}
+
+fun sequenceTimeOffsetPhrase(label: String, offsetMinutes: Int, chinese: Boolean): String = when {
+    offsetMinutes == 0 -> label
+    chinese && offsetMinutes < 0 -> "${label}前 ${kotlin.math.abs(offsetMinutes)} 分钟"
+    chinese -> "${label}后 ${kotlin.math.abs(offsetMinutes)} 分钟"
+    offsetMinutes < 0 -> "${kotlin.math.abs(offsetMinutes)} min before $label"
+    else -> "${kotlin.math.abs(offsetMinutes)} min after $label"
+}
+
+fun sequenceTimeProviderIsKnown(id: String): Boolean = id in SEQUENCE_TIME_PROVIDER_IDS
 
 fun sequenceExpanded(node: NinaNode): Boolean =
     (node.fields["IsExpanded"] as? NinaValue.Bool)?.value != false
@@ -243,6 +476,7 @@ val SEQUENCE_TIME_PROVIDER_IDS = listOf(
 )
 
 fun sequenceTimeProviderLabel(id: String, chinese: Boolean): String = when (id) {
+    "TimeProvider" -> if (chinese) "指定时刻" else "Clock time"
     "SunsetProvider" -> if (chinese) "日落" else "Sunset"
     "SunriseProvider" -> if (chinese) "日出" else "Sunrise"
     "CivilDuskProvider" -> if (chinese) "民用昏影终" else "Civil dusk"
@@ -252,7 +486,7 @@ fun sequenceTimeProviderLabel(id: String, chinese: Boolean): String = when (id) 
     "DuskProvider" -> if (chinese) "天文昏影终" else "Astronomical dusk"
     "DawnProvider" -> if (chinese) "天文晨光始" else "Astronomical dawn"
     "MeridianProvider" -> if (chinese) "目标过中天" else "Meridian"
-    else -> if (chinese) "指定时刻" else "Clock time"
+    else -> if (chinese) "未知时间来源 ($id)" else "Unknown time source ($id)"
 }
 
 fun sequenceTimeProviderId(node: NinaNode): String =
@@ -420,7 +654,43 @@ private fun sequenceAcceptsSlot(parent: NinaNode, slot: SequenceSlot): Boolean =
         else -> true
     }
 
+/** Coordinates object preferred by SequenceRuntime.instructionCoordinates. */
+fun sequenceInstructionCoordinateNode(node: NinaNode): NinaNode? {
+    val direct = (node.fields["Coordinates"] as? NinaValue.Obj)?.node
+    if (direct != null) return direct
+    val data = (node.fields["Data"] as? NinaValue.Obj)?.node
+    return (data?.fields?.get("Coordinates") as? NinaValue.Obj)?.node
+}
+
+/**
+ * Value shown in summaries and editors. NINA omits default-valued properties in some
+ * JSON files; display the effective default without adding fields until the user edits.
+ */
+fun sequenceFieldDisplayText(node: NinaNode, spec: FieldSpec): String {
+    val raw = sequenceFieldText(node, spec.editPath)
+    if (raw.isNotBlank()) return raw
+    return when (spec.key) {
+        "ExposureTime" -> "1"
+        "Gain", "Offset" -> "-1"
+        "ImageType" -> "LIGHT"
+        else -> when (spec.kind) {
+            FieldKind.Bool -> (spec.defaultBool ?: false).toString()
+            FieldKind.Number, FieldKind.Expression ->
+                spec.defaultNumber?.let(::formatSummaryNumber).orEmpty()
+            FieldKind.Text -> spec.defaultText.orEmpty()
+        }
+    }
+}
+
 fun sequenceFieldText(node: NinaNode, path: String): String {
+    if (node.className != "DeepSkyObjectContainer") {
+        sequenceInstructionCoordinateNode(node)?.let { coordinates ->
+            when (path) {
+                "RAHours" -> return coordinateRaHours(coordinates)?.toString().orEmpty()
+                "DecDegrees" -> return coordinateDecDegrees(coordinates)?.toString().orEmpty()
+            }
+        }
+    }
     if (node.className == "DeepSkyObjectContainer") {
         when (path) {
             "RAHours" -> return dsoRaHours(node)?.toString().orEmpty()
@@ -463,6 +733,20 @@ fun findSequenceNode(root: NinaNode, id: String): NinaNode? {
         }
     }
     return null
+}
+
+/**
+ * Resolves the target container with the same fallback as SequenceRuntime.targetContainer:
+ * an enabled TargetAreaContainer child that contains the node, otherwise the sole enabled target.
+ */
+fun sequenceEnclosingTarget(root: NinaNode, id: String): NinaNode? {
+    val targetArea = root.collectionNodes("Items")
+        .firstOrNull { it.className == "TargetAreaContainer" }
+    val enabledTargets = targetArea?.collectionNodes("Items")
+        ?.filter { it.className == "DeepSkyObjectContainer" && !sequenceNodeDisabled(it) }
+        .orEmpty()
+    return enabledTargets.firstOrNull { findSequenceNode(it, id) != null }
+        ?: enabledTargets.singleOrNull()
 }
 
 /** Deep copy for an edit dialog. IDs stay identical so existing edit helpers can target the draft. */
@@ -721,14 +1005,104 @@ fun setSequenceField(root: NinaNode, id: String, path: String, text: String): Bo
     }
     if (path == "Binning") return setSequenceBinning(root, id, text)
     if (path == "SelectedProvider") return setSequenceTimeProvider(root, id, text)
+    if (path == "RAHours" || path == "DecDegrees") {
+        val coordinates = sequenceInstructionCoordinateNode(node)
+        val value = text.trim().toDoubleOrNull()?.takeIf(Double::isFinite) ?: return false
+        if (path == "RAHours" && value !in 0.0..24.0) return false
+        if (path == "DecDegrees" && value !in -90.0..90.0) return false
+        if (coordinates != null) {
+            val ra = if (path == "RAHours") value else coordinateRaHours(coordinates) ?: 0.0
+            val dec = if (path == "DecDegrees") value else coordinateDecDegrees(coordinates) ?: 0.0
+            writeDsoEquatorial(coordinates, ra, dec)
+            return true
+        }
+        val spec = SequenceCatalog.specByClass(node.className)
+        val raSpec = spec?.fields?.firstOrNull { it.editPath == "RAHours" } ?: return false
+        val decSpec = spec.fields.firstOrNull { it.editPath == "DecDegrees" } ?: return false
+        val ra = if (path == "RAHours") value else sequenceFieldDisplayText(node, raSpec).toDoubleOrNull() ?: 0.0
+        val dec = if (path == "DecDegrees") value else sequenceFieldDisplayText(node, decSpec).toDoubleOrNull() ?: 0.0
+        node.fields["RAHours"] = NinaValue.Num(ra, integral = ra % 1.0 == 0.0)
+        node.fields["DecDegrees"] = NinaValue.Num(dec, integral = dec % 1.0 == 0.0)
+        return true
+    }
+    if (path == "Attempts") {
+        val attempts = text.trim().toIntOrNull()?.takeIf { it >= 0 } ?: return false
+        node.fields["Attempts"] = NinaValue.Num(attempts.toDouble(), true)
+        return true
+    }
+    if (path == "ErrorBehavior") {
+        val behavior = text.trim().toIntOrNull()?.takeIf { it in 0..3 } ?: return false
+        node.fields["ErrorBehavior"] = NinaValue.Num(behavior.toDouble(), true)
+        return true
+    }
+    if (path == "MinutesOffset") {
+        val offset = text.trim().toIntOrNull() ?: return false
+        node.fields["MinutesOffset"] = NinaValue.Num(offset.toDouble(), true)
+        return true
+    }
     val target = resolveFieldNode(node, path) ?: return false
-    writeScalar(target, path.substringAfterLast('.'), text)
+    val name = path.substringAfterLast('.')
+    val spec = SequenceCatalog.specByClass(node.className)?.fields?.firstOrNull { it.editPath == path }
+    if (spec != null) {
+        when (spec.kind) {
+            FieldKind.Bool -> {
+                val lower = text.trim().lowercase()
+                if (lower != "true" && lower != "false") return false
+                target.fields[spec.key] = NinaValue.Bool(lower == "true")
+                return true
+            }
+            FieldKind.Text -> {
+                target.fields[spec.key] = NinaValue.Text(text)
+                return true
+            }
+            FieldKind.Number -> {
+                val number = text.trim().toDoubleOrNull()?.takeIf(Double::isFinite) ?: return false
+                if (spec.integral && number % 1.0 != 0.0) return false
+                if (!isValidSequenceClockOrRange(path, number)) return false
+                writeNumberField(target, spec.key, number, spec.integral)
+                return true
+            }
+            FieldKind.Expression -> {
+                if (text.isBlank() || sequenceExpressionInputIsIntermediate(text)) return false
+            }
+        }
+    } else if (path == "Name") {
+        target.fields[name] = NinaValue.Text(text)
+        return true
+    }
+    writeScalar(target, name, text)
     if (node.className in setOf("SmartExposure", "TakeManyExposures") && path == "Iterations") {
         node.collectionNodes("Conditions").firstOrNull { it.className == "LoopCondition" }?.let { loop ->
             writeScalar(loop, "Iterations", text)
         }
     }
     return true
+}
+
+private fun isValidSequenceClockOrRange(path: String, value: Double): Boolean = when (path) {
+    "Hours" -> value in 0.0..23.0 && value % 1.0 == 0.0
+    "Minutes", "Seconds" -> value in 0.0..59.0 && value % 1.0 == 0.0
+    else -> true
+}
+
+/**
+ * Writes a numeric field and keeps legacy expression metadata in sync when the
+ * imported NINA JSON already carries `<name>Expression` or `<name>Definition`.
+ */
+private fun writeNumberField(node: NinaNode, name: String, value: Double, integral: Boolean) {
+    val whole = value % 1.0 == 0.0
+    val definition = if (whole) value.toLong().toString() else value.toString()
+    (node.fields["${name}Expression"] as? NinaValue.Obj)?.node?.let { expression ->
+        val fields = LinkedHashMap(expression.fields)
+        fields["Definition"] = NinaValue.Text(definition)
+        node.fields["${name}Expression"] = NinaValue.Obj(
+            NinaNode(expression.type, expression.id, fields)
+        )
+    }
+    if (node.fields.containsKey("${name}Definition")) {
+        node.fields["${name}Definition"] = NinaValue.Text(definition)
+    }
+    node.fields[name] = NinaValue.Num(value, integral = integral || whole)
 }
 
 private data class NodeSlot(val owner: NinaNode, val field: String, val index: Int, val collection: NinaValue.Collection)
