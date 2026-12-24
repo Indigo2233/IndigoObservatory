@@ -165,12 +165,12 @@ jobs:
             throw "Release $tag already exists."
           }
 
-          $assets = @()
-          $assets += (Get-Item -LiteralPath "bin/Installer/IndigoObservatory_android.apk").FullName
-          $assets += (Get-ChildItem -LiteralPath "bin/Installer" -Filter "IndigoObservatory_android_v*-build*.apk" -File).FullName
-          $assets += (Get-ChildItem -LiteralPath "bin/Installer" -Filter "*.sha256" -File).FullName
-          $assets += (Get-ChildItem -LiteralPath "bin/Installer" -Filter "*.build-info.txt" -File).FullName
-          $assets += (Get-Item -LiteralPath "bin/Installer/update.json").FullName
+          $assets = @(
+            (Get-Item -LiteralPath "bin/Installer/IndigoObservatory_android.apk").FullName
+            (Get-Item -LiteralPath "bin/Installer/IndigoObservatory_android.apk.sha256").FullName
+            (Get-Item -LiteralPath "bin/Installer/IndigoObservatory_android.build-info.txt").FullName
+            (Get-Item -LiteralPath "bin/Installer/update.json").FullName
+          )
 
           if (git rev-parse -q --verify "refs/tags/$tag") {
             gh release create $tag @assets --title $tag --notes-file $env:RELEASE_NOTES_FILE

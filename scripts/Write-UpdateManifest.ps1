@@ -68,14 +68,32 @@ if ([string]::IsNullOrWhiteSpace($versionName) -or $Tag -notlike "*$versionName*
     throw "Release tag '$Tag' does not contain the built version name '$versionName'."
 }
 
-$apkName = "IndigoObservatory_android_v$versionName-build$versionCode.apk"
+$versionedApkPath = Join-Path $installerPath "IndigoObservatory_android_v$versionName-build$versionCode.apk"
+if (-not (Test-Path -LiteralPath $versionedApkPath)) {
+    throw "Versioned APK is missing: $versionedApkPath"
+}
+$actualSha256 = (Get-FileHash -LiteralPath $versionedApkPath -Algorithm SHA256).Hash.ToLowerInvariant()
+if ($actualSha256 -ne $sha256.ToLowerInvariant()) {
+    throw "Versioned APK checksum does not match the build information: $versionedApkPath"
+}
+
+$apkName = "IndigoObservatory_android.apk"
 $apkPath = Join-Path $installerPath $apkName
 if (-not (Test-Path -LiteralPath $apkPath)) {
-    throw "Versioned APK is missing: $apkPath"
+    throw "Release APK is missing: $apkPath"
 }
-$actualSha256 = (Get-FileHash -LiteralPath $apkPath -Algorithm SHA256).Hash.ToLowerInvariant()
-if ($actualSha256 -ne $sha256.ToLowerInvariant()) {
-    throw "APK checksum does not match the build information: $apkPath"
+$releaseSha256 = (Get-FileHash -LiteralPath $apkPath -Algorithm SHA256).Hash.ToLowerInvariant()
+if ($releaseSha256 -ne $sha256.ToLowerInvariant()) {
+    throw "Release APK checksum does not match the build information: $apkPath"
+}
+foreach ($requiredAsset in @(
+    "IndigoObservatory_android.apk.sha256",
+    "IndigoObservatory_android.build-info.txt"
+)) {
+    $requiredPath = Join-Path $installerPath $requiredAsset
+    if (-not (Test-Path -LiteralPath $requiredPath)) {
+        throw "Release asset is missing: $requiredPath"
+    }
 }
 
 $notes = ""

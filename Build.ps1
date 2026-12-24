@@ -242,9 +242,16 @@ try {
     $sha256 = (Get-FileHash -LiteralPath $versionedApkOut -Algorithm SHA256).Hash.ToLowerInvariant()
     $checksumOut = "$versionedApkOut.sha256"
     Set-Content -LiteralPath $checksumOut -Encoding ascii -Value "$sha256  $([IO.Path]::GetFileName($versionedApkOut))"
+    $releaseChecksumOut = "$apkOut.sha256"
+    [IO.File]::WriteAllText(
+        $releaseChecksumOut,
+        "$sha256  $([IO.Path]::GetFileName($apkOut))`n",
+        (New-Object System.Text.UTF8Encoding($false))
+    )
 
     $buildInfoOut = [IO.Path]::ChangeExtension($versionedApkOut, ".build-info.txt")
-    @(
+    $releaseBuildInfoOut = [IO.Path]::ChangeExtension($apkOut, ".build-info.txt")
+    $buildInfo = @(
         "application=Indigo Observatory"
         "variant=$buildType"
         "versionName=$($apkElement.versionName)"
@@ -263,7 +270,9 @@ try {
         "applicationId=$($metadata.applicationId)"
         "abis=$(if ($EmulatorTest) { 'x86,x86_64' } else { 'arm64-v8a' })"
         "builtAtUtc=$([DateTime]::UtcNow.ToString('o'))"
-    ) | Set-Content -LiteralPath $buildInfoOut -Encoding utf8
+    )
+    $buildInfo | Set-Content -LiteralPath $buildInfoOut -Encoding utf8
+    $buildInfo | Set-Content -LiteralPath $releaseBuildInfoOut -Encoding utf8
 
     Write-Host "Indigo Observatory APK: $versionedApkOut" -ForegroundColor Green
     Write-Host "Latest APK: $apkOut" -ForegroundColor Green

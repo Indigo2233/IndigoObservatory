@@ -110,9 +110,15 @@ affect benchmark measurements.
 
 The build produces:
 
-- signed, versioned APK and latest-name APK;
-- SHA-256 checksum;
-- build information containing version, commit, variant, timestamp, and hash.
+- the signed fixed-name release APK `IndigoObservatory_android.apk` and its
+  `IndigoObservatory_android.apk.sha256` checksum;
+- `IndigoObservatory_android.build-info.txt` containing version, commit,
+  variant, timestamp, and hash;
+- local versioned copies `IndigoObservatory_android_v<versionName>-build<versionCode>.apk`
+  with matching `.sha256` and `.build-info.txt` provenance files.
+
+Only the four fixed-name assets are uploaded to a GitHub Release. The versioned
+files remain local and must not be added to the Release assets.
 
 `Build.ps1` also passes a source build identity through `observatoryBuildId`.
 The default identity contains the branch and commit, with `-dirty` appended when
@@ -157,9 +163,16 @@ information file.
 
 After the go/no-go gates pass, run `scripts/Write-UpdateManifest.ps1` against the
 local signed build and the intended release tag. Create the GitHub Release at
-the verified source commit and attach both APK names, the checksum, the build
-information and `update.json`. The normal release path uses these local artifacts.
-The `Android Release Publish` workflow remains available for explicit manual use;
+the verified source commit and attach exactly four assets:
+
+- `IndigoObservatory_android.apk`;
+- `IndigoObservatory_android.apk.sha256`;
+- `IndigoObservatory_android.build-info.txt`;
+- `update.json`.
+
+The manifest points `apkUrl` to the fixed-name APK. Do not upload versioned
+APK, checksum, or build-information files to the release. The
+`Android Release Publish` workflow remains available for explicit manual use;
 publishing a tag does not start a GitHub build when the release commit includes
 the updated manual-only workflow configuration.
 
@@ -181,7 +194,8 @@ See `docs/APP_UPDATE.md` for the manifest format and verification steps.
 - Required rows in `docs/testing/HARDWARE_SMOKE_TESTS.md` have dated evidence.
 - Camera, mount, guide, accessory, STOP, reconnect, and permission paths pass on
   the affected hardware families.
-- APK, checksum, and build information are uploaded together.
+- The fixed-name APK, checksum, build information, and `update.json` are uploaded
+  together, with no versioned duplicates.
 - Release notes state unresolved hardware coverage and phone-solver validation.
 
 ## R8 status

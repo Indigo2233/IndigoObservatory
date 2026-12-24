@@ -67,6 +67,21 @@ Actions release builds are optional and should be used only when explicitly
 requested or needed to resolve a local build problem. See `docs/RELEASE_PROCESS.md`
 and `docs/APP_UPDATE.md`.
 
+### GitHub Release assets
+
+Publish exactly four assets in each GitHub Release:
+
+- `IndigoObservatory_android.apk`
+- `IndigoObservatory_android.apk.sha256`
+- `IndigoObservatory_android.build-info.txt`
+- `update.json`
+
+Do not upload the versioned
+`IndigoObservatory_android_v<versionName>-build<versionCode>.apk`, its
+`.sha256`, or its `.build-info.txt` to a GitHub Release. Keep those versioned
+files as local build and provenance artifacts. `update.json` must point
+`apkUrl` to the fixed-name `IndigoObservatory_android.apk`.
+
 Before reporting that local signing is unavailable, inspect the maintainer and
 legacy keystores and the Windows-protected credential described in
 `docs/RELEASE_PROCESS.md`. Release variables are process-scoped, so an empty

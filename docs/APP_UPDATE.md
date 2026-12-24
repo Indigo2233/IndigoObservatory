@@ -21,7 +21,7 @@ the case where the release asset is unavailable. Both must use the same format:
   "schema": 1,
   "versionCode": 44,
   "versionName": "1.0.8",
-  "apkUrl": "https://github.com/Indigo2233/IndigoObservatory/releases/download/v1.0.8/IndigoObservatory_android_v1.0.8-build44.apk",
+  "apkUrl": "https://github.com/Indigo2233/IndigoObservatory/releases/download/v1.0.8/IndigoObservatory_android.apk",
   "sha256": "…64 hex characters…",
   "notes": "Release notes shown in the update prompt.",
   "mandatory": false,
@@ -48,9 +48,11 @@ resulting build information:
 ```
 
 Verify the exact source commit, version code, signing lineage and SHA-256, then
-create the GitHub Release for that commit and attach the versioned APK, the
-latest-name APK, its checksum, build information and `update.json`. The tag must
-contain the version name recorded in the APK build information. Release builds include the
+create the GitHub Release for that commit with exactly four fixed-name assets:
+`IndigoObservatory_android.apk`, `IndigoObservatory_android.apk.sha256`,
+`IndigoObservatory_android.build-info.txt`, and `update.json`. Keep versioned
+build files out of the GitHub Release asset list. The tag must contain the
+version name recorded in the APK build information. Release builds include the
 native sequencer and its foreground capture service.
 
 The `Android Release Publish` workflow is available for explicit manual use.
