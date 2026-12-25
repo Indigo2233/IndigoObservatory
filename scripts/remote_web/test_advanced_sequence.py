@@ -113,12 +113,46 @@ def run(dist, artifacts, chrome, *, portrait=False):
                 page.click(node.x, node.y)
                 time.sleep(0.35)
                 exposure_value = find("12.5")
-                page.click(exposure_value.x, exposure_value.y)
-                time.sleep(0.3)
-                for event in ("keyDown", "keyUp"):
-                    page.send("Input.dispatchKeyEvent", {"type": event, "key": "a", "code": "KeyA",
-                                                         "windowsVirtualKeyCode": 65, "modifiers": 2})
-                page.send("Input.insertText", {"text": "26"})
+                stable = 0
+                deadline = time.monotonic() + 5
+                while stable < 3 and time.monotonic() < deadline:
+                    time.sleep(0.15)
+                    current = page.find_target(("12.5",), exact=True)
+                    if current is not None and abs(current.y - exposure_value.y) < 0.5:
+                        stable += 1
+                    else:
+                        exposure_value = current or exposure_value
+                        stable = 0
+
+                def dispatch_key(key, code, vk, modifiers=0):
+                    for event in ("keyDown", "keyUp"):
+                        page.send("Input.dispatchKeyEvent", {
+                            "type": event,
+                            "key": key,
+                            "code": code,
+                            "windowsVirtualKeyCode": vk,
+                            "modifiers": modifiers,
+                        })
+
+                replaced = False
+                for _ in range(3):
+                    page.click(exposure_value.x, exposure_value.y)
+                    time.sleep(0.3)
+                    dispatch_key("a", "KeyA", 65, modifiers=2)
+                    time.sleep(0.08)
+                    dispatch_key("Backspace", "Backspace", 8)
+                    # If Ctrl+A was dropped while DOM text focus was initializing,
+                    # clear any remaining characters explicitly from the end.
+                    dispatch_key("End", "End", 35)
+                    for _ in range(10):
+                        dispatch_key("Backspace", "Backspace", 8)
+                    time.sleep(0.08)
+                    page.send("Input.insertText", {"text": "26"})
+                    time.sleep(0.35)
+                    if page.find_target(("26",), exact=True) is not None:
+                        replaced = True
+                        break
+                assert replaced, "portrait exposure field did not update to 26"
                 time.sleep(0.35)
                 tap("应用", "Apply")
                 time.sleep(0.5)

@@ -156,6 +156,13 @@ class CapturePageSharingTest {
         assertTrue(panel.contains("if (manualRoi || roi != appliedRoi)"))
         val sectionHeader = panel.substring(panel.indexOf("private fun SectionHeader("))
         assertTrue(sectionHeader.contains(".heightIn(min = 48.dp)"))
+        assertTrue(sectionHeader.contains("role = Role.Button"))
+        assertTrue(sectionHeader.contains("contentDescription = null"))
+        val presetsToggle = panel.substring(
+            panel.indexOf("capture-roi-presets-toggle"),
+            panel.indexOf("if (presetsExpanded) {")
+        )
+        assertTrue(presetsToggle.contains("contentDescription = null"))
         val roiStart = panel.indexOf("if (showHostRoi) {")
         val infoStart = panel.indexOf("// ── Info")
         val roiSection = panel.substring(roiStart, infoStart)

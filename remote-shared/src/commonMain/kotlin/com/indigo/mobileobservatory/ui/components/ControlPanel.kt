@@ -24,6 +24,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.indigo.mobileobservatory.camera.*
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import com.indigo.mobileobservatory.ui.theme.ObservatoryTheme
@@ -620,9 +621,7 @@ fun ControlPanel(
                             Text(stringResource(Res.string.panel_roi_resolution_presets), fontSize = 11.sp)
                             Icon(
                                 if (presetsExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                                contentDescription = stringResource(
-                                    if (presetsExpanded) Res.string.panel_collapse else Res.string.panel_expand
-                                ),
+                                contentDescription = null,
                                 modifier = Modifier.size(16.dp)
                             )
                         }
@@ -764,7 +763,7 @@ private fun SectionHeader(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 48.dp)
-            .clickable(onClick = onClick)
+            .clickable(role = Role.Button, onClick = onClick)
             .padding(vertical = 6.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
@@ -776,7 +775,7 @@ private fun SectionHeader(
         )
         Icon(
             if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-            contentDescription = if (expanded) stringResource(Res.string.panel_collapse) else stringResource(Res.string.panel_expand),
+            contentDescription = null,
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.size(20.dp)
         )
