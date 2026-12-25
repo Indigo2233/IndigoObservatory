@@ -51,6 +51,7 @@
     <string name="panel_reset_roi">重置裁切区域</string>
     <string name="panel_roi_apply_current">设置当前 ROI</string>
     <string name="panel_roi_full">全幅</string>
+    <string name="panel_roi_resolution_presets">分辨率预设</string>
     <string name="panel_scan_devices">扫描设备</string>
     <string name="panel_section_capture">拍摄</string>
     <string name="panel_section_device">设备</string>

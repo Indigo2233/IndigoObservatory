@@ -195,6 +195,7 @@ fun ObservatoryCapturePage(
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var activeSection by rememberSaveable { mutableStateOf(ControlPanelSection.CAPTURE) }
     var manualRoi by rememberSaveable { mutableStateOf(false) }
+    val portraitSettingsOpen = portrait && showSettings && connected
     var showOverlayPanel by rememberSaveable { mutableStateOf(true) }
     var showFocusHistogram by rememberSaveable { mutableStateOf(false) }
     var showCenterMarker by rememberSaveable { mutableStateOf(false) }
@@ -212,8 +213,14 @@ fun ObservatoryCapturePage(
     LaunchedEffect(targetChooserEnabled) {
         if (!targetChooserEnabled) showTargetPicker = false
     }
+    LaunchedEffect(portrait, connected) {
+        if (!portrait || !connected) {
+            showSettings = false
+            manualRoi = false
+        }
+    }
     LaunchedEffect(panelVisible) { platform.onPanelVisibilityChanged(panelVisible) }
-    ObservatoryPopupBackHandler(enabled = platform.dismissPanelOnBack && !panelVisible) {
+    ObservatoryPopupBackHandler(enabled = platform.dismissPanelOnBack && !panelVisible && !portraitSettingsOpen) {
         showPanel = true
     }
 
@@ -610,6 +617,7 @@ fun ObservatoryCapturePage(
             portrait = portrait,
             showControls = connected && panelVisible,
             previewAspectRatio = previewAspectRatio,
+            portraitPanelOpen = portraitSettingsOpen,
             modifier = Modifier.weight(1f),
             preview = {
                 BoxWithConstraints(
@@ -633,7 +641,7 @@ fun ObservatoryCapturePage(
                         actualPixels = actualPixels,
                         fitTrigger = fitTrigger,
                         actualPixelsTrigger = actualPixelsTrigger,
-                        preferFullWidth = portrait,
+                        preferFullWidth = portrait && !portraitSettingsOpen,
                         onFocusPosition = if (focusEnabled && focusSelection == null) {
                             boundFocus?.onFocusPosition
                         } else null
@@ -1035,7 +1043,10 @@ fun ObservatoryCapturePage(
                         settingsOpen = showSettings,
                         recording = writable && recording.active,
                         onStopRecording = actions.capture::stopRecording,
-                        onClose = { showSettings = false },
+                        onClose = {
+                            showSettings = false
+                            manualRoi = false
+                        },
                         safetyControls = motionStop
                     ) {
                         ControlPanel(

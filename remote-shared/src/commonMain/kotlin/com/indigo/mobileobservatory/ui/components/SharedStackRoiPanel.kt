@@ -31,6 +31,7 @@ import kotlin.math.min
 @Composable
 fun SharedStackRoiPanel(
     context: StackRoiPanelUi, showBinning: Boolean,
+    showTitle: Boolean = !showBinning,
     onBin: (Int) -> Unit,
     plan: @Composable (StackRoiChoice) -> StackRoiPlan?,
     onApply: (Roi, StackRoiChoice) -> Boolean
@@ -53,7 +54,7 @@ fun SharedStackRoiPanel(
     val software = context.softwareBin.coerceAtLeast(1)
     val applying = application.phase == StackRoiApplyPhase.APPLYING
     Column(Modifier.fillMaxWidth().testTag("stack-roi-planner"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (!showBinning) Text(stringResource(Res.string.stack_roi_title), style = MaterialTheme.typography.titleSmall)
+        if (showTitle) Text(stringResource(Res.string.stack_roi_title), style = MaterialTheme.typography.titleSmall)
         if (showBinning) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("Bin", modifier = Modifier.align(Alignment.CenterVertically))
             CameraBinningOptions.forEach { bin ->

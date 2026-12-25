@@ -74,6 +74,7 @@ class StackRoiWorkflowInstrumentedTest {
             }
             compose.onNodeWithTag("capture-settings-open").performClick()
             compose.onNode(hasText(app.getString(R.string.section_roi)) and hasClickAction()).performClick()
+            compose.onNodeWithTag("capture-stack-range-toggle").performScrollTo().performClick()
             compose.onNodeWithTag("stack-roi-planner").assertExists()
             compose.onNodeWithTag("stack-roi-aspect-SQUARE").performScrollTo().performClick()
             compose.onNodeWithTag("stack-roi-apply").performScrollTo().performClick()

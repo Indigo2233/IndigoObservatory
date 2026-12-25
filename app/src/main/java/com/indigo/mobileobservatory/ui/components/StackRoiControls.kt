@@ -22,13 +22,17 @@ import kotlinx.coroutines.delay
 
 /** Both capture ROI and live stacking use the same context and action boundary. */
 @Composable
-fun StackRoiControls(viewModel: CameraViewModel, showBinning: Boolean = false) {
+fun StackRoiControls(
+    viewModel: CameraViewModel,
+    showBinning: Boolean = false,
+    showTitle: Boolean = !showBinning
+) {
     var context by remember { mutableStateOf(viewModel.stackRoiContext()) }
     LaunchedEffect(viewModel) { while (true) { context = viewModel.stackRoiContext(); delay(300) } }
     val application by viewModel.stackRoiApplyState.collectAsStateWithPageLifecycle()
     val current = context
     if (current == null) Text(stringResource(R.string.stack_roi_need_camera), style = MaterialTheme.typography.bodySmall)
-    else StackRoiPanel(current, showBinning, viewModel::setStackPlanningBin, application) { roi ->
+    else StackRoiPanel(current, showBinning, showTitle, viewModel::setStackPlanningBin, application) { roi ->
         val applied = viewModel.applyStackRoi(current, roi)
         context = viewModel.stackRoiContext()
         applied
@@ -37,10 +41,11 @@ fun StackRoiControls(viewModel: CameraViewModel, showBinning: Boolean = false) {
 
 @Composable
 internal fun StackRoiPanel(context: StackRoiContext, showBinning: Boolean = false,
+                          showTitle: Boolean = !showBinning,
                           onBin: (Int) -> Unit = {}, application: StackRoiApplyState = StackRoiApplyState(),
                           onApply: (Roi) -> Boolean) {
     SharedStackRoiPanel(
-        context.panel(0, application), showBinning, onBin,
+        context.panel(0, application), showBinning, showTitle, onBin,
         plan = { choice -> remember(context, choice) { context.plan(choice) } },
         onApply = { roi, _ -> onApply(roi) }
     )

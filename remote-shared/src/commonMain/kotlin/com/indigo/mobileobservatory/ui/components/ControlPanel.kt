@@ -12,11 +12,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -574,11 +576,14 @@ fun ControlPanel(
 
         // ── ROI ───────
         if (activeSection == ControlPanelSection.ROI) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (showHostRoi && roiBudgetControls == null) Text(
-                    "${roi.width} x ${roi.height}  @  (${roi.x}, ${roi.y})",
+            var presetsExpanded by rememberSaveable(sensorWidth, sensorHeight) { mutableStateOf(false) }
+            var stackRoiExpanded by rememberSaveable(captureSettingsOnly) { mutableStateOf(!captureSettingsOnly) }
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (showHostRoi) Text(
+                    "${roi.width} × ${roi.height}  @  (${roi.x}, ${roi.y})",
                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("capture-roi-summary")
                 )
 
                 if (camera.supportsBinning) LabeledCameraOptions(stringResource(Res.string.panel_bin_label)) {
@@ -598,128 +603,119 @@ fun ControlPanel(
                 }
 
                 if (showHostRoi) {
-                    if (roiBudgetControls != null) TextButton(onClick = onToggleManualRoi) {
-                        Text(stringResource(Res.string.panel_stack_roi_manual))
-                        Icon(if (manualRoi) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null)
-                    }
-                    if (roiBudgetControls == null || manualRoi) {
-                        val presets = buildList {
-                            add(stringResource(Res.string.panel_roi_full) to Roi(0, 0, sensorWidth, sensorHeight))
-                            fun centered(w: Int, h: Int): Roi {
-                                val cw = w.coerceAtMost(sensorWidth)
-                                val ch = h.coerceAtMost(sensorHeight)
-                                return Roi((sensorWidth - cw) / 2, (sensorHeight - ch) / 2, cw, ch)
-                            }
-                            fun canFit(w: Int, h: Int) = sensorWidth >= w && sensorHeight >= h
-                            if (canFit(3840, 2160) && (sensorWidth > 3840 || sensorHeight > 2160)) add("3840x2160" to centered(3840, 2160))
-                            if (canFit(2560, 1440)) add("2560x1440" to centered(2560, 1440))
-                            if (canFit(2160, 2160)) add("2160x2160" to centered(2160, 2160))
-                            if (canFit(1920, 1080)) add("1920x1080" to centered(1920, 1080))
-                            if (canFit(1200, 1200)) add("1200x1200" to centered(1200, 1200))
-                            if (canFit(1280, 960))  add("1280x960" to centered(1280, 960))
-                            if (canFit(1280, 720))  add("1280x720" to centered(1280, 720))
-                            if (canFit(1024, 768))  add("1024x768" to centered(1024, 768))
-                            if (canFit(960, 960))   add("960x960" to centered(960, 960))
-                            if (canFit(640, 480))   add("640x480" to centered(640, 480))
-                            if (canFit(480, 480))   add("480x480" to centered(480, 480))
-                            if (canFit(320, 240))   add("320x240" to centered(320, 240))
-                            if (canFit(320, 320))   add("320x320" to centered(320, 320))
-                            if (canFit(1920, 128))  add("1920x128" to centered(1920, 128))
-                            if (canFit(1920, 64))   add("1920x64" to centered(1920, 64))
-                        }
-
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            presets.forEach { (label, preset) ->
-                                FilterChip(
-                                    enabled = enabled,
-                                    selected = roi.width == preset.width && roi.height == preset.height,
-                                    onClick = { onRoiChange(RoiEditing.normalize(preset, limits)) },
-                                    label = { Text(label, fontSize = 10.sp, maxLines = 1, softWrap = false) }
-                                )
-                            }
-                        }
-
-                        Text(stringResource(Res.string.panel_width_label, roi.width), fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Slider(
-                            enabled = enabled,
-                            value = roi.width.toFloat(),
-                            onValueChange = { onRoiChange(RoiEditing.resizeWidth(roi, it.toInt(), limits)) },
-                            valueRange = limits.minWidth.coerceIn(1, sensorWidth).toFloat()..sensorWidth.toFloat(),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-
-                        Text(stringResource(Res.string.panel_height_label, roi.height), fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Slider(
-                            enabled = enabled,
-                            value = roi.height.toFloat(),
-                            onValueChange = { onRoiChange(RoiEditing.resizeHeight(roi, it.toInt(), limits)) },
-                            valueRange = limits.minHeight.coerceIn(1, sensorHeight).toFloat()..sensorHeight.toFloat(),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-
-                        Text(stringResource(Res.string.panel_offset_x_label, roi.x), fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(enabled = enabled, onClick = {
-                                onRoiChange(RoiEditing.moveX(roi, roi.x - limits.offsetXStep.coerceAtLeast(1), limits))
-                            }, modifier = Modifier.size(28.dp).semantics { contentDescription = decreaseRoiXDescription }) {
-                                Icon(Icons.Default.Remove, null, modifier = Modifier.size(16.dp))
-                            }
-                            Slider(
-                                enabled = enabled,
-                                value = roi.x.toFloat(),
-                                onValueChange = { onRoiChange(RoiEditing.moveX(roi, it.toInt(), limits)) },
-                                valueRange = 0f..(sensorWidth - roi.width).toFloat().coerceAtLeast(0f),
-                                modifier = Modifier.weight(1f)
-                            )
-                            IconButton(enabled = enabled, onClick = {
-                                onRoiChange(RoiEditing.moveX(roi, roi.x + limits.offsetXStep.coerceAtLeast(1), limits))
-                            }, modifier = Modifier.size(28.dp).semantics { contentDescription = increaseRoiXDescription }) {
-                                Icon(Icons.Default.Add, null, modifier = Modifier.size(16.dp))
-                            }
-                        }
-
-                        Text(stringResource(Res.string.panel_offset_y_label, roi.y), fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(enabled = enabled, onClick = {
-                                onRoiChange(RoiEditing.moveY(roi, roi.y - limits.offsetYStep.coerceAtLeast(1), limits))
-                            }, modifier = Modifier.size(28.dp).semantics { contentDescription = decreaseRoiYDescription }) {
-                                Icon(Icons.Default.Remove, null, modifier = Modifier.size(16.dp))
-                            }
-                            Slider(
-                                enabled = enabled,
-                                value = roi.y.toFloat(),
-                                onValueChange = { onRoiChange(RoiEditing.moveY(roi, it.toInt(), limits)) },
-                                valueRange = 0f..(sensorHeight - roi.height).toFloat().coerceAtLeast(0f),
-                                modifier = Modifier.weight(1f)
-                            )
-                            IconButton(enabled = enabled, onClick = {
-                                onRoiChange(RoiEditing.moveY(roi, roi.y + limits.offsetYStep.coerceAtLeast(1), limits))
-                            }, modifier = Modifier.size(28.dp).semantics { contentDescription = increaseRoiYDescription }) {
-                                Icon(Icons.Default.Add, null, modifier = Modifier.size(16.dp))
-                            }
-                        }
-
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        TextButton(enabled = enabled, onClick = { onRoiChange(RoiEditing.fullFrame(limits)) }) {
-                            Text(stringResource(Res.string.panel_reset_roi), fontSize = 11.sp)
-                        }
-                        Button(
-                            onClick = onApplyRoi,
-                            enabled = enabled && !camera.roiApplying && roi != appliedRoi,
-                            modifier = Modifier.weight(1f).heightIn(min = 36.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp)
+                    SectionHeader(
+                        title = stringResource(Res.string.panel_stack_roi_manual),
+                        expanded = manualRoi,
+                        modifier = Modifier.testTag("capture-roi-manual-toggle"),
+                        onClick = onToggleManualRoi
+                    )
+                    if (manualRoi) {
+                        TextButton(
+                            onClick = { presetsExpanded = !presetsExpanded },
+                            modifier = Modifier
+                                .heightIn(min = 36.dp)
+                                .testTag("capture-roi-presets-toggle"),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
                         ) {
-                            Icon(Icons.Default.Check, null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(stringResource(Res.string.panel_roi_apply_current), fontSize = 11.sp)
+                            Text(stringResource(Res.string.panel_roi_resolution_presets), fontSize = 11.sp)
+                            Icon(
+                                if (presetsExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                contentDescription = stringResource(
+                                    if (presetsExpanded) Res.string.panel_collapse else Res.string.panel_expand
+                                ),
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        if (presetsExpanded) {
+                            val presets = buildList {
+                                add(stringResource(Res.string.panel_roi_full) to Roi(0, 0, sensorWidth, sensorHeight))
+                                fun centered(w: Int, h: Int): Roi {
+                                    val cw = w.coerceAtMost(sensorWidth)
+                                    val ch = h.coerceAtMost(sensorHeight)
+                                    return Roi((sensorWidth - cw) / 2, (sensorHeight - ch) / 2, cw, ch)
+                                }
+                                fun canFit(w: Int, h: Int) = sensorWidth >= w && sensorHeight >= h
+                                if (canFit(3840, 2160) && (sensorWidth > 3840 || sensorHeight > 2160)) add("3840x2160" to centered(3840, 2160))
+                                if (canFit(2560, 1440)) add("2560x1440" to centered(2560, 1440))
+                                if (canFit(2160, 2160)) add("2160x2160" to centered(2160, 2160))
+                                if (canFit(1920, 1080)) add("1920x1080" to centered(1920, 1080))
+                                if (canFit(1200, 1200)) add("1200x1200" to centered(1200, 1200))
+                                if (canFit(1280, 960))  add("1280x960" to centered(1280, 960))
+                                if (canFit(1280, 720))  add("1280x720" to centered(1280, 720))
+                                if (canFit(1024, 768))  add("1024x768" to centered(1024, 768))
+                                if (canFit(960, 960))   add("960x960" to centered(960, 960))
+                                if (canFit(640, 480))   add("640x480" to centered(640, 480))
+                                if (canFit(480, 480))   add("480x480" to centered(480, 480))
+                                if (canFit(320, 240))   add("320x240" to centered(320, 240))
+                                if (canFit(320, 320))   add("320x320" to centered(320, 320))
+                                if (canFit(1920, 128))  add("1920x128" to centered(1920, 128))
+                                if (canFit(1920, 64))   add("1920x64" to centered(1920, 64))
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                                    .testTag("capture-roi-presets"),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                presets.forEach { (label, preset) ->
+                                    FilterChip(
+                                        enabled = enabled,
+                                        selected = roi.width == preset.width && roi.height == preset.height,
+                                        onClick = { onRoiChange(RoiEditing.normalize(preset, limits)) },
+                                        label = { Text(label, fontSize = 10.sp, maxLines = 1, softWrap = false) }
+                                    )
+                                }
+                            }
+                        }
+
+                        RoiSliderGrid(
+                            roi = roi,
+                            limits = limits,
+                            sensorWidth = sensorWidth,
+                            sensorHeight = sensorHeight,
+                            enabled = enabled,
+                            paired = captureSettingsOnly && LocalDensity.current.fontScale <= 1.3f,
+                            decreaseRoiXDescription = decreaseRoiXDescription,
+                            increaseRoiXDescription = increaseRoiXDescription,
+                            decreaseRoiYDescription = decreaseRoiYDescription,
+                            increaseRoiYDescription = increaseRoiYDescription,
+                            onRoiChange = onRoiChange
+                        )
+                    }
+                    if (manualRoi || roi != appliedRoi) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            TextButton(enabled = enabled, onClick = { onRoiChange(RoiEditing.fullFrame(limits)) }) {
+                                Text(stringResource(Res.string.panel_reset_roi), fontSize = 11.sp)
+                            }
+                            Button(
+                                onClick = onApplyRoi,
+                                enabled = enabled && !camera.roiApplying && roi != appliedRoi,
+                                modifier = Modifier.weight(1f).heightIn(min = 36.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp)
+                            ) {
+                                Icon(Icons.Default.Check, null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(Res.string.panel_roi_apply_current), fontSize = 11.sp)
+                            }
                         }
                     }
-                    roiBudgetControls?.invoke()
+                    if (roiBudgetControls != null) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                        SectionHeader(
+                            title = stringResource(Res.string.stack_roi_title),
+                            expanded = stackRoiExpanded,
+                            modifier = Modifier.testTag("capture-stack-range-toggle"),
+                            onClick = { stackRoiExpanded = !stackRoiExpanded }
+                        )
+                        AnimatedVisibility(visible = stackRoiExpanded) {
+                            Box(Modifier.fillMaxWidth()) { roiBudgetControls.invoke() }
+                        }
+                    }
                 }
             }
         }
@@ -758,10 +754,16 @@ private fun InfoRow(label: String, value: String) {
 }
 
 @Composable
-private fun SectionHeader(title: String, expanded: Boolean, onClick: () -> Unit) {
+private fun SectionHeader(
+    title: String,
+    expanded: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
+            .heightIn(min = 48.dp)
             .clickable(onClick = onClick)
             .padding(vertical = 6.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -778,6 +780,173 @@ private fun SectionHeader(title: String, expanded: Boolean, onClick: () -> Unit)
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.size(20.dp)
         )
+    }
+}
+
+@Composable
+private fun RoiSliderGrid(
+    roi: Roi,
+    limits: RoiEditingLimits,
+    sensorWidth: Int,
+    sensorHeight: Int,
+    enabled: Boolean,
+    paired: Boolean,
+    decreaseRoiXDescription: String,
+    increaseRoiXDescription: String,
+    decreaseRoiYDescription: String,
+    increaseRoiYDescription: String,
+    onRoiChange: (Roi) -> Unit
+) {
+    val widthCell: @Composable (Modifier) -> Unit = { cellModifier ->
+        RoiSizeSlider(
+            label = stringResource(Res.string.panel_width_label, roi.width),
+            value = roi.width,
+            range = limits.minWidth.coerceIn(1, sensorWidth).toFloat()..sensorWidth.toFloat(),
+            enabled = enabled,
+            modifier = cellModifier,
+            onValueChange = { onRoiChange(RoiEditing.resizeWidth(roi, it, limits)) }
+        )
+    }
+    val heightCell: @Composable (Modifier) -> Unit = { cellModifier ->
+        RoiSizeSlider(
+            label = stringResource(Res.string.panel_height_label, roi.height),
+            value = roi.height,
+            range = limits.minHeight.coerceIn(1, sensorHeight).toFloat()..sensorHeight.toFloat(),
+            enabled = enabled,
+            modifier = cellModifier,
+            onValueChange = { onRoiChange(RoiEditing.resizeHeight(roi, it, limits)) }
+        )
+    }
+    val offsetXCell: @Composable (Modifier) -> Unit = { cellModifier ->
+        RoiOffsetSlider(
+            label = stringResource(Res.string.panel_offset_x_label, roi.x),
+            value = roi.x,
+            range = 0f..(sensorWidth - roi.width).toFloat().coerceAtLeast(0f),
+            enabled = enabled,
+            decreaseDescription = decreaseRoiXDescription,
+            increaseDescription = increaseRoiXDescription,
+            onDecrease = {
+                onRoiChange(RoiEditing.moveX(roi, roi.x - limits.offsetXStep.coerceAtLeast(1), limits))
+            },
+            onIncrease = {
+                onRoiChange(RoiEditing.moveX(roi, roi.x + limits.offsetXStep.coerceAtLeast(1), limits))
+            },
+            modifier = cellModifier,
+            onValueChange = { onRoiChange(RoiEditing.moveX(roi, it, limits)) }
+        )
+    }
+    val offsetYCell: @Composable (Modifier) -> Unit = { cellModifier ->
+        RoiOffsetSlider(
+            label = stringResource(Res.string.panel_offset_y_label, roi.y),
+            value = roi.y,
+            range = 0f..(sensorHeight - roi.height).toFloat().coerceAtLeast(0f),
+            enabled = enabled,
+            decreaseDescription = decreaseRoiYDescription,
+            increaseDescription = increaseRoiYDescription,
+            onDecrease = {
+                onRoiChange(RoiEditing.moveY(roi, roi.y - limits.offsetYStep.coerceAtLeast(1), limits))
+            },
+            onIncrease = {
+                onRoiChange(RoiEditing.moveY(roi, roi.y + limits.offsetYStep.coerceAtLeast(1), limits))
+            },
+            modifier = cellModifier,
+            onValueChange = { onRoiChange(RoiEditing.moveY(roi, it, limits)) }
+        )
+    }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (paired) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                widthCell(Modifier.weight(1f))
+                heightCell(Modifier.weight(1f))
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                offsetXCell(Modifier.weight(1f))
+                offsetYCell(Modifier.weight(1f))
+            }
+        } else {
+            widthCell(Modifier.fillMaxWidth())
+            heightCell(Modifier.fillMaxWidth())
+            offsetXCell(Modifier.fillMaxWidth())
+            offsetYCell(Modifier.fillMaxWidth())
+        }
+    }
+}
+
+@Composable
+private fun RoiSizeSlider(
+    label: String,
+    value: Int,
+    range: ClosedFloatingPointRange<Float>,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    onValueChange: (Int) -> Unit
+) {
+    Column(modifier) {
+        Text(
+            label,
+            fontSize = 10.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1
+        )
+        Slider(
+            enabled = enabled,
+            value = value.toFloat(),
+            onValueChange = { onValueChange(it.toInt()) },
+            valueRange = range,
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
+}
+
+@Composable
+private fun RoiOffsetSlider(
+    label: String,
+    value: Int,
+    range: ClosedFloatingPointRange<Float>,
+    enabled: Boolean,
+    decreaseDescription: String,
+    increaseDescription: String,
+    onDecrease: () -> Unit,
+    onIncrease: () -> Unit,
+    modifier: Modifier = Modifier,
+    onValueChange: (Int) -> Unit
+) {
+    Column(modifier) {
+        Text(
+            label,
+            fontSize = 10.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1
+        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(
+                enabled = enabled,
+                onClick = onDecrease,
+                modifier = Modifier.size(28.dp).semantics { contentDescription = decreaseDescription }
+            ) {
+                Icon(Icons.Default.Remove, null, modifier = Modifier.size(16.dp))
+            }
+            Slider(
+                enabled = enabled,
+                value = value.toFloat(),
+                onValueChange = { onValueChange(it.toInt()) },
+                valueRange = range,
+                modifier = Modifier.weight(1f)
+            )
+            IconButton(
+                enabled = enabled,
+                onClick = onIncrease,
+                modifier = Modifier.size(28.dp).semantics { contentDescription = increaseDescription }
+            ) {
+                Icon(Icons.Default.Add, null, modifier = Modifier.size(16.dp))
+            }
+        }
     }
 }
 
@@ -942,6 +1111,7 @@ private fun PanelSectionTabs(
                 shape = RoundedCornerShape(50),
                 modifier = Modifier
                     .sizeIn(minWidth = 48.dp, minHeight = 44.dp)
+                    .testTag("capture-panel-tab-${section.name}")
                     .clickable { onSelect(section) }
             ) {
                 Box(

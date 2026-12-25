@@ -60,7 +60,8 @@ import com.indigo.mobileobservatory.ui.components.SequenceInputField
 import com.indigo.mobileobservatory.ui.components.SequenceInlineNotice
 import com.indigo.mobileobservatory.ui.components.SequenceModeSelector
 import com.indigo.mobileobservatory.ui.components.SequenceOptionGrid
-import com.indigo.mobileobservatory.ui.components.SequenceToggleCard
+import com.indigo.mobileobservatory.ui.components.SequenceToggleChip
+import com.indigo.mobileobservatory.ui.components.SequenceToggleFlow
 import com.indigo.mobileobservatory.ui.components.formatDecimal
 import org.jetbrains.compose.resources.stringResource
 
@@ -563,14 +564,50 @@ private fun EditableFieldGrid(
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val density = LocalDensity.current
         val pairs = maxWidth >= 240.dp && density.fontScale <= 1.35f
+        val triples = pairs && maxWidth >= 300.dp && density.fontScale <= 1.25f
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             var index = 0
             while (index < fields.size) {
                 val current = fields[index]
                 val next = fields.getOrNull(index + 1)
+                val third = fields.getOrNull(index + 2)
                 val currentCompact = isCompactSequenceField(node, current)
                 val nextCompact = next?.let { isCompactSequenceField(node, it) } == true
+                val thirdCompact = third?.let { isCompactSequenceField(node, it) } == true
+                val currentBool = isBoolSequenceField(node, current)
                 when {
+                    triples && currentCompact && next != null && nextCompact &&
+                        third != null && thirdCompact &&
+                        (currentBool || isBoolSequenceField(node, next) || isBoolSequenceField(node, third)) -> {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            FieldEditor(node, current, actions, Modifier.weight(1f), refreshKey, onValidationChange)
+                            FieldEditor(node, next, actions, Modifier.weight(1f), refreshKey, onValidationChange)
+                            FieldEditor(node, third, actions, Modifier.weight(1f), refreshKey, onValidationChange)
+                        }
+                        index += 3
+                    }
+                    currentBool -> {
+                        var boolEnd = index + 1
+                        while (boolEnd < fields.size && isBoolSequenceField(node, fields[boolEnd])) {
+                            boolEnd += 1
+                        }
+                        SequenceToggleFlow {
+                            for (boolIndex in index until boolEnd) {
+                                FieldEditor(
+                                    node = node,
+                                    field = fields[boolIndex],
+                                    actions = actions,
+                                    refreshKey = refreshKey,
+                                    onValidationChange = onValidationChange
+                                )
+                            }
+                        }
+                        index = boolEnd
+                    }
                     pairs && currentCompact && next != null && nextCompact -> {
                         Row(
                             Modifier.fillMaxWidth(),
@@ -602,6 +639,12 @@ private fun EditableFieldGrid(
         }
     }
 }
+
+private fun isBoolSequenceField(node: NinaNode, field: SequenceEditField): Boolean =
+    SequenceCatalog.specByClass(node.className)
+        ?.fields
+        ?.firstOrNull { it.editPath == field.path }
+        ?.kind == FieldKind.Bool
 
 private fun isCompactSequenceField(node: NinaNode, field: SequenceEditField): Boolean {
     if (field.path == "Attempts") return true
@@ -641,7 +684,7 @@ private fun FieldEditor(
         val checked = text.equals("true", ignoreCase = true)
         val label = if (actions.chinese) field.labelZh else field.labelEn
         LaunchedEffect(false) { currentOnValidation(key, false) }
-        SequenceToggleCard(
+        SequenceToggleChip(
             label = label,
             checked = checked,
             enabled = actions.enabled,
@@ -649,7 +692,7 @@ private fun FieldEditor(
                 text = next.toString()
                 if (actions.enabled) actions.onEdit { setSequenceField(it, id, field.path, next.toString()) }
             },
-            modifier = modifier
+            modifier = modifier.testTag("sequence_field_${id}_${field.path}")
         )
         return
     }

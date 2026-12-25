@@ -111,7 +111,16 @@ class CapturePortraitInstrumentedTest {
         evidence("portrait")
         compose.onNodeWithTag("capture-settings-open").performClick()
         compose.onNodeWithTag("capture-settings-sheet").assertIsDisplayed()
-        assertEquals(width.value, compose.onNodeWithTag("capture-preview").getUnclippedBoundsInRoot().width.value, 1f)
+        val preview = compose.onNodeWithTag("capture-preview").getUnclippedBoundsInRoot()
+        val viewport = compose.onNodeWithTag("capture-viewport").getUnclippedBoundsInRoot()
+        val panel = compose.onNodeWithTag("capture-parameter-panel").getUnclippedBoundsInRoot()
+        assertEquals(width.value, preview.width.value, 1f)
+        assertTrue("Preview must stay visible above the settings panel", preview.height.value > 0f)
+        assertTrue("Settings panel must not cover the preview", preview.bottom.value <= panel.top.value + 1f)
+        assertTrue(
+            "Portrait settings panel must stay compact",
+            panel.height.value <= viewport.height.value * 0.53f
+        )
         evidence("portrait-settings")
         compose.onNodeWithContentDescription(app.getString(R.string.close)).performClick()
         compose.onNodeWithTag("capture-settings-sheet").assertDoesNotExist()
@@ -190,6 +199,7 @@ class CapturePortraitInstrumentedTest {
         compose.waitUntil(12_000) { vm.planetTracking.ui.value.crop != null }
         evidence("planet-advanced")
         compose.onNodeWithText(app.getString(R.string.planet_track_readout)).performScrollTo().performClick()
+        compose.onNodeWithTag("capture-roi-presets-toggle").performScrollTo().performClick()
         compose.onNodeWithText("480x480").performScrollTo().performClick()
         compose.onNodeWithText(app.getString(R.string.roi_apply_current)).performScrollTo().performClick()
         compose.waitUntil(12_000) {

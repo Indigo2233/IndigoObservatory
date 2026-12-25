@@ -1,6 +1,7 @@
 package com.indigo.mobileobservatory.ui
 
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -11,11 +12,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -215,6 +220,61 @@ class SequencePortraitUsabilityTest {
     }
 
     @Test
+    fun simpleToggleGroupsShareRowsInsteadOfOneTogglePerRow() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val plan = mutableStateOf(SimpleSequenceDraft(
+            title = "M31", raHours = 0.71, decDegrees = 41.27,
+            rows = emptyList(), endWarm = true
+        ))
+        compose.setContent {
+            MaterialTheme {
+                Column(
+                    Modifier.size(360.dp, 700.dp)
+                        .testTag("sequence_simple_demo_root")
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    SimpleEditor(
+                        draft = plan.value,
+                        enabled = true,
+                        rotatorConnected = true
+                    ) { plan.value = it }
+                }
+            }
+        }
+        compose.onNodeWithText(app.getString(R.string.seq_before)).performScrollTo().performClick()
+        compose.onNodeWithText(app.getString(R.string.seq_finish)).performScrollTo().performClick()
+        val beforeRows = uniqueRowCount(
+            "sequence_toggles_before",
+            listOf(
+                "sequence_toggle_slew",
+                "sequence_toggle_center",
+                "sequence_toggle_rotate",
+                "sequence_toggle_guide",
+                "sequence_toggle_autofocus"
+            )
+        )
+        assertTrue("Pre-start toggles should use at most 3 rows, got $beforeRows", beforeRows <= 3)
+        compose.onNodeWithTag("sequence_toggles_before").performScrollTo()
+        evidence("demo-app-sequence-toggles-simple-before")
+        val finishRows = uniqueRowCount(
+            "sequence_toggles_finish",
+            listOf(
+                "sequence_toggle_horizon",
+                "sequence_toggle_end_guide",
+                "sequence_toggle_end_warm",
+                "sequence_toggle_end_tracking",
+                "sequence_toggle_end_home",
+                "sequence_toggle_end_cover"
+            )
+        )
+        assertTrue("Finish toggles should use at most 3 rows, got $finishRows", finishRows <= 3)
+        compose.onNodeWithTag("sequence_toggles_finish").performScrollTo()
+        evidence("demo-app-sequence-toggles-simple-finish")
+        compose.onNodeWithTag("sequence_toggle_end_cover").performScrollTo().performClick()
+        compose.runOnIdle { assertTrue(plan.value.endCloseCover) }
+    }
+
+    @Test
     fun topLevelAreasHideLoopSectionsWhileSequentialSetShowsThem() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val root = emptyAdvancedSequence("NINA area layout")
@@ -275,6 +335,33 @@ class SequencePortraitUsabilityTest {
     }
 
     @Test
+    fun advancedBooleanToggleSharesARowWithNeighbouringCompactFields() {
+        val id = showInstructionEditor("MoveFocuserByTemperature", "toggle-row")
+        compose.onNodeWithTag("sequence_node_$id")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performClick()
+        compose.onNodeWithTag("sequence_field_${id}_Absolute").assertIsDisplayed()
+        val slope = compose.onNodeWithTag("sequence_field_${id}_Slope")
+            .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val intercept = compose.onNodeWithTag("sequence_field_${id}_Intercept")
+            .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val absolute = compose.onNodeWithTag("sequence_field_${id}_Absolute")
+            .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        compose.onNodeWithTag("sequence_field_${id}_Absolute").performScrollTo()
+        evidence("demo-app-sequence-toggles-advanced")
+        assertTrue(
+            "advanced toggle should share the row: slope=$slope absolute=$absolute",
+            shareRow(slope, absolute)
+        )
+        assertTrue(
+            "advanced numeric fields should share the row: slope=$slope intercept=$intercept",
+            shareRow(slope, intercept)
+        )
+        compose.onNodeWithTag("sequence_field_${id}_Absolute").performClick().assertIsSelected()
+    }
+
+    @Test
     fun tappingAnOpenInstructionAgainCollapsesItsFields() {
         val exposureId = showTakeExposureEditor("toggle")
         val row = compose.onNodeWithTag("sequence_node_$exposureId")
@@ -322,10 +409,14 @@ class SequencePortraitUsabilityTest {
     }
 
     private fun showTakeExposureEditor(testName: String): String {
+        return showInstructionEditor("TakeExposure", testName)
+    }
+
+    private fun showInstructionEditor(className: String, testName: String): String {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val root = emptyAdvancedSequence("Compact fields")
         val start = root.childItems().first { it.className == "StartAreaContainer" }
-        assertTrue(addSequenceNode(root, checkNotNull(start.id), "TakeExposure"))
+        assertTrue(addSequenceNode(root, checkNotNull(start.id), className))
         val exposureId = checkNotNull(start.childItems().single().id)
         val runtime = SequenceRuntime(
             templatesDir = File(context.cacheDir, "$testName-sequence-templates"),
@@ -348,7 +439,10 @@ class SequencePortraitUsabilityTest {
                 LocalConfiguration provides configuration
             ) {
                 MaterialTheme {
-                    Box(Modifier.size(width = 360.dp, height = 640.dp)) {
+                    Box(
+                        Modifier.size(width = 360.dp, height = 640.dp)
+                            .testTag("sequence_advanced_demo_root")
+                    ) {
                         SequenceAdvancedEditor(
                             runtime = runtime,
                             enabled = true,
@@ -359,5 +453,31 @@ class SequencePortraitUsabilityTest {
             }
         }
         return exposureId
+    }
+
+    private fun uniqueRowCount(groupTag: String, toggleTags: List<String>): Int {
+        compose.onNodeWithTag(groupTag).performScrollTo()
+        val tops = toggleTags.map {
+            compose.onNodeWithTag(it).fetchSemanticsNode().boundsInRoot.top
+        }.sorted()
+        return tops.fold(mutableListOf<Float>()) { rows, top ->
+            if (rows.isEmpty() || kotlin.math.abs(rows.last() - top) >= 1f) rows += top
+            rows
+        }.size
+    }
+
+    private fun shareRow(first: androidx.compose.ui.geometry.Rect, second: androidx.compose.ui.geometry.Rect): Boolean =
+        minOf(first.bottom, second.bottom) - maxOf(first.top, second.top) >= 16f
+
+    private fun evidence(name: String) {
+        if (InstrumentationRegistry.getArguments().getString("sequenceDemo") != "true") return
+        compose.waitForIdle()
+        val tag = if (name.contains("simple")) "sequence_simple_demo_root" else "sequence_node_editor"
+        val bitmap = compose.onNodeWithTag(tag).captureToImage().asAndroidBitmap()
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val file = File(context.filesDir, "sequence-toggle-demo/$name.png")
+        file.parentFile?.mkdirs()
+        file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        bitmap.recycle()
     }
 }

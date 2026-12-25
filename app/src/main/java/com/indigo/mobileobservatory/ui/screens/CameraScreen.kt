@@ -228,7 +228,7 @@ internal fun CaptureWorkspaceScreen(
             HistogramView(histogramData = histogram, modifier = chartModifier)
         },
         tempHistory = tempHistory,
-        roiBudgetControls = { StackRoiControls(viewModel) },
+        roiBudgetControls = { StackRoiControls(viewModel, showTitle = false) },
         focus = focus.host,
         cfaDialog = { _ ->
             if (showCameraCfa && captureForeground) {

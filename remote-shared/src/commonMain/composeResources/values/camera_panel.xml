@@ -51,6 +51,7 @@
     <string name="panel_reset_roi">Reset ROI</string>
     <string name="panel_roi_apply_current">Set current ROI</string>
     <string name="panel_roi_full">Full</string>
+    <string name="panel_roi_resolution_presets">Resolution presets</string>
     <string name="panel_scan_devices">Scan Devices</string>
     <string name="panel_section_capture">Capture</string>
     <string name="panel_section_device">Device</string>

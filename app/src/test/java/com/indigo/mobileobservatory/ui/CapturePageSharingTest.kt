@@ -130,6 +130,41 @@ class CapturePageSharingTest {
     }
 
     @Test
+    fun portraitSettingsAndRoiDisclosuresStaySharedAndCompact() {
+        val page = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/ObservatoryCapturePage.kt"
+        )
+        val layout = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/components/CapturePreviewLayout.kt"
+        )
+        val panel = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/components/ControlPanel.kt"
+        )
+        val cameraScreen = read(
+            "src/main/java/com/indigo/mobileobservatory/ui/screens/CameraScreen.kt"
+        )
+        assertTrue(page.contains("val portraitSettingsOpen = portrait && showSettings && connected"))
+        assertTrue(page.contains("portraitPanelOpen = portraitSettingsOpen"))
+        assertTrue(page.contains("preferFullWidth = portrait && !portraitSettingsOpen"))
+        assertTrue(page.contains("platform.dismissPanelOnBack && !panelVisible && !portraitSettingsOpen"))
+        assertTrue(layout.contains("if (portrait && portraitPanelOpen)"))
+        assertTrue(layout.contains("minOf(height * 0.52f, 320.dp.toPx())"))
+        assertFalse(layout.contains("heightIn(max = 520.dp)"))
+        assertTrue(panel.contains("capture-roi-manual-toggle"))
+        assertTrue(panel.contains("capture-roi-presets-toggle"))
+        assertTrue(panel.contains("capture-stack-range-toggle"))
+        assertTrue(panel.contains("if (manualRoi || roi != appliedRoi)"))
+        val sectionHeader = panel.substring(panel.indexOf("private fun SectionHeader("))
+        assertTrue(sectionHeader.contains(".heightIn(min = 48.dp)"))
+        val roiStart = panel.indexOf("if (showHostRoi) {")
+        val infoStart = panel.indexOf("// ── Info")
+        val roiSection = panel.substring(roiStart, infoStart)
+        assertTrue(roiSection.indexOf("if (roiBudgetControls != null)") < roiSection.lastIndexOf("                }"))
+        assertTrue(cameraScreen.contains("StackRoiControls(viewModel, showTitle = false)"))
+        assertFalse(panel.contains("roiBudgetControls == null || manualRoi"))
+    }
+
+    @Test
     fun roiDraftAndRecommendationStayBoundToTheCurrentSession() {
         val page = read(
             "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/ObservatoryCapturePage.kt"

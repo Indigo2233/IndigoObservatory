@@ -59,6 +59,7 @@ fun CapturePreviewLayout(
     showControls: Boolean,
     previewAspectRatio: Float?,
     modifier: Modifier = Modifier,
+    portraitPanelOpen: Boolean = false,
     preview: @Composable () -> Unit,
     quickControls: @Composable () -> Unit,
     fullControls: @Composable () -> Unit,
@@ -68,11 +69,16 @@ fun CapturePreviewLayout(
     BoxWithConstraints(modifier.testTag("capture-viewport")) {
         val viewportHeight = constraints.maxHeight
         Layout(
-            modifier = Modifier.fillMaxWidth().verticalScroll(scroll, enabled = portrait),
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(
+                    if (portrait && portraitPanelOpen) Modifier.fillMaxSize()
+                    else Modifier.verticalScroll(scroll, enabled = portrait)
+                ),
             content = {
                 Box(Modifier.fillMaxSize().testTag("capture-preview")) { preview() }
                 Box(Modifier.fillMaxWidth().testTag("capture-quick-controls")) { quickControls() }
-                Box(Modifier.fillMaxSize().testTag("capture-parameter-panel")) { fullControls() }
+                Box(Modifier.fillMaxWidth().testTag("capture-parameter-panel")) { fullControls() }
                 if (!portrait && landscapeCapture != null) {
                     Box(Modifier.fillMaxWidth().testTag("landscape-capture-dock")) { landscapeCapture() }
                 }
@@ -80,6 +86,18 @@ fun CapturePreviewLayout(
         ) { nodes, constraints ->
             val width = constraints.maxWidth
             val height = viewportHeight
+            if (portrait && portraitPanelOpen) {
+                val panelMaxHeight = minOf(height * 0.52f, 320.dp.toPx()).toInt().coerceAtLeast(0)
+                val panel = nodes[2].measure(
+                    Constraints(minWidth = width, maxWidth = width, maxHeight = panelMaxHeight)
+                )
+                val imageHeight = (height - panel.height).coerceAtLeast(0)
+                val image = nodes[0].measure(Constraints.fixed(width, imageHeight))
+                return@Layout layout(width, height) {
+                    image.placeRelative(0, 0)
+                    panel.placeRelative(0, imageHeight)
+                }
+            }
             val sideWidth = when {
                 portrait -> 0
                 showControls -> minOf(300.dp.roundToPx(), width / 2)
@@ -308,7 +326,6 @@ private fun CaptureSheetHeader(title: String, recording: Boolean, onStopRecordin
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CaptureControlPanelHost(
     portrait: Boolean,
@@ -322,13 +339,15 @@ fun CaptureControlPanelHost(
     if (!portrait) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surfaceVariant, tonalElevation = 1.dp, content = content)
     } else if (settingsOpen) {
-        ModalBottomSheet(
-            onDismissRequest = onClose,
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ObservatoryPopupBackHandler { onClose() }
+        Surface(
+            modifier = Modifier.fillMaxWidth().testTag("capture-settings-sheet"),
+            color = MaterialTheme.colorScheme.surfaceVariant,
+            tonalElevation = 3.dp,
+            shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp)
         ) {
-            ObservatoryPopupBackHandler { onClose() }
             Column(
-                Modifier.fillMaxWidth().testTag("capture-settings-sheet").heightIn(max = 520.dp)
+                Modifier.fillMaxWidth()
             ) {
                 safetyControls()
                 Box(Modifier.padding(horizontal = 16.dp)) {

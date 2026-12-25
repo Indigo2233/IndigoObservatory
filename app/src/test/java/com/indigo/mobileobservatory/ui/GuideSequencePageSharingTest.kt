@@ -80,6 +80,28 @@ class GuideSequencePageSharingTest {
     }
 
     @Test
+    fun simpleAndAdvancedSequenceTogglesUseSharedWrappingChips() {
+        val controls = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/components/SequenceFormControls.kt"
+        )
+        val simple = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/SimpleSequenceEditor.kt"
+        )
+        val advanced = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/sequence/SequenceEditorFields.kt"
+        )
+        assertTrue(controls.contains("fun SequenceToggleFlow("))
+        assertTrue(controls.contains("FlowRow("))
+        assertTrue(controls.contains("fun SequenceToggleChip("))
+        assertFalse(controls.contains("fun SequenceToggleCard("))
+        assertTrue(simple.contains("SequenceToggleFlow("))
+        assertTrue(simple.contains("SequenceToggleChip("))
+        assertTrue(advanced.contains("SequenceToggleFlow"))
+        assertTrue(advanced.contains("SequenceToggleChip("))
+        assertTrue(advanced.contains("val triples = pairs"))
+    }
+
+    @Test
     fun nativeGuideActionsPreserveCalibrationStartAndExplicitStop() {
         val session = read(
             "src/main/java/com/indigo/mobileobservatory/ui/screens/AndroidObservatorySession.kt"

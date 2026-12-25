@@ -29,6 +29,8 @@ import com.indigo.mobileobservatory.ui.components.SequenceFormCard
 import com.indigo.mobileobservatory.ui.components.SequenceFormSection
 import com.indigo.mobileobservatory.ui.components.SequenceInlineNotice
 import com.indigo.mobileobservatory.ui.components.SequenceInputField
+import com.indigo.mobileobservatory.ui.components.SequenceToggleChip
+import com.indigo.mobileobservatory.ui.components.SequenceToggleFlow
 import org.jetbrains.compose.resources.stringResource
 
 @Composable
@@ -344,15 +346,40 @@ fun SimpleEditor(
         Res.string.sequence_autofocus_before.takeIf { draft.autofocusBefore }
     ).map { stringResource(it) }.joinToString(" · ")
     SequenceDisclosure(stringResource(Res.string.seq_before), preparation) {
-        ToggleLine(stringResource(Res.string.sequence_slew), draft.slewBefore, enabled) { onChange(draft.copy(slewBefore = it)) }
-        ToggleLine(stringResource(Res.string.sequence_center), draft.centerBefore, enabled) { onChange(draft.copy(centerBefore = it)) }
-        if (rotatorConnected || draft.rotateBefore) {
-            ToggleLine(stringResource(Res.string.sequence_rotate_to_angle), draft.rotateBefore, enabled) {
-                onChange(draft.copy(rotateBefore = it))
+        SequenceToggleFlow(Modifier.testTag("sequence_toggles_before")) {
+            ToggleLine(
+                stringResource(Res.string.sequence_slew),
+                draft.slewBefore,
+                enabled,
+                "sequence_toggle_slew"
+            ) { onChange(draft.copy(slewBefore = it)) }
+            ToggleLine(
+                stringResource(Res.string.sequence_center),
+                draft.centerBefore,
+                enabled,
+                "sequence_toggle_center"
+            ) { onChange(draft.copy(centerBefore = it)) }
+            if (rotatorConnected || draft.rotateBefore) {
+                ToggleLine(
+                    stringResource(Res.string.sequence_rotate_to_angle),
+                    draft.rotateBefore,
+                    enabled,
+                    "sequence_toggle_rotate"
+                ) { onChange(draft.copy(rotateBefore = it)) }
             }
+            ToggleLine(
+                stringResource(Res.string.sequence_guide),
+                draft.guideBefore,
+                enabled,
+                "sequence_toggle_guide"
+            ) { onChange(draft.copy(guideBefore = it)) }
+            ToggleLine(
+                stringResource(Res.string.sequence_autofocus_before),
+                draft.autofocusBefore,
+                enabled,
+                "sequence_toggle_autofocus"
+            ) { onChange(draft.copy(autofocusBefore = it)) }
         }
-        ToggleLine(stringResource(Res.string.sequence_guide), draft.guideBefore, enabled) { onChange(draft.copy(guideBefore = it)) }
-        ToggleLine(stringResource(Res.string.sequence_autofocus_before), draft.autofocusBefore, enabled) { onChange(draft.copy(autofocusBefore = it)) }
         OptionalDecimalInputField(
             value = draft.coolToC,
             onValueChange = { onChange(draft.copy(coolToC = it)) },
@@ -389,11 +416,6 @@ fun SimpleEditor(
         Res.string.sequence_end_cover.takeIf { draft.endCloseCover }
     ).map { stringResource(it) }.joinToString(" · ")
     SequenceDisclosure(stringResource(Res.string.seq_finish), finish) {
-        ToggleLine(
-            stringResource(Res.string.sequence_respect_site_horizon),
-            draft.respectSiteHorizon,
-            enabled
-        ) { onChange(draft.copy(respectSiteHorizon = it)) }
         OptionalDecimalInputField(
             value = draft.altitudeEndDeg,
             onValueChange = { onChange(draft.copy(altitudeEndDeg = it)) },
@@ -401,11 +423,44 @@ fun SimpleEditor(
             label = stringResource(Res.string.sequence_altitude_end),
             modifier = Modifier.fillMaxWidth()
         )
-        ToggleLine(stringResource(Res.string.sequence_end_guide), draft.endStopGuide, enabled) { onChange(draft.copy(endStopGuide = it)) }
-        ToggleLine(stringResource(Res.string.sequence_end_warm), draft.endWarm, enabled) { onChange(draft.copy(endWarm = it)) }
-        ToggleLine(stringResource(Res.string.sequence_end_tracking), draft.endStopTracking, enabled) { onChange(draft.copy(endStopTracking = it)) }
-        ToggleLine(stringResource(Res.string.sequence_end_home), draft.endGoHome, enabled) { onChange(draft.copy(endGoHome = it)) }
-        ToggleLine(stringResource(Res.string.sequence_end_cover), draft.endCloseCover, enabled) { onChange(draft.copy(endCloseCover = it)) }
+        SequenceToggleFlow(Modifier.testTag("sequence_toggles_finish")) {
+            ToggleLine(
+                stringResource(Res.string.sequence_respect_site_horizon),
+                draft.respectSiteHorizon,
+                enabled,
+                "sequence_toggle_horizon"
+            ) { onChange(draft.copy(respectSiteHorizon = it)) }
+            ToggleLine(
+                stringResource(Res.string.sequence_end_guide),
+                draft.endStopGuide,
+                enabled,
+                "sequence_toggle_end_guide"
+            ) { onChange(draft.copy(endStopGuide = it)) }
+            ToggleLine(
+                stringResource(Res.string.sequence_end_warm),
+                draft.endWarm,
+                enabled,
+                "sequence_toggle_end_warm"
+            ) { onChange(draft.copy(endWarm = it)) }
+            ToggleLine(
+                stringResource(Res.string.sequence_end_tracking),
+                draft.endStopTracking,
+                enabled,
+                "sequence_toggle_end_tracking"
+            ) { onChange(draft.copy(endStopTracking = it)) }
+            ToggleLine(
+                stringResource(Res.string.sequence_end_home),
+                draft.endGoHome,
+                enabled,
+                "sequence_toggle_end_home"
+            ) { onChange(draft.copy(endGoHome = it)) }
+            ToggleLine(
+                stringResource(Res.string.sequence_end_cover),
+                draft.endCloseCover,
+                enabled,
+                "sequence_toggle_end_cover"
+            ) { onChange(draft.copy(endCloseCover = it)) }
+        }
     }
 }
 
@@ -797,8 +852,20 @@ fun simpleNumber(value: Double): String =
 
 
 @Composable
-private fun ToggleLine(label: String, checked: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
-    FilterChip(selected = checked, enabled = enabled, onClick = { onChange(!checked) }, label = { Text(label) })
+private fun ToggleLine(
+    label: String,
+    checked: Boolean,
+    enabled: Boolean,
+    testTag: String,
+    onChange: (Boolean) -> Unit
+) {
+    SequenceToggleChip(
+        label = label,
+        checked = checked,
+        onCheckedChange = onChange,
+        enabled = enabled,
+        testTag = testTag
+    )
 }
 
 private fun updateRow(
