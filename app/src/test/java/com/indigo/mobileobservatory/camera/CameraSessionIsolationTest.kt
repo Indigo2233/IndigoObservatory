@@ -9,10 +9,17 @@ class CameraSessionIsolationTest {
     @Test fun blocksOnlyProvenSingletonSdkPairs() {
         assertTrue(CameraSessionIsolation.incompatible(CameraBrand.TOUPCAM, CameraBrand.TOUPCAM))
         assertTrue(CameraSessionIsolation.incompatible(CameraBrand.QHY, CameraBrand.QHY))
+        assertFalse(CameraSessionIsolation.incompatible(CameraBrand.DAHENG, CameraBrand.DAHENG))
         assertFalse(CameraSessionIsolation.incompatible(CameraBrand.ZWO, CameraBrand.ZWO))
         assertFalse(CameraSessionIsolation.incompatible(CameraBrand.PLAYERONE, CameraBrand.PLAYERONE))
         assertFalse(CameraSessionIsolation.incompatible(CameraBrand.TOUPCAM, CameraBrand.QHY))
         assertFalse(CameraSessionIsolation.incompatible(null, CameraBrand.QHY))
+    }
+
+    @Test fun dahengModelLookupAndGuideEligibilityStayAvailable() {
+        assertEquals("IMX174", CameraInfo.lookupSensor("MER-230-168U3M"))
+        assertEquals("IMX250", CameraInfo.lookupSensor("MER2-502-79U3C"))
+        assertFalse(com.indigo.mobileobservatory.camera.dslr.DslrUsb.isGuideForbidden(CameraBrand.DAHENG))
     }
     @Test fun rejectedOwnerCannotReleaseTheActiveHandleAndCloseAllowsReconnect() {
         val lease = CameraSdkLease(); val first = Any(); val rejected = Any()

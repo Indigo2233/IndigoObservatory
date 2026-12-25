@@ -29,9 +29,9 @@
 
 **相机（USB）**
 
-- ToupTek、ZWO ASI、QHY、Player One Camera 等天文相机（公开构建可用）
+- ToupTek、ZWO ASI、QHY、Player One Camera 与大恒 Galaxy USB3 Vision 相机（公开构建可用）
 - Player One Camera 已完成 USB 单机主相机和导星相机真机验证；双 Player One 并发待验证。详见 [`archive/PLAYERONE_CAMERA_PLAN.md`](docs/archive/PLAYERONE_CAMERA_PLAN.md)
-- 其它机型以实际发布的 APK 能力为准，不保证开源自编译即可使用
+- 其它机型以实际发布的 APK 能力为准
 
 **赤道仪**
 
@@ -92,7 +92,7 @@
 
 GitHub Actions 每日自动构建签名测试包并上传为 14 天有效的 artifact。入口见仓库 Actions 页面，说明见 [`docs/RELEASE_PROCESS.md`](docs/RELEASE_PROCESS.md#nightly-builds)。
 
-首次克隆请拉取 submodule（含 libusb）。原生构建相关说明见 `AGENTS.md`。
+首次克隆请拉取 submodule（含 `mjsolex`）。原生构建相关说明见 `AGENTS.md`。
 
 ## 许可证
 
@@ -108,7 +108,7 @@ SDK、星表、图像和其他第三方组件继续适用各自的许可证与�
 
 | 文档 | 内容 |
 |---|---|
-| [`AGENTS.md`](AGENTS.md) | 工程约定、包名、构建与 libusb patch |
+| [`AGENTS.md`](AGENTS.md) | 工程约定、包名、构建与原生库边界 |
 | [`TODO.md`](TODO.md) | 已完成项与后续优化（导星增强、targetSdk 等） |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | 贡献流程、测试要求与硬件证据 |
 | [`SECURITY.md`](SECURITY.md) | 私密漏洞报告与支持范围 |
@@ -123,7 +123,7 @@ SDK、星表、图像和其他第三方组件继续适用各自的许可证与�
 ## 技术要点（开发者）
 
 - UI：Kotlin + Jetpack Compose  
-- 原生：CMake / JNI（各相机 SDK、自定义 libusb、ASTAP 等）  
+- 原生：CMake / JNI 与 Rust（各相机 SDK、ASTAP、图像处理与科学计算核心）  
 - 架构：相机 / 赤道仪 / 配件分模块，经统一 ViewModel 聚合到界面  
 - CI：GitHub Actions 跑单元测试、debug/release 编译、签名校验与 lint（见 `.github/workflows`）  
 

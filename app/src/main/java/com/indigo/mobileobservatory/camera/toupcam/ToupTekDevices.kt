@@ -9,8 +9,8 @@ import android.hardware.usb.UsbDevice
  * 官方 GPM462C/M（USB 2.0 导星）在 Windows 上是 `0x0547:0x14FF` / `0x1500`。
  * GPM585M 为 `0x0547:0x1697`（SDK 60.33015.20261024 的官方驱动表）。
  * 部分机子在 Android 上报 Cypress `0x04B4`（官方 udev 也认）或 USB3 Vision
- * 通用号 `0x2BA2:0x4D55`。消费版要把这几个 VID 都交给图谱 SDK。
- * 工业 overlay 的 `0x2BA2` 走大恒 Galaxy，只能用 [isProtocolVendor]。
+ * 通用号 `0x2BA2:0x4D55`。大恒 Galaxy 相机同样使用 `0x2BA2`，通过 USB 厂商/型号
+ * 字段与 Galaxy 枚举结果区分两类设备，避免重复列举。
  */
 object ToupTekDevices {
     const val VENDOR_ID = 0x0547
@@ -28,6 +28,29 @@ object ToupTekDevices {
 
     fun isVendor(vid: Int): Boolean =
         isProtocolVendor(vid) || vid == U3V_VENDOR_ID
+
+    fun isExplicitToupTekU3vDevice(productName: String?, manufacturerName: String? = null): Boolean {
+        val compact = listOfNotNull(productName, manufacturerName)
+            .joinToString("")
+            .filter { !it.isWhitespace() && it != '-' && it != '_' }
+            .lowercase()
+        if (compact.isEmpty()) return false
+        return "touptek" in compact || "gpm" in compact || "g3m" in compact ||
+            "atr" in compact || "462" in compact || "585" in compact
+    }
+
+    fun isDahengU3vDevice(vid: Int, productName: String?, manufacturerName: String? = null): Boolean {
+        if (vid != U3V_VENDOR_ID) return false
+        if (isExplicitToupTekU3vDevice(productName, manufacturerName)) return false
+        val compact = listOfNotNull(productName, manufacturerName)
+            .joinToString("")
+            .filter { !it.isWhitespace() && it != '-' && it != '_' }
+            .lowercase()
+        if (compact.isEmpty()) return false
+        return "daheng" in compact || "galaxy" in compact || "mercury" in compact ||
+            compact.startsWith("mer") || compact.startsWith("me2") ||
+            compact.startsWith("mars") || compact.startsWith("ven")
+    }
 
     fun classify(isFilterWheel: Boolean, isAutoFocuser: Boolean): Kind = when {
         isFilterWheel -> Kind.FILTER_WHEEL

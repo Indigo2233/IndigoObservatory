@@ -32,12 +32,15 @@ import com.indigo.mobileobservatory.camera.zwo.ZwoAsiCamera
 import com.indigo.mobileobservatory.camera.zwo.ZwoUsbDevices
 import com.indigo.mobileobservatory.util.FileLogger
 import com.zwo.ZwoCamera
+import galaxy.DeviceManager
+import galaxy.ExceptionSet
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.atomic.AtomicInteger
 
-enum class CameraBrand { TOUPCAM, QHY, ZWO, PLAYERONE, NIKON, CANON, SONY }
+enum class CameraBrand { DAHENG, TOUPCAM, QHY, ZWO, PLAYERONE, NIKON, CANON, SONY }
 
 enum class AccessoryType { FILTER_WHEEL, FOCUSER, EFUCOSER_FOCUSER, SERIAL_DEVICE }
 
@@ -55,19 +58,69 @@ data class DeviceEntry(
     val name: String,
     val serialNumber: String,
     val brand: CameraBrand = CameraBrand.TOUPCAM,
+    val usbDevice: UsbDevice? = null,
+    /** Vendor-native enumeration index (e.g. Galaxy 1-based index), distinct from 0-based list [index]. */
+    val sdkIndex: Int? = null
+)
+
+internal data class DahengDeviceDescriptor(
+    val sdkIndex: Int,
+    val name: String,
+    val serialNumber: String,
     val usbDevice: UsbDevice? = null
 )
+
+internal object CameraDeviceListIndexer {
+    fun mergeDahengDevices(
+        existing: List<DeviceEntry>,
+        dahengDevices: List<DahengDeviceDescriptor>,
+        isAmbiguousU3vToupcam: (DeviceEntry) -> Boolean
+    ): List<DeviceEntry> {
+        val merged = existing.filterNot { it.brand == CameraBrand.DAHENG }.toMutableList()
+        if (dahengDevices.isNotEmpty()) {
+            merged.removeAll(isAmbiguousU3vToupcam)
+            for (dev in dahengDevices) {
+                merged.add(
+                    DeviceEntry(
+                        index = merged.size,
+                        name = dev.name,
+                        serialNumber = dev.serialNumber,
+                        brand = CameraBrand.DAHENG,
+                        usbDevice = dev.usbDevice,
+                        sdkIndex = dev.sdkIndex
+                    )
+                )
+            }
+        }
+        return merged.mapIndexed { position, entry ->
+            if (entry.index == position) entry else entry.copy(index = position)
+        }
+    }
+
+    fun resolveForOpen(devices: List<DeviceEntry>, requestedIndex: Int): DeviceEntry? =
+        devices.firstOrNull { it.index == requestedIndex }
+            ?: if (requestedIndex == 0) devices.firstOrNull() else null
+}
 
 class DahengCameraManager(
     private val context: Context,
     private val sessionName: String = "main",
     private val enableAccessories: Boolean = false
-) {
+) : DeviceManager.OnUpdateDeviceListFinishedListener {
 
     companion object {
         private const val TAG = "CameraMgr"
+        private const val DAHENG_VENDOR_ID = ToupTekDevices.U3V_VENDOR_ID  // 0x2BA2 (11170)
         private const val QHY_VENDOR_ID = 0x1618    // 5656 decimal
         private const val PLAYERONE_VENDOR_ID = 0xA0A0  // 41120 decimal
+        private const val ENUM_TIMEOUT = 1000
+
+        private val registeredManagers = CopyOnWriteArraySet<DahengCameraManager>()
+        private val galaxyUpdateListener = object : DeviceManager.OnUpdateDeviceListFinishedListener {
+            override fun onUpdateDeviceListFinished() {
+                registeredManagers.forEach { it.onUpdateDeviceListFinished() }
+            }
+        }
     }
 
     private val actionUsbPermission = "com.indigo.mobileobservatory.USB_PERMISSION.$sessionName"
@@ -136,6 +189,7 @@ class DahengCameraManager(
 
     private var pendingToupcamDevice: UsbDevice? = null
     @Volatile private var toupcamUsbConnection: UsbDeviceConnection? = null
+    private var pendingAutoOpen = false
     private val mainHandler = Handler(Looper.getMainLooper())
     private val toupcamPermissionGeneration = AtomicInteger(0)
 
@@ -192,6 +246,13 @@ class DahengCameraManager(
                         } else if (holdsSameUsb(qhyFirmwareDevice, usbDevice)) {
                             // Firmware upload intentionally disconnects the bootloader.
                             dropListedDevice(usbDevice)
+                        } else if (usbDevice.vendorId == DAHENG_VENDOR_ID &&
+                            activeCamera is DahengCamera &&
+                            (holdsUsbDevice(usbDevice) || claimedUsbDevice == null)
+                        ) {
+                            closeCamera()
+                            dropListedDevice(usbDevice)
+                            enumerateDevices()
                         } else if (!holdsUsbDevice(usbDevice)) {
                             // The other session (main or guide) may own this camera.
                             // Dropping it here would disconnect a camera this session did not open.
@@ -326,6 +387,7 @@ class DahengCameraManager(
     }
 
     fun register() {
+        registeredManagers.add(this)
         val filter = IntentFilter().apply {
             addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
             addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
@@ -345,6 +407,7 @@ class DahengCameraManager(
     }
 
     fun unregister() {
+        registeredManagers.remove(this)
         closeCamera()
         filterWheelController.destroy()
         eafController.destroy()
@@ -366,7 +429,9 @@ class DahengCameraManager(
                         "name=${usbDev.deviceName}"
                 )
 
-                if (ToupTekDevices.isVendor(vid)) {
+                if (ToupTekDevices.isVendor(vid) &&
+                    !ToupTekDevices.isDahengU3vDevice(vid, usbDev.productName, usbDev.manufacturerName)
+                ) {
                     val modelName = try { ToupcamJni.getModelName(vid, pid) } catch (e: Exception) {
                         Log.w(TAG, "getModelName failed for VID=0x${vid.toString(16)} PID=0x${pid.toString(16)}: ${e.message}")
                         null
@@ -513,6 +578,17 @@ class DahengCameraManager(
         if (allDevices.isNotEmpty()) {
             _devices.value = allDevices
         }
+
+        // Enumerate Daheng cameras via Galaxy SDK.
+        try {
+            DeviceManager.getInstance().setOnUpdateDeviceListFinishedListener(galaxyUpdateListener)
+            DeviceManager.getInstance().startUpdateDeviceList(context, ENUM_TIMEOUT)
+        } catch (e: ExceptionSet) {
+            Log.w(TAG, "Daheng enumeration failed: ${e.message}")
+        } catch (e: Throwable) {
+            Log.w(TAG, "Daheng enumeration unavailable: ${e.message}")
+        }
+
         trace(
             "enumerate done state=${_connectionState.value} count=${allDevices.size} " +
                 allDevices.joinToString { "${it.brand}:${it.name}" }
@@ -520,6 +596,63 @@ class DahengCameraManager(
         // Leave Disconnected/Connecting alone. Enumerating replaced the connect
         // button with a spinner and nothing ever cleared it, so a finished scan
         // looked like a hung connect with no error.
+    }
+
+    private fun findDahengUsbDevice(serialNumber: String?): UsbDevice? {
+        val usbManager = runCatching {
+            context.getSystemService(Context.USB_SERVICE) as UsbManager
+        }.getOrNull() ?: return null
+        val candidates = usbManager.deviceList.values.filter { it.vendorId == DAHENG_VENDOR_ID }
+        if (candidates.isEmpty()) return null
+        if (!serialNumber.isNullOrBlank()) {
+            candidates.firstOrNull { dev ->
+                runCatching { dev.serialNumber }.getOrNull().equals(serialNumber, ignoreCase = true)
+            }?.let { return it }
+        }
+        return candidates.singleOrNull()
+    }
+
+    override fun onUpdateDeviceListFinished() {
+        try {
+            val deviceInfoList = DeviceManager.getInstance().deviceInfoList
+            val descriptors = deviceInfoList?.map { info ->
+                DahengDeviceDescriptor(
+                    sdkIndex = info.index,
+                    name = info.modelName ?: "Daheng Camera",
+                    serialNumber = info.sn ?: "Unknown",
+                    usbDevice = findDahengUsbDevice(info.sn)
+                )
+            }.orEmpty()
+            if (descriptors.isNotEmpty()) {
+                trace("Found ${descriptors.size} Daheng device(s)")
+            }
+
+            val updated = CameraDeviceListIndexer.mergeDahengDevices(
+                existing = _devices.value,
+                dahengDevices = descriptors,
+                isAmbiguousU3vToupcam = { entry ->
+                    entry.brand == CameraBrand.TOUPCAM &&
+                        entry.usbDevice?.vendorId == DAHENG_VENDOR_ID &&
+                        !ToupTekDevices.isExplicitToupTekU3vDevice(
+                            entry.usbDevice.productName,
+                            entry.usbDevice.manufacturerName
+                        )
+                }
+            )
+            _devices.value = updated
+
+            if (pendingAutoOpen && updated.isNotEmpty()) {
+                pendingAutoOpen = false
+                openCamera(0)
+            } else if (_connectionState.value !is ConnectionState.Connected &&
+                _connectionState.value !is ConnectionState.Connecting
+            ) {
+                _connectionState.value = ConnectionState.Disconnected
+            }
+        } catch (e: Throwable) {
+            Log.e(TAG, "onUpdateDeviceListFinished error", e)
+            _connectionState.value = ConnectionState.Error(e.message ?: "Unknown error")
+        }
     }
 
     fun scanAccessories() {
@@ -568,12 +701,18 @@ class DahengCameraManager(
 
     fun openCamera(deviceIndex: Int = 0): Boolean {
         if (_devices.value.isEmpty()) {
+            pendingAutoOpen = true
             enumerateDevices()
         }
         val devs = _devices.value
         if (devs.isEmpty()) return false
-        val entry = devs.getOrNull(deviceIndex) ?: devs[0]
+        pendingAutoOpen = false
+        val entry = CameraDeviceListIndexer.resolveForOpen(devs, deviceIndex) ?: return false
         return when (entry.brand) {
+            CameraBrand.DAHENG -> {
+                val sdkIndex = entry.sdkIndex ?: return openDahengCameraBySn(entry.serialNumber)
+                openDahengCamera(sdkIndex, entry.serialNumber)
+            }
             CameraBrand.TOUPCAM -> {
                 val usbDev = entry.usbDevice ?: return false
                 requestToupcamPermission(usbDev)
@@ -612,6 +751,7 @@ class DahengCameraManager(
             return false
         }
         return when (entry.brand) {
+            CameraBrand.DAHENG -> openDahengCameraBySn(sn)
             CameraBrand.TOUPCAM -> {
                 val usbDev = entry.usbDevice ?: return false
                 requestToupcamPermission(usbDev)
@@ -640,6 +780,99 @@ class DahengCameraManager(
                 _connectionState.value = ConnectionState.Error("This camera brand is not implemented yet")
                 false
             }
+        }
+    }
+
+    private fun openDahengCamera(sdkIndex: Int, preferredSn: String? = null): Boolean {
+        if (activeCamera != null) closeCamera()
+        _connectionState.value = ConnectionState.Connecting
+
+        try {
+            val deviceInfoList = DeviceManager.getInstance().deviceInfoList
+            if (deviceInfoList.isNullOrEmpty()) {
+                pendingAutoOpen = true
+                enumerateDevices()
+                return false
+            }
+
+            val validSn = preferredSn?.takeIf { it.isNotBlank() && it != "Unknown" }
+            val info = (if (validSn != null) deviceInfoList.firstOrNull { it.sn == validSn } else null)
+                ?: deviceInfoList.firstOrNull { it.index == sdkIndex }
+            if (info == null) {
+                _connectionState.value = ConnectionState.Error("Daheng device #$sdkIndex not found")
+                return false
+            }
+            val sn = info.sn ?: "Unknown"
+            val device = DeviceManager.getInstance().openDeviceByIndex(info.index)
+            if (device == null) {
+                _connectionState.value = ConnectionState.Error("Failed to open Daheng camera")
+                return false
+            }
+
+            val camera = DahengCamera()
+            if (camera.open(device, sn)) {
+                activeCamera = camera
+                findDahengUsbDevice(info.sn)?.let(::claimUsbDevice)
+                _connectionState.value = ConnectionState.Connected(camera.cameraInfo!!)
+                return true
+            } else {
+                device.closeDevice()
+                _connectionState.value = ConnectionState.Error("Failed to initialize Daheng camera")
+                return false
+            }
+        } catch (e: ExceptionSet) {
+            Log.e(TAG, "openDahengCamera failed: ${e.message}")
+            _connectionState.value = ConnectionState.Error("Open failed: ${e.message}")
+            return false
+        } catch (e: Throwable) {
+            Log.e(TAG, "openDahengCamera error", e)
+            _connectionState.value = ConnectionState.Error("Open failed: ${e.message}")
+            return false
+        }
+    }
+
+    private fun openDahengCameraBySn(sn: String): Boolean {
+        if (activeCamera != null) closeCamera()
+        _connectionState.value = ConnectionState.Connecting
+
+        try {
+            val deviceInfoList = DeviceManager.getInstance().deviceInfoList
+            if (deviceInfoList.isNullOrEmpty()) {
+                _connectionState.value = ConnectionState.Error("No Daheng devices found")
+                return false
+            }
+
+            val info = deviceInfoList.firstOrNull { it.sn == sn }
+            if (info == null) {
+                _connectionState.value = ConnectionState.Error("Daheng device SN $sn not found")
+                return false
+            }
+
+            val device = DeviceManager.getInstance().openDeviceByIndex(info.index)
+            if (device == null) {
+                _connectionState.value = ConnectionState.Error("Failed to open Daheng device SN $sn")
+                return false
+            }
+
+            val camera = DahengCamera()
+            if (camera.open(device, sn)) {
+                activeCamera = camera
+                findDahengUsbDevice(sn)?.let(::claimUsbDevice)
+                _connectionState.value = ConnectionState.Connected(camera.cameraInfo!!)
+                return true
+            } else {
+                device.closeDevice()
+                _connectionState.value = ConnectionState.Error("Failed to initialize Daheng camera")
+                return false
+            }
+        } catch (e: ExceptionSet) {
+            Log.e(TAG, "openDahengCameraBySn failed: ${e.message}")
+            _connectionState.value = ConnectionState.Error("Open failed: ${e.message}")
+            return false
+        } catch (e: Throwable) {
+            Log.e(TAG, "openDahengCameraBySn error", e)
+            _connectionState.value = ConnectionState.Error("Open failed: ${e.message}")
+            return false
         }
     }
 

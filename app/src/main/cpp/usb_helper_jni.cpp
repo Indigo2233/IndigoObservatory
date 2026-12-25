@@ -689,15 +689,6 @@ Java_com_indigo_mobileobservatory_camera_UsbHelper_nativeRegisterUsbFd(
     LOGI("Registered fd: bus=%d dev=%d fd=%d", busNum, devAddr, fd);
     LOGI("fake_usb: %s  fake_sysfs: %s  devDir: %s", g_fake_usb_dir, g_fake_sysfs_dir, devDir);
 
-    typedef void (*set_android_fd_func)(uint8_t, uint8_t, int);
-    auto fn = (set_android_fd_func)dlsym(RTLD_DEFAULT, "libusb_set_android_fd");
-    if (fn) {
-        fn((uint8_t)busNum, (uint8_t)devAddr, fd);
-        LOGI("libusb_set_android_fd(bus=%d, dev=%d, fd=%d) OK", busNum, devAddr, fd);
-    } else {
-        LOGI("libusb_set_android_fd not available (stock libusb?)");
-    }
-
     g_real_open = (open_func_t)dlsym(RTLD_DEFAULT, "open");
     g_real_opendir = (opendir_func_t)dlsym(RTLD_DEFAULT, "opendir");
 

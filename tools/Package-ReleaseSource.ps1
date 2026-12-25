@@ -45,22 +45,10 @@ if ($LASTEXITCODE -ne 0) {
 if ($trackedChanges) {
     throw "Release source packaging requires a clean tracked worktree."
 }
-if (Test-Path -LiteralPath (Join-Path $repoRoot ".industrial-overlay-applied")) {
-    throw "Release source packaging is disabled while an industrial overlay is applied."
-}
 
 $sourceCommit = (& git -C $repoRoot rev-parse HEAD).Trim()
 if ($LASTEXITCODE -ne 0) {
     throw "Unable to resolve the application source commit."
-}
-$submoduleTreeEntry = & git -C $repoRoot ls-tree HEAD app/src/main/cpp/libusb
-if ($LASTEXITCODE -ne 0 -or -not $submoduleTreeEntry) {
-    throw "Unable to resolve the libusb submodule commit."
-}
-$libusbCommit = ($submoduleTreeEntry -split "\s+")[2]
-$libusbRepository = Join-Path $repoRoot "app\src\main\cpp\libusb"
-if (-not (Test-Path -LiteralPath (Join-Path $libusbRepository ".git"))) {
-    throw "Initialize the libusb submodule before packaging release source."
 }
 $mjsolexTreeEntry = & git -C $repoRoot ls-tree HEAD app/src/main/rust/mjsolex
 if ($LASTEXITCODE -ne 0 -or -not $mjsolexTreeEntry) {
@@ -91,14 +79,6 @@ try {
     )
     Invoke-NativeCommand -FilePath "tar.exe" -Arguments @("-xf", $appTar, "-C", $appSource)
 
-    $archivedLibusb = Join-Path $appSource "app\src\main\cpp\libusb"
-    $libusbTar = Join-Path $tempRoot "libusb.tar"
-    New-Item -ItemType Directory -Path $archivedLibusb -Force | Out-Null
-    Invoke-NativeCommand -FilePath "git" -Arguments @(
-        "-C", $libusbRepository, "archive", "--format=tar", "--output=$libusbTar", $libusbCommit
-    )
-    Invoke-NativeCommand -FilePath "tar.exe" -Arguments @("-xf", $libusbTar, "-C", $archivedLibusb)
-
     $archivedMjsolex = Join-Path $appSource "app\src\main\rust\mjsolex"
     $mjsolexTar = Join-Path $tempRoot "mjsolex.tar"
     New-Item -ItemType Directory -Path $archivedMjsolex -Force | Out-Null
@@ -110,7 +90,6 @@ try {
     @(
         "application=Indigo Observatory"
         "sourceCommit=$sourceCommit"
-        "libusbCommit=$libusbCommit"
         "mjsolexCommit=$mjsolexCommit"
         "stellariumWebEngineCommit=$stellariumRevision"
     ) | Set-Content -LiteralPath (Join-Path $appSource "SOURCE_MANIFEST.txt") -Encoding utf8

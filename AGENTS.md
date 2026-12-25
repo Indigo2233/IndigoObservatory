@@ -88,15 +88,6 @@ legacy keystores and the Windows-protected credential described in
 environment-variable check does not establish that the signing material is
 missing.
 
-### libusb Android FD patch
-
-`app/src/main/cpp/libusb` is an upstream submodule. The Android SELinux
-workaround (`libusb_set_android_fd`) lives in
-`patches/libusb-android-fd.patch` and is applied automatically by
-`Build.ps1` and the Gradle `applyLibusbAndroidFdPatch` task (via
-`git apply`, so Linux CI works without PowerShell) before native builds.
-After a clean `git submodule update`, the first build re-applies the patch.
-
 ### Frozen prebuilt libraries
 
 `app/src/main/jniLibs/arm64-v8a/libusb-1.0.so` is a community-built custom libusb

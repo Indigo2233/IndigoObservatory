@@ -6,6 +6,7 @@ mod astap_input;
 mod background;
 mod bayer8;
 mod binning;
+mod daheng_frame;
 mod display;
 mod fits_preview;
 mod lp700;

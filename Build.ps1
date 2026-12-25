@@ -99,11 +99,6 @@ function Get-AndroidSdkRoot {
 
 Push-Location $root
 try {
-    & "$root\scripts\Apply-LibusbAndroidFdPatch.ps1" -RepoRoot $root
-    if ($LASTEXITCODE -ne 0) {
-        throw "Failed to apply libusb Android FD patch."
-    }
-
     $commit = (& git -C $root rev-parse HEAD).Trim()
     if ($LASTEXITCODE -ne 0) {
         throw "Unable to resolve the source commit."

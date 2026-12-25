@@ -3111,6 +3111,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             CameraSessionIsolation.incompatible(it.brand, activeCameraBrand(cameraManager)) }
 
     private fun activeCameraBrand(manager: DahengCameraManager): CameraBrand? = when (manager.activeCamera) {
+        is DahengCamera -> CameraBrand.DAHENG
         is com.indigo.mobileobservatory.camera.toupcam.ToupcamCamera -> CameraBrand.TOUPCAM
         is com.indigo.mobileobservatory.camera.qhyccd.QhyCamera -> CameraBrand.QHY
         is com.indigo.mobileobservatory.camera.zwo.ZwoAsiCamera -> CameraBrand.ZWO
@@ -4456,7 +4457,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 val readoutAgeMs = when {
                     !trackingFrame || frame.timestamp <= 0L -> 0L
                     cam is QhyCamera -> (System.nanoTime() - frame.timestamp).coerceAtLeast(0) / 1_000_000L
-                    cam is PlayerOneCamera || cam is ZwoAsiCamera || cam is ToupcamCamera ->
+                    cam is DahengCamera || cam is PlayerOneCamera || cam is ZwoAsiCamera || cam is ToupcamCamera ->
                         (arrivalUtcMs - frame.timestamp).coerceAtLeast(0)
                     else -> 0L
                 }
@@ -4777,7 +4778,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (filterWheelMoving.value || _gainWriteInProgress.value || binningSwitching || pendingCaptureChanges.get() != 0) {
             return "settings_busy"
         }
-        // Industrial overlays may synthesize long exposures. Until an adapter supplies explicit
+        // Adapters with software long-exposure averaging synthesize long exposures. Until an adapter supplies explicit
         // completed-exposure provenance, never count partial averages as independent exposures.
         if (cam.supportsSoftwareStacking && cam.currentExposureUs > cam.hwExposureMaxUs) {
             return "software_exposure_unknown"
@@ -5320,6 +5321,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             _longExposureEnabled.value = newState
             cam.longExposureEnabled = newState
             refreshExposureUiLimits()
+            updateSoftwareStackingProgress(cam)
             exposureWriteMutex.withLock {
                 if (!newState) {
                     val shortMax = ExposureLimits.uiMaxUs(cam, false)
@@ -8947,6 +8949,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             try {
                 while (true) {
                     val activeCam = cameraManager.activeCamera
+                    if (activeCam != null) updateSoftwareStackingProgress(activeCam)
                     if (activeCam != null && !activeCam.recordsLiveViewAsScience) {
                         // DSLR/mirrorless Live View is a framing stream; still exposure countdown is
                         // driven strictly by captureStillWithProgress() while the physical shutter is open.
@@ -8981,6 +8984,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         exposureTimerJob = null
         _exposureProgressFraction.value = 0f
         _exposureCountdown.value = 0f
+        _longExposureProgress.value = ""
     }
 
     internal fun onFrameArrived() {

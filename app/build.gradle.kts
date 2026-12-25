@@ -1044,6 +1044,7 @@ dependencies {
     implementation("org.nanohttpd:nanohttpd:2.3.1")
     implementation("io.github.cosinekitty:astronomy:2.1.19")
 
+    implementation(files("libs/galaxy-android-source.jar"))
     implementation(files("libs/zwocamera.jar"))
     implementation(files("libs/playerOne_AndroidSdk/playerone-camera-sdk-release.aar"))
 

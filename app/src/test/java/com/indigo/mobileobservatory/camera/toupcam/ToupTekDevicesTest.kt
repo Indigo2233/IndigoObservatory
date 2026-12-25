@@ -48,6 +48,17 @@ class ToupTekDevicesTest {
     }
 
     @Test
+    fun dahengAndTouptekShareU3vVendorWithoutCrossClaiming() {
+        assertTrue(ToupTekDevices.isDahengU3vDevice(0x2BA2, "MER-230-168U3M", "Daheng Imaging"))
+        assertTrue(ToupTekDevices.isDahengU3vDevice(0x2BA2, "MER2-502-79U3C", null))
+        assertFalse(ToupTekDevices.isDahengU3vDevice(0x2BA2, "ToupTek GPM-585_M", "ToupTek"))
+        assertFalse(ToupTekDevices.isDahengU3vDevice(0x2BA2, "GPM462M", null))
+        assertFalse(ToupTekDevices.isDahengU3vDevice(0x0547, "MER-230-168U3M", "Daheng Imaging"))
+        assertTrue(ToupTekDevices.isExplicitToupTekU3vDevice("GPM462M", null))
+        assertFalse(ToupTekDevices.isExplicitToupTekU3vDevice("MER-230-168U3M", "Daheng Imaging"))
+    }
+
+    @Test
     fun unknownPidStillCountsAsACamera() {
         assertEquals(
             ToupTekDevices.Kind.CAMERA,

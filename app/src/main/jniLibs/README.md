@@ -167,4 +167,5 @@ python scripts/tests/zwo_676mm_sdk_test.py --helper $zwoHelper.FullName
   （缺新机型表，导致 662 等无法识别），已恢复，切勿再从旧快照/旧工程还原。
   `libzwo_camera.so`（JNI 胶水）新旧导出一致，可保持现有文件。
 - `libastap_cli.so`：ASTAP 板解命令行。
+- `libgxiapi.so` / `libgxijni.so` / `libGxU3VTL.so`（搭配 `app/libs/galaxy-android-source.jar`）：大恒 Galaxy Android SDK（`arm64-v8a`），自带 USB3 Vision 传输层，不依赖外部 `libusb`，与现有三份隔离 SONAME 的 `libusb` 互不冲突。
 - `libc++_shared.so` / `libomp.so`：NDK 运行时。

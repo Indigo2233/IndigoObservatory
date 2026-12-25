@@ -42,8 +42,8 @@ delivery requirements are in scope. Release builds follow `docs/RELEASE_PROCESS.
   Camera2 behavior, device timing, or physical motion.
 - Update user-facing documentation and both English and Chinese strings together.
 - State remaining untested hardware explicitly in the pull request.
-- Keep proprietary keys, private SDKs, customer data, and industrial overlays out of
-  the public repository.
+- Keep proprietary keys, customer data, and unapproved third-party SDKs out of the
+  public repository.
 
 All CI checks must pass. Maintainers may request a smaller change or additional
 hardware evidence when a pull request spans unrelated device families.
