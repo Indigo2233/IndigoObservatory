@@ -1205,6 +1205,11 @@ class Lx200MountController(private val elapsedRealtime: () -> Long = { SystemClo
             .getOrNull()?.takeIf { it.isNotBlank() } ?: "LX200 / OnStep"
     }
 
+    private fun probeUsbIoptron(mode: String): String? =
+        runCatching { probeIoptron() }
+            .onFailure { FileLogger.w(TAG, "USB :MountInfo# mode=$mode failed: $it") }
+            .getOrNull()
+
     private fun probeIoptron(): String {
         val response = sendFixedCommand(":MountInfo#", 4, HANDSHAKE_TIMEOUT_MS)
         require(response.matches(Regex("\\d{4}"))) { "Invalid iOptron model response: $response" }
@@ -1223,7 +1228,7 @@ class Lx200MountController(private val elapsedRealtime: () -> Long = { SystemClo
             runCatching { port.setRTS(mode.rts) }
             Thread.sleep(mode.delayMs)
             drainSerialInput(port)
-            val modelCode = runCatching { probeIoptron() }.getOrNull()
+            val modelCode = probeUsbIoptron(mode.name)
             if (modelCode != null) {
                 FileLogger.i(TAG, "USB iOptron handshake ok mode=${mode.name} model=$modelCode")
                 return modelCode
@@ -1343,26 +1348,21 @@ class Lx200MountController(private val elapsedRealtime: () -> Long = { SystemClo
         timeoutMs: Int = SERIAL_TIMEOUT_MS
     ): String {
         writeBytes(command.toByteArray(Charsets.US_ASCII))
+        serialPort?.let { port ->
+            return readIoptronUsbReply(count, timeoutMs, elapsedRealtime) { buffer, timeout ->
+                port.read(buffer, timeout)
+            }
+        }
         val bytes = ByteArray(count)
         var offset = 0
         val deadline = System.currentTimeMillis() + timeoutMs
         while (offset < count && System.currentTimeMillis() < deadline) {
-            val port = serialPort
-            if (port != null) {
-                val chunk = ByteArray(count - offset)
-                val read = runCatching { port.read(chunk, 200) }.getOrDefault(0)
-                if (read > 0) {
-                    System.arraycopy(chunk, 0, bytes, offset, read.coerceAtMost(count - offset))
-                    offset += read.coerceAtMost(count - offset)
-                }
+            val inp = input ?: error("Mount is not connected.")
+            if (inp.available() > 0) {
+                val read = inp.read(bytes, offset, count - offset)
+                if (read > 0) offset += read
             } else {
-                val inp = input ?: error("Mount is not connected.")
-                if (inp.available() > 0) {
-                    val read = inp.read(bytes, offset, count - offset)
-                    if (read > 0) offset += read
-                } else {
-                    Thread.sleep(10)
-                }
+                Thread.sleep(10)
             }
         }
         if (offset != count) error("Mount response timeout: expected $count bytes, received $offset.")
@@ -1591,7 +1591,7 @@ class Lx200MountController(private val elapsedRealtime: () -> Long = { SystemClo
             Thread.sleep(mode.delayMs)
             drainSerialInput(port)
             if (preferred != MountProtocolType.LX200_ONSTEP) {
-                val modelCode = runCatching { probeIoptron() }.getOrNull()
+                val modelCode = probeUsbIoptron(mode.name)
                 if (modelCode != null) {
                     activeProtocol = MountProtocolType.IOPTRON
                     mountModel = IOPTRON_MODELS[modelCode] ?: "iOptron ($modelCode)"
