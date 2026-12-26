@@ -108,6 +108,8 @@ data class SequenceAdvancedActions(
     val saveTarget: (id: String, name: String, onResult: (Boolean) -> Unit) -> Unit = { _, _, done -> done(true) },
     val insertSnippet: (kind: String, parentId: String, name: String, onResult: (Boolean) -> Unit) -> Unit =
         { _, _, _, done -> done(false) },
+    val renameSnippet: ((kind: String, oldName: String, newName: String) -> Unit)? = null,
+    val deleteSnippet: ((kind: String, name: String) -> Unit)? = null,
     val addTarget: (SequenceSkyTarget) -> Unit = {},
     val apply: () -> Unit = {},
     val discard: () -> Unit = {},
@@ -367,20 +369,11 @@ private fun ColumnScope.SequenceWorkspaceContent(
     val canEdit = currentGuard.editableFor(state)
     val offlineEdits = state.showsOfflineDraftNotice()
     val chartColor = if (state.redNightMode) Color(0xFFE53935) else MaterialTheme.colorScheme.primary
-    var page by rememberSaveable(state.sessionKey, state.controlEpoch) {
-        mutableStateOf(if (active || interrupted) "status" else "edit")
-    }
-    LaunchedEffect(state.phase) {
-        if (active || interrupted) page = "status"
-    }
-    LaunchedEffect(state.openEditorRequest) {
-        if (state.openEditorRequest > 0) page = "edit"
-    }
     LaunchedEffect(
-        page, state.mode, state.revision, state.advancedSupported,
+        state.mode, state.revision, state.advancedSupported,
         state.advanced == null, state.advancedConflict
     ) {
-        if (page == "edit" && advanced && state.advancedSupported && state.advanced == null && !state.advancedConflict) {
+        if (advanced && state.advancedSupported && state.advanced == null && !state.advancedConflict) {
             actions.requestDocument()
         }
     }
@@ -426,74 +419,147 @@ private fun ColumnScope.SequenceWorkspaceContent(
             style = MaterialTheme.typography.labelMedium
         )
     }
-    if (page == "edit") {
-        if (compactChrome) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                if (onBack != null) ObservatoryBackButton(onBack)
-                Row(
-                    Modifier.weight(1f).horizontalScroll(rememberScrollState()),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    TextButton(onClick = { page = "status" }) {
-                        Text(stringResource(Res.string.sequence_status))
-                    }
-                }
-                SequenceChromeToggle(compactChrome, onToggleCompactChrome)
-            }
-        } else {
+    if (compactChrome) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            if (onBack != null) ObservatoryBackButton(onBack)
             Row(
-                Modifier.fillMaxWidth(),
+                Modifier.weight(1f).horizontalScroll(rememberScrollState()),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    Modifier.weight(1f).horizontalScroll(rememberScrollState()),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    SequenceModeMenu(
-                        advanced = advanced,
-                        enabled = canEdit && state.advancedSupported,
-                        onSelect = { actions.setMode(it) }
-                    )
-                    SequencePageTabs(
-                        page,
-                        stringResource(Res.string.sequence_edit),
-                        stringResource(Res.string.sequence_status)
-                    ) { page = it }
-                    SequenceFileMenu(
-                        state = state,
-                        actions = actions,
-                        enabled = canEdit,
-                        onSaveTemplate = {
-                            if (currentGuard.editableFor(state)) {
-                                pending = PendingSequenceAction.SaveTemplate(currentGuard, state.draft?.title.orEmpty())
-                            }
-                        },
-                        onConvertToAdvanced = {
-                            val guard = state.actionGuard()
-                            if (state.advancedSupported && guard.editableFor(state) &&
-                                !guard.simpleDirty && !guard.advancedDirty
-                            ) {
-                                if (advanced) pending = PendingSequenceAction.ImportSimple(guard)
-                                else actions.setMode("import")
-                            }
+                SequenceModeMenu(
+                    advanced = advanced,
+                    enabled = canEdit && state.advancedSupported,
+                    onSelect = { actions.setMode(it) }
+                )
+            }
+            SequenceChromeToggle(compactChrome, onToggleCompactChrome)
+        }
+    } else {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                SequenceModeMenu(
+                    advanced = advanced,
+                    enabled = canEdit && state.advancedSupported,
+                    onSelect = { actions.setMode(it) }
+                )
+                SequenceFileMenu(
+                    state = state,
+                    actions = actions,
+                    enabled = canEdit,
+                    onSaveTemplate = {
+                        if (currentGuard.editableFor(state)) {
+                            pending = PendingSequenceAction.SaveTemplate(currentGuard, state.draft?.title.orEmpty())
                         }
+                    },
+                    onConvertToAdvanced = {
+                        val guard = state.actionGuard()
+                        if (state.advancedSupported && guard.editableFor(state) &&
+                            !guard.simpleDirty && !guard.advancedDirty
+                        ) {
+                            if (advanced) pending = PendingSequenceAction.ImportSimple(guard)
+                            else actions.setMode("import")
+                        }
+                    }
+                )
+            }
+            SequenceChromeToggle(compactChrome, onToggleCompactChrome)
+        }
+    }
+    if (interrupted) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    state.message?.takeIf(String::isNotBlank) ?: stringResource(Res.string.sequence_interrupted),
+                    style = MaterialTheme.typography.bodySmall
+                )
+                if (state.unconfirmedExposure) {
+                    Text(
+                        stringResource(Res.string.seq_unconfirmed_exposure),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
                     )
                 }
-                SequenceChromeToggle(compactChrome, onToggleCompactChrome)
+            }
+            state.remainingDraft?.takeIf { state.canControl }?.let { remainder ->
+                TextButton(onClick = { actions.prepareRemainingDraft() }) {
+                    Text(stringResource(Res.string.seq_prepare_remaining, remainder.plannedFrames()))
+                }
             }
         }
-        if (!state.canControl) {
-            return@SequenceWorkspaceContent
-        }
-        if (active) {
-            Text(stringResource(Res.string.sequence_running_readonly), style = MaterialTheme.typography.bodyMedium)
-            TextButton(onClick = { page = "status" }) {
-                Text(stringResource(Res.string.sequence_open_status))
+    } else if (active) {
+        val progressText = buildString {
+            if (state.statusTitle.isNotBlank()) append(state.statusTitle)
+            val total = state.plannedFrames
+            if (total != null && total > 0) {
+                if (isNotEmpty()) append(" · ")
+                append("${state.framesDone}/$total")
+            }
+            state.message?.takeIf(String::isNotBlank)?.let {
+                if (isNotEmpty()) append(" · ")
+                append(it)
             }
         }
-        state.fileMessage?.takeIf(String::isNotBlank)?.let {
-            Text(it, style = MaterialTheme.typography.bodySmall)
+        Text(
+            progressText.ifBlank { stringResource(Res.string.sequence_running_readonly) },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.primary
+        )
+        if (state.canControl) {
+            notificationOption()
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(
+                    onClick = { actions.skip() },
+                    enabled = !state.applying
+                ) { Text(stringResource(Res.string.sequence_skip)) }
+                TextButton(
+                    onClick = { actions.skipToEnd() },
+                    enabled = !state.applying
+                ) { Text(stringResource(Res.string.sequence_skip_to_end)) }
+            }
         }
+    } else {
+        val kind = sequencePhaseKind(state.phase)
+        if (kind != SequencePhaseKind.Idle || !state.message.isNullOrBlank()) {
+            val phaseText = stringResource(when (kind) {
+                SequencePhaseKind.Idle -> Res.string.sequence_idle
+                SequencePhaseKind.Running -> Res.string.sequence_running
+                SequencePhaseKind.Paused -> Res.string.seq_paused
+                SequencePhaseKind.Completed -> Res.string.seq_completed
+                SequencePhaseKind.Stopped -> Res.string.seq_stopped
+                SequencePhaseKind.Failed -> Res.string.seq_failed
+                SequencePhaseKind.Interrupted -> Res.string.sequence_interrupted
+            })
+            val summary = listOfNotNull(
+                phaseText.takeIf { kind != SequencePhaseKind.Idle },
+                state.statusTitle.takeIf(String::isNotBlank),
+                state.message?.takeIf(String::isNotBlank)
+            ).joinToString(" · ")
+            if (summary.isNotBlank()) {
+                Text(
+                    summary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (kind == SequencePhaseKind.Failed) MaterialTheme.colorScheme.error
+                    else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+    if (!state.canControl) {
+        return@SequenceWorkspaceContent
+    }
+    state.fileMessage?.takeIf(String::isNotBlank)?.let {
+        Text(it, style = MaterialTheme.typography.bodySmall)
+    }
 
         val simpleConflict = state.simpleConflict
         val advancedConflict = state.advancedConflict
@@ -628,206 +694,32 @@ private fun ColumnScope.SequenceWorkspaceContent(
                 modifier = Modifier.weight(1f),
                 style = MaterialTheme.typography.bodyMedium
             )
-            Button(
-                onClick = { handleStart(false) },
-                enabled = state.canStart && !dirty && canEdit,
-                modifier = Modifier.testTag("sequence_start_plan")
-            ) {
-                Text(stringResource(Res.string.sequence_start))
-            }
-        }
-    } else {
-        if (compactChrome) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                if (onBack != null) ObservatoryBackButton(onBack)
-                Row(
-                    Modifier.weight(1f).horizontalScroll(rememberScrollState()),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    TextButton(onClick = { page = "edit" }) {
-                        Text(stringResource(Res.string.sequence_edit))
-                    }
-                }
-                SequenceChromeToggle(compactChrome, onToggleCompactChrome)
-            }
-        } else {
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    Modifier.weight(1f).horizontalScroll(rememberScrollState()),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    SequencePageTabs(
-                        page,
-                        stringResource(Res.string.sequence_edit),
-                        stringResource(Res.string.sequence_status)
-                    ) { page = it }
-                }
-                SequenceChromeToggle(compactChrome, onToggleCompactChrome)
-            }
-        }
-        val statusModifier = if (bounded) Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState())
-        else Modifier.fillMaxWidth()
-        Column(statusModifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (interrupted) {
-                Text(stringResource(Res.string.sequence_interrupted))
-                state.message?.takeIf(String::isNotBlank)?.let { Text(it) }
-                if (state.unconfirmedExposure) Text(stringResource(Res.string.seq_unconfirmed_exposure))
-                state.remainingDraft?.let { remainder ->
-                    Button(onClick = {
-                        if (actions.prepareRemainingDraft()) page = "edit"
-                    }) {
-                        Text(stringResource(Res.string.seq_prepare_remaining, remainder.plannedFrames()))
-                    }
-                }
-            } else {
-                val kind = sequencePhaseKind(state.phase)
-                val phaseText = stringResource(when (kind) {
-                    SequencePhaseKind.Idle -> Res.string.sequence_idle
-                    SequencePhaseKind.Running -> Res.string.sequence_running
-                    SequencePhaseKind.Paused -> Res.string.seq_paused
-                    SequencePhaseKind.Completed -> Res.string.seq_completed
-                    SequencePhaseKind.Stopped -> Res.string.seq_stopped
-                    SequencePhaseKind.Failed -> Res.string.seq_failed
-                    SequencePhaseKind.Interrupted -> Res.string.sequence_interrupted
-                })
-                Text(
-                    listOf(phaseText, state.statusTitle).filter { it.isNotBlank() }.joinToString(" · "),
-                    style = MaterialTheme.typography.titleMedium
-                )
-                state.message?.takeIf(String::isNotBlank)?.let { Text(it) }
-            }
-            Text(sequenceFrameProgressText(state.framesDone, state.plannedFrames))
-            if (state.isActive()) notificationOption()
-            if (state.isActive()) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        onClick = { actions.skip() },
-                        enabled = state.canControl && !state.applying,
-                        modifier = Modifier.weight(1f)
-                    ) { Text(stringResource(Res.string.sequence_skip)) }
-                    Button(
-                        onClick = { actions.skipToEnd() },
-                        enabled = state.canControl && !state.applying,
-                        modifier = Modifier.weight(1f)
-                    ) { Text(stringResource(Res.string.sequence_skip_to_end)) }
-                }
-            }
-            if (state.frames.isNotEmpty()) SequenceFrameHistory(state.frames, chartColor)
-            SequenceDisclosure(stringResource(Res.string.seq_observing_details)) {
-                state.virtualStatus?.let { status ->
-                    Card(Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(stringResource(Res.string.sequence_virtual_device_status))
-                            Text(stringResource(
-                                Res.string.sequence_virtual_accessory_status,
-                                if (status.dewHeaterOn) 1 else 0, status.usbLimit
-                            ))
-                            Text(stringResource(
-                                Res.string.sequence_virtual_flat_status,
-                                if (status.flatLightOn) 1 else 0, status.flatBrightness
-                            ))
-                            Text(stringResource(
-                                Res.string.sequence_virtual_duration_status,
-                                formatDecimal(status.lastCoolingDurationMinutes, 1),
-                                formatDecimal(status.lastWarmingDurationMinutes, 1)
-                            ))
-                            Text(stringResource(
-                                Res.string.sequence_virtual_guiding_status,
-                                if (status.guideForceCalibration) 1 else 0
-                            ))
-                        }
-                    }
-                }
-                SequenceDeviceStatusCard(
-                    ra = state.mount.raHours?.let { formatDecimal(it, 4) + " h" } ?: "–",
-                    dec = state.mount.decDegrees?.let { formatDecimal(it, 4) + "°" } ?: "–",
-                    tracking = state.mount.trackingEnabled,
-                    sensorTempC = state.camera.sensorTempC,
-                    coolerOn = state.camera.coolerOn,
-                    guideRms = state.guide.totalRmsPx.takeIf { state.guide.connected },
-                    guiding = state.guide.running,
-                    filters = state.filters,
-                    onOpenGuiding = actions.openGuiding,
-                    onOpenAccessories = actions.openAccessories,
-                    accessoriesLabel = stringResource(Res.string.tab_accessories)
-                )
-                if (state.altitudeCurve.isNotEmpty() || state.horizonCurve.isNotEmpty() ||
-                    (state.siteLatitudeDeg != null && state.siteLongitudeDeg != null)
-                ) {
-                    Card(Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(12.dp)) {
-                            Text(stringResource(Res.string.sequence_target_altitude))
-                            SequenceMetricChart(
-                                values = state.altitudeCurve,
-                                color = chartColor,
-                                modifier = Modifier.fillMaxWidth().height(120.dp),
-                                horizonValues = state.horizonCurve
-                            )
-                        }
-                    }
-                }
-                val activeAutofocusProgress = state.autofocusProgress?.takeIf {
-                    !it.phase.equals("IDLE", ignoreCase = true) || it.samples.isNotEmpty()
-                }
-                if (activeAutofocusProgress != null || state.autofocus.isNotEmpty()) {
-                    Card(Modifier.fillMaxWidth()) {
-                        Column(
-                            Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Text(stringResource(Res.string.sequence_autofocus_history))
-                            activeAutofocusProgress?.let { progress ->
-                                Text(
-                                    autofocusProgressLine(progress),
-                                    style = MaterialTheme.typography.bodyMedium
-                                )
-                                if (progress.samples.isNotEmpty()) {
-                                    SequenceMetricChart(
-                                        progress.samples.map { it.hfr },
-                                        chartColor,
-                                        Modifier.fillMaxWidth().height(80.dp)
-                                    )
-                                }
-                            }
-                            state.autofocus.forEach { run ->
-                                Text("${run.position}  HFR ${run.hfr}  ${run.filter.orEmpty()}  ${run.temperatureC ?: "-"}")
-                                SequenceMetricChart(
-                                    run.curve.map { it.second },
-                                    chartColor,
-                                    Modifier.fillMaxWidth().height(80.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        if (active) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (active) {
                 if (state.isPaused()) {
                     Button(
                         onClick = { actions.resume() },
-                        enabled = state.canControl && !state.applying && !state.requiresSkip,
-                        modifier = Modifier.weight(1f)
+                        enabled = state.canControl && !state.applying && !state.requiresSkip
                     ) { Text(stringResource(Res.string.resume)) }
                 } else {
                     Button(
                         onClick = { actions.pause() },
-                        enabled = state.canControl && !state.applying,
-                        modifier = Modifier.weight(1f)
+                        enabled = state.canControl && !state.applying
                     ) { Text(stringResource(Res.string.pause)) }
                 }
                 Button(
                     onClick = { actions.stop() },
-                    enabled = state.canControl,
-                    modifier = Modifier.weight(1f)
+                    enabled = state.canControl
                 ) { Text(stringResource(Res.string.sequence_stop)) }
+            } else {
+                Button(
+                    onClick = { handleStart(false) },
+                    enabled = state.canStart && !dirty && canEdit,
+                    modifier = Modifier.testTag("sequence_start_plan")
+                ) {
+                    Text(stringResource(Res.string.sequence_start))
+                }
             }
         }
-    }
 
     activePending?.let { item ->
         when (item) {
@@ -1050,36 +942,16 @@ private fun SequenceModeMenu(
     enabled: Boolean,
     onSelect: (String) -> Unit
 ) {
-    var expanded by remember { mutableStateOf(false) }
-    Box {
-        TextButton(
-            onClick = { expanded = true },
-            enabled = enabled,
-            modifier = Modifier.testTag("sequence_mode")
-        ) {
-            Text(
-                stringResource(
-                    if (advanced) Res.string.sequence_advanced else Res.string.sequence_simple
-                )
+    TextButton(
+        onClick = { onSelect(if (advanced) "simple" else "advanced") },
+        enabled = enabled,
+        modifier = Modifier.testTag("sequence_mode")
+    ) {
+        Text(
+            stringResource(
+                if (advanced) Res.string.sequence_advanced else Res.string.sequence_simple
             )
-            Icon(Icons.Default.ExpandMore, contentDescription = null)
-        }
-        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-            DropdownMenuItem(
-                text = { Text(stringResource(Res.string.sequence_simple)) },
-                onClick = {
-                    expanded = false
-                    if (advanced) onSelect("simple")
-                }
-            )
-            DropdownMenuItem(
-                text = { Text(stringResource(Res.string.sequence_advanced)) },
-                onClick = {
-                    expanded = false
-                    if (!advanced) onSelect("advanced")
-                }
-            )
-        }
+        )
     }
 }
 
@@ -1278,6 +1150,8 @@ fun SequenceAdvancedEditorHost(
                         if (!ok) failed = true
                     }
                 },
+                renameSnippet = actions.renameSnippet,
+                deleteSnippet = actions.deleteSnippet,
                 addTarget = actions.addTarget
             ),
             root = root,

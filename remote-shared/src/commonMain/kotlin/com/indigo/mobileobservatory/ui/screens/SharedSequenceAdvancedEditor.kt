@@ -117,6 +117,8 @@ class AdvancedEditorActions(
     val saveTargetSnippet: (String) -> Unit,
     val insertSetTemplate: (String, String) -> Unit,
     val insertSavedTarget: (String, String) -> Unit,
+    val renameSnippet: ((kind: String, oldName: String, newName: String) -> Unit)? = null,
+    val deleteSnippet: ((kind: String, name: String) -> Unit)? = null,
     val addTarget: (SequenceSkyTarget) -> Unit
 ) {
     fun editSequence(edit: (NinaNode) -> Boolean) = onEdit(edit)
@@ -403,6 +405,8 @@ fun SharedSequenceAdvancedEditor(
                                 val parent = adding?.parentId ?: targets?.id
                                 if (parent != null && editing) fileAction { runtime.insertSavedTarget(parent, name) }
                             },
+                            onRenameSnippet = if (editing) runtime.renameSnippet else null,
+                            onDeleteSnippet = if (editing) runtime.deleteSnippet else null,
                             dragEnabled = editing,
                             onDropCatalog = { catalogId, parent, field, index ->
                                 if (editing) {
@@ -500,6 +504,8 @@ fun SharedSequenceAdvancedEditor(
                     if (editing) fileAction { runtime.insertSavedTarget(request.parentId, name) }
                     adding = null
                 },
+                onRenameSnippet = if (editing) runtime.renameSnippet else null,
+                onDeleteSnippet = if (editing) runtime.deleteSnippet else null,
                 modifier = Modifier.fillMaxWidth().padding(16.dp)
             )
         }

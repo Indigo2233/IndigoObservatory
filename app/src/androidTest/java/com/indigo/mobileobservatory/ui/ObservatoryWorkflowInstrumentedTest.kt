@@ -811,7 +811,6 @@ class ObservatoryWorkflowInstrumentedTest {
             compose.onNodeWithTag("tool-sequence").performScrollTo().performClick()
             compose.waitUntil(10_000) { runtime.state.value.phase == com.indigo.mobileobservatory.sequence.SequencePhase.Interrupted }
             compose.onNodeWithText(app.getString(R.string.sequence_interrupted)).assertIsDisplayed()
-            compose.onNodeWithText(app.getString(R.string.sequence_edit)).performClick()
             compose.onNodeWithTag("sequence_start_plan").assertIsDisplayed().performClick()
             compose.onNodeWithText(app.getString(R.string.seq_restart_title)).assertIsDisplayed()
             compose.onNodeWithText(app.getString(R.string.cancel)).performClick()

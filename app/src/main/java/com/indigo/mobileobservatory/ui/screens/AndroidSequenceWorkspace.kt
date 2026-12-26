@@ -153,6 +153,16 @@ internal fun rememberRuntimeAdvancedBinding(
                 done(result)
             }
         },
+        renameSnippet = { kind, oldName, newName ->
+            if (canEditRuntime()) {
+                runCatching { runtime.renameSnippet(kind, oldName, newName) }.onFailure(onFileError)
+            }
+        },
+        deleteSnippet = { kind, name ->
+            if (canEditRuntime()) {
+                runCatching { runtime.deleteSnippet(kind, name) }.onFailure(onFileError)
+            }
+        },
         addTarget = { sky ->
             if (canEditRuntime()) {
                 runtime.addTarget(sky.name, sky.raHours, sky.decDeg, sky.positionAngleDeg)

@@ -19,11 +19,16 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -102,6 +107,8 @@ internal fun SequenceAddPanel(
     savedTargets: List<String> = emptyList(),
     onInsertTemplate: (String) -> Unit = {},
     onInsertTarget: (String) -> Unit = {},
+    onRenameSnippet: ((kind: String, oldName: String, newName: String) -> Unit)? = null,
+    onDeleteSnippet: ((kind: String, name: String) -> Unit)? = null,
     dragEnabled: Boolean = false,
     onDropCatalog: (String, String, String, Int) -> Unit = { _, _, _, _ -> },
     modifier: Modifier = Modifier
@@ -262,13 +269,17 @@ internal fun SequenceAddPanel(
                 templates = templates,
                 setTemplates = setTemplates,
                 onPickTemplate = onPickTemplate,
-                onInsertTemplate = onInsertTemplate
+                onInsertTemplate = onInsertTemplate,
+                onRenameSet = onRenameSnippet?.let { fn -> { old, new -> fn("set", old, new) } },
+                onDeleteSet = onDeleteSnippet?.let { fn -> { name -> fn("set", name) } }
             )
             SequenceAddTab.Targets -> TargetsContent(
                 skyTarget = skyTarget,
                 savedTargets = savedTargets,
                 onAddSkyTarget = onAddSkyTarget,
-                onInsertTarget = onInsertTarget
+                onInsertTarget = onInsertTarget,
+                onRenameTarget = onRenameSnippet?.let { fn -> { old, new -> fn("target", old, new) } },
+                onDeleteTarget = onDeleteSnippet?.let { fn -> { name -> fn("target", name) } }
             )
         }
     }
@@ -494,8 +505,41 @@ private fun TemplatesContent(
     templates: List<String>,
     setTemplates: List<String>,
     onPickTemplate: (String) -> Unit,
-    onInsertTemplate: (String) -> Unit
+    onInsertTemplate: (String) -> Unit,
+    onRenameSet: ((String, String) -> Unit)? = null,
+    onDeleteSet: ((String) -> Unit)? = null
 ) {
+    var renaming by remember { mutableStateOf<String?>(null) }
+    var renameDraft by remember { mutableStateOf("") }
+    renaming?.let { oldName ->
+        AlertDialog(
+            onDismissRequest = { renaming = null },
+            title = { Text(stringResource(Res.string.sequence_edit)) },
+            text = {
+                OutlinedTextField(
+                    value = renameDraft,
+                    onValueChange = { renameDraft = it },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val trimmed = renameDraft.trim()
+                        if (trimmed.isNotBlank() && trimmed != oldName) {
+                            onRenameSet?.invoke(oldName, trimmed)
+                        }
+                        renaming = null
+                    },
+                    enabled = renameDraft.trim().isNotBlank()
+                ) { Text(stringResource(Res.string.sequence_save)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { renaming = null }) { Text(stringResource(Res.string.cancel)) }
+            }
+        )
+    }
     Column(Modifier.fillMaxWidth().heightIn(max = 480.dp).verticalScroll(rememberScrollState())) {
         if (setTemplates.isEmpty() && templates.isEmpty()) {
             SequenceInlineNotice(stringResource(Res.string.sequence_templates_empty))
@@ -508,8 +552,29 @@ private fun TemplatesContent(
                 modifier = Modifier.padding(vertical = 6.dp)
             )
             setTemplates.forEach { name ->
-                TextButton(onClick = { onInsertTemplate(name) }, modifier = Modifier.fillMaxWidth()) {
-                    Text(name)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { onInsertTemplate(name) }, modifier = Modifier.weight(1f)) {
+                        Text(name)
+                    }
+                    if (onRenameSet != null) {
+                        IconButton(
+                            onClick = {
+                                renameDraft = name
+                                renaming = name
+                            },
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(Icons.Default.Edit, contentDescription = stringResource(Res.string.sequence_edit), modifier = Modifier.size(16.dp))
+                        }
+                    }
+                    if (onDeleteSet != null) {
+                        IconButton(
+                            onClick = { onDeleteSet(name) },
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(Icons.Default.Delete, contentDescription = stringResource(Res.string.sequence_delete), modifier = Modifier.size(16.dp))
+                        }
+                    }
                 }
             }
         }
@@ -533,8 +598,41 @@ private fun TargetsContent(
     skyTarget: SequenceSkyTarget?,
     savedTargets: List<String>,
     onAddSkyTarget: () -> Unit,
-    onInsertTarget: (String) -> Unit
+    onInsertTarget: (String) -> Unit,
+    onRenameTarget: ((String, String) -> Unit)? = null,
+    onDeleteTarget: ((String) -> Unit)? = null
 ) {
+    var renaming by remember { mutableStateOf<String?>(null) }
+    var renameDraft by remember { mutableStateOf("") }
+    renaming?.let { oldName ->
+        AlertDialog(
+            onDismissRequest = { renaming = null },
+            title = { Text(stringResource(Res.string.sequence_edit)) },
+            text = {
+                OutlinedTextField(
+                    value = renameDraft,
+                    onValueChange = { renameDraft = it },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val trimmed = renameDraft.trim()
+                        if (trimmed.isNotBlank() && trimmed != oldName) {
+                            onRenameTarget?.invoke(oldName, trimmed)
+                        }
+                        renaming = null
+                    },
+                    enabled = renameDraft.trim().isNotBlank()
+                ) { Text(stringResource(Res.string.sequence_save)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { renaming = null }) { Text(stringResource(Res.string.cancel)) }
+            }
+        )
+    }
     Column(
         Modifier.fillMaxWidth().heightIn(max = 480.dp).verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -574,8 +672,29 @@ private fun TargetsContent(
                 style = MaterialTheme.typography.labelLarge
             )
             savedTargets.forEach { name ->
-                TextButton(onClick = { onInsertTarget(name) }, modifier = Modifier.fillMaxWidth()) {
-                    Text(name)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { onInsertTarget(name) }, modifier = Modifier.weight(1f)) {
+                        Text(name)
+                    }
+                    if (onRenameTarget != null) {
+                        IconButton(
+                            onClick = {
+                                renameDraft = name
+                                renaming = name
+                            },
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(Icons.Default.Edit, contentDescription = stringResource(Res.string.sequence_edit), modifier = Modifier.size(16.dp))
+                        }
+                    }
+                    if (onDeleteTarget != null) {
+                        IconButton(
+                            onClick = { onDeleteTarget(name) },
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(Icons.Default.Delete, contentDescription = stringResource(Res.string.sequence_delete), modifier = Modifier.size(16.dp))
+                        }
+                    }
                 }
             }
         }

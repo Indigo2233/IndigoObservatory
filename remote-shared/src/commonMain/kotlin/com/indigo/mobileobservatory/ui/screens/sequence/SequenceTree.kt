@@ -355,6 +355,7 @@ private fun TargetBlock(target: NinaNode, depth: Int, actions: SequenceTreeActio
     val name = dsoTargetName(target) ?: sequenceNodeTitle(target, actions.chinese)
     val ra = dsoRaHours(target)
     val dec = dsoDecDegrees(target)
+    var showAltitude by remember(id) { mutableStateOf(false) }
     val coordinateSummary = buildString {
         if (ra != null) append(formatRaHours(ra)) else append("—")
         append("  ")
@@ -377,21 +378,36 @@ private fun TargetBlock(target: NinaNode, depth: Int, actions: SequenceTreeActio
                 showFields = false,
                 showFold = true,
                 customTitle = name,
-                customSummary = coordinateSummary
+                customSummary = coordinateSummary,
+                altitudeExpanded = showAltitude,
+                onToggleAltitude = if (ra != null && dec != null) {
+                    { showAltitude = !showAltitude }
+                } else null
             )
             if (expanded && id != null) {
-                if (ra != null && dec != null) {
+                if (showAltitude && ra != null && dec != null) {
                     val read = actions.readAltitude
                     var samples by remember(id, ra, dec, read) { mutableStateOf(emptyList<Double>()) }
-                    if (read != null && samples.isEmpty()) {
-                        TextButton(
-                            onClick = { read(ra, dec) { samples = it } },
-                            enabled = actions.enabled && ra in 0.0..24.0 && dec in -90.0..90.0
-                        ) { Text(stringResource(Res.string.sequence_tree_altitude)) }
+                    LaunchedEffect(showAltitude, id, ra, dec, read, actions.enabled) {
+                        if (read != null && samples.isEmpty() && actions.enabled && ra in 0.0..24.0 && dec in -90.0..90.0) {
+                            read(ra, dec) { samples = it }
+                        }
                     }
                     val curve = if (read != null) samples else actions.altitudeCurve(ra, dec)
                     val horizon = if (read == null) actions.horizonCurve(ra, dec) else emptyList()
                     if (curve.isNotEmpty()) {
+                        val maxAlt = curve.maxOrNull()?.toInt()
+                        val minAlt = curve.minOrNull()?.toInt()
+                        val twilightLabel = if (actions.chinese) {
+                            "天文昏影 — 天文晨光 · 高度 ${minAlt ?: 0}°..${maxAlt ?: 0}°"
+                        } else {
+                            "Astro dusk — dawn · Alt ${minAlt ?: 0}°..${maxAlt ?: 0}°"
+                        }
+                        Text(
+                            twilightLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                         SequenceSparkline(
                             values = curve,
                             color = actions.chartColor,
@@ -473,7 +489,9 @@ private fun InstructionRow(
     showFields: Boolean,
     showFold: Boolean = true,
     customTitle: String? = null,
-    customSummary: String? = null
+    customSummary: String? = null,
+    altitudeExpanded: Boolean = false,
+    onToggleAltitude: (() -> Unit)? = null
 ) {
     val id = node.id
     val disabled = sequenceNodeDisabled(node)
@@ -557,14 +575,20 @@ private fun InstructionRow(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            ActionBar(node, requireNotNull(id), actions)
+            ActionBar(node, requireNotNull(id), actions, altitudeExpanded, onToggleAltitude)
         }
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ActionBar(node: NinaNode, id: String, actions: SequenceTreeActions) {
+private fun ActionBar(
+    node: NinaNode,
+    id: String,
+    actions: SequenceTreeActions,
+    altitudeExpanded: Boolean = false,
+    onToggleAltitude: (() -> Unit)? = null
+) {
     val disabled = sequenceNodeDisabled(node)
     val iconTint = MaterialTheme.colorScheme.onSurfaceVariant
     val canSaveTemplate = SequenceCatalog.isSet(node.className) && node.className !in setOf(
@@ -639,6 +663,15 @@ private fun ActionBar(node: NinaNode, id: String, actions: SequenceTreeActions) 
             tint = iconTint,
             onClick = { actions.onEdit { moveSequenceNode(it, id, false) } }
         )
+        if (onToggleAltitude != null) {
+            ActionIconButton(
+                icon = AltitudeChartIcon,
+                contentDescription = stringResource(Res.string.sequence_tree_altitude),
+                enabled = actions.readAltitude == null || actions.enabled,
+                tint = if (altitudeExpanded) MaterialTheme.colorScheme.primary else iconTint,
+                onClick = onToggleAltitude
+            )
+        }
         if (node.className == "DeepSkyObjectContainer" && node.intField("MosaicPanelNumber") != null) {
             ActionIconButton(
                 icon = Icons.Filled.FilterCenterFocus,
@@ -698,6 +731,28 @@ private val PowerToggleIcon: ImageVector by lazy {
             curveToRelative(0f, 4.97f, 4.03f, 9f, 9f, 9f)
             reflectiveCurveToRelative(9f, -4.03f, 9f, -9f)
             curveToRelative(0f, -2.74f, -1.23f, -5.18f, -3.17f, -6.83f)
+            close()
+        }
+    }.build()
+}
+
+private val AltitudeChartIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "AltitudeChart",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        path(fill = SolidColor(Color.Black)) {
+            moveTo(3.5f, 18.49f)
+            lineToRelative(6f, -6.01f)
+            lineToRelative(4f, 4f)
+            lineTo(22f, 6.92f)
+            lineToRelative(-1.41f, -1.41f)
+            lineToRelative(-7.09f, 7.97f)
+            lineToRelative(-4f, -4f)
+            lineTo(2f, 16.99f)
             close()
         }
     }.build()

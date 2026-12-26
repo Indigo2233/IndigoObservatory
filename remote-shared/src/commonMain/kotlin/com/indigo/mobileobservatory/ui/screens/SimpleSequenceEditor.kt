@@ -61,6 +61,7 @@ fun SimpleEditor(
     onChange: (SimpleSequenceDraft) -> Unit
 ) {
     var targetEditorOpen by remember { mutableStateOf(false) }
+    var editingMultiTargetIndex by remember { mutableStateOf<Int?>(null) }
     var editingRowIndex by remember { mutableStateOf<Int?>(null) }
     var editingRowSnapshot by remember { mutableStateOf<SimpleExposureRow?>(null) }
     var expandedRows by remember { mutableStateOf<Set<Int>>(emptySet()) }
@@ -102,6 +103,115 @@ fun SimpleEditor(
             onDismiss = { targetEditorOpen = false }
         )
     }
+    editingMultiTargetIndex?.let { idx ->
+        val existing = draft.targets.getOrNull(idx)
+        if (existing != null) {
+            var nameText by remember(idx, existing) { mutableStateOf(existing.name) }
+            var raText by remember(idx, existing) { mutableStateOf(formatDecimal(existing.raHours, 4)) }
+            var decText by remember(idx, existing) { mutableStateOf(formatDecimal(existing.decDegrees, 3)) }
+            var paText by remember(idx, existing) { mutableStateOf(formatDecimal(existing.positionAngleDeg, 1)) }
+            AlertDialog(
+                onDismissRequest = { editingMultiTargetIndex = null },
+                title = { Text(stringResource(Res.string.sequence_edit)) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SequenceInputField(
+                            value = nameText,
+                            onValueChange = { nameText = it },
+                            label = stringResource(Res.string.sequence_target_name),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        SequenceInputField(
+                            value = raText,
+                            onValueChange = { raText = it },
+                            label = "RA (h)",
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        SequenceInputField(
+                            value = decText,
+                            onValueChange = { decText = it },
+                            label = "Dec (°)",
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        SequenceInputField(
+                            value = paText,
+                            onValueChange = { paText = it },
+                            label = "PA (°)",
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            val ra = raText.trim().toDoubleOrNull() ?: existing.raHours
+                            val dec = decText.trim().toDoubleOrNull() ?: existing.decDegrees
+                            val pa = paText.trim().toDoubleOrNull() ?: existing.positionAngleDeg
+                            onChange(
+                                draft.copy(
+                                    targets = draft.targets.mapIndexed { i, t ->
+                                        if (i == idx) t.copy(
+                                            name = nameText.trim().ifBlank { existing.name },
+                                            raHours = ra.coerceIn(0.0, 24.0),
+                                            decDegrees = dec.coerceIn(-90.0, 90.0),
+                                            positionAngleDeg = pa
+                                        ) else t
+                                    }
+                                )
+                            )
+                            editingMultiTargetIndex = null
+                        }
+                    ) { Text(stringResource(Res.string.sequence_save)) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { editingMultiTargetIndex = null }) {
+                        Text(stringResource(Res.string.cancel))
+                    }
+                }
+            )
+        }
+    }
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.End,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        TextButton(
+            onClick = {
+                val base = if (draft.targets.isEmpty()) {
+                    listOf(
+                        SimpleSequenceTarget(
+                            name = draft.title.ifBlank { "Target 1" },
+                            raHours = draft.raHours,
+                            decDegrees = draft.decDegrees,
+                            positionAngleDeg = draft.positionAngleDeg
+                        )
+                    )
+                } else {
+                    draft.targets
+                }
+                val next = if (skyTarget != null) {
+                    SimpleSequenceTarget(
+                        name = skyTarget.name,
+                        raHours = skyTarget.raHours,
+                        decDegrees = skyTarget.decDeg,
+                        positionAngleDeg = skyTarget.positionAngleDeg
+                    )
+                } else {
+                    SimpleSequenceTarget(
+                        name = "Target ${base.size + 1}",
+                        raHours = draft.raHours,
+                        decDegrees = draft.decDegrees,
+                        positionAngleDeg = draft.positionAngleDeg
+                    )
+                }
+                onChange(draft.copy(targets = base + next))
+            },
+            enabled = enabled
+        ) {
+            Text("+ ${stringResource(Res.string.sequence_add_target)}")
+        }
+    }
     if (draft.targets.isNotEmpty()) {
         SequenceDisclosure(stringResource(Res.string.sequence_mosaic_panel_summary,
             draft.targets.count { it.enabled }, draft.targets.size)) {
@@ -111,7 +221,11 @@ fun SimpleEditor(
                         Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             FilterChip(
                                 selected = target.enabled,
                                 onClick = {
@@ -132,6 +246,32 @@ fun SimpleEditor(
                                 enabled = enabled,
                                 label = { Text(target.name) }
                             )
+                            IconButton(
+                                onClick = { editingMultiTargetIndex = index },
+                                enabled = enabled,
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.Edit,
+                                    contentDescription = stringResource(Res.string.sequence_edit),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            if (draft.targets.size > 1) {
+                                IconButton(
+                                    onClick = {
+                                        onChange(draft.copy(targets = draft.targets.filterIndexed { i, _ -> i != index }))
+                                    },
+                                    enabled = enabled,
+                                    modifier = Modifier.size(32.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.Delete,
+                                        contentDescription = stringResource(Res.string.sequence_delete),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
                             TextButton(
                                 onClick = {
                                     onChange(

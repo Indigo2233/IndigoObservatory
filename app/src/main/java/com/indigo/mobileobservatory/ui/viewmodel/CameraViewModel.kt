@@ -1672,6 +1672,19 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         sequenceRuntime.addTarget(name, raHours, decDeg, positionAngleDeg, destination)
     }
 
+    fun listSequenceTargets(): List<Pair<String, String>> = sequenceRuntime.listSequenceTargets()
+
+    fun replaceSequenceSkyTarget(
+        targetId: String,
+        name: String,
+        raHours: Double,
+        decDeg: Double,
+        positionAngleDeg: Double = 0.0
+    ): Boolean {
+        rememberSequenceSkyTarget(name, raHours, decDeg, positionAngleDeg)
+        return sequenceRuntime.replaceTarget(targetId, name, raHours, decDeg, positionAngleDeg)
+    }
+
     fun addSequenceMosaic(
         plan: SequenceMosaicPlan,
         destination: SequenceEditorMode

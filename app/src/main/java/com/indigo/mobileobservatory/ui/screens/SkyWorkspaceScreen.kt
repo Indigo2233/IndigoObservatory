@@ -78,6 +78,15 @@ internal fun SkyWorkspaceScreen(viewModel: CameraViewModel, selectedTarget: Star
     } else progress
     val cameraPreviewSettings = viewModel.cameraPreviewSettings()
     var showPrecision by rememberSaveable { mutableStateOf(false) }
+    var pendingSequenceImport by remember { mutableStateOf<Triple<String, Double, Double>?>(null) }
+    fun requestImportToSequence(name: String, raHours: Double, decDeg: Double) {
+        val existing = viewModel.listSequenceTargets()
+        if (existing.isEmpty()) {
+            viewModel.addSequenceSkyTarget(name, raHours, decDeg)
+        } else {
+            pendingSequenceImport = Triple(name, raHours, decDeg)
+        }
+    }
     var inspectPrecision by remember { mutableStateOf<File?>(null) }
     LaunchedEffect(precisionGotoProgress.isActive) { if (precisionGotoProgress.isActive) showPrecision = true }
     val connectionState by viewModel.connectionState.collectAsStateWithPageLifecycle()
@@ -206,7 +215,7 @@ internal fun SkyWorkspaceScreen(viewModel: CameraViewModel, selectedTarget: Star
                         },
                         onAddToSequence = viewModel::addSequenceMosaic,
                         onAddSelectedToSequence = { target ->
-                            viewModel.addSequenceSkyTarget(target.name, target.raHours, target.decDegrees)
+                            requestImportToSequence(target.name, target.raHours, target.decDegrees)
                         },
                         showAddToSequence = canAddTargetToSequence,
                         addToSequenceEnabled = canAddTargetToSequence,
@@ -316,7 +325,7 @@ internal fun SkyWorkspaceScreen(viewModel: CameraViewModel, selectedTarget: Star
                     captureTargetName = selectedTarget?.name,
                     showSequenceActions = canAddTargetToSequence,
                     onAddToSequence = { obj ->
-                        viewModel.addSequenceSkyTarget("${obj.id} · ${obj.name}", obj.raHours, obj.decDeg)
+                        requestImportToSequence("${obj.id} · ${obj.name}", obj.raHours, obj.decDeg)
                     },
                     modifier = Modifier.weight(1f)
                 )
@@ -325,6 +334,43 @@ internal fun SkyWorkspaceScreen(viewModel: CameraViewModel, selectedTarget: Star
         androidx.activity.compose.BackHandler(enabled = pageForeground && pendingGoto != null) { pendingGoto = null }
     }
     // Register after the workspace's own Back handler: this visible dialog is the top layer.
+    pendingSequenceImport?.let { (importName, importRa, importDec) ->
+        val existingTargets = remember(importName, importRa, importDec) { viewModel.listSequenceTargets() }
+        AlertDialog(
+            onDismissRequest = { pendingSequenceImport = null },
+            title = { Text(importName) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Button(
+                        onClick = {
+                            viewModel.addSequenceSkyTarget(importName, importRa, importDec)
+                            pendingSequenceImport = null
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(stringResource(R.string.sequence_add_target))
+                    }
+                    existingTargets.forEach { (targetId, targetLabel) ->
+                        OutlinedButton(
+                            onClick = {
+                                viewModel.replaceSequenceSkyTarget(targetId, importName, importRa, importDec)
+                                pendingSequenceImport = null
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(targetLabel)
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { pendingSequenceImport = null }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            }
+        )
+    }
     if (showPrecision && pageForeground) {
         val sample = precisionSamples.first()
         val failure = precisionGotoProgress.message.takeIf {

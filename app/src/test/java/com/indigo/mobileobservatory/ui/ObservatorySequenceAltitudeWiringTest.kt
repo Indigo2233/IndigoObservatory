@@ -21,7 +21,7 @@ class ObservatorySequenceAltitudeWiringTest {
         ).readText()
         assertTrue(
             tree.contains(
-                "enabled = actions.enabled && ra in 0.0..24.0 && dec in -90.0..90.0"
+                "actions.enabled && ra in 0.0..24.0 && dec in -90.0..90.0"
             )
         )
     }

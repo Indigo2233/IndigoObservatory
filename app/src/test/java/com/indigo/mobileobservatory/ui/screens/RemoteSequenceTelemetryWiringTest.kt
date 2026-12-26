@@ -58,9 +58,7 @@ class RemoteSequenceTelemetryWiringTest {
         assertTrue(screen.contains("executionReady = remoteSequenceExecutionReady(sequence)"))
 
         assertTrue(workspace.contains("val autofocusProgress: ObservatoryAutofocusProgressUi? = null"))
-        assertTrue(workspace.contains("activeAutofocusProgress"))
-        assertTrue(workspace.contains("progress.samples.map { it.hfr }"))
-        assertTrue(workspace.contains("autofocusProgressLine(progress)"))
+        assertTrue(workspace.contains("val altitudeCurve: List<Double> = emptyList()"))
 
         assertTrue(androidSession.contains("val sequenceGeneration by viewModel.sequenceRuntime.generation"))
         assertTrue(androidSession.contains("revision = sequenceGeneration"))

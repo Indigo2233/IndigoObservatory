@@ -430,6 +430,104 @@ class SequenceRuntime(
         return true
     }
 
+    fun deleteSnippet(kind: String, name: String): Boolean {
+        if (remote() != null) return false
+        val stem = sequenceFileStem(name)
+        val file = if (kind == "target") {
+            File(File(templatesDir, "targets"), "$stem.json")
+        } else {
+            File(File(templatesDir, "templates"), "$stem.template.json")
+        }
+        if (!file.exists()) return false
+        val ok = file.delete()
+        if (ok) _generation.value = _generation.value + 1
+        return ok
+    }
+
+    fun renameSnippet(kind: String, oldName: String, newName: String): Boolean {
+        if (remote() != null) return false
+        val oldStem = sequenceFileStem(oldName)
+        val newStem = sequenceFileStem(newName)
+        if (newStem.isBlank() || oldStem == newStem) return false
+        val (dir, ext) = if (kind == "target") {
+            File(templatesDir, "targets") to ".json"
+        } else {
+            File(templatesDir, "templates") to ".template.json"
+        }
+        val src = File(dir, "$oldStem$ext")
+        val dst = File(dir, "$newStem$ext")
+        if (!src.exists() || dst.exists()) return false
+        val ok = src.renameTo(dst)
+        if (ok) _generation.value = _generation.value + 1
+        return ok
+    }
+
+    fun listSequenceTargets(): List<Pair<String, String>> {
+        if (_mode.value == SequenceEditorMode.Simple) {
+            val d = _draft.value
+            return if (d.targets.isNotEmpty()) {
+                d.targets.mapIndexed { index, t -> "simple:$index" to t.name.ifBlank { "Target ${index + 1}" } }
+            } else if ((d.title.isBlank() || d.title == "Target") && d.raHours == 0.0 && d.decDegrees == 0.0) {
+                emptyList()
+            } else {
+                listOf("simple:primary" to d.title.ifBlank { "Target" })
+            }
+        }
+        val root = currentDocument()
+        val targetArea = root.collectionNodes("Items").firstOrNull { it.className == "TargetAreaContainer" }
+            ?: return emptyList()
+        return targetArea.collectionNodes("Items")
+            .filter { it.className == "DeepSkyObjectContainer" && it.id != null }
+            .map { node ->
+                val id = requireNotNull(node.id)
+                val label = dsoTargetName(node)?.takeIf(String::isNotBlank)
+                    ?: node.textField("Name")?.takeIf(String::isNotBlank)
+                    ?: id
+                id to label
+            }
+    }
+
+    fun replaceTarget(
+        targetId: String,
+        name: String,
+        raHours: Double,
+        decDeg: Double,
+        positionAngleDeg: Double = 0.0
+    ): Boolean {
+        if (running()) return false
+        if (targetId.startsWith("simple:")) {
+            val d = _draft.value
+            if (targetId == "simple:primary") {
+                _draft.value = d.copy(
+                    title = name,
+                    raHours = raHours,
+                    decDegrees = decDeg,
+                    positionAngleDeg = positionAngleDeg
+                )
+                return true
+            }
+            val idx = targetId.removePrefix("simple:").toIntOrNull() ?: return false
+            if (idx !in d.targets.indices) return false
+            _draft.value = d.copy(
+                targets = d.targets.mapIndexed { i, t ->
+                    if (i == idx) t.copy(
+                        name = name,
+                        raHours = raHours,
+                        decDegrees = decDeg,
+                        positionAngleDeg = positionAngleDeg
+                    ) else t
+                }
+            )
+            return true
+        }
+        var updated = false
+        editSequence { root ->
+            updated = applyDsoSkyTarget(root, targetId, name, raHours, decDeg, positionAngleDeg)
+            updated
+        }
+        return updated
+    }
+
     fun insertSetTemplate(parentId: String, name: String): Boolean {
         remote()?.let { session ->
             session.loadTemplate(SequenceTemplateKind.SET, name) { result ->
@@ -1001,13 +1099,39 @@ class SequenceRuntime(
     ) {
         if (running()) return
         if (destination == SequenceEditorMode.Simple) {
-            _draft.value = _draft.value.copy(
-                title = name,
-                raHours = raHours,
-                decDegrees = decDeg,
-                positionAngleDeg = positionAngleDeg,
-                targets = emptyList()
-            )
+            val current = _draft.value
+            val hasPrimary = !((current.title.isBlank() || current.title == "Target") &&
+                current.raHours == 0.0 && current.decDegrees == 0.0)
+            if (current.targets.isEmpty() && !hasPrimary) {
+                _draft.value = current.copy(
+                    title = name,
+                    raHours = raHours,
+                    decDegrees = decDeg,
+                    positionAngleDeg = positionAngleDeg,
+                    targets = emptyList()
+                )
+            } else {
+                val base = if (current.targets.isNotEmpty()) {
+                    current.targets
+                } else {
+                    listOf(
+                        SimpleSequenceTarget(
+                            name = current.title.ifBlank { "Target 1" },
+                            raHours = current.raHours,
+                            decDegrees = current.decDegrees,
+                            positionAngleDeg = current.positionAngleDeg
+                        )
+                    )
+                }
+                _draft.value = current.copy(
+                    targets = base + SimpleSequenceTarget(
+                        name = name,
+                        raHours = raHours,
+                        decDegrees = decDeg,
+                        positionAngleDeg = positionAngleDeg
+                    )
+                )
+            }
             _mode.value = SequenceEditorMode.Simple
             return
         }
