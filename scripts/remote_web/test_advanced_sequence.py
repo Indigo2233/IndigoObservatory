@@ -183,7 +183,8 @@ def run(dist, artifacts, chrome, *, portrait=False):
             template = find("模板", "Templates")
             handle = find("拖动", "Drag")
             end = find("结束", "End")
-            end_drop_y = end.y + 32
+            # Start's empty drop zone expands by 36dp when dragging begins, shifting End down by 36dp.
+            end_drop_y = end.y + 68
             page.screenshot(artifacts / "sequence-tree.png")
             wait_until(altitude_queries, timeout=4, description="shared sequence altitude query")
             assert all(item.command_type in READ_ONLY_COMMANDS for item in commands()), command_types()
