@@ -132,16 +132,17 @@ def guide(host, page, work, command):
 
 def solve(host, page, work, command):
     click(page, ("Plate solve", "图像解析"))
-    opts = dict(useMountHint=True, searchRadiusDeg=30, blindFallback=False,
+    opts = dict(useMountHint=True, searchRadiusDeg=30, blindFallback=True,
                 focalLengthMm=420, pixelSizeUm=3.76)
-    solve_button = command(("Solve", "解析"), "camera.solveCurrent", **opts)
-    click(page, ("Choose Host image", "选择主机图像"))
+    solve_button = command(("Capture and solve", "拍摄并解析", "Solve", "解析"), "camera.solveCurrent", **opts)
+    click(page, ("App images", "应用内影像", "Choose Host image", "选择主机图像"))
     page.wait_for_target(("M42.fits",))
     assert page.find_target(("Mars.ser",)) is None
     click(page, ("M42.fits",))
     # On Wasm the accessibility tree may retain only dialog semantics after it closes.
     time.sleep(.4)
-    command(solve_button, "plateSolve.file", fileId="fit", **opts)
+    file_solve_button = page.find_target(("Solve", "解析")) or solve_button
+    command(file_solve_button, "plateSolve.file", fileId="fit", **opts)
     page.screenshot(work / "solve.png")
     before = host.state.last_command_seq()
     page.evaluate("""(() => {
@@ -186,7 +187,7 @@ def solve(host, page, work, command):
     time.sleep(.4)
     page.screenshot(work / "after-map.png")
     assert host.state.last_command_seq() == before, "Viewing an exposure must never issue a device command"
-    command(solve_button, "plateSolve.file", fileId="fit", **opts)
+    command(page.find_target(("Solve", "解析")) or file_solve_button, "plateSolve.file", fileId="fit", **opts)
     print("PASS current/FITS solve, J2000 rotated exposure in Stellarium, return to source without a slew")
 
 

@@ -1,9 +1,10 @@
 package com.indigo.mobileobservatory.ui.screens
 
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -252,6 +253,7 @@ private fun androidx.compose.foundation.layout.ColumnScope.SharedPlateSolveConte
             localSlot?.invoke()
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SharedPlateSolveSourceCard(source: PlateSolveSourceUi) {
     if (source.hostBacked) {
@@ -270,9 +272,10 @@ internal fun SharedPlateSolveSourceCard(source: PlateSolveSourceUi) {
                 stringResource(Res.string.remote_plate_solve_source),
                 style = MaterialTheme.typography.titleSmall
             )
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 if (source.supportsCurrentFrame) {
                     FilterChip(
@@ -336,20 +339,12 @@ internal fun SharedPlateSolveSourceCard(source: PlateSolveSourceUi) {
                 fontSize = 12.sp,
                 modifier = Modifier.testTag("plate-selected-image")
             )
-            if (source.mode == PlateSolveSourceMode.CURRENT_FRAME) {
-                if (!source.currentFrameAvailable) {
-                    Text(
-                        stringResource(Res.string.plate_source_current_frame_unavailable),
-                        color = MaterialTheme.colorScheme.outline,
-                        fontSize = 12.sp
-                    )
-                } else if (source.fileName.isNullOrBlank()) {
-                    Text(
-                        stringResource(Res.string.plate_source_capture_ready),
-                        color = MaterialTheme.colorScheme.outline,
-                        fontSize = 12.sp
-                    )
-                }
+            if (source.mode == PlateSolveSourceMode.CURRENT_FRAME && !source.currentFrameAvailable) {
+                Text(
+                    stringResource(Res.string.plate_source_current_frame_unavailable),
+                    color = MaterialTheme.colorScheme.outline,
+                    fontSize = 12.sp
+                )
             }
             source.hintText?.takeIf(String::isNotBlank)?.let {
                 Text(it, color = MaterialTheme.colorScheme.outline, fontSize = 12.sp)
