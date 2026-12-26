@@ -103,7 +103,7 @@ try {
     if ($LASTEXITCODE -ne 0) {
         throw "Unable to resolve the source commit."
     }
-    $sourceBranch = (& git -C $root branch --show-current).Trim()
+    $sourceBranch = ([string](& git -C $root branch --show-current)).Trim()
     if ([string]::IsNullOrWhiteSpace($sourceBranch)) { $sourceBranch = "detached" }
     $branchLabel = $sourceBranch -replace '[^A-Za-z0-9._-]', '-'
     # Keep the default build id stable for unchanged sources so Kotlin and dex tasks
@@ -111,7 +111,7 @@ try {
     $buildIdentity = if (-not [string]::IsNullOrWhiteSpace($BuildId)) {
         $BuildId
     } else {
-        $dirty = (& git -C $root status --porcelain --untracked-files=no).Trim()
+        $dirty = ([string](& git -C $root status --porcelain --untracked-files=no)).Trim()
         $dirtySuffix = if ($dirty) { "-dirty" } else { "" }
         "{0}-{1}{2}" -f $branchLabel, $commit.Substring(0, 12), $dirtySuffix
     }

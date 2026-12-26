@@ -87,7 +87,6 @@ import com.indigo.mobileobservatory.sequence.SEQUENCE_TIME_PROVIDER_IDS
 import com.indigo.mobileobservatory.sequence.SequenceSkyTarget
 import com.indigo.mobileobservatory.sequence.dsoCoordinateText
 import com.indigo.mobileobservatory.sequence.dsoDecDegrees
-import com.indigo.mobileobservatory.sequence.dsoExposureSummary
 import com.indigo.mobileobservatory.sequence.dsoPositionAngle
 import com.indigo.mobileobservatory.sequence.dsoRaHours
 import com.indigo.mobileobservatory.sequence.dsoTargetName
@@ -381,17 +380,6 @@ private fun TargetBlock(target: NinaNode, depth: Int, actions: SequenceTreeActio
                 customSummary = coordinateSummary
             )
             if (expanded && id != null) {
-                val exposures = dsoExposureSummary(target)
-                if (exposures.isNotEmpty()) {
-                    Text(stringResource(Res.string.sequence_exposure_summary), style = MaterialTheme.typography.labelLarge)
-                    exposures.forEach { line ->
-                        Text(
-                            "${line.filter}  ${line.count}×${line.seconds}s  ${line.imageType}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.outline
-                        )
-                    }
-                }
                 if (ra != null && dec != null) {
                     val read = actions.readAltitude
                     var samples by remember(id, ra, dec, read) { mutableStateOf(emptyList<Double>()) }

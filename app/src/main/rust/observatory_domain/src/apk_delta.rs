@@ -73,8 +73,8 @@ struct DeltaPlan {
 
 pub fn build_index(input: &Value) -> Result<Value, String> {
     let apk_path = require_str(input, "apkPath")?;
-    let mut file = File::open(apk_path)
-        .map_err(|err| format!("failed to open APK '{apk_path}': {err}"))?;
+    let mut file =
+        File::open(apk_path).map_err(|err| format!("failed to open APK '{apk_path}': {err}"))?;
     let apk_size = file
         .metadata()
         .map_err(|err| format!("failed to stat APK '{apk_path}': {err}"))?
@@ -104,10 +104,14 @@ pub fn build_index(input: &Value) -> Result<Value, String> {
             return Err("ZIP entries overlap or exceed APK size".to_string());
         }
         let lfh_hash = hash_prefix_slice(&mut file, entry.offset, entry.lfh_len)?;
-        let payload_hash =
-            hash_prefix_slice(&mut file, entry.offset + entry.lfh_len, entry.comp_size as u64)?;
+        let payload_hash = hash_prefix_slice(
+            &mut file,
+            entry.offset + entry.lfh_len,
+            entry.comp_size as u64,
+        )?;
         index_entries.push(RemoteIndexEntry {
-            offset: u32::try_from(entry.offset).map_err(|_| "entry offset exceeds u32".to_string())?,
+            offset: u32::try_from(entry.offset)
+                .map_err(|_| "entry offset exceeds u32".to_string())?,
             lfh_len: u16::try_from(entry.lfh_len)
                 .map_err(|_| "entry LFH length exceeds u16".to_string())?,
             comp_size: entry.comp_size,
@@ -348,7 +352,10 @@ fn complement_ranges(total_size: u64, spans: &[CopySpan]) -> Result<Vec<ByteRang
     let mut gaps = Vec::new();
     let mut cursor = 0u64;
     for span in spans {
-        if span.dest_start < cursor || span.dest_end > total_size || span.dest_end <= span.dest_start {
+        if span.dest_start < cursor
+            || span.dest_end > total_size
+            || span.dest_end <= span.dest_start
+        {
             return Err("invalid local copy span order".to_string());
         }
         if span.dest_start > cursor {
@@ -446,8 +453,8 @@ fn apply_copies(local_file: &mut File, part_path: &Path, plan: &DeltaPlan) -> Re
 }
 
 fn encode_index(index: &RemoteIndex) -> Result<Vec<u8>, String> {
-    let count = u32::try_from(index.entries.len())
-        .map_err(|_| "entry count exceeds u32".to_string())?;
+    let count =
+        u32::try_from(index.entries.len()).map_err(|_| "entry count exceeds u32".to_string())?;
     let mut buf = Vec::with_capacity(IOAI_HEADER_LEN + index.entries.len() * IOAI_ENTRY_LEN);
     buf.extend_from_slice(IOAI_MAGIC);
     buf.push(IOAI_VERSION);
@@ -518,7 +525,9 @@ fn decode_index(raw: &[u8]) -> Result<RemoteIndex, String> {
             .and_then(|v| v.checked_add(comp_size as u64))
             .ok_or_else(|| "delta index entry span overflow".to_string())?;
         if end > apk_size || (offset as u64) < prev_end {
-            return Err("delta index entries are unsorted, overlapping, or out of bounds".to_string());
+            return Err(
+                "delta index entries are unsorted, overlapping, or out of bounds".to_string(),
+            );
         }
         prev_end = end;
 
@@ -766,10 +775,7 @@ fn base64_encode(input: &[u8]) -> String {
 }
 
 fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
-    let cleaned: Vec<u8> = input
-        .bytes()
-        .filter(|b| !b.is_ascii_whitespace())
-        .collect();
+    let cleaned: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
     if !cleaned.len().is_multiple_of(4) {
         return Err("invalid base64 length".to_string());
     }
@@ -817,29 +823,83 @@ struct Sha256 {
 
 impl Sha256 {
     const K: [u32; 64] = [
-        0x428a_2f98, 0x7137_4491, 0xb5c0_fbcf, 0xe9b5_dba5,
-        0x3956_c25b, 0x59f1_11f1, 0x923f_82a4, 0xab1c_5ed5,
-        0xd807_aa98, 0x1283_5b01, 0x2431_85be, 0x550c_7dc3,
-        0x72be_5d74, 0x80de_b1fe, 0x9bdc_06a7, 0xc19b_f174,
-        0xe49b_69c1, 0xefbe_4786, 0x0fc1_9dc6, 0x240c_a1cc,
-        0x2de9_2c6f, 0x4a74_84aa, 0x5cb0_a9dc, 0x76f9_88da,
-        0x983e_5152, 0xa831_c66d, 0xb003_27c8, 0xbf59_7fc7,
-        0xc6e0_0bf3, 0xd5a7_9147, 0x06ca_6351, 0x1429_2967,
-        0x27b7_0a85, 0x2e1b_2138, 0x4d2c_6dfc, 0x5338_0d13,
-        0x650a_7354, 0x766a_0abb, 0x81c2_c92e, 0x9272_2c85,
-        0xa2bf_e8a1, 0xa81a_664b, 0xc24b_8b70, 0xc76c_51a3,
-        0xd192_e819, 0xd699_0624, 0xf40e_3585, 0x106a_a070,
-        0x19a4_c116, 0x1e37_6c08, 0x2748_774c, 0x34b0_bcb5,
-        0x391c_0cb3, 0x4ed8_aa4a, 0x5b9c_ca4f, 0x682e_6ff3,
-        0x748f_82ee, 0x78a5_636f, 0x84c8_7814, 0x8cc7_0208,
-        0x90be_fffa, 0xa450_6ceb, 0xbef9_a3f7, 0xc671_78f2,
+        0x428a_2f98,
+        0x7137_4491,
+        0xb5c0_fbcf,
+        0xe9b5_dba5,
+        0x3956_c25b,
+        0x59f1_11f1,
+        0x923f_82a4,
+        0xab1c_5ed5,
+        0xd807_aa98,
+        0x1283_5b01,
+        0x2431_85be,
+        0x550c_7dc3,
+        0x72be_5d74,
+        0x80de_b1fe,
+        0x9bdc_06a7,
+        0xc19b_f174,
+        0xe49b_69c1,
+        0xefbe_4786,
+        0x0fc1_9dc6,
+        0x240c_a1cc,
+        0x2de9_2c6f,
+        0x4a74_84aa,
+        0x5cb0_a9dc,
+        0x76f9_88da,
+        0x983e_5152,
+        0xa831_c66d,
+        0xb003_27c8,
+        0xbf59_7fc7,
+        0xc6e0_0bf3,
+        0xd5a7_9147,
+        0x06ca_6351,
+        0x1429_2967,
+        0x27b7_0a85,
+        0x2e1b_2138,
+        0x4d2c_6dfc,
+        0x5338_0d13,
+        0x650a_7354,
+        0x766a_0abb,
+        0x81c2_c92e,
+        0x9272_2c85,
+        0xa2bf_e8a1,
+        0xa81a_664b,
+        0xc24b_8b70,
+        0xc76c_51a3,
+        0xd192_e819,
+        0xd699_0624,
+        0xf40e_3585,
+        0x106a_a070,
+        0x19a4_c116,
+        0x1e37_6c08,
+        0x2748_774c,
+        0x34b0_bcb5,
+        0x391c_0cb3,
+        0x4ed8_aa4a,
+        0x5b9c_ca4f,
+        0x682e_6ff3,
+        0x748f_82ee,
+        0x78a5_636f,
+        0x84c8_7814,
+        0x8cc7_0208,
+        0x90be_fffa,
+        0xa450_6ceb,
+        0xbef9_a3f7,
+        0xc671_78f2,
     ];
 
     fn new() -> Self {
         Self {
             state: [
-                0x6a09_e667, 0xbb67_ae85, 0x3c6e_f372, 0xa54f_f53a,
-                0x510e_527f, 0x9b05_688c, 0x1f83_d9ab, 0x5be0_cd19,
+                0x6a09_e667,
+                0xbb67_ae85,
+                0x3c6e_f372,
+                0xa54f_f53a,
+                0x510e_527f,
+                0x9b05_688c,
+                0x1f83_d9ab,
+                0x5be0_cd19,
             ],
             buffer: [0u8; 64],
             buffer_len: 0,
@@ -1090,7 +1150,11 @@ mod tests {
             &[
                 ("classes.dex", &new_dex, b""),
                 ("lib/arm64-v8a/libtoupcam.so", &lib_static, b""),
-                ("assets/stellarium/data.bin", &stellarium, b"\x00\x00\x00\x00"),
+                (
+                    "assets/stellarium/data.bin",
+                    &stellarium,
+                    b"\x00\x00\x00\x00",
+                ),
             ],
             b"APK_SIG_BLOCK_V2_NEW_FEDCBA9876543210",
         );
@@ -1114,10 +1178,20 @@ mod tests {
         let reused = prep["reusedBytes"].as_u64().unwrap();
         let download = prep["downloadBytes"].as_u64().unwrap();
         assert_eq!(reused + download, new_bytes.len() as u64);
-        assert!(reused >= 700_000, "expected >= 700000 reused bytes, got {reused}");
-        assert!(download < 150_000, "expected < 150000 download bytes, got {download}");
+        assert!(
+            reused >= 700_000,
+            "expected >= 700000 reused bytes, got {reused}"
+        );
+        assert!(
+            download < 150_000,
+            "expected < 150000 download bytes, got {download}"
+        );
 
-        let mut out = OpenOptions::new().read(true).write(true).open(&part_path).unwrap();
+        let mut out = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&part_path)
+            .unwrap();
         for range in prep["ranges"].as_array().unwrap() {
             let start = range["start"].as_u64().unwrap() as usize;
             let end = range["end"].as_u64().unwrap() as usize;
@@ -1148,10 +1222,22 @@ mod tests {
         old_entries.push(("big.so".to_string(), vec![0x5Au8; 400_000]));
         new_entries.push(("big.so".to_string(), vec![0x5Au8; 400_000]));
         for i in 0..20 {
-            old_entries.push((format!("changed_{i}.bin"), vec![(i as u8).wrapping_add(1); 2000]));
-            new_entries.push((format!("changed_{i}.bin"), vec![(i as u8).wrapping_add(99); 2000]));
-            old_entries.push((format!("same_{i}.bin"), vec![(i as u8).wrapping_add(50); 2000]));
-            new_entries.push((format!("same_{i}.bin"), vec![(i as u8).wrapping_add(50); 2000]));
+            old_entries.push((
+                format!("changed_{i}.bin"),
+                vec![(i as u8).wrapping_add(1); 2000],
+            ));
+            new_entries.push((
+                format!("changed_{i}.bin"),
+                vec![(i as u8).wrapping_add(99); 2000],
+            ));
+            old_entries.push((
+                format!("same_{i}.bin"),
+                vec![(i as u8).wrapping_add(50); 2000],
+            ));
+            new_entries.push((
+                format!("same_{i}.bin"),
+                vec![(i as u8).wrapping_add(50); 2000],
+            ));
         }
 
         let old_refs: Vec<(&str, &[u8], &[u8])> = old_entries
@@ -1182,9 +1268,17 @@ mod tests {
         .unwrap();
 
         let ranges = prep["ranges"].as_array().unwrap();
-        assert!(ranges.len() <= 4, "expected <= 4 ranges, got {}", ranges.len());
+        assert!(
+            ranges.len() <= 4,
+            "expected <= 4 ranges, got {}",
+            ranges.len()
+        );
 
-        let mut out = OpenOptions::new().read(true).write(true).open(&part_path).unwrap();
+        let mut out = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&part_path)
+            .unwrap();
         for range in ranges {
             let start = range["start"].as_u64().unwrap() as usize;
             let end = range["end"].as_u64().unwrap() as usize;

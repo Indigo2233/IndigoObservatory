@@ -182,7 +182,8 @@ def run(dist, artifacts, chrome, *, portrait=False):
             redo = find("重做", "Redo")
             template = find("模板", "Templates")
             handle = find("拖动", "Drag")
-            end = find("序列结束区", "End-of-sequence area")
+            end = find("结束", "End")
+            end_drop_y = end.y + 32
             page.screenshot(artifacts / "sequence-tree.png")
             wait_until(altitude_queries, timeout=4, description="shared sequence altitude query")
             assert all(item.command_type in READ_ONLY_COMMANDS for item in commands()), command_types()
@@ -193,10 +194,10 @@ def run(dist, artifacts, chrome, *, portrait=False):
             try:
                 for step in range(1, 13):
                     page.mouse_move(handle.x + (end.x - handle.x) * step / 12,
-                                    handle.y + (end.y - handle.y) * step / 12, buttons=1)
+                                    handle.y + (end_drop_y - handle.y) * step / 12, buttons=1)
                     time.sleep(0.04)
             finally:
-                page.mouse_up(end.x, end.y)
+                page.mouse_up(end.x, end_drop_y)
             time.sleep(0.25)
             page.click(undo.x, undo.y)
             time.sleep(0.25)

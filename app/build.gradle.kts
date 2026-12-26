@@ -22,6 +22,8 @@ plugins {
 
 // Ships the Compose Multiplatform Web client inside the Host APK. The browser
 // loads these assets from the existing LAN / hotspot HTTP server.
+// Release builds use the Binaryen-optimized production distribution; Debug
+// builds use the development distribution to skip multi-minute wasm-opt passes.
 val prepareRemoteWebAssets = tasks.register<Sync>("prepareRemoteWebAssets") {
     group = "build"
     description = "Copies the production Compose Multiplatform Web remote client into app assets."
@@ -32,11 +34,29 @@ val prepareRemoteWebAssets = tasks.register<Sync>("prepareRemoteWebAssets") {
     into(layout.buildDirectory.dir("generated/remoteWebAssets/remote/compiled"))
 }
 
+val prepareRemoteWebDebugAssets = tasks.register<Sync>("prepareRemoteWebDebugAssets") {
+    group = "build"
+    description = "Copies the development Compose Multiplatform Web remote client into app assets for Debug builds."
+    dependsOn(":remote-shared:wasmJsBrowserDevelopmentExecutableDistribution")
+    from(rootProject.file("remote-shared/build/dist/wasmJs/developmentExecutable")) {
+        exclude("**/*.map")
+    }
+    into(layout.buildDirectory.dir("generated/remoteWebAssets/remote/compiled"))
+}
+
 tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }.configureEach {
-    dependsOn(prepareRemoteWebAssets)
+    if (name == "mergeDebugAssets") {
+        dependsOn(prepareRemoteWebDebugAssets)
+    } else {
+        dependsOn(prepareRemoteWebAssets)
+    }
 }
 tasks.matching { it.name.startsWith("lint") || it.name.contains("Lint") }.configureEach {
-    dependsOn(prepareRemoteWebAssets)
+    if (name.contains("Debug")) {
+        dependsOn(prepareRemoteWebDebugAssets)
+    } else {
+        dependsOn(prepareRemoteWebAssets)
+    }
 }
 
 abstract class VerifyReleaseSigning : DefaultTask() {
