@@ -38,6 +38,9 @@
     <string name="sequence_save">Save</string>
     <string name="sequence_save_as_target">Save as target</string>
     <string name="sequence_save_as_template">Save as template</string>
+    <string name="sequence_save_set_desc">Save \"%1$s\" as an instruction set template (triggers, conditions, and instructions). Find it later under Add → Templates.</string>
+    <string name="sequence_save_target_desc">Save \"%1$s\" as a saved target (coordinates and capture instructions). Find it later under Add → Targets.</string>
+    <string name="sequence_save_overwrite_note">An item with this name already exists and will be overwritten.</string>
     <string name="sequence_saved_sequences">Saved sequences</string>
     <string name="sequence_saved_targets">Saved targets</string>
     <string name="sequence_saved_templates">Instruction-set templates</string>

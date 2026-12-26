@@ -1136,6 +1136,7 @@ private data class PendingTemplateSave(
     val kind: String,
     val id: String?,
     val name: String,
+    val overwrite: Boolean,
     val guard: SequenceActionGuard,
     val baseRevision: Int?,
     val generation: Int
@@ -1187,8 +1188,9 @@ fun SequenceAdvancedEditorHost(
             else -> emptyList()
         }
         val stem = sequenceFileStem(name)
-        if (ui.confirmOverwrite && stem in existing) {
-            pendingSave = PendingTemplateSave(kind, id, stem, actionGuard, ui.baseRevision, ui.generation)
+        val willOverwrite = stem in existing
+        if (kind == "set" || kind == "target" || (ui.confirmOverwrite && willOverwrite)) {
+            pendingSave = PendingTemplateSave(kind, id, stem, willOverwrite, actionGuard, ui.baseRevision, ui.generation)
         } else {
             performSave(kind, id, stem)
         }
@@ -1208,9 +1210,32 @@ fun SequenceAdvancedEditorHost(
         if (pendingSave != null && pendingSave?.guard != actionGuard) pendingSave = null
     }
     activeSave?.let { pending ->
+        val dialogTitle = when (pending.kind) {
+            "set" -> stringResource(Res.string.sequence_save_as_template)
+            "target" -> stringResource(Res.string.sequence_save_as_target)
+            else -> stringResource(Res.string.sequence_tree_overwrite, pending.name)
+        }
+        val dialogBody = when (pending.kind) {
+            "set" -> buildString {
+                append(stringResource(Res.string.sequence_save_set_desc, pending.name))
+                if (pending.overwrite) {
+                    append("\n\n")
+                    append(stringResource(Res.string.sequence_save_overwrite_note))
+                }
+            }
+            "target" -> buildString {
+                append(stringResource(Res.string.sequence_save_target_desc, pending.name))
+                if (pending.overwrite) {
+                    append("\n\n")
+                    append(stringResource(Res.string.sequence_save_overwrite_note))
+                }
+            }
+            else -> null
+        }
         AlertDialog(
             onDismissRequest = { pendingSave = null },
-            title = { Text(stringResource(Res.string.sequence_tree_overwrite, pending.name)) },
+            title = { Text(dialogTitle) },
+            text = dialogBody?.let { body -> { Text(body) } },
             confirmButton = {
                 Button(enabled = editable && !tooLarge, onClick = {
                     val current = pendingSave?.takeIf {

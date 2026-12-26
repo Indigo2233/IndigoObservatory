@@ -38,6 +38,9 @@
     <string name="sequence_save">保存</string>
     <string name="sequence_save_as_target">存为目标</string>
     <string name="sequence_save_as_template">存为模板</string>
+    <string name="sequence_save_set_desc">将“%1$s”保存为指令集模板（包含触发器、条件和指令）。保存后可在「添加 → 模板」中找到并复用。</string>
+    <string name="sequence_save_target_desc">将“%1$s”保存为目标预设（包含目标坐标与拍摄指令）。保存后可在「添加 → 目标」中找到并复用。</string>
+    <string name="sequence_save_overwrite_note">已存在同名项，保存将覆盖原内容。</string>
     <string name="sequence_saved_sequences">完整序列</string>
     <string name="sequence_saved_targets">已存目标</string>
     <string name="sequence_saved_templates">指令集模板</string>
