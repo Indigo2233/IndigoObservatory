@@ -167,12 +167,12 @@ class ObservatoryWorkflowInstrumentedTest {
         listOf("MEDIA", "EQUIPMENT", "STAR_MAP").forEach { key ->
             selectWorkspace(key)
             compose.runOnIdle {
-                org.junit.Assert.assertEquals(ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR, compose.activity.requestedOrientation)
+                org.junit.Assert.assertEquals(ActivityInfo.SCREEN_ORIENTATION_FULL_USER, compose.activity.requestedOrientation)
             }
         }
         selectWorkspace("CAPTURE")
         compose.runOnIdle {
-            org.junit.Assert.assertEquals(ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR, compose.activity.requestedOrientation)
+            org.junit.Assert.assertEquals(ActivityInfo.SCREEN_ORIENTATION_FULL_USER, compose.activity.requestedOrientation)
         }
     }
 
