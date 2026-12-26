@@ -1,5 +1,6 @@
 import org.jetbrains.kotlin.gradle.ExperimentalWasmDsl
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import org.jetbrains.kotlin.gradle.targets.wasm.binaryen.BinaryenExec
 
 plugins {
     id("org.jetbrains.kotlin.multiplatform")
@@ -23,6 +24,13 @@ kotlin {
             }
         }
         binaries.executable()
+    }
+
+    tasks.withType<BinaryenExec>().configureEach {
+        binaryenArgs = binaryenArgs
+            .filterNot { it in setOf("-O", "-O2", "-O3", "-O4", "-Os", "-Oz", "--converge") }
+            .toMutableList()
+            .apply { add("-O1") }
     }
 
     sourceSets {
