@@ -69,7 +69,8 @@ class SolvedFrameFramingTest {
         val framing = requireNotNull(SolvedFrameFraming.fromSolveResult(
             solved.copy(imageWcs = null, fovWidthDeg = 1.25, fovHeightDeg = 0.75, rotationDeg = 17.5),
             FitsSolveHints(width = 1000, height = 600, pixelSizeUm = 3.76, instrumentName = "Imported camera"),
-            "photo"
+            "photo",
+            SolvedFramingSource.OFFLINE_IMAGE
         ))
         assertEquals(8.0, framing.anchor.raHours, 1e-9)
         assertEquals(20.0, framing.anchor.decDegrees, 1e-9)
@@ -78,5 +79,6 @@ class SolvedFrameFramingTest {
         assertEquals(17.5, framing.positionAngleDeg, 1e-9)
         assertEquals("Imported camera", framing.cameraName)
         assertEquals(1000, requireNotNull(framing.sensor).widthPx)
+        assertEquals(SolvedFramingSource.OFFLINE_IMAGE, framing.source)
     }
 }

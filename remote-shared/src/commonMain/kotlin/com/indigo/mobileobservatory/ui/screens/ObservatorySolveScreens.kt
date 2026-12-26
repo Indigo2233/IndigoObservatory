@@ -45,29 +45,59 @@ fun ObservatoryPlateSolveScreen(
     modifier: Modifier = Modifier,
     initialFileId: String? = null,
     initialFileName: String? = null,
+    initialCurrentFrame: Boolean = false,
+    autoSolve: Boolean = false,
     onOpenFrame: ((ObservatoryExposureFrame) -> Unit)? = null,
     localSlot: (@Composable () -> Unit)? = null
 ) {
     val plate = state.plateSolve
     val hints = plate.hints
-    val focalText = rememberSaveable(hints.focalLengthMm) {
+    val focalText = rememberSaveable {
         mutableStateOf(hints.focalLengthMm?.let { formatDecimal(it, 2) }.orEmpty())
     }
-    val pixelText = rememberSaveable(hints.pixelSizeUm) {
+    val pixelText = rememberSaveable {
         mutableStateOf(hints.pixelSizeUm?.let(::formatPixelSizeUm).orEmpty())
     }
-    var selectedSensorId by rememberSaveable(hints.pixelSizeUm) {
+    var selectedSensorId by rememberSaveable {
         mutableStateOf(
             OpticsEquipment.matchCatalogSensor(pixelSizeUm = hints.pixelSizeUm)?.id
                 ?: OpticsEquipment.CUSTOM_SENSOR_ID
         )
     }
+    LaunchedEffect(hints.focalLengthMm) {
+        if (focalText.value.isBlank() && hints.focalLengthMm?.let { it.isFinite() && it > 0.0 } == true) {
+            focalText.value = formatDecimal(hints.focalLengthMm, 2)
+        }
+    }
+    LaunchedEffect(hints.pixelSizeUm) {
+        if (pixelText.value.isBlank() && hints.pixelSizeUm?.let { it.isFinite() && it > 0.0 } == true) {
+            pixelText.value = formatPixelSizeUm(hints.pixelSizeUm)
+            OpticsEquipment.matchCatalogSensor(pixelSizeUm = hints.pixelSizeUm)
+                ?.let { selectedSensorId = it.id }
+        }
+    }
     var searchRadiusText by rememberSaveable { mutableStateOf("30.0") }
-    var blindFallback by rememberSaveable { mutableStateOf(false) }
-    var fileId by rememberSaveable(initialFileId) { mutableStateOf(initialFileId) }
-    var fileName by rememberSaveable(initialFileId) { mutableStateOf(initialFileName) }
-    var current by rememberSaveable(initialFileId) {
-        mutableStateOf(initialFileId == null && state.camera.connected)
+    var blindFallback by rememberSaveable { mutableStateOf(true) }
+    var fileId by rememberSaveable(initialFileId, initialCurrentFrame) {
+        mutableStateOf(if (initialCurrentFrame) null else initialFileId)
+    }
+    var fileName by rememberSaveable(initialFileId, initialCurrentFrame) {
+        mutableStateOf(if (initialCurrentFrame) null else initialFileName)
+    }
+    var sourceMode by rememberSaveable(initialFileId, initialCurrentFrame) {
+        mutableStateOf(
+            resolveInitialPlateSolveSourceMode(
+                requestCurrentFrame = initialCurrentFrame,
+                hasInitialFile = !initialFileId.isNullOrBlank(),
+                canCaptureCurrentFrame = state.camera.connected
+            )
+        )
+    }
+    var clearedAtSequence by rememberSaveable(initialFileId, initialCurrentFrame) {
+        mutableStateOf<Long?>(if (initialFileId != null || initialCurrentFrame) plate.sequence else null)
+    }
+    var autoSolveAttempted by rememberSaveable(initialFileId, initialCurrentFrame, autoSolve) {
+        mutableStateOf(false)
     }
     var picking by remember(state.canControl) { mutableStateOf(false) }
     val coordinates = state.mount.let { mount ->
@@ -80,29 +110,98 @@ fun ObservatoryPlateSolveScreen(
     val focal = focalText.value.toDoubleOrNull()?.takeIf { it > 0.0 }
     val pixel = pixelText.value.toDoubleOrNull()?.takeIf { it > 0.0 }
     val selectedSensor = OpticsEquipment.defaultSensors.firstOrNull { it.id == selectedSensorId }
-    val computedFov = if (
-        focal != null && selectedSensor != null &&
-        selectedSensor.id != OpticsEquipment.CUSTOM_SENSOR_ID
-    ) {
-        OpticsEquipment.computeSensor(focal, selectedSensor).rectHeightDeg
-    } else null
-    val searchRadius = searchRadiusText.toDoubleOrNull()?.takeIf { it in 1.0..180.0 }
+    val isCurrentFrame = sourceMode == PlateSolveSourceMode.CURRENT_FRAME
+    val frameGeometry = if (isCurrentFrame) {
+        resolveRemoteCurrentFrameGeometry(
+            sensorWidth = state.camera.sensorWidth,
+            sensorHeight = state.camera.sensorHeight,
+            appBinning = state.camera.binning,
+            fallbackWidth = hints.width,
+            fallbackHeight = hints.height,
+            fallbackBinning = hints.binning
+        )
+    } else {
+        PlateSolveFrameGeometry(
+            widthPx = hints.width,
+            heightPx = hints.height,
+            binning = hints.binning.coerceAtLeast(1)
+        )
+    }
+    val activeWidth = frameGeometry.widthPx
+    val activeHeight = frameGeometry.heightPx
+    val activeBinning = frameGeometry.binning
+    val effectivePixel = pixel ?: hints.pixelSizeUm
+    val computedFov = when {
+        focal != null && effectivePixel != null && activeHeight > 0 ->
+            206.265 * effectivePixel * activeBinning * activeHeight / focal / 3600.0
+        focal != null && selectedSensor != null && selectedSensor.id != OpticsEquipment.CUSTOM_SENSOR_ID ->
+            OpticsEquipment.computeSensor(focal, selectedSensor).rectHeightDeg
+        else -> null
+    }
+    val hintText = buildString {
+        if (activeWidth > 0 && activeHeight > 0) append("${activeWidth}x${activeHeight}")
+        if (effectivePixel != null) append("  pixel=${formatPixelSizeUm(effectivePixel)}um")
+        if (activeWidth > 0 && activeHeight > 0 || effectivePixel != null) append("  bin=$activeBinning")
+        if (focal != null) append("  focal=${formatDecimal(focal, 1)}mm")
+        computedFov?.let { append("  fovH=${formatDecimal(it, 4)}°") }
+    }.trim().takeIf(String::isNotBlank)
+    val searchRadius = parsePlateSolveSearchRadiusDeg(searchRadiusText)
     val canControl = state.canControl && state.capabilities.plateSolve && !solving
+    val canSolve = plateSolveRunEnabled(
+        canControl = canControl,
+        hasSource = if (isCurrentFrame) state.camera.connected else !fileId.isNullOrBlank(),
+        paramsValid = searchRadius != null
+    )
     val sourceImages = if (state.media.loading) emptyList() else state.media.items.filter {
         it.kind.uppercase() in setOf("FITS", "FIT", "JPG", "JPEG", "PNG")
     }
+    val resultVisible = clearedAtSequence == null || plate.sequence > clearedAtSequence!!
     val openFrame = onOpenFrame
-    val framingAvailable = openFrame != null && plate.framing != null &&
-        state.canControl && plate.status.equals("READY", true)
     val framing = plate.framing
-    val openFramingAction: (() -> Unit)? = if (framingAvailable && openFrame != null && framing != null) {
+    val framingAvailable = resultVisible && openFrame != null && framing != null &&
+        state.canControl && plate.status.equals("READY", true)
+    val openFramingAction: (() -> Unit)? = if (framingAvailable) {
         val open = openFrame
-        { open(framing) }
+        val targetFrame = framing
+        val offline = !isCurrentFrame
+        val label = if (isCurrentFrame) state.camera.name else fileName
+        { open(targetFrame.copy(offlineImage = offline, sourceLabel = label)) }
     } else null
-    val result = plate.toPlateSolveResultUi(framingAvailable = framingAvailable)
-    val hintsUi = if (hints.width > 0 && hints.height > 0) {
+    val result = if (resultVisible) plate.toPlateSolveResultUi(framingAvailable = framingAvailable) else null
+    val hintsUi = if (resultVisible && hints.width > 0 && hints.height > 0) {
         PlateSolveDeviceHintsUi(hints.width, hints.height, hints.binning, hints.instrumentName)
     } else null
+
+    fun runSolve() {
+        if (isCurrentFrame) {
+            actions.tasks.captureAndSolveCurrentFrame(
+                focalLengthMm = focal,
+                pixelSizeUm = pixel,
+                blindFallback = blindFallback,
+                searchRadiusDeg = searchRadius,
+                useMountHint = useHint && coordinates != null
+            )
+        } else {
+            fileId?.let { id ->
+                actions.tasks.solveHostFile(
+                    fileId = id,
+                    focalLengthMm = focal,
+                    pixelSizeUm = pixel,
+                    blindFallback = blindFallback,
+                    searchRadiusDeg = searchRadius,
+                    useMountHint = useHint && coordinates != null
+                )
+            }
+        }
+    }
+
+    LaunchedEffect(autoSolve, initialCurrentFrame, canSolve, isCurrentFrame) {
+        if (!autoSolve || autoSolveAttempted) return@LaunchedEffect
+        if (isCurrentFrame && canSolve) {
+            autoSolveAttempted = true
+            runSolve()
+        }
+    }
 
     SharedPlateSolvePage(
         modifier = modifier,
@@ -110,23 +209,34 @@ fun ObservatoryPlateSolveScreen(
             title = PlateSolvePageTitle.PLATE_SOLVE,
             embedded = false,
             source = PlateSolveSourceUi(
-                style = PlateSolveSourceStyle.HOST_FILES,
-                currentFrame = current,
-                fileName = if (current) null else fileName,
+                mode = sourceMode,
+                supportsCurrentFrame = true,
+                currentFrameAvailable = state.camera.connected,
+                currentFrameLabel = state.camera.name,
+                supportsDeviceFile = false,
+                hostBacked = true,
+                fileName = if (isCurrentFrame) null else fileName,
+                hintText = hintText,
                 enabled = canControl,
-                onChooseCurrentFrame = { current = true },
-                onChooseHostFile = {
+                onChooseCurrentFrame = {
+                    autoSolveAttempted = true
+                    sourceMode = PlateSolveSourceMode.CURRENT_FRAME
+                    clearedAtSequence = plate.sequence
+                },
+                onOpenImageLibrary = {
+                    autoSolveAttempted = true
                     actions.media.load(ObservatoryMediaCategory.RECENT, "")
                     picking = true
                 }
             ),
             optics = SolveOpticsUi(
                 focalLengthText = focalText.value,
-                onFocalLengthChange = { focalText.value = it },
+                onFocalLengthChange = { autoSolveAttempted = true; focalText.value = it },
                 pixelSizeText = pixelText.value,
-                onPixelSizeChange = { pixelText.value = it },
+                onPixelSizeChange = { autoSolveAttempted = true; pixelText.value = it },
                 selectedSensorId = selectedSensorId,
                 onSensorSelected = { sensor ->
+                    autoSolveAttempted = true
                     selectedSensorId = sensor.id
                     pixelText.value = formatPixelSizeUm(sensor.pixelSizeUm)
                 },
@@ -141,11 +251,8 @@ fun ObservatoryPlateSolveScreen(
             showBlindFallback = true,
             blindFallback = blindFallback,
             solving = solving,
-            canSolve = plateSolveRunEnabled(
-                canControl = canControl,
-                hasSource = if (current) state.camera.connected else !fileId.isNullOrBlank(),
-                paramsValid = searchRadius != null
-            ),
+            canSolve = canSolve,
+            runLabel = if (isCurrentFrame) PlateSolveRunLabel.CAPTURE_AND_SOLVE else PlateSolveRunLabel.SOLVE,
             readOnly = !state.canControl,
             readOnlyReason = state.control.reason,
             result = result,
@@ -156,28 +263,7 @@ fun ObservatoryPlateSolveScreen(
             onSearchRadiusChange = { searchRadiusText = it },
             onBlindFallbackChange = { blindFallback = it },
             onMountHintChange = { useHint = it },
-            onSolve = {
-                if (current) {
-                    actions.tasks.captureAndSolveCurrentFrame(
-                        focalLengthMm = focal,
-                        pixelSizeUm = pixel,
-                        blindFallback = blindFallback,
-                        searchRadiusDeg = searchRadius,
-                        useMountHint = useHint && coordinates != null
-                    )
-                } else {
-                    fileId?.let { id ->
-                        actions.tasks.solveHostFile(
-                            fileId = id,
-                            focalLengthMm = focal,
-                            pixelSizeUm = pixel,
-                            blindFallback = blindFallback,
-                            searchRadiusDeg = searchRadius,
-                            useMountHint = useHint && coordinates != null
-                        )
-                    }
-                }
-            },
+            onSolve = ::runSolve,
             onOpenFraming = openFramingAction
         ),
         localSlot = localSlot
@@ -191,7 +277,8 @@ fun ObservatoryPlateSolveScreen(
             onPick = { index ->
                 fileId = sourceImages[index].id
                 fileName = sourceImages[index].name
-                current = false
+                sourceMode = PlateSolveSourceMode.LIBRARY_IMAGE
+                clearedAtSequence = plate.sequence
                 picking = false
             }
         )
@@ -216,41 +303,24 @@ internal fun SolveResultCard(plate: ObservatoryPlateSolveUi) {
 }
 
 private fun ObservatoryPlateSolveUi.toPlateSolveResultUi(framingAvailable: Boolean): PlateSolveResultUi {
-    val ra = raHms ?: raDeg?.let { formatRa(it / 15.0) }
-    val dec = decDms ?: decDeg?.let(::formatDec)
-    val lines = buildList {
-        if (ra != null || dec != null) {
-            add(SolveResultLineUi(SolveResultField.CENTER, listOfNotNull(ra, dec).joinToString("  ")))
-        }
-        if (fovWidthDeg != null || fovHeightDeg != null) {
-            add(
-                SolveResultLineUi(
-                    SolveResultField.FIELD,
-                    "${fovWidthDeg?.let { formatDecimal(it, 3) } ?: "--"}° × " +
-                        "${fovHeightDeg?.let { formatDecimal(it, 3) } ?: "--"}°"
-                )
-            )
-        }
-        rotationDeg?.let { add(SolveResultLineUi(SolveResultField.ROTATION, "${formatDecimal(it, 2)}°")) }
-        arcsecPerPixel?.let {
-            add(SolveResultLineUi(SolveResultField.SCALE, "${formatDecimal(it, 2)}″/px"))
-        }
-        rmsResidualDeg?.let {
-            add(SolveResultLineUi(SolveResultField.RESIDUAL, "${formatDecimal(it * 3600.0, 2)}″"))
-        }
-        measuredFocalLengthMm?.let {
-            add(SolveResultLineUi(SolveResultField.MEASURED_FOCAL, "${formatDecimal(it, 2)} mm"))
-        }
-    }
-    return PlateSolveResultUi(
+    return buildPlateSolveResultUi(
         success = status.equals("READY", true),
         status = status,
         message = message,
         elapsedMs = elapsedMs,
-        showMetrics = true,
         matchedStars = matchedStars,
-        confidenceText = confidence?.let { "${formatDecimal(it * 100.0, 0)}%" },
-        lines = lines,
+        confidence = confidence,
+        raDeg = raDeg,
+        decDeg = decDeg,
+        raHms = raHms,
+        decDms = decDms,
+        fovWidthDeg = fovWidthDeg,
+        fovHeightDeg = fovHeightDeg,
+        rotationDeg = rotationDeg,
+        arcsecPerPixel = arcsecPerPixel,
+        rmsResidualDeg = rmsResidualDeg,
+        measuredFocalLengthMm = measuredFocalLengthMm,
+        log = log,
         framingAvailable = framingAvailable
     )
 }

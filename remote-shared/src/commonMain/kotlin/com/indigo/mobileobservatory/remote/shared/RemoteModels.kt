@@ -444,7 +444,8 @@ data class RemotePlateSolveInfo(
     val measuredFocalLengthMm: Double? = null,
     val imageWidth: Int = 0,
     val imageHeight: Int = 0,
-    val hints: RemoteSolveHintsInfo = RemoteSolveHintsInfo()
+    val hints: RemoteSolveHintsInfo = RemoteSolveHintsInfo(),
+    val log: String = ""
 )
 
 data class RemoteSolarScanInfo(

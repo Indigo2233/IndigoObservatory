@@ -18,21 +18,32 @@ class SolveParityWiringTest {
         val model = read(
             "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/SolveParityModels.kt"
         )
+        val player = read("src/main/java/com/indigo/mobileobservatory/ui/screens/PlayerScreen.kt")
+        val shell = read("src/main/java/com/indigo/mobileobservatory/ui/screens/ObservatoryShell.kt")
+        val capturePage = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/ObservatoryCapturePage.kt"
+        )
         assertTrue(native.contains("SharedPlateSolvePage("))
         assertTrue(native.contains("AppImagePicker("))
         assertTrue(native.contains("HostSolvePicker("))
         assertTrue(native.contains("PlateSolveOptics.astapFovDeg"))
         assertTrue(native.contains("SolvedFrameFraming.fromSolveResult"))
+        assertTrue(native.contains("solveWithFallback("))
+        assertTrue(native.contains("buildPlateSolveResultUi("))
         assertFalse(native.contains("private fun DatabaseCard("))
         assertFalse(native.contains("private fun ResultCard("))
         assertTrue(remote.contains("SharedPlateSolvePage("))
         assertTrue(remote.contains("HostSolvePicker("))
         assertTrue(remote.contains("SolvedFrameAction("))
+        assertTrue(remote.contains("buildPlateSolveResultUi("))
         assertTrue(shared.contains("SolveOpticsFields("))
+        assertTrue(shared.contains("SharedPlateSolveSourceCard("))
         assertTrue(shared.contains("SharedPlateSolveDatabaseCard("))
         assertTrue(shared.contains("SharedSolveMountHint("))
         assertTrue(shared.contains("SharedSolveRunButton("))
         assertTrue(shared.contains("SharedSolveResultCard("))
+        assertTrue(shared.contains("plate-source-current-frame"))
+        assertTrue(shared.contains("plate-solve-options-toggle"))
         assertTrue(shared.contains("if (state.readOnly)"))
         assertTrue(shared.contains("state.accessNotice"))
         assertTrue(shared.contains("plate-solve-stop"))
@@ -40,6 +51,12 @@ class SolveParityWiringTest {
         assertFalse(shared.contains("import android."))
         assertFalse(shared.contains("com.indigo.mobileobservatory.R"))
         assertTrue(model.contains("fun plateSolveRunEnabled("))
+        assertTrue(model.contains("fun buildPlateSolveResultUi("))
+        assertTrue(model.contains("fun resolveInitialPlateSolveSourceMode("))
+        assertTrue(player.contains("onPlateSolveFile: ((File) -> Unit)? = null"))
+        assertTrue(shell.contains("onPlateSolveFile = { file -> openPlateSolve(file.absolutePath, null) }"))
+        assertTrue(shell.contains("onCaptureCurrentFrame = { focal ->"))
+        assertTrue(capturePage.contains("actions.navigation.openPlateSolveCurrentFrame()"))
     }
 
     @Test

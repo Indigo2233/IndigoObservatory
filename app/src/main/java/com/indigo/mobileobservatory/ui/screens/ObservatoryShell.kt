@@ -36,6 +36,7 @@ import com.indigo.mobileobservatory.assistant.CameraViewModelDeviceTaskActionCon
 import com.indigo.mobileobservatory.assistant.irisLiveComputationResources
 import com.indigo.mobileobservatory.astrometry.PlateSolveOptics
 import com.indigo.mobileobservatory.astrometry.SolvedFrameFraming
+import com.indigo.mobileobservatory.astrometry.SolvedFramingSource
 import com.indigo.mobileobservatory.astro.EquatorialEpoch
 import com.indigo.mobileobservatory.astro.EquatorialCoordinates
 import com.indigo.mobileobservatory.camera.ConnectionState
@@ -79,13 +80,16 @@ private val SolvedFramingSaver = listSaver<SolvedFrameFraming?, Any>(
             listOf(it.anchor.raHours, it.anchor.decDegrees, requireNotNull(it.field.rectWidthDeg),
                 requireNotNull(it.field.rectHeightDeg), it.positionAngleDeg, it.exposureStartedAt?.toString().orEmpty(),
                 it.cameraName, it.sensor?.pixelSizeUm ?: 0.0, it.sensor?.widthPx ?: 0, it.sensor?.heightPx ?: 0,
-                it.focalLengthMm ?: 0.0)
+                it.focalLengthMm ?: 0.0, it.source.name)
         }.orEmpty()
     },
     restore = { values ->
         if (values.isEmpty()) null else {
             val cameraName = values[6] as String
             val pitch = values[7] as Double
+            val source = (values.getOrNull(11) as? String)
+                ?.let { name -> runCatching { SolvedFramingSource.valueOf(name) }.getOrNull() }
+                ?: SolvedFramingSource.CURRENT_FRAME
             SolvedFrameFraming(
                 com.indigo.mobileobservatory.astro.FovSkyAnchor(values[0] as Double, values[1] as Double, "J2000"),
                 com.indigo.mobileobservatory.astro.FovComputation(com.indigo.mobileobservatory.astro.FovInstrumentMode.SENSOR,
@@ -93,7 +97,8 @@ private val SolvedFramingSaver = listSaver<SolvedFrameFraming?, Any>(
                 values[4] as Double, (values[5] as String).takeIf(String::isNotEmpty)?.let(Instant::parse),
                 cameraName, if (pitch > 0) com.indigo.mobileobservatory.astro.SensorSpec("", cameraName, pitch,
                     values[8] as Int, values[9] as Int) else null,
-                (values[10] as Double).takeIf { it > 0 }
+                (values[10] as Double).takeIf { it > 0 },
+                source
             )
         }
     })
@@ -832,6 +837,8 @@ private fun ObservatoryContent(
                 onSolarScanFile = { file -> solarScanViewModel.selectSource(file); openSolar(SolarTab.RECONSTRUCT) },
                 initialFile = playerFile?.let(::File), initialCategory = playerCategory,
                 excludeFile = vm.getActiveRecordingFile(), onBack = onBack,
+                onPlateSolve = { routeActions.openPlateSolve() },
+                onPlateSolveFile = { file -> openPlateSolve(file.absolutePath, null) },
                 onFramesEdited = vm.stacking::refreshEditedSource,
                 isRecordingFile = { it.absoluteFile == vm.getActiveRecordingFile()?.absoluteFile },
                 remoteClient = vm.remoteClient,
@@ -975,15 +982,16 @@ private fun ObservatoryContent(
             val remotePlateState by vm.remoteClient.state.collectAsStateWithPageLifecycle()
             val page = route.page
             val remoteCategory = page?.category
+            val isCurrentFrame = remoteCategory == "current-frame"
             val useRemotePlateSolve = remotePlateState.isRemoteActive &&
                 "plate.solve" in remotePlateState.capabilities &&
-                (remoteCategory == "current-frame" ||
+                (isCurrentFrame ||
                     remoteCategory?.startsWith("remote-file:") == true ||
                     page?.argument?.startsWith("f-") == true ||
                     page?.argument == null)
             if (useRemotePlateSolve) {
                 val source = when {
-                    remoteCategory == "current-frame" -> RemotePlateSolveSource.CurrentFrame
+                    isCurrentFrame -> RemotePlateSolveSource.CurrentFrame
                     remoteCategory?.startsWith("remote-file:") == true && page?.argument != null ->
                         RemotePlateSolveSource.HostFile(
                             page.argument!!,
@@ -997,7 +1005,7 @@ private fun ObservatoryContent(
                     remoteClient = vm.remoteClient,
                     remoteState = remotePlateState,
                     initialSource = source,
-                    autoSolve = remoteCategory == "current-frame",
+                    autoSolve = isCurrentFrame,
                     mountCoordinates = coordinates,
                     cameraInfo = cameraInfo,
                     cameraFrameHints = cameraFrameHints,
@@ -1008,10 +1016,14 @@ private fun ObservatoryContent(
             } else {
                 PlateSolveScreen(
                     initialFile = page?.argument?.let(::File),
-                    autoSolve = remoteCategory == "current-frame",
+                    autoSolve = isCurrentFrame,
+                    initialCurrentFrame = isCurrentFrame,
                     mountCoordinates = coordinates,
                     cameraInfo = cameraInfo,
                     cameraFrameHints = cameraFrameHints,
+                    onCaptureCurrentFrame = { focal ->
+                        vm.captureTempFitsForPlateSolve(focalLengthMm = focal)
+                    },
                     onSolved = vm::recordPlateSolveResult,
                     recordingsDir = vm.getRecordingsDir(),
                     capturesDir = vm.getCapturesDir(),

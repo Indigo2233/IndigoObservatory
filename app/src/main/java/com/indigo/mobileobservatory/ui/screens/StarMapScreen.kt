@@ -14,6 +14,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import com.indigo.mobileobservatory.astrometry.SolvedFrameFraming
+import com.indigo.mobileobservatory.astrometry.SolvedFramingSource
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -407,7 +408,10 @@ fun StarMapScreen(
 ) {
     var webView by remember { mutableStateOf<WebView?>(null) }
     val foreground = rememberPageForeground()
-    val solvedFieldLabel = stringResource(R.string.solved_framing_frame)
+    val solvedFieldLabel = stringResource(
+        if (solvedFraming?.source == SolvedFramingSource.OFFLINE_IMAGE) R.string.solved_framing_offline_frame
+        else R.string.solved_framing_frame
+    )
     LaunchedEffect(webView, foreground) {
         webView?.let { view ->
             if (foreground) {
@@ -2103,7 +2107,13 @@ fun StarMapScreen(
         if (solvedFraming != null) {
             Card(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)) {
                 Column(Modifier.padding(8.dp)) {
-                    SolvedFramingControls(solvedFraming, solvedFramingOpticsApplied, onApplySolvedFramingOptics, onReturnToCameraPreview)
+                    SolvedFramingControls(
+                        solvedFraming,
+                        solvedFramingOpticsApplied,
+                        onApplySolvedFramingOptics,
+                        onReturnToCameraPreview,
+                        onBack = onBack
+                    )
                 }
             }
         }

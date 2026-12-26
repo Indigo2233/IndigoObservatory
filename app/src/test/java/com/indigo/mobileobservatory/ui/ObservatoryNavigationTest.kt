@@ -93,6 +93,22 @@ class ObservatoryNavigationTest {
         assertEquals(sky.pages, returned.workspaceStacks.getValue(STAR_MAP))
     }
 
+    @Test fun solvedFramingFromMediaDetailReturnsToPlateSolveThenOriginalImage() {
+        val detail = ObservatoryNavigation().select(MEDIA).open(PLAYER, "/captures/M42.fits", "PHOTOS")
+        val solve = detail.open(PLATE_SOLVE, "/captures/M42.fits")
+        val framing = solve.viewSolvedFraming()
+        assertEquals(STAR_MAP, framing.workspace)
+        assertEquals(SOLVED_FRAMING, framing.current)
+        val backToSolve = ObservatoryNavigation.restore(framing.save()).back()
+        assertEquals(MEDIA, backToSolve.workspace)
+        assertEquals(PLATE_SOLVE, backToSolve.current)
+        assertEquals("/captures/M42.fits", backToSolve.pages.last().argument)
+        val backToDetail = backToSolve.back()
+        assertEquals(MEDIA, backToDetail.workspace)
+        assertEquals(PLAYER, backToDetail.current)
+        assertEquals("/captures/M42.fits", backToDetail.pages.last().argument)
+    }
+
     @Test fun solvedFramingCameraPreviewActionClosesTheCaptureSolveAndRetainsOtherWorkspaces() {
         val sky = ObservatoryNavigation().select(STAR_MAP).open(TARGETS)
         val tools = sky.select(TOOLS).open(POLAR_ALIGNMENT)

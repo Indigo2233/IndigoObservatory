@@ -2,6 +2,9 @@ package com.indigo.mobileobservatory.ui.screens
 
 import androidx.compose.ui.graphics.ImageBitmap
 import com.indigo.mobileobservatory.astro.SensorSpec
+import com.indigo.mobileobservatory.ui.components.formatDec
+import com.indigo.mobileobservatory.ui.components.formatDecimal
+import com.indigo.mobileobservatory.ui.components.formatRa
 
 enum class PlateSolvePageTitle { PLATE_SOLVE, CURRENT_FRAME }
 
@@ -9,7 +12,9 @@ enum class PlateSolveDatabaseKind { D20, D50 }
 
 enum class PlateSolveAccessNotice { VIEW_ONLY, FEATURE_UNAVAILABLE }
 
-enum class PlateSolveSourceStyle { LOCAL_IMAGES, HOST_FILES }
+enum class PlateSolveSourceMode { CURRENT_FRAME, LIBRARY_IMAGE, DEVICE_FILE }
+
+enum class PlateSolveRunLabel { SOLVE, CAPTURE_AND_SOLVE }
 
 enum class SolveResultField {
     RA, DEC, CENTER, FIELD, ROTATION, SCALE, RESIDUAL, MEASURED_FOCAL, SOLVED_FOCAL, WCS
@@ -44,14 +49,17 @@ data class PlateSolveDatabaseUi(
 )
 
 data class PlateSolveSourceUi(
-    val style: PlateSolveSourceStyle,
-    val currentFrame: Boolean = false,
+    val mode: PlateSolveSourceMode = PlateSolveSourceMode.LIBRARY_IMAGE,
+    val supportsCurrentFrame: Boolean = false,
+    val currentFrameAvailable: Boolean = false,
+    val currentFrameLabel: String? = null,
+    val supportsDeviceFile: Boolean = false,
+    val hostBacked: Boolean = false,
     val fileName: String? = null,
     val hintText: String? = null,
     val loading: Boolean = false,
     val enabled: Boolean = true,
     val onChooseCurrentFrame: () -> Unit = {},
-    val onChooseHostFile: () -> Unit = {},
     val onOpenImageLibrary: () -> Unit = {},
     val onOpenDeviceFile: () -> Unit = {}
 )
@@ -90,6 +98,7 @@ data class PlateSolvePageUi(
     val blindFallback: Boolean = false,
     val solving: Boolean = false,
     val canSolve: Boolean = false,
+    val runLabel: PlateSolveRunLabel = PlateSolveRunLabel.SOLVE,
     val readOnly: Boolean = false,
     val readOnlyReason: String? = null,
     val accessNotice: PlateSolveAccessNotice? = null,
@@ -118,6 +127,123 @@ fun plateSolveRunEnabled(
     hasSource: Boolean,
     paramsValid: Boolean = true
 ): Boolean = canControl && hasSource && paramsValid
+
+fun parsePlateSolveSearchRadiusDeg(text: String): Double? =
+    text.trim().toDoubleOrNull()?.takeIf { it.isFinite() && it in 1.0..180.0 }
+
+data class PlateSolveFrameGeometry(
+    val widthPx: Int,
+    val heightPx: Int,
+    val binning: Int
+)
+
+fun resolveRemoteCurrentFrameGeometry(
+    sensorWidth: Int,
+    sensorHeight: Int,
+    appBinning: Int,
+    fallbackWidth: Int,
+    fallbackHeight: Int,
+    fallbackBinning: Int
+): PlateSolveFrameGeometry {
+    val bin = appBinning.coerceAtLeast(1)
+    if (sensorWidth > 0 && sensorHeight > 0) {
+        return PlateSolveFrameGeometry(
+            widthPx = (sensorWidth / bin).coerceAtLeast(1),
+            heightPx = (sensorHeight / bin).coerceAtLeast(1),
+            binning = bin
+        )
+    }
+    return PlateSolveFrameGeometry(
+        widthPx = fallbackWidth.coerceAtLeast(0),
+        heightPx = fallbackHeight.coerceAtLeast(0),
+        binning = fallbackBinning.coerceAtLeast(1)
+    )
+}
+
+fun resolveInitialPlateSolveSourceMode(
+    requestCurrentFrame: Boolean,
+    hasInitialFile: Boolean,
+    canCaptureCurrentFrame: Boolean
+): PlateSolveSourceMode = when {
+    requestCurrentFrame -> PlateSolveSourceMode.CURRENT_FRAME
+    hasInitialFile -> PlateSolveSourceMode.LIBRARY_IMAGE
+    canCaptureCurrentFrame -> PlateSolveSourceMode.CURRENT_FRAME
+    else -> PlateSolveSourceMode.LIBRARY_IMAGE
+}
+
+fun buildPlateSolveResultUi(
+    success: Boolean,
+    status: String? = null,
+    message: String? = null,
+    elapsedMs: Long = 0L,
+    matchedStars: Int = 0,
+    confidence: Double? = null,
+    raDeg: Double? = null,
+    decDeg: Double? = null,
+    raHms: String? = null,
+    decDms: String? = null,
+    fovWidthDeg: Double? = null,
+    fovHeightDeg: Double? = null,
+    rotationDeg: Double? = null,
+    arcsecPerPixel: Double? = null,
+    rmsResidualDeg: Double? = null,
+    measuredFocalLengthMm: Double? = null,
+    wcsHeaderPath: String? = null,
+    log: String = "",
+    framingAvailable: Boolean = false
+): PlateSolveResultUi {
+    val lines = buildList {
+        if (success) {
+            val raText = raHms ?: raDeg?.let { formatRa(it / 15.0) }
+            if (raText != null || raDeg != null) {
+                val degText = raDeg?.let { "  (${formatDecimal(it, 6)}°)" }.orEmpty()
+                add(SolveResultLineUi(SolveResultField.RA, "${raText ?: "--"}$degText"))
+            }
+            val decText = decDms ?: decDeg?.let(::formatDec)
+            if (decText != null || decDeg != null) {
+                val degText = decDeg?.let { "  (${formatDecimal(it, 6)}°)" }.orEmpty()
+                add(SolveResultLineUi(SolveResultField.DEC, "${decText ?: "--"}$degText"))
+            }
+            if (fovWidthDeg != null || fovHeightDeg != null) {
+                add(
+                    SolveResultLineUi(
+                        SolveResultField.FIELD,
+                        "${fovWidthDeg?.let { formatDecimal(it, 3) } ?: "--"}° × " +
+                            "${fovHeightDeg?.let { formatDecimal(it, 3) } ?: "--"}°"
+                    )
+                )
+            }
+            arcsecPerPixel?.let {
+                add(SolveResultLineUi(SolveResultField.SCALE, "${formatDecimal(it, 2)}″/px"))
+            }
+            measuredFocalLengthMm?.let {
+                add(SolveResultLineUi(SolveResultField.SOLVED_FOCAL, "${formatDecimal(it, 1)} mm"))
+            }
+            rotationDeg?.let {
+                add(SolveResultLineUi(SolveResultField.ROTATION, "${formatDecimal(it, 2)}°"))
+            }
+            rmsResidualDeg?.let {
+                add(SolveResultLineUi(SolveResultField.RESIDUAL, "${formatDecimal(it * 3600.0, 2)}″"))
+            }
+            wcsHeaderPath?.takeIf(String::isNotBlank)?.let {
+                add(SolveResultLineUi(SolveResultField.WCS, it))
+            }
+        }
+    }
+    return PlateSolveResultUi(
+        success = success,
+        status = status,
+        message = message,
+        elapsedMs = elapsedMs,
+        showMetrics = true,
+        matchedStars = matchedStars,
+        confidenceText = confidence?.takeIf { it.isFinite() && it in 0.0..1.0 }
+            ?.let { "${formatDecimal(it * 100.0, 0)}%" },
+        lines = lines,
+        log = log,
+        framingAvailable = framingAvailable && success
+    )
+}
 
 fun polarWorkflowActionLabel(
     taskBusy: Boolean,

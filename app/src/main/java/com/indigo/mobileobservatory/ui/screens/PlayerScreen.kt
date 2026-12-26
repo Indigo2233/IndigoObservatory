@@ -131,6 +131,7 @@ fun PlayerScreen(
     onImport: (() -> Unit)? = null,
     onPostStack: (() -> Unit)? = null,
     onPlateSolve: (() -> Unit)? = null,
+    onPlateSolveFile: ((File) -> Unit)? = null,
     /** External file viewing has a platform Back boundary and a separate app-owned Up destination. */
     onNavigateUp: (() -> Unit)? = null,
     onFramesEdited: (File) -> Unit = {},
@@ -367,6 +368,11 @@ fun PlayerScreen(
             },
             onPostStackFile = onStackFile,
             onSolarScanFile = onSolarScanFile,
+            onPlateSolveFile = { file ->
+                val target = firstFitsIn(file) ?: file
+                if (onPlateSolveFile != null) onPlateSolveFile(target)
+                else plateSolvePath = target.absolutePath
+            },
             onReviewFrames = { frameEditPath = it.absolutePath },
             onPostStack = if (remoteActive) null else onPostStack,
             onPlateSolve = if (remoteActive) {
@@ -416,7 +422,9 @@ fun PlayerScreen(
                     ) {
                         onRemotePlateSolve(entry)
                     } else {
-                        plateSolvePath = (firstFitsIn(info.file) ?: info.file).absolutePath
+                        val target = firstFitsIn(info.file) ?: info.file
+                        if (onPlateSolveFile != null) onPlateSolveFile(target)
+                        else plateSolvePath = target.absolutePath
                     }
                 },
                 onStackFile = onStackFile?.let { launch -> { file: File ->

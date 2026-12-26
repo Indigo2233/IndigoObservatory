@@ -21,6 +21,13 @@
     <string name="phone_gps_value">手机 GPS：%1$s</string>
     <string name="plate_image_device">设备文件</string>
     <string name="plate_solve">图像解析</string>
+    <string name="plate_solve_capture_and_solve">拍摄并解析</string>
+    <string name="plate_solve_options">解析选项</string>
+    <string name="plate_source_capture_ready">开始解析时将拍摄当前帧。</string>
+    <string name="plate_source_current_frame">当前帧</string>
+    <string name="plate_source_current_frame_camera">当前帧 · %1$s</string>
+    <string name="plate_source_current_frame_unavailable">连接相机后可拍摄当前帧。</string>
+    <string name="solved_framing_offline_frame">解析图像实测框</string>
     <string name="polar_abandon_solve_retry">放弃解析并重试</string>
     <string name="polar_axis_settings">赤经轴</string>
     <string name="polar_blind_retry">失败后盲解</string>

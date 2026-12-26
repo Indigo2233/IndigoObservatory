@@ -226,7 +226,8 @@ fun RemoteUiState.toObservatorySessionUi(includePreviews: Boolean = true): Obser
                     instrumentName = hints.instrumentName
                 )
             },
-            sequence = it.sequence
+            sequence = it.sequence,
+            log = it.log
         )
     } ?: ObservatoryPlateSolveUi()
     val polarSolve = snap?.polarSolve?.let {

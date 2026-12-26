@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import com.indigo.mobileobservatory.remote.shared.resources.solved_framing_frame
+import com.indigo.mobileobservatory.remote.shared.resources.solved_framing_offline_frame
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -426,7 +427,11 @@ internal actual fun ObservatoryStellariumMapHost(
     }
 
     val exposureLabel = org.jetbrains.compose.resources.stringResource(
-        com.indigo.mobileobservatory.remote.shared.resources.Res.string.solved_framing_frame
+        if (exposure?.offlineImage == true) {
+            com.indigo.mobileobservatory.remote.shared.resources.Res.string.solved_framing_offline_frame
+        } else {
+            com.indigo.mobileobservatory.remote.shared.resources.Res.string.solved_framing_frame
+        }
     )
     LaunchedEffect(hostId, engineReady, exposure, mount.siteLatitudeDeg, mount.siteLongitudeDeg) {
         if (!engineReady || exposure == null) return@LaunchedEffect

@@ -1,5 +1,6 @@
 package com.indigo.mobileobservatory.ui.screens
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -13,14 +14,17 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -73,31 +77,6 @@ fun SharedPlateSolvePage(
                 onBack = actions.onBack,
                 modifier = Modifier.padding(horizontal = 4.dp)
             )
-            if (state.source.style == PlateSolveSourceStyle.LOCAL_IMAGES) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 16.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = state.source.onOpenImageLibrary,
-                        enabled = state.source.enabled,
-                        modifier = Modifier.testTag("plate-choose-library")
-                    ) {
-                        Text(stringResource(Res.string.plate_image_library))
-                    }
-                    TextButton(
-                        onClick = state.source.onOpenDeviceFile,
-                        enabled = state.source.enabled,
-                        modifier = Modifier.testTag("plate-choose-device")
-                    ) {
-                        Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(stringResource(Res.string.plate_image_device))
-                    }
-                }
-                if (state.source.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-            }
         }
         if (state.embedded) {
             SharedPlateSolveContent(state, actions, localSlot)
@@ -125,35 +104,15 @@ private fun androidx.compose.foundation.layout.ColumnScope.SharedPlateSolveConte
                     tone = NoticeTone.WARNING
                 )
             }
-            state.database?.let { database ->
+            state.database?.takeIf { !it.installed }?.let { database ->
                 SharedPlateSolveDatabaseCard(database, actions)
             }
-            if (state.source.style == PlateSolveSourceStyle.HOST_FILES) {
-                HostSolveSource(
-                    current = state.source.currentFrame,
-                    fileName = state.source.fileName,
-                    enabled = state.source.enabled,
-                    onChoose = state.source.onChooseHostFile,
-                    onCurrent = state.source.onChooseCurrentFrame
-                )
-            }
+            SharedPlateSolveSourceCard(state.source)
             Surface(shape = MaterialTheme.shapes.medium, tonalElevation = 1.dp) {
                 Column(
                     modifier = Modifier.fillMaxWidth().padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    if (state.source.style == PlateSolveSourceStyle.LOCAL_IMAGES) {
-                        Text(stringResource(Res.string.image_desc), style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            state.source.fileName ?: stringResource(Res.string.no_image_selected),
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 12.sp,
-                            modifier = Modifier.testTag("plate-selected-image")
-                        )
-                        state.source.hintText?.takeIf(String::isNotBlank)?.let {
-                            Text(it, color = MaterialTheme.colorScheme.outline, fontSize = 12.sp)
-                        }
-                    }
                     SharedSolveMountHint(
                         coordinates = state.mountCoordinates,
                         useMountHint = state.useMountHint,
@@ -172,29 +131,71 @@ private fun androidx.compose.foundation.layout.ColumnScope.SharedPlateSolveConte
                         enabled = state.optics.enabled,
                         automaticSensor = state.optics.automaticSensor
                     )
-                    if (state.searchRadiusText != null) {
-                        OutlinedTextField(
-                            value = state.searchRadiusText,
-                            onValueChange = actions.onSearchRadiusChange,
-                            label = { Text(stringResource(Res.string.observatory_solve_radius)) },
-                            singleLine = true,
-                            enabled = state.mountHintEditable,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                    if (state.showBlindFallback) {
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                            Text(stringResource(Res.string.observatory_solve_blind), Modifier.weight(1f))
-                            Switch(
-                                checked = state.blindFallback,
-                                onCheckedChange = actions.onBlindFallbackChange,
-                                enabled = state.mountHintEditable
+                    if (state.searchRadiusText != null || state.showBlindFallback) {
+                        val radiusInvalid = state.searchRadiusText != null &&
+                            parsePlateSolveSearchRadiusDeg(state.searchRadiusText) == null
+                        var optionsExpanded by rememberSaveable { mutableStateOf(false) }
+                        val expanded = optionsExpanded || radiusInvalid
+                        val radiusSummary = state.searchRadiusText?.trim()?.takeIf(String::isNotBlank)?.let { "${it}°" }
+                        val blindSummary = if (state.showBlindFallback && state.blindFallback) {
+                            stringResource(Res.string.observatory_solve_blind)
+                        } else null
+                        val summary = listOfNotNull(radiusSummary, blindSummary).joinToString(" · ")
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { optionsExpanded = !expanded }
+                                .padding(vertical = 4.dp)
+                                .testTag("plate-solve-options-toggle"),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    stringResource(Res.string.plate_solve_options),
+                                    style = MaterialTheme.typography.titleSmall
+                                )
+                                if (summary.isNotBlank()) {
+                                    Text(
+                                        summary,
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.outline
+                                    )
+                                }
+                            }
+                            Icon(
+                                if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                contentDescription = null
                             )
+                        }
+                        if (expanded) {
+                            if (state.searchRadiusText != null) {
+                                OutlinedTextField(
+                                    value = state.searchRadiusText,
+                                    onValueChange = actions.onSearchRadiusChange,
+                                    label = { Text(stringResource(Res.string.observatory_solve_radius)) },
+                                    singleLine = true,
+                                    isError = radiusInvalid,
+                                    enabled = state.mountHintEditable,
+                                    modifier = Modifier.fillMaxWidth().testTag("plate-solve-search-radius")
+                                )
+                            }
+                            if (state.showBlindFallback) {
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                                    Text(stringResource(Res.string.observatory_solve_blind), Modifier.weight(1f))
+                                    Switch(
+                                        checked = state.blindFallback,
+                                        onCheckedChange = actions.onBlindFallbackChange,
+                                        enabled = state.mountHintEditable,
+                                        modifier = Modifier.testTag("plate-solve-blind-fallback")
+                                    )
+                                }
+                            }
                         }
                     }
                     SharedSolveRunButton(
                         solving = state.solving,
                         enabled = state.canSolve,
+                        runLabel = state.runLabel,
                         onSolve = actions.onSolve
                     )
                 }
@@ -205,6 +206,7 @@ private fun androidx.compose.foundation.layout.ColumnScope.SharedPlateSolveConte
             if (state.solving) {
                 val onStop = actions.onStop
                 if (onStop != null) {
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
                     OutlinedButton(
                         onClick = onStop,
                         modifier = Modifier.testTag("plate-solve-stop")
@@ -244,7 +246,117 @@ private fun androidx.compose.foundation.layout.ColumnScope.SharedPlateSolveConte
             state.result?.let { result ->
                 SharedSolveResultCard(result, actions.onOpenFraming)
             }
+            state.database?.takeIf { it.installed }?.let { database ->
+                SharedPlateSolveDatabaseCard(database, actions)
+            }
             localSlot?.invoke()
+}
+
+@Composable
+internal fun SharedPlateSolveSourceCard(source: PlateSolveSourceUi) {
+    if (source.hostBacked) {
+        Text(
+            stringResource(Res.string.remote_plate_solve_host_note),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+    Surface(shape = MaterialTheme.shapes.medium, tonalElevation = 1.dp) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                stringResource(Res.string.remote_plate_solve_source),
+                style = MaterialTheme.typography.titleSmall
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (source.supportsCurrentFrame) {
+                    FilterChip(
+                        selected = source.mode == PlateSolveSourceMode.CURRENT_FRAME,
+                        onClick = source.onChooseCurrentFrame,
+                        enabled = source.enabled && source.currentFrameAvailable,
+                        leadingIcon = {
+                            Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                        },
+                        label = {
+                            Text(
+                                stringResource(
+                                    if (source.hostBacked) Res.string.remote_plate_solve_current_host
+                                    else Res.string.plate_source_current_frame
+                                )
+                            )
+                        },
+                        modifier = Modifier.testTag("plate-source-current-frame")
+                    )
+                }
+                FilterChip(
+                    selected = source.mode == PlateSolveSourceMode.LIBRARY_IMAGE &&
+                        !source.fileName.isNullOrBlank(),
+                    onClick = source.onOpenImageLibrary,
+                    enabled = source.enabled,
+                    leadingIcon = {
+                        Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                    },
+                    label = { Text(stringResource(Res.string.plate_image_library)) },
+                    modifier = Modifier.testTag("plate-choose-library")
+                )
+                if (source.supportsDeviceFile) {
+                    FilterChip(
+                        selected = source.mode == PlateSolveSourceMode.DEVICE_FILE &&
+                            !source.fileName.isNullOrBlank(),
+                        onClick = source.onOpenDeviceFile,
+                        enabled = source.enabled,
+                        leadingIcon = {
+                            Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                        },
+                        label = { Text(stringResource(Res.string.plate_image_device)) },
+                        modifier = Modifier.testTag("plate-choose-device")
+                    )
+                }
+            }
+            val selectedText = when (source.mode) {
+                PlateSolveSourceMode.CURRENT_FRAME -> {
+                    val cameraName = source.currentFrameLabel?.takeIf(String::isNotBlank)
+                    when {
+                        cameraName != null -> stringResource(Res.string.plate_source_current_frame_camera, cameraName)
+                        source.hostBacked -> stringResource(Res.string.remote_plate_solve_current_host)
+                        else -> stringResource(Res.string.plate_source_current_frame)
+                    }
+                }
+                PlateSolveSourceMode.LIBRARY_IMAGE, PlateSolveSourceMode.DEVICE_FILE ->
+                    source.fileName ?: stringResource(Res.string.no_image_selected)
+            }
+            Text(
+                selectedText,
+                fontFamily = FontFamily.Monospace,
+                fontSize = 12.sp,
+                modifier = Modifier.testTag("plate-selected-image")
+            )
+            if (source.mode == PlateSolveSourceMode.CURRENT_FRAME) {
+                if (!source.currentFrameAvailable) {
+                    Text(
+                        stringResource(Res.string.plate_source_current_frame_unavailable),
+                        color = MaterialTheme.colorScheme.outline,
+                        fontSize = 12.sp
+                    )
+                } else if (source.fileName.isNullOrBlank()) {
+                    Text(
+                        stringResource(Res.string.plate_source_capture_ready),
+                        color = MaterialTheme.colorScheme.outline,
+                        fontSize = 12.sp
+                    )
+                }
+            }
+            source.hintText?.takeIf(String::isNotBlank)?.let {
+                Text(it, color = MaterialTheme.colorScheme.outline, fontSize = 12.sp)
+            }
+            if (source.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+        }
+    }
 }
 
 @Composable
@@ -361,6 +473,7 @@ internal fun SharedSolveMountHint(
 internal fun SharedSolveRunButton(
     solving: Boolean,
     enabled: Boolean,
+    runLabel: PlateSolveRunLabel = PlateSolveRunLabel.SOLVE,
     onSolve: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -371,7 +484,15 @@ internal fun SharedSolveRunButton(
     ) {
         Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(6.dp))
-        Text(stringResource(if (solving) Res.string.solving else Res.string.solve))
+        Text(
+            stringResource(
+                when {
+                    solving -> Res.string.solving
+                    runLabel == PlateSolveRunLabel.CAPTURE_AND_SOLVE -> Res.string.plate_solve_capture_and_solve
+                    else -> Res.string.solve
+                }
+            )
+        )
     }
 }
 
@@ -380,38 +501,55 @@ internal fun SharedSolveResultCard(
     result: PlateSolveResultUi,
     onOpenFraming: (() -> Unit)? = null
 ) {
+    val isEmptyIdle = result.status.equals("IDLE", true) &&
+        result.matchedStars <= 0 &&
+        result.lines.isEmpty() &&
+        result.elapsedMs == 0L &&
+        result.message.isNullOrBlank()
     ObservatoryCard(
         title = stringResource(Res.string.observatory_solve_result),
         subtitle = result.status
     ) {
-        if (result.status != null) {
-            ObservatoryItemLine(
-                label = stringResource(Res.string.observatory_solve_status),
-                value = listOfNotNull(
-                    result.status,
-                    result.message?.takeIf(String::isNotBlank)
-                ).joinToString(" · "),
-                valueColor = if (result.success) MaterialTheme.colorScheme.primary
-                else MaterialTheme.colorScheme.onSurface
+        if (isEmptyIdle) {
+            Text(
+                stringResource(Res.string.observatory_solve_no_result),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-        }
-        if (result.showMetrics) {
-            if (result.matchedStars <= 0 && result.status.equals("IDLE", true)) {
-                Text(
-                    stringResource(Res.string.observatory_solve_no_result),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+        } else {
+            if (result.status != null) {
+                ObservatoryItemLine(
+                    label = stringResource(Res.string.observatory_solve_status),
+                    value = listOfNotNull(
+                        result.status,
+                        result.message?.takeIf(String::isNotBlank)
+                    ).joinToString(" · "),
+                    valueColor = when {
+                        result.success -> MaterialTheme.colorScheme.primary
+                        result.status.equals("FAILED", true) -> MaterialTheme.colorScheme.error
+                        else -> MaterialTheme.colorScheme.onSurface
+                    }
                 )
             } else {
+                result.message?.takeIf(String::isNotBlank)?.let { message ->
+                    Text(
+                        message,
+                        color = if (result.success) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.titleSmall
+                    )
+                }
+            }
+            val elapsedSecondsText = formatDecimal(result.elapsedMs / 1000.0, 1)
+            if (result.showMetrics) {
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
                     ObservatoryMetric(
                         label = stringResource(Res.string.observatory_solve_stars),
-                        value = result.matchedStars.toString(),
+                        value = if (result.matchedStars > 0) result.matchedStars.toString() else "--",
                         modifier = Modifier.weight(1f)
                     )
                     ObservatoryMetric(
                         label = stringResource(Res.string.observatory_solve_elapsed),
-                        value = "${result.elapsedMs} ms",
+                        value = "$elapsedSecondsText s",
                         modifier = Modifier.weight(1f)
                     )
                     ObservatoryMetric(
@@ -420,22 +558,12 @@ internal fun SharedSolveResultCard(
                         modifier = Modifier.weight(1f)
                     )
                 }
-            }
-        } else {
-            result.message?.let { message ->
+            } else {
                 Text(
-                    message,
-                    color = if (result.success) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.titleSmall
+                    stringResource(Res.string.elapsed_seconds, elapsedSecondsText),
+                    fontSize = 12.sp
                 )
             }
-            Text(
-                stringResource(
-                    Res.string.elapsed_seconds,
-                    formatDecimal(result.elapsedMs / 1000.0, 1)
-                ),
-                fontSize = 12.sp
-            )
         }
         result.lines.forEach { line ->
             when (line.field) {

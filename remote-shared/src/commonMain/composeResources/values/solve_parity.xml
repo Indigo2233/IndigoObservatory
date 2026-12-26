@@ -21,6 +21,13 @@
     <string name="phone_gps_value">Phone GPS: %1$s</string>
     <string name="plate_image_device">Device files</string>
     <string name="plate_solve">Plate solve</string>
+    <string name="plate_solve_capture_and_solve">Capture and solve</string>
+    <string name="plate_solve_options">Solving options</string>
+    <string name="plate_source_capture_ready">A new frame will be captured when solving starts.</string>
+    <string name="plate_source_current_frame">Current frame</string>
+    <string name="plate_source_current_frame_camera">Current frame · %1$s</string>
+    <string name="plate_source_current_frame_unavailable">Connect a camera to capture the current frame.</string>
+    <string name="solved_framing_offline_frame">Solved image</string>
     <string name="polar_abandon_solve_retry">Abandon solve and retry</string>
     <string name="polar_axis_settings">RA motion</string>
     <string name="polar_blind_retry">Blind fallback</string>

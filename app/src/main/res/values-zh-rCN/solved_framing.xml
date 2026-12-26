@@ -2,10 +2,13 @@
 <resources>
     <string name="solved_framing_view">转到星图</string>
     <string name="solved_framing_frame">本次曝光实测框</string>
+    <string name="solved_framing_offline_frame">解析图像实测框</string>
     <string name="solved_framing_camera">拍摄相机</string>
     <string name="solved_framing_field">%1$.2f° × %2$.2f° · 位置角 %3$.1f°</string>
     <string name="solved_framing_repeat">移动架台后，请重新拍摄并解析。</string>
+    <string name="solved_framing_offline_note">仅临时展示该图像的实测视场，不会改写当前构图设置。</string>
     <string name="solved_framing_return_to_preview">返回相机预览</string>
+    <string name="solved_framing_return_to_solve">返回图像解析</string>
     <string name="solved_framing_apply">应用相机和焦距</string>
     <string name="solved_framing_confirm">应用</string>
     <string name="solved_framing_applied">已应用到构图</string>

@@ -545,7 +545,7 @@ fun ObservatoryCapturePage(
     }
     val requestConnect: () -> Unit = platform.onRequestConnect ?: actions.equipment::scanEquipment
     val solveCurrentFrame: () -> Unit = {
-        platform.onSolveCurrentFrame?.invoke() ?: actions.tasks.captureAndSolveCurrentFrame()
+        platform.onSolveCurrentFrame?.invoke() ?: actions.navigation.openPlateSolveCurrentFrame()
     }
     val previewAspectRatio = if (connected && camera.roi.width > 0 && camera.roi.height > 0) {
         if (rotation == 90 || rotation == 270) camera.roi.height.toFloat() / camera.roi.width

@@ -2619,6 +2619,7 @@ class RemoteObservatoryController internal constructor(
     private fun publishPlateSolveOutcome(sequence: Long, outcome: RemotePlateSolveOutcome) {
         if (plateSolve.sequence != sequence) return
         val solved = outcome.result
+        if (solved.success) viewModel.recordPlateSolveResult(solved)
         plateSolve = PlateSolveState(
             sequence = sequence,
             status = if (solved.success) "READY" else "FAILED",

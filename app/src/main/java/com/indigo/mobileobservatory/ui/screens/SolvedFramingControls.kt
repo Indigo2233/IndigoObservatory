@@ -30,6 +30,7 @@ import com.indigo.mobileobservatory.astro.EquatorialCoordinates
 import com.indigo.mobileobservatory.astro.EquatorialEpoch
 import com.indigo.mobileobservatory.astro.FovComputation
 import com.indigo.mobileobservatory.astrometry.SolvedFrameFraming
+import com.indigo.mobileobservatory.astrometry.SolvedFramingSource
 import com.indigo.mobileobservatory.pointing.PhoneBrightStarCatalog
 import com.indigo.mobileobservatory.pointing.SkyDirection
 import com.indigo.mobileobservatory.pointing.SkyPose
@@ -49,23 +50,46 @@ internal fun SolvedFramingControls(
     framing: SolvedFrameFraming,
     opticsApplied: Boolean,
     onApplyOptics: () -> Unit,
-    onReturnToCameraPreview: () -> Unit
+    onReturnToCameraPreview: () -> Unit,
+    onBack: () -> Unit = {}
 ) {
     var confirm by remember(framing) { mutableStateOf(false) }
     val exposureTime = remember(framing.exposureStartedAt) {
         framing.exposureStartedAt?.let { DateFormat.getDateTimeInstance().format(Date.from(it)) }
     }
     val focal = framing.focalLengthMm
+    val isOfflineImage = framing.source == SolvedFramingSource.OFFLINE_IMAGE
     Column(Modifier.testTag("star-map-solved-framing")) {
-        Text(stringResource(R.string.solved_framing_frame), style = MaterialTheme.typography.titleSmall)
+        Text(
+            stringResource(
+                if (isOfflineImage) R.string.solved_framing_offline_frame else R.string.solved_framing_frame
+            ),
+            style = MaterialTheme.typography.titleSmall
+        )
         Text(listOfNotNull(framing.cameraName, exposureTime).joinToString(" · "),
             style = MaterialTheme.typography.bodySmall)
         Text(stringResource(R.string.solved_framing_field, requireNotNull(framing.field.rectWidthDeg),
             requireNotNull(framing.field.rectHeightDeg), framing.positionAngleDeg),
             style = MaterialTheme.typography.bodySmall)
-        Text(stringResource(R.string.solved_framing_repeat), style = MaterialTheme.typography.bodySmall)
+        Text(
+            stringResource(
+                if (isOfflineImage) R.string.solved_framing_offline_note else R.string.solved_framing_repeat
+            ),
+            style = MaterialTheme.typography.bodySmall
+        )
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            TextButton(onClick = onReturnToCameraPreview) { Text(stringResource(R.string.solved_framing_return_to_preview)) }
+            if (isOfflineImage) {
+                TextButton(
+                    onClick = onBack,
+                    modifier = Modifier.testTag("solved-framing-return-to-solve")
+                ) {
+                    Text(stringResource(R.string.solved_framing_return_to_solve))
+                }
+            } else {
+                TextButton(onClick = onReturnToCameraPreview) {
+                    Text(stringResource(R.string.solved_framing_return_to_preview))
+                }
+            }
             if (framing.sensor != null && focal != null) {
                 TextButton(onClick = { confirm = true }, enabled = !opticsApplied,
                     modifier = Modifier.testTag("solved-framing-apply-optics")) {

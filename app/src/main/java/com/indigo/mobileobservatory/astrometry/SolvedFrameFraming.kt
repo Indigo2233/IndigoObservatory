@@ -9,6 +9,8 @@ import com.indigo.mobileobservatory.astro.SensorSpec
 import java.time.Instant
 import kotlin.math.round
 
+enum class SolvedFramingSource { CURRENT_FRAME, OFFLINE_IMAGE }
+
 /** A photographic footprint. It has no authority to report live pointing or target arrival. */
 data class SolvedFrameFraming(
     val anchor: FovSkyAnchor,
@@ -17,7 +19,8 @@ data class SolvedFrameFraming(
     val exposureStartedAt: Instant?,
     val cameraName: String,
     val sensor: SensorSpec?,
-    val focalLengthMm: Double?
+    val focalLengthMm: Double?,
+    val source: SolvedFramingSource = SolvedFramingSource.CURRENT_FRAME
 ) {
     fun updatedPrimaryOptics(configuration: PointingOpticsConfiguration): PointingOpticsConfiguration? {
         val camera = sensor ?: return null
@@ -42,7 +45,12 @@ data class SolvedFrameFraming(
     }
 
     companion object {
-        internal fun fromSolveResult(result: PlateSolveResult, hints: FitsSolveHints, cameraLabel: String): SolvedFrameFraming? {
+        internal fun fromSolveResult(
+            result: PlateSolveResult,
+            hints: FitsSolveHints,
+            cameraLabel: String,
+            source: SolvedFramingSource = SolvedFramingSource.CURRENT_FRAME
+        ): SolvedFrameFraming? {
             if (!result.success) return null
             val wcs = result.imageWcs
             // Prefer the full WCS footprint, including an off-centre reference pixel.
@@ -68,7 +76,7 @@ data class SolvedFrameFraming(
                 FovSkyAnchor(centerRaDeg / 15.0, centerDecDeg, "J2000"),
                 FovComputation(FovInstrumentMode.SENSOR, rectWidthDeg = widthDeg, rectHeightDeg = heightDeg),
                 footprint?.positionAngleDeg ?: result.rotationDeg ?: 0.0,
-                hints.exposureStartedAt, camera, sensor, focal
+                hints.exposureStartedAt, camera, sensor, focal, source
             )
         }
     }

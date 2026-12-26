@@ -639,7 +639,7 @@ internal fun rememberAndroidObservatorySession(
                 searchRadiusDeg: Double?,
                 useMountHint: Boolean
             ) {
-                navigation.openPlateSolve()
+                navigation.openPlateSolveCurrentFrame()
             }
             override fun solveHostFile(
                 fileId: String,

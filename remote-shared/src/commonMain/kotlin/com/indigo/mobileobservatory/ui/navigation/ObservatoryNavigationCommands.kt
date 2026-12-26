@@ -26,6 +26,8 @@ abstract class ObservatoryNavigationCommands : ObservatoryNavigationActions {
     override fun openPointingCalibration() = openRoute(ObservatoryDestination.POINTING_SETUP, null, null)
     override fun openPushTo() = openRoute(ObservatoryDestination.PUSH_TO, null, null)
     override fun openPlateSolve() = openRoute(ObservatoryDestination.PLATE_SOLVE, null, null)
+    override fun openPlateSolveCurrentFrame() =
+        openRoute(ObservatoryDestination.PLATE_SOLVE, null, "current-frame")
     override fun openPlateSolveFile(fileId: String, name: String) =
         openRoute(ObservatoryDestination.PLATE_SOLVE, fileId, "remote-file:$name")
     override fun openPolarSolve() = openRoute(ObservatoryDestination.POLAR_ALIGNMENT, null, null)

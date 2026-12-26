@@ -315,6 +315,7 @@ interface ObservatoryNavigationActions {
     fun openPushTo() {}
     fun openFindWithScope() = openPushTo()
     fun openPlateSolve() {}
+    fun openPlateSolveCurrentFrame() = openPlateSolve()
     fun openPlateSolveFile(fileId: String, name: String) {}
     fun openPolarSolve() {}
     fun openGuide() {}

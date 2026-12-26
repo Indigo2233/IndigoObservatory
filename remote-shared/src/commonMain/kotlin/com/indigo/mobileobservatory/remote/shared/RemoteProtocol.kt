@@ -753,7 +753,8 @@ private fun parsePlateSolve(solve: JsonObject?): RemotePlateSolveInfo {
             binning = hints?.integer("binning") ?: 1,
             fovHeightDeg = hints?.dbl("fovHeightDeg"),
             instrumentName = hints?.nonEmptyString("instrumentName")
-        )
+        ),
+        log = solve?.nonEmptyString("log").orEmpty()
     )
 }
 

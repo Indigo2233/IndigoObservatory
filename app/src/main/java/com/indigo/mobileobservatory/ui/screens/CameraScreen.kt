@@ -34,7 +34,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -66,7 +65,6 @@ import com.indigo.mobileobservatory.ui.model.ObservatorySessionPhase
 import com.indigo.mobileobservatory.ui.viewmodel.CameraDeviceChoice
 import com.indigo.mobileobservatory.ui.viewmodel.CameraViewModel
 import java.io.File
-import kotlinx.coroutines.launch
 
 /**
  * Android local session adapter for [ObservatoryCapturePage].
@@ -88,10 +86,11 @@ internal fun CaptureWorkspaceScreen(
     onCurrentFrameSolve: (File?) -> Unit
 ) {
     val navigation = remember(
-        onPlateSolve, onFindWithScope, onTargets, onSequence, onSolarScan, viewModel
+        onPlateSolve, onFindWithScope, onTargets, onSequence, onSolarScan, onCurrentFrameSolve, viewModel
     ) {
         object : ObservatoryNavigationActions {
             override fun openPlateSolve() = onPlateSolve()
+            override fun openPlateSolveCurrentFrame() = onCurrentFrameSolve(null)
             override fun openTargetLibrary() = onTargets()
             override fun openStarMap() = onFindWithScope()
             override fun openSequence() = onSequence()
@@ -128,7 +127,6 @@ internal fun CaptureWorkspaceScreen(
     val captureForeground = rememberPageForeground()
     val hostActivity = LocalContext.current as? android.app.Activity
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val platePrefs = remember(context) {
         context.applicationContext.getSharedPreferences("mobile_observatory", Context.MODE_PRIVATE)
     }
@@ -136,7 +134,6 @@ internal fun CaptureWorkspaceScreen(
     var capturePanelVisible by remember { mutableStateOf(true) }
     var showFocalLengthDialog by rememberSaveable { mutableStateOf(false) }
     var focalLengthText by rememberSaveable { mutableStateOf("") }
-    var currentFrameSolveBusy by remember { mutableStateOf(false) }
     var currentFrameSolveError by rememberSaveable { mutableStateOf(false) }
 
     ReportObservatoryImmersion(!capturePanelVisible)
@@ -150,7 +147,6 @@ internal fun CaptureWorkspaceScreen(
     }
 
     fun captureCurrentFrameForSolve() {
-        if (currentFrameSolveBusy) return
         if (remoteClient.isRemoteActive && "plate.solve" in remoteClient.capabilities) {
             if (remoteClient.role == RemoteSessionRole.CONTROL && remoteClient.isController) {
                 onCurrentFrameSolve(null)
@@ -159,12 +155,7 @@ internal fun CaptureWorkspaceScreen(
             }
             return
         }
-        currentFrameSolveBusy = true
-        scope.launch {
-            val file = runCatching { viewModel.captureTempFitsForPlateSolve() }.getOrNull()
-            currentFrameSolveBusy = false
-            if (file != null) onCurrentFrameSolve(file) else currentFrameSolveError = true
-        }
+        onCurrentFrameSolve(null)
     }
 
     fun requestCurrentFrameSolve() {
@@ -256,7 +247,6 @@ internal fun CaptureWorkspaceScreen(
         onOpenCfaSettings = viewModel::showCameraCfaSettings,
         onChooseTarget = onTargets,
         onSolveCurrentFrame = ::requestCurrentFrameSolve,
-        solveCurrentFrameBusy = currentFrameSolveBusy,
         onRequestConnect = viewModel::requestConnect,
         onPanelVisibilityChanged = { capturePanelVisible = it },
         dismissPanelOnBack = true,

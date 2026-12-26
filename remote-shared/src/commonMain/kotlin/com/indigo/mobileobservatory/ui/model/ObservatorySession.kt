@@ -463,7 +463,9 @@ data class ObservatorySolveHintsUi(
 /** J2000 exposure footprint, never used as a live pointing or a slew target. */
 data class ObservatoryExposureFrame(
     val raHours: Double, val decDegrees: Double, val widthDeg: Double,
-    val heightDeg: Double, val positionAngleDeg: Double
+    val heightDeg: Double, val positionAngleDeg: Double,
+    val offlineImage: Boolean = false,
+    val sourceLabel: String? = null
 )
 
 data class ObservatoryPlateSolveUi(
@@ -486,7 +488,8 @@ data class ObservatoryPlateSolveUi(
     val imageWidth: Int = 0,
     val imageHeight: Int = 0,
     val hints: ObservatorySolveHintsUi = ObservatorySolveHintsUi(),
-    val sequence: Long = 0L
+    val sequence: Long = 0L,
+    val log: String = ""
 )
 
 data class PolarWorkflowRequest(

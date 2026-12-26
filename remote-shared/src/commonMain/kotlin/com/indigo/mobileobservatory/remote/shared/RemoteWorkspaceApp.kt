@@ -429,21 +429,34 @@ private fun RemoteWorkspaceContent(
 
                                     @Composable
                                     override fun plateSolve(route: ObservatoryResolvedRoute, onBack: () -> Unit) {
+                                        val isCurrentFrame = route.page?.argument == null &&
+                                            route.page?.category == "current-frame"
+                                        val initialName = route.page?.category
+                                            ?.takeUnless { isCurrentFrame }
+                                            ?.removePrefix("remote-file:")
+                                            ?.ifBlank { route.page?.argument }
                                         ObservatoryPlateSolveScreen(
                                             state = session,
                                             actions = actions,
                                             modifier = Modifier.fillMaxSize(),
-                                            initialFileId = route.page?.argument,
-                                            initialFileName = route.page?.category,
+                                            initialFileId = if (isCurrentFrame) null else route.page?.argument,
+                                            initialFileName = initialName,
+                                            initialCurrentFrame = isCurrentFrame,
+                                            autoSolve = isCurrentFrame,
                                             onOpenFrame = navigation::showFraming,
                                         )
                                     }
 
                                     @Composable
                                     override fun solvedFraming(route: ObservatoryResolvedRoute, onBack: () -> Unit) {
+                                        val framingTitle = if (navigation.exposure?.offlineImage == true) {
+                                            Res.string.solved_framing_offline_frame
+                                        } else {
+                                            Res.string.solved_framing_frame
+                                        }
                                         Column(Modifier.fillMaxSize()) {
                                             ObservatorySubpageHeader(
-                                                title = stringResource(Res.string.solved_framing_frame),
+                                                title = stringResource(framingTitle),
                                                 onBack = onBack
                                             )
                                             ObservatoryStarMapScreen(
