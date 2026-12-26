@@ -342,7 +342,6 @@ fun SharedSequenceAdvancedEditor(
                             if (start != null) {
                                 SequenceArea(
                                     title = stringResource(Res.string.sequence_area_start),
-                                    emptyHint = stringResource(Res.string.sequence_area_start_empty),
                                     area = start,
                                     targetArea = false,
                                     depth = 0,
@@ -352,7 +351,6 @@ fun SharedSequenceAdvancedEditor(
                             if (targets != null) {
                                 SequenceArea(
                                     title = stringResource(Res.string.sequence_area_targets),
-                                    emptyHint = stringResource(Res.string.sequence_area_targets_empty),
                                     area = targets,
                                     targetArea = true,
                                     depth = 0,
@@ -362,7 +360,6 @@ fun SharedSequenceAdvancedEditor(
                             if (end != null) {
                                 SequenceArea(
                                     title = stringResource(Res.string.sequence_area_end),
-                                    emptyHint = stringResource(Res.string.sequence_area_end_empty),
                                     area = end,
                                     targetArea = false,
                                     depth = 0,

@@ -30,7 +30,7 @@ kotlin {
             implementation(compose.runtime)
             implementation(compose.foundation)
             implementation(compose.material3)
-            implementation(compose.materialIconsExtended)
+            implementation("org.jetbrains.compose.material:material-icons-core:1.7.3")
             implementation(compose.ui)
             implementation(compose.components.resources)
             implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2")
@@ -73,4 +73,21 @@ compose.resources {
     publicResClass = true
     packageOfResClass = "com.indigo.mobileobservatory.remote.shared.resources"
     generateResClass = always
+}
+
+// Compose Multiplatform's Android asset copy task does not prune files removed
+// from commonMain/composeResources on incremental builds. Remove any stale copy
+// of the Wasm-only font so Android APKs never keep it after a source move.
+tasks.matching {
+    it.name.startsWith("copy") && it.name.endsWith("ComposeResourcesToAndroidAssets")
+}.configureEach {
+    doFirst {
+        outputs.files.files.forEach { outputDir ->
+            if (outputDir.isDirectory) {
+                outputDir.walkTopDown()
+                    .filter { it.isFile && it.name == "noto_sans_sc.otf" }
+                    .forEach { it.delete() }
+            }
+        }
+    }
 }

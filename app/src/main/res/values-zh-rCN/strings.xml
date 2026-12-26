@@ -1106,6 +1106,7 @@
     <string name="update_dialog_title">发现新版本</string>
     <string name="update_new_version">新版本：v%1$s（build %2$d）</string>
     <string name="update_downloading">正在下载… %1$d%%</string>
+    <string name="update_downloading_bytes">正在下载… %1$d%%（%2$s / %3$s）</string>
     <string name="update_download_button">下载并安装</string>
     <string name="update_later_button">稍后</string>
     <string name="update_open_settings_button">打开设置</string>

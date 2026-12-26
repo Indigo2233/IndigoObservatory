@@ -119,4 +119,55 @@ class UpdateManifestParserTest {
 
         assertNull(feed.latest(listOf("https://github.com/releases/update.json", "https://mirror/update.json")))
     }
+
+    @Test
+    fun `parses optional apkSize and ioai-v1 deltaIndex`() {
+        val indexSha = "b".repeat(64)
+        val raw = """
+            {
+              "versionCode": 85,
+              "versionName": "1.2.1",
+              "apkUrl": "https://example.com/app.apk",
+              "sha256": "$sha256",
+              "apkSize": 48123456,
+              "deltaIndex": {
+                "format": "ioai-v1",
+                "encoding": "deflate-base64",
+                "sha256": "$indexSha",
+                "data": "eJzLSM3JyQcAAfAA7w=="
+              }
+            }
+        """.trimIndent()
+
+        val manifest = UpdateManifestParser.parse(raw)
+
+        assertEquals(48123456L, manifest.apkSize)
+        assertEquals("ioai-v1", manifest.deltaIndex?.format)
+        assertEquals("deflate-base64", manifest.deltaIndex?.encoding)
+        assertEquals(indexSha, manifest.deltaIndex?.sha256)
+        assertEquals("eJzLSM3JyQcAAfAA7w==", manifest.deltaIndex?.data)
+    }
+
+    @Test
+    fun `ignores unknown deltaIndex format without rejecting manifest`() {
+        val raw = """
+            {
+              "versionCode": 85,
+              "versionName": "1.2.1",
+              "apkUrl": "https://example.com/app.apk",
+              "sha256": "$sha256",
+              "deltaIndex": {
+                "format": "ioai-v99",
+                "encoding": "deflate-base64",
+                "sha256": "${"c".repeat(64)}",
+                "data": "AAAA"
+              }
+            }
+        """.trimIndent()
+
+        val manifest = UpdateManifestParser.parse(raw)
+
+        assertEquals(85, manifest.versionCode)
+        assertNull(manifest.deltaIndex)
+    }
 }

@@ -23,6 +23,13 @@ the case where the release asset is unavailable. Both must use the same format:
   "versionName": "1.0.8",
   "apkUrl": "https://github.com/Indigo2233/IndigoObservatory/releases/download/v1.0.8/IndigoObservatory_android.apk",
   "sha256": "…64 hex characters…",
+  "apkSize": 48123456,
+  "deltaIndex": {
+    "format": "ioai-v1",
+    "encoding": "deflate-base64",
+    "sha256": "…64 hex characters…",
+    "data": "…base64 raw DEFLATE payload…"
+  },
   "notes": "Release notes shown in the update prompt.",
   "mandatory": false,
   "minSupportedVersionCode": 0
@@ -36,6 +43,26 @@ true, the prompt cannot be dismissed.
 
 A manifest is rejected when `apkUrl` is not HTTPS or the `sha256` field is
 missing or malformed.
+
+`apkSize` and `deltaIndex` are optional fields written by
+`scripts/Write-UpdateManifest.ps1` without changing the four fixed-name GitHub
+Release assets. Older installed builds ignore unknown fields and download the
+full APK from `apkUrl`.
+
+## Incremental and resumable downloads
+
+When `deltaIndex` (`ioai-v1`) is present and the installed `base.apk` is
+readable, `ApkDownloader` calls the Rust `apkDelta.prepare` operation in
+`observatory_domain` to match unchanged ZIP entries by compressed size, CRC-32,
+and SHA-256 prefix, copy matched bytes locally into the `.part` file, and
+coalesce changed spans into bounded HTTP `Range` requests. Progress is saved in
+a companion state file so interrupted transfers resume from the last completed
+byte offset on retry.
+
+If the installed APK cannot be reused, the server ignores `Range` and returns
+`200 OK`, `Content-Range` does not match, or the assembled APK fails SHA-256
+verification, `ApkDownloader` falls back transparently to a full resumable
+download of `apkUrl`.
 
 ## Publishing a release
 

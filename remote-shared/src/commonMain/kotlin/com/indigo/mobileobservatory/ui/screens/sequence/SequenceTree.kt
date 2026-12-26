@@ -19,12 +19,20 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.ArrowDropUp
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.FilterCenterFocus
+import androidx.compose.material.icons.filled.GpsFixed
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
@@ -51,7 +59,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.input.pointer.PointerInputScope
@@ -145,7 +156,6 @@ private val nestColors = listOf(
 @Composable
 internal fun SequenceArea(
     title: String,
-    emptyHint: String,
     area: NinaNode,
     targetArea: Boolean,
     depth: Int,
@@ -167,13 +177,20 @@ internal fun SequenceArea(
                         enabled = actions.enabled
                     ) { Text(stringResource(Res.string.sequence_add_target)) }
                 }
-                TextButton(
+                IconButton(
                     onClick = { actions.onAdd(areaId, SequenceSlot.Item) },
-                    enabled = actions.enabled
-                ) { Text("＋") }
+                    enabled = actions.enabled,
+                    modifier = Modifier.size(32.dp)
+                ) {
+                    Icon(
+                        Icons.Default.Add,
+                        contentDescription = stringResource(Res.string.sequence_add_instruction),
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
         }
-        NodeList(areaId, "Items", area.collectionNodes("Items"), emptyHint, depth, actions)
+        NodeList(areaId, "Items", area.collectionNodes("Items"), depth, actions)
     }
 }
 
@@ -189,17 +206,23 @@ internal fun SequenceGlobalTriggers(root: NinaNode, actions: SequenceTreeActions
                 modifier = Modifier.weight(1f)
             )
             if (rootId != null) {
-                TextButton(
+                IconButton(
                     onClick = { actions.onAdd(rootId, SequenceSlot.Trigger) },
-                    enabled = actions.enabled
-                ) { Text("＋") }
+                    enabled = actions.enabled,
+                    modifier = Modifier.size(32.dp)
+                ) {
+                    Icon(
+                        Icons.Default.Add,
+                        contentDescription = stringResource(Res.string.sequence_add_trigger),
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
         }
         NodeList(
             rootId,
             "Triggers",
             triggers,
-            stringResource(Res.string.sequence_empty_triggers),
             0,
             actions
         )
@@ -225,17 +248,26 @@ private fun SectionBlock(
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(title, style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
-            TextButton(
+            IconButton(
                 onClick = { actions.onAdd(parentId, slot) },
-                enabled = actions.enabled
-            ) { Text("＋") }
+                enabled = actions.enabled,
+                modifier = Modifier.size(32.dp)
+            ) {
+                Icon(
+                    Icons.Default.Add,
+                    contentDescription = if (slot == SequenceSlot.Trigger) {
+                        stringResource(Res.string.sequence_add_trigger)
+                    } else {
+                        stringResource(Res.string.sequence_add_condition)
+                    },
+                    modifier = Modifier.size(18.dp)
+                )
+            }
         }
         NodeList(
             parentId,
             field,
             nodes,
-            if (slot == SequenceSlot.Trigger) stringResource(Res.string.sequence_add_trigger)
-            else stringResource(Res.string.sequence_add_condition),
             0,
             actions
         )
@@ -247,21 +279,19 @@ private fun NodeList(
     parentId: String?,
     field: String,
     nodes: List<NinaNode>,
-    emptyLabel: String?,
     depth: Int,
     actions: SequenceTreeActions
 ) {
     val drag = LocalSequenceDrag.current
-    val armed = drag?.active == true && drag.field == field && drag.hoverParent == parentId && nodes.isEmpty()
+    val acceptsEmptyDrop = drag?.active == true && drag.field == field && nodes.isEmpty()
+    val armed = acceptsEmptyDrop && drag?.hoverParent == parentId
     val highlight = if (armed) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else Color.Transparent
     Column(
         Modifier.fillMaxWidth().dropList(parentId, field, nodes.size).drawBehind { drawRect(highlight) },
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        if (nodes.isEmpty() && !emptyLabel.isNullOrBlank()) {
-            Box(Modifier.fillMaxWidth().height(36.dp), contentAlignment = Alignment.CenterStart) {
-                Text(emptyLabel, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline)
-            }
+        if (acceptsEmptyDrop) {
+            Box(Modifier.fillMaxWidth().height(36.dp))
         }
         nodes.forEachIndexed { index, child ->
             val dragging = drag?.active == true && drag.nodeId == child.id
@@ -296,13 +326,25 @@ private fun NestedSet(node: NinaNode, depth: Int, actions: SequenceTreeActions) 
         InstructionRow(node, "Items", actions, showFields = expanded, showFold = true)
         if (expanded && id != null) {
             SequenceLoopSections(id, node, actions)
-            Text("≡ ${stringResource(Res.string.sequence_instructions)}", style = MaterialTheme.typography.labelLarge)
-            NodeList(id, "Items", node.collectionNodes("Items"), stringResource(Res.string.sequence_empty), depth + 1, actions)
-            TextButton(
-                onClick = { actions.onAdd(id, SequenceSlot.Item) },
-                enabled = actions.enabled,
-                modifier = Modifier.testTag("sequence_add_item_$id")
-            ) { Text(stringResource(Res.string.sequence_add_instruction)) }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "≡ ${stringResource(Res.string.sequence_instructions)}",
+                    style = MaterialTheme.typography.labelLarge,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(
+                    onClick = { actions.onAdd(id, SequenceSlot.Item) },
+                    enabled = actions.enabled,
+                    modifier = Modifier.size(32.dp).testTag("sequence_add_item_$id")
+                ) {
+                    Icon(
+                        Icons.Default.Add,
+                        contentDescription = stringResource(Res.string.sequence_add_instruction),
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+            NodeList(id, "Items", node.collectionNodes("Items"), depth + 1, actions)
         }
     }
 }
@@ -371,15 +413,25 @@ private fun TargetBlock(target: NinaNode, depth: Int, actions: SequenceTreeActio
                     }
                 }
                 SequenceLoopSections(id, target, actions)
-                Text("≡ ${stringResource(Res.string.sequence_instructions)}", style = MaterialTheme.typography.labelLarge)
-                NodeList(id, "Items", target.collectionNodes("Items"), stringResource(Res.string.sequence_empty), depth + 1, actions)
-                Button(
-                    onClick = { actions.onAdd(id, SequenceSlot.Item) },
-                    enabled = actions.enabled,
-                    modifier = Modifier.testTag("sequence_add_item_$id")
-                ) {
-                    Text(stringResource(Res.string.sequence_add_instruction))
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "≡ ${stringResource(Res.string.sequence_instructions)}",
+                        style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(
+                        onClick = { actions.onAdd(id, SequenceSlot.Item) },
+                        enabled = actions.enabled,
+                        modifier = Modifier.size(32.dp).testTag("sequence_add_item_$id")
+                    ) {
+                        Icon(
+                            Icons.Default.Add,
+                            contentDescription = stringResource(Res.string.sequence_add_instruction),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
+                NodeList(id, "Items", target.collectionNodes("Items"), depth + 1, actions)
             }
     }
 }
@@ -447,13 +499,14 @@ private fun InstructionRow(
             if (showFold && id != null) {
                 IconButton(
                     onClick = { actions.onToggleExpanded(id) },
-                    modifier = Modifier.testTag("sequence_fold_$id")
+                    modifier = Modifier.size(32.dp).testTag("sequence_fold_$id")
                 ) {
                     Icon(
                         if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
                         contentDescription = if (actions.chinese) {
                             if (expanded) "收起" else "展开"
-                        } else if (expanded) "Collapse" else "Expand"
+                        } else if (expanded) "Collapse" else "Expand",
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }
@@ -506,16 +559,16 @@ private fun InstructionRow(
             }
             RunStatusIcon(id?.let { actions.nodeStatus[it] }, id == actions.runNodeId)
         }
-        nodeIssues.take(2).forEach {
-            Text(
-                it,
-                color = MaterialTheme.colorScheme.error,
-                style = MaterialTheme.typography.bodySmall,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
         if (expanded) {
+            nodeIssues.take(2).forEach {
+                Text(
+                    it,
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             ActionBar(node, requireNotNull(id), actions)
         }
     }
@@ -525,56 +578,179 @@ private fun InstructionRow(
 @Composable
 private fun ActionBar(node: NinaNode, id: String, actions: SequenceTreeActions) {
     val disabled = sequenceNodeDisabled(node)
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (disabled) {
-            Button(onClick = { actions.onEdit { setSequenceDisabled(it, id, false) } }, enabled = actions.enabled) {
-                Text(stringResource(Res.string.sequence_enable))
-            }
-        } else {
-            TextButton(onClick = { actions.onEdit { setSequenceDisabled(it, id, true) } }, enabled = actions.enabled) {
-                Text(stringResource(Res.string.sequence_disable))
-            }
-        }
-        TextButton(onClick = { actions.onEdit { resetSequenceProgress(it, id) } }, enabled = actions.enabled) {
-            Text(stringResource(Res.string.sequence_reset_progress))
-        }
-        if (node.className == "DeepSkyObjectContainer" && node.intField("MosaicPanelNumber") != null) {
-            TextButton(
-                onClick = { actions.onEdit { enableOnlyMosaicPanel(it, id) } },
-                enabled = actions.enabled
-            ) {
-                Text(stringResource(Res.string.sequence_only_this_panel))
-            }
-        }
-        TextButton(onClick = { actions.onEdit { duplicateSequenceNode(it, id) } }, enabled = actions.enabled) {
-            Text(stringResource(Res.string.sequence_copy))
-        }
-        TextButton(onClick = { actions.onEdit { moveSequenceNode(it, id, true) } }, enabled = actions.enabled) {
-            Text(stringResource(Res.string.sequence_move_up))
-        }
-        TextButton(onClick = { actions.onEdit { moveSequenceNode(it, id, false) } }, enabled = actions.enabled) {
-            Text(stringResource(Res.string.sequence_move_down))
-        }
-        TextButton(onClick = { actions.onEdit { deleteSequenceNode(it, id) } }, enabled = actions.enabled) {
-            Text(stringResource(Res.string.sequence_delete))
-        }
-        if (SequenceCatalog.isSet(node.className) && node.className !in setOf(
-                "SequenceRootContainer",
-                "StartAreaContainer",
-                "TargetAreaContainer",
-                "EndAreaContainer"
+    val iconTint = MaterialTheme.colorScheme.onSurfaceVariant
+    val canSaveTemplate = SequenceCatalog.isSet(node.className) && node.className !in setOf(
+        "SequenceRootContainer",
+        "StartAreaContainer",
+        "TargetAreaContainer",
+        "EndAreaContainer"
+    )
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        if (canSaveTemplate) {
+            ActionIconButton(
+                icon = Icons.Filled.Save,
+                contentDescription = stringResource(Res.string.sequence_save_as_template),
+                enabled = actions.enabled,
+                tint = iconTint,
+                onClick = { actions.onSaveTemplate(id) }
             )
-        ) {
-            TextButton(onClick = { actions.onSaveTemplate(id) }, enabled = actions.enabled) {
-                Text(stringResource(Res.string.sequence_save_as_template))
-            }
         }
         if (node.className == "DeepSkyObjectContainer") {
-            TextButton(onClick = { actions.onSaveTarget(id) }, enabled = actions.enabled) {
-                Text(stringResource(Res.string.sequence_save_as_target))
-            }
+            ActionIconButton(
+                icon = Icons.Filled.GpsFixed,
+                contentDescription = stringResource(Res.string.sequence_save_as_target),
+                enabled = actions.enabled,
+                tint = iconTint,
+                onClick = { actions.onSaveTarget(id) }
+            )
+        }
+        ActionIconButton(
+            icon = PowerToggleIcon,
+            contentDescription = stringResource(
+                if (disabled) Res.string.sequence_enable else Res.string.sequence_disable
+            ),
+            enabled = actions.enabled,
+            tint = if (disabled) MaterialTheme.colorScheme.error else iconTint,
+            onClick = { actions.onEdit { setSequenceDisabled(it, id, !disabled) } }
+        )
+        ActionIconButton(
+            icon = Icons.Filled.DeleteOutline,
+            contentDescription = stringResource(Res.string.sequence_delete),
+            enabled = actions.enabled,
+            tint = iconTint,
+            onClick = { actions.onEdit { deleteSequenceNode(it, id) } }
+        )
+        ActionIconButton(
+            icon = Icons.Default.Refresh,
+            contentDescription = stringResource(Res.string.sequence_reset_progress),
+            enabled = actions.enabled,
+            tint = iconTint,
+            onClick = { actions.onEdit { resetSequenceProgress(it, id) } }
+        )
+        ActionIconButton(
+            icon = DuplicateNodeIcon,
+            contentDescription = stringResource(Res.string.sequence_copy),
+            enabled = actions.enabled,
+            tint = iconTint,
+            onClick = { actions.onEdit { duplicateSequenceNode(it, id) } }
+        )
+        ActionIconButton(
+            icon = Icons.Filled.ArrowDropUp,
+            contentDescription = stringResource(Res.string.sequence_move_up),
+            enabled = actions.enabled,
+            tint = iconTint,
+            onClick = { actions.onEdit { moveSequenceNode(it, id, true) } }
+        )
+        ActionIconButton(
+            icon = Icons.Default.ArrowDropDown,
+            contentDescription = stringResource(Res.string.sequence_move_down),
+            enabled = actions.enabled,
+            tint = iconTint,
+            onClick = { actions.onEdit { moveSequenceNode(it, id, false) } }
+        )
+        if (node.className == "DeepSkyObjectContainer" && node.intField("MosaicPanelNumber") != null) {
+            ActionIconButton(
+                icon = Icons.Filled.FilterCenterFocus,
+                contentDescription = stringResource(Res.string.sequence_only_this_panel),
+                enabled = actions.enabled,
+                tint = iconTint,
+                onClick = { actions.onEdit { enableOnlyMosaicPanel(it, id) } }
+            )
         }
     }
+}
+
+@Composable
+private fun ActionIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    enabled: Boolean,
+    tint: Color,
+    onClick: () -> Unit
+) {
+    IconButton(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = Modifier.size(32.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            modifier = Modifier.size(18.dp),
+            tint = if (enabled) tint else tint.copy(alpha = 0.38f)
+        )
+    }
+}
+
+private val PowerToggleIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "PowerToggle",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        path(fill = SolidColor(Color.Black)) {
+            moveTo(13f, 3f)
+            horizontalLineToRelative(-2f)
+            verticalLineToRelative(10f)
+            horizontalLineToRelative(2f)
+            close()
+            moveTo(17.83f, 5.17f)
+            lineToRelative(-1.42f, 1.42f)
+            curveTo(17.99f, 7.86f, 19f, 9.81f, 19f, 12f)
+            curveToRelative(0f, 3.87f, -3.13f, 7f, -7f, 7f)
+            reflectiveCurveToRelative(-7f, -3.13f, -7f, -7f)
+            curveToRelative(0f, -2.19f, 1.01f, -4.14f, 2.58f, -5.42f)
+            lineTo(6.17f, 5.17f)
+            curveTo(4.23f, 6.82f, 3f, 9.26f, 3f, 12f)
+            curveToRelative(0f, 4.97f, 4.03f, 9f, 9f, 9f)
+            reflectiveCurveToRelative(9f, -4.03f, 9f, -9f)
+            curveToRelative(0f, -2.74f, -1.23f, -5.18f, -3.17f, -6.83f)
+            close()
+        }
+    }.build()
+}
+
+private val DuplicateNodeIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "DuplicateNode",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        path(fill = SolidColor(Color.Black)) {
+            moveTo(16f, 1f)
+            horizontalLineTo(4f)
+            curveToRelative(-1.1f, 0f, -2f, 0.9f, -2f, 2f)
+            verticalLineToRelative(14f)
+            horizontalLineToRelative(2f)
+            verticalLineTo(3f)
+            horizontalLineToRelative(12f)
+            verticalLineTo(1f)
+            close()
+            moveTo(19f, 5f)
+            horizontalLineTo(8f)
+            curveToRelative(-1.1f, 0f, -2f, 0.9f, -2f, 2f)
+            verticalLineToRelative(14f)
+            curveToRelative(0f, 1.1f, 0.9f, 2f, 2f, 2f)
+            horizontalLineToRelative(11f)
+            curveToRelative(1.1f, 0f, 2f, -0.9f, 2f, -2f)
+            verticalLineTo(7f)
+            curveToRelative(0f, -1.1f, -0.9f, -2f, -2f, -2f)
+            close()
+            moveTo(19f, 21f)
+            horizontalLineTo(8f)
+            verticalLineTo(7f)
+            horizontalLineToRelative(11f)
+            verticalLineToRelative(14f)
+            close()
+        }
+    }.build()
 }
 
 @Composable
@@ -600,7 +776,7 @@ private fun DragHandle(
     val currentEdit by androidx.compose.runtime.rememberUpdatedState(onEdit)
     Box(
         Modifier
-            .size(48.dp)
+            .size(width = 28.dp, height = 36.dp)
             .testTag("sequence_drag_${node.id}")
             .onGloballyPositioned { coords.value = it }
             .pointerInput(node.id, field, enabled) {

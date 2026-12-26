@@ -7,6 +7,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.indigo.mobileobservatory.BuildConfig
 import com.indigo.mobileobservatory.R
+import com.indigo.mobileobservatory.update.ApkDownloadProgress
 import com.indigo.mobileobservatory.update.ApkDownloader
 import com.indigo.mobileobservatory.update.ApkVerification
 import com.indigo.mobileobservatory.update.UpdateFeed
@@ -14,6 +15,7 @@ import com.indigo.mobileobservatory.update.UpdateInstaller
 import com.indigo.mobileobservatory.update.UpdateManifest
 import com.indigo.mobileobservatory.util.FileLogger
 import java.io.File
+import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -155,23 +157,30 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
                 context.cacheDir,
                 "$UPDATE_DIR/IndigoObservatory_${manifest.versionCode}.apk"
             )
+            val installedApk = context.applicationInfo?.sourceDir
+                ?.takeIf { it.isNotBlank() }
+                ?.let(::File)
+                ?.takeIf { it.isFile }
             val verification = try {
                 withContext(Dispatchers.IO) {
                     downloader.download(
                         url = manifest.apkUrl,
                         destination = destination,
-                        expectedSha256 = manifest.sha256
-                    ) { fraction ->
-                        _state.update {
-                            it.copy(
-                                progress = fraction,
-                                statusText = context.getString(
-                                    R.string.update_downloading,
-                                    (fraction * 100).toInt()
+                        expectedSha256 = manifest.sha256,
+                        localApk = installedApk,
+                        deltaIndex = manifest.deltaIndex,
+                        onProgressDetail = { detail ->
+                            _state.update {
+                                it.copy(
+                                    progress = detail.fraction,
+                                    statusText = formatDownloadStatus(detail)
                                 )
-                            )
+                            }
+                        },
+                        onLog = { message ->
+                            FileLogger.i(TAG, message)
                         }
-                    }
+                    )
                     UpdateInstaller.verifyApk(context, destination, manifest.versionCode)
                 }
             } catch (cancelled: CancellationException) {
@@ -297,6 +306,29 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
         return System.currentTimeMillis() - lastCheck >= AUTO_CHECK_INTERVAL_MS
     }
 
+    private fun formatDownloadStatus(detail: ApkDownloadProgress): String {
+        val percent = (detail.fraction * 100f).toInt().coerceIn(0, 100)
+        val total = detail.totalDownloadBytes
+        if (total != null && total > 0L) {
+            return context.getString(
+                R.string.update_downloading_bytes,
+                percent,
+                formatSize(detail.downloadedBytes),
+                formatSize(total)
+            )
+        }
+        return context.getString(R.string.update_downloading, percent)
+    }
+
+    private fun formatSize(bytes: Long): String {
+        val clamped = bytes.coerceAtLeast(0L)
+        return if (clamped >= BYTES_PER_MEGABYTE) {
+            String.format(Locale.US, "%.1f MB", clamped / BYTES_PER_MEGABYTE.toDouble())
+        } else {
+            String.format(Locale.US, "%.0f KB", clamped / 1024.0)
+        }
+    }
+
     companion object {
         private const val TAG = "UpdateVM"
         private const val PREFS_NAME = "mobile_observatory"
@@ -304,5 +336,6 @@ class UpdateViewModel(application: Application) : AndroidViewModel(application) 
         private const val PREF_LAST_CHECK = "update_last_check_ms"
         private const val UPDATE_DIR = "updates"
         private const val AUTO_CHECK_INTERVAL_MS = 24L * 60L * 60L * 1000L
+        private const val BYTES_PER_MEGABYTE = 1024L * 1024L
     }
 }
