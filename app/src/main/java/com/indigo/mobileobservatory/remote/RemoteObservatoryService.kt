@@ -13,6 +13,7 @@ import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import android.net.wifi.WifiManager
 import android.os.BatteryManager
 import android.os.Build
 import android.os.IBinder
@@ -21,6 +22,7 @@ import android.os.StatFs
 import android.os.SystemClock
 import com.indigo.mobileobservatory.MainActivity
 import com.indigo.mobileobservatory.R
+import com.indigo.mobileobservatory.remote.hostguard.RemoteHostGuardCoordinator
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -29,7 +31,9 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 internal object RemoteObservatoryRegistry {
     @Volatile private var active: RemoteObservatoryController? = null
@@ -50,9 +54,11 @@ class RemoteObservatoryService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var powerLock: PowerManager.WakeLock? = null
     private var powerLockExpiresAtMs = 0L
+    private var wifiLock: WifiManager.WifiLock? = null
     private var monitorJob: Job? = null
     private var controller: RemoteObservatoryController? = null
     private var started = false
+    private var lastUseHotspot = false
     private var compatibilityAudio: AudioTrack? = null
     private var compatibilityAudioThread: Thread? = null
 
@@ -69,7 +75,8 @@ class RemoteObservatoryService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        if (intent?.action != START) {
+        // Allow sticky system recreation (intent == null) when the in-process session is still alive.
+        if (intent != null && intent.action != START) {
             if (!started) stopSelf()
             return START_NOT_STICKY
         }
@@ -78,17 +85,43 @@ class RemoteObservatoryService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        startHostForeground(notification(session.state.value))
-        if (started && controller === session) return START_NOT_STICKY
+        if (intent != null) {
+            lastUseHotspot = intent.getBooleanExtra(EXTRA_HOTSPOT, false)
+        }
+        val hostGuard = RemoteHostGuardCoordinator.get(applicationContext)
+        val useAntiFreezeAudio = shouldUseAntiFreezeAudio(hostGuard.config.value.antiFreezeAudio)
+
+        startHostForeground(notification(session.state.value), useAntiFreezeAudio)
+        if (started && controller === session) return START_STICKY
         started = true
         controller = session
         acquirePowerLock()
-        startSamsungCompatibilityAudio()
+        acquireWifiLowLatencyLock()
+        if (useAntiFreezeAudio) {
+            startAntiFreezeCompatibilityAudio()
+        }
         monitorJob = scope.launch {
-            session.onServiceStarted(useHotspot = intent.getBooleanExtra(EXTRA_HOTSPOT, false))
+            hostGuard.onHostSessionStarted(
+                wifiLowLatencyLocked = wifiLock?.isHeld == true,
+                antiFreezeAudioActive = compatibilityAudioThread != null
+            )
+            session.onServiceStarted(useHotspot = lastUseHotspot)
             while (isActive) {
                 renewPowerLockIfNeeded()
+                ensureWifiLowLatencyLockHeld()
+                val wantAudio = shouldUseAntiFreezeAudio(hostGuard.config.value.antiFreezeAudio)
+                if (wantAudio && compatibilityAudioThread == null) {
+                    startAntiFreezeCompatibilityAudio()
+                } else if (!wantAudio && compatibilityAudioThread != null) {
+                    stopCompatibilityAudio()
+                }
                 val power = readPowerState()
+                hostGuard.onHostPowerSample(
+                    externalPower = power.externalPower,
+                    batteryPercent = power.batteryPercent,
+                    wifiLowLatencyLocked = wifiLock?.isHeld == true,
+                    antiFreezeAudioActive = compatibilityAudioThread != null
+                )
                 withContext(Dispatchers.Main.immediate) {
                     session.onPowerState(power)
                     val manager = getSystemService(NotificationManager::class.java)
@@ -99,7 +132,7 @@ class RemoteObservatoryService : Service() {
                 delay(POWER_SAMPLE_MS)
             }
         }
-        return START_NOT_STICKY
+        return START_STICKY
     }
 
     override fun onDestroy() {
@@ -108,7 +141,16 @@ class RemoteObservatoryService : Service() {
         monitorJob = null
         scope.cancel()
         releasePowerLock()
+        releaseWifiLowLatencyLock()
         stopCompatibilityAudio()
+        runCatching {
+            val hostGuard = RemoteHostGuardCoordinator.get(applicationContext)
+            runBlocking(Dispatchers.IO) {
+                withTimeoutOrNull(2_500L) {
+                    hostGuard.onHostSessionStopped()
+                }
+            }
+        }
         controller?.onServiceStopped()
         controller = null
         super.onDestroy()
@@ -136,6 +178,41 @@ class RemoteObservatoryService : Service() {
         powerLock?.takeIf(PowerManager.WakeLock::isHeld)?.release()
         powerLock = null
         powerLockExpiresAtMs = 0L
+    }
+
+    /**
+     * Prevents the Wi-Fi radio from entering IEEE 802.11 DTIM power-save sleep during
+     * overnight remote hosting (critical when the display blanks or dims).
+     */
+    private fun acquireWifiLowLatencyLock() {
+        runCatching {
+            val wifi = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                ?: return
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                @Suppress("DEPRECATION")
+                WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            }
+            wifiLock = wifi.createWifiLock(mode, "IndigoObservatory:remote-wifi").also { lock ->
+                lock.setReferenceCounted(false)
+                lock.acquire()
+            }
+        }
+    }
+
+    private fun ensureWifiLowLatencyLockHeld() {
+        if (wifiLock?.isHeld != true) {
+            releaseWifiLowLatencyLock()
+            acquireWifiLowLatencyLock()
+        }
+    }
+
+    private fun releaseWifiLowLatencyLock() {
+        runCatching {
+            wifiLock?.takeIf(WifiManager.WifiLock::isHeld)?.release()
+        }
+        wifiLock = null
     }
 
     private fun readPowerState(): RemotePowerSnapshot {
@@ -178,10 +255,13 @@ class RemoteObservatoryService : Service() {
         ))
     }
 
-    private fun startHostForeground(notification: Notification) {
+    private fun shouldUseAntiFreezeAudio(userEnabled: Boolean): Boolean =
+        userEnabled || Build.MANUFACTURER.equals("samsung", ignoreCase = true)
+
+    private fun startHostForeground(notification: Notification, includeMediaPlayback: Boolean) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             var types = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
-            if (Build.MANUFACTURER.equals("samsung", ignoreCase = true)) {
+            if (includeMediaPlayback) {
                 types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
             }
             startForeground(
@@ -195,14 +275,12 @@ class RemoteObservatoryService : Service() {
     }
 
     /**
-     * One UI can freeze a connected-device FGS during screen-off even after the
-     * user grants battery-optimization exemption. An active silent media stream
-     * is the system's conventional signal that the user authorized continuation.
+     * Aggressive OEM freezers (Samsung Freecess, Xiaomi Millet/PowerKeeper, ColorOS Hans,
+     * OriginOS PEM) can freeze a connected-device FGS during screen-off even with battery
+     * exemption. An active silent 8kHz PCM stream prevents cgroup freeze classification.
      */
-    private fun startSamsungCompatibilityAudio() {
-        if (!Build.MANUFACTURER.equals("samsung", ignoreCase = true) ||
-            compatibilityAudioThread != null
-        ) return
+    private fun startAntiFreezeCompatibilityAudio() {
+        if (compatibilityAudioThread != null) return
         runCatching {
             val sampleRate = 8_000
             val minimum = AudioTrack.getMinBufferSize(
