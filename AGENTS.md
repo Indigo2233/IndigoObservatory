@@ -199,6 +199,37 @@ shared and app JVM tests:
 and
 `.\gradlew.bat :remote-shared:testDebugUnitTest :app:testDebugUnitTest`.
 
+## Pre-commit and CI/CD verification
+
+Before committing and pushing to `main`, check the affected jobs in
+`.github/workflows/android-ci.yml` and `.github/workflows/wasm-web.yml` and run
+the matching local checks.
+
+- When changing shared UI, UI copy, or remote web code under `remote-shared/`
+  or `scripts/remote_web/`, audit `scripts/remote_web/` for affected
+  accessibility labels, button text, and mock host fixtures, build the
+  production Wasm distribution (`:remote-shared:wasmJsBrowserDistribution`),
+  and run the affected strict-CSP browser test scripts locally against Chrome
+  (for example
+  `python -B scripts/remote_web/test_observing_tools.py --chrome ...` or
+  `python -B scripts/remote_web/run_strict_csp_suite.py ...`), along with
+  `python -B scripts/tests/test_verify_remote_web_bundle.py` and
+  `python -B scripts/tests/test_run_strict_csp_suite.py`.
+- When changing Android Kotlin, resources, or UI tests, run
+  `.\gradlew.bat :app:testDebugUnitTest`, and verify
+  `:app:assembleDebugAndroidTest` and `:app:lintDebug` when touching Android
+  tests, manifests, or lint-checked resources.
+- When changing Rust crates under `app/src/main/rust/`, run
+  `cargo fmt -- --check`, `cargo clippy --all-targets -- -D warnings`, and
+  `cargo test` for each modified crate.
+- When changing star map JavaScript files, run
+  `node --test scripts/tests/star-map-position-angle.test.cjs scripts/tests/star-map-interaction.test.cjs`.
+
+After pushing to `main`, and before publishing a GitHub Release, check
+`gh run list` to confirm both `Android CI` and `Wasm Web CI` pass on the pushed
+commit. If a workflow fails, inspect `gh run view <run-id> --log-failed`, fix
+the failure locally, push the fix, and verify the new CI run is green.
+
 ## In-app updates
 
 The application updates from the newest published GitHub Release. Every release

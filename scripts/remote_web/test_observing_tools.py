@@ -105,7 +105,7 @@ def run(check, host, page, work):
 def guide(host, page, work, command):
     click(page, ("Guiding", "导星"))
     click(page, ("Rotate guide preview 90° clockwise", "顺时针旋转导星预览 90°"))
-    command(("Loop exposures", "开始曝光"), "guide.exposure.setRunning", enabled=True)
+    command(("Exposure", "开始曝光"), "guide.exposure.setRunning", enabled=True)
     # Rotate first, then tap near the detected star. Expect exact sensor coordinates,
     # not coordinates in the scaled browser preview or an unsnapped center tap.
     page.wait_for_target(("Stop exposures", "停止曝光"))
@@ -116,7 +116,7 @@ def guide(host, page, work, command):
     image.y += 130 * scale
     command(image, "guide.star.select", x=450, y=200)
     command(("Auto-select", "自动选星"), "guide.star.autoSelect")
-    command(("Start guiding", "开始导星"), "guide.start")
+    command(("Guide", "开始导星"), "guide.start")
     command(("Stop guiding", "停止导星"), "guide.running.set", enabled=False)
     command(("Stop exposures", "停止曝光"), "guide.exposure.setRunning", enabled=False)
     page.screenshot(work / "guide.png")

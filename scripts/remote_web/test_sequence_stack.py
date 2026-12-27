@@ -74,7 +74,7 @@ def run(dist, artifacts, chrome, sequence_only, safety):
             tap("工具", "Tools")
             tap("序列", "Sequence")
             tap("展开顶部", "Show top bar")
-            tap("添加曝光", "Add exposure", scroll=True)
+            tap("+ 添加曝光", "+ Add exposure", scroll=True)
             # Let Host refresh several times. Local edits must survive a normal poll.
             before = host.state.state_poll_count()
             wait_until(lambda: host.state.state_poll_count() >= before + 2, timeout=5,
@@ -114,10 +114,16 @@ def run(dist, artifacts, chrome, sequence_only, safety):
                 polls = host.state.state_poll_count()
                 wait_until(lambda: host.state.state_poll_count() >= polls + 2, timeout=6,
                            description="saved revision acknowledged")
-                tap("添加曝光", "Add exposure", scroll=True)
+                tap("+ 添加曝光", "+ Add exposure", scroll=True)
                 find("保存序列", "Save sequence", scroll=True)
                 with host.state.lock:
-                    host.state.sequence_draft.update(revision=3, title="M31")
+                    updated_targets = [dict(item) for item in host.state.sequence_draft["targets"]]
+                    updated_targets[0]["name"] = "M31"
+                    host.state.sequence_draft.update(
+                        revision=3,
+                        title="M31",
+                        targets=updated_targets,
+                    )
                 page.scroll(640, 450, -1600)
                 time.sleep(0.5)
                 reload_button = ("放弃当前修改并载入主机版本", "Discard local edits and reload")
