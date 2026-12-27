@@ -103,7 +103,11 @@ def guide_details(host, page, work, command):
     click(page, ("Guiding", "导星"))
     # Both the application bar and workbench have Settings. Capture the workbench
     # target before a Compose dialog temporarily replaces the exposed accessibility tree.
+    # Wait for both guide_details.xml (HFR) and guide_workbench.xml (toolbar actions)
+    # resources to finish loading so the horizontal toolbar layout has settled.
     page.wait_for_target(("HFR 1.15",), timeout=10)
+    page.wait_for_target(("Devices", "设备连接"), timeout=10)
+    page.wait_for_target(("Guide", "开始导星"), timeout=10)
     labels = json.dumps(["Settings", "设置"])
     hits = page.evaluate(f"({_SHADOW_SCAN_JS})({labels}, {{exact:true,visibleOnly:true}})")
     settings = max(hits, key=lambda hit: hit["y"])
@@ -112,9 +116,17 @@ def guide_details(host, page, work, command):
     page.wait_for_target(("Star energy profile", "星点能量分布"))
     page.screenshot(work / "profile.png")
     click(page, ("Close", "关闭"))
-    time.sleep(.45)
-    page.click(settings["x"], settings["y"])
-    page.wait_for_target(("Guide settings", "导星设置"))
+    # Compose Wasm may retain closed dialog semantics until the next gesture,
+    # and slower CI runners may still be settling the dismiss transition.
+    for attempt in range(3):
+        time.sleep(.6)
+        page.click(settings["x"], settings["y"])
+        try:
+            page.wait_for_target(("Guide settings", "导星设置"), timeout=8)
+            break
+        except TimeoutError:
+            if attempt == 2:
+                raise
     click(page, ("Algorithms", "算法"))
     command(("Increase Hysteresis", "增大滞后系数"), "guide.filter.set", dec=False, hysteresis=0.14,
             periodSeconds=425, exposureFactor=2.5)
