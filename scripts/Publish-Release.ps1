@@ -56,18 +56,18 @@ try {
 
     if (-not $SkipBuild) {
         Import-LocalReleaseSigning
-        $buildArgs = @("-Release", "-NonCommercial")
-        if ($Clean) { $buildArgs += "-Clean" }
-        if ($SkipLint) { $buildArgs += "-SkipLint" }
+        $buildArgs = @{ Release = $true; NonCommercial = $true }
+        if ($Clean) { $buildArgs["Clean"] = $true }
+        if ($SkipLint) { $buildArgs["SkipLint"] = $true }
         & (Join-Path $root "Build.ps1") @buildArgs
         if ($LASTEXITCODE -ne 0) {
             throw "Build.ps1 failed with exit code $LASTEXITCODE"
         }
     }
 
-    $manifestArgs = @("-Tag", $Tag, "-Repository", $Repository)
+    $manifestArgs = @{ Tag = $Tag; Repository = $Repository }
     if (-not [string]::IsNullOrWhiteSpace($NotesFile)) {
-        $manifestArgs += @("-NotesFile", $NotesFile)
+        $manifestArgs["NotesFile"] = $NotesFile
     }
     & (Join-Path $root "scripts\Write-UpdateManifest.ps1") @manifestArgs
     if ($LASTEXITCODE -ne 0) {
