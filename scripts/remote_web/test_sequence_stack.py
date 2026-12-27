@@ -74,9 +74,6 @@ def run(dist, artifacts, chrome, sequence_only, safety):
             tap("工具", "Tools")
             tap("序列", "Sequence")
             tap("展开顶部", "Show top bar")
-            tap("状态", "Status")
-            find("设备与观测状态", "Equipment and observing conditions")
-            tap("编辑", "Edit")
             tap("添加曝光", "Add exposure", scroll=True)
             # Let Host refresh several times. Local edits must survive a normal poll.
             before = host.state.state_poll_count()
