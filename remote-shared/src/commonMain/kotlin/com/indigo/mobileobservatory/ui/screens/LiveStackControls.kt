@@ -1,6 +1,7 @@
 package com.indigo.mobileobservatory.ui.screens
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -120,16 +121,19 @@ fun LiveStackControls(
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
             when (phase) {
                 LiveStackPhase.EMPTY -> Button(onClick = onStart, enabled = !blocked && !calibrationBusy,
+                    shape = RoundedCornerShape(6.dp),
                     modifier = Modifier.weight(1.35f), contentPadding = PaddingValues(horizontal = 12.dp)) {
                     Icon(Icons.Default.PlayArrow, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp))
                     Text(stringResource(Res.string.stack_start), maxLines = 1)
                 }
                 LiveStackPhase.RUNNING -> Button(onClick = onPause, enabled = enabled,
+                    shape = RoundedCornerShape(6.dp),
                     modifier = Modifier.weight(1.35f), contentPadding = PaddingValues(horizontal = 12.dp)) {
                     Icon(Icons.Default.Pause, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp))
                     Text(stringResource(Res.string.stack_pause), maxLines = 1)
                 }
                 LiveStackPhase.PAUSED -> if (!atCaptureLimit) Button(onClick = onStart, enabled = enabled,
+                    shape = RoundedCornerShape(6.dp),
                     modifier = Modifier.weight(1.35f), contentPadding = PaddingValues(horizontal = 12.dp)) {
                     Icon(Icons.Default.PlayArrow, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp))
                     Text(stringResource(Res.string.stack_resume), maxLines = 1)
@@ -143,6 +147,7 @@ fun LiveStackControls(
             if (phase != LiveStackPhase.EMPTY) OutlinedButton(enabled = enabled, onClick = {
                 if (accepted > 0 || hasResult) confirmReset = true else onReset()
             },
+                shape = RoundedCornerShape(6.dp),
                 modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 10.dp)) {
                 Text(stringResource(Res.string.stack_reset), maxLines = 1)
             }

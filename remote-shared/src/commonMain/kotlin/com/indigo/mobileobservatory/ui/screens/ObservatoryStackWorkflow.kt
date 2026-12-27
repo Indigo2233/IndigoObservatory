@@ -531,19 +531,6 @@ fun SharedStackWorkflowScreen(
                 }
             }
         }
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Spacer(Modifier.weight(1f))
-            IconButton(
-                onClick = { displayedPreview?.let(actions.onOpenFullscreen) },
-                enabled = ui.fullscreenEnabled && displayedPreview != null && !drawRoi,
-                modifier = Modifier.testTag(fullscreenTestTag)
-            ) {
-                Icon(Icons.Default.Fullscreen, stringResource(Res.string.stack_fullscreen_open))
-            }
-        }
         if (drawRoi) {
             Text(
                 stringResource(Res.string.stack_offline_drag_hint),
@@ -552,25 +539,34 @@ fun SharedStackWorkflowScreen(
             )
         }
         val previewPane: @Composable (Modifier) -> Unit = { previewModifier ->
-            SharedStackImage(
-                bitmap = displayedPreview,
-                masks = masks,
-                selecting = drawRoi,
-                modifier = previewModifier.testTag("stack-preview"),
-                onOpenFullscreen = if (ui.fullscreenEnabled && displayedPreview != null && !drawRoi) {
-                    { displayedPreview?.let(actions.onOpenFullscreen) }
-                } else null
-            ) { rectangle ->
-                source?.let { src ->
-                    val x = (rectangle.left * src.width).toInt().coerceIn(0, (src.width - 1).coerceAtLeast(0))
-                    val y = (rectangle.top * src.height).toInt().coerceIn(0, (src.height - 1).coerceAtLeast(0))
-                    drawnRoi = StackPixelRoiUi(
-                        x, y,
-                        (ceil(rectangle.right * src.width).toInt() - x).coerceAtLeast(1),
-                        (ceil(rectangle.bottom * src.height).toInt() - y).coerceAtLeast(1)
-                    )
+            Box(previewModifier) {
+                SharedStackImage(
+                    bitmap = displayedPreview,
+                    masks = masks,
+                    selecting = drawRoi,
+                    modifier = Modifier.fillMaxSize().testTag("stack-preview"),
+                    onOpenFullscreen = if (ui.fullscreenEnabled && displayedPreview != null && !drawRoi) {
+                        { displayedPreview?.let(actions.onOpenFullscreen) }
+                    } else null
+                ) { rectangle ->
+                    source?.let { src ->
+                        val x = (rectangle.left * src.width).toInt().coerceIn(0, (src.width - 1).coerceAtLeast(0))
+                        val y = (rectangle.top * src.height).toInt().coerceIn(0, (src.height - 1).coerceAtLeast(0))
+                        drawnRoi = StackPixelRoiUi(
+                            x, y,
+                            (ceil(rectangle.right * src.width).toInt() - x).coerceAtLeast(1),
+                            (ceil(rectangle.bottom * src.height).toInt() - y).coerceAtLeast(1)
+                        )
+                    }
+                    drawRoi = false
                 }
-                drawRoi = false
+                IconButton(
+                    onClick = { displayedPreview?.let(actions.onOpenFullscreen) },
+                    enabled = ui.fullscreenEnabled && displayedPreview != null && !drawRoi,
+                    modifier = Modifier.align(Alignment.TopEnd).padding(4.dp).testTag(fullscreenTestTag)
+                ) {
+                    Icon(Icons.Default.Fullscreen, stringResource(Res.string.stack_fullscreen_open))
+                }
             }
         }
         val controlsContent: @Composable (Modifier, Boolean) -> Unit = { panelModifier, scrollable ->
