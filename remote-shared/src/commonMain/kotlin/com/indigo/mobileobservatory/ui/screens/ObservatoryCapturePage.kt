@@ -83,6 +83,8 @@ import com.indigo.mobileobservatory.ui.components.ControlPanel
 import com.indigo.mobileobservatory.ui.components.ControlPanelSection
 import com.indigo.mobileobservatory.ui.components.LocalPreviewFocusMeter
 import com.indigo.mobileobservatory.ui.components.ObservatoryActionButton
+import com.indigo.mobileobservatory.ui.components.ObservatoryPrimaryButton
+import com.indigo.mobileobservatory.ui.components.ObservatorySecondaryButton
 import com.indigo.mobileobservatory.ui.components.ObservatoryButtonTone
 import com.indigo.mobileobservatory.ui.components.ObservatoryPopupBackHandler
 import com.indigo.mobileobservatory.ui.components.ObservatoryStatusChip
@@ -1305,10 +1307,10 @@ private fun CameraConnectionContent(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.outline
             )
-            Button(
+            ObservatoryPrimaryButton(
                 onClick = requestConnect,
                 enabled = state.canControl,
-                modifier = Modifier.height(48.dp)
+                modifier = Modifier.height(42.dp)
             ) {
                 Icon(Icons.Default.Usb, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
@@ -1325,9 +1327,9 @@ private fun CameraConnectionContent(
                     )
                 }
             }
-            OutlinedButton(
+            ObservatorySecondaryButton(
                 onClick = actions.navigation::openPlateSolve,
-                modifier = Modifier.height(48.dp)
+                modifier = Modifier.height(42.dp)
             ) {
                 Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))

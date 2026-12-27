@@ -23,6 +23,8 @@ import androidx.compose.ui.unit.dp
 import com.indigo.mobileobservatory.remote.shared.resources.*
 import com.indigo.mobileobservatory.sequence.*
 import com.indigo.mobileobservatory.ui.components.formatDecimal
+import com.indigo.mobileobservatory.ui.components.ObservatoryConsolePanel
+import com.indigo.mobileobservatory.ui.components.ObservatorySecondaryButton
 import com.indigo.mobileobservatory.ui.components.SequenceDropdownField
 import com.indigo.mobileobservatory.ui.components.SequenceEditorDialog
 import com.indigo.mobileobservatory.ui.components.SequenceFormCard
@@ -36,17 +38,42 @@ import org.jetbrains.compose.resources.stringResource
 @Composable
 fun SequenceDisclosure(title: String, summary: String = "", content: @Composable () -> Unit) {
     var expanded by rememberSaveable { mutableStateOf(false) }
-    TextButton(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.weight(1f), horizontalAlignment = Alignment.Start) {
-            Text(title)
-            if (summary.isNotBlank()) {
-                Text(summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    ObservatoryConsolePanel {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { expanded = !expanded }
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f), horizontalAlignment = Alignment.Start) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                if (summary.isNotBlank()) {
+                    Text(
+                        summary,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            Icon(
+                if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                contentDescription = stringResource(if (expanded) Res.string.seq_collapse else Res.string.seq_expand),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+        if (expanded) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                content()
             }
         }
-        Icon(if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-            contentDescription = stringResource(if (expanded) Res.string.seq_collapse else Res.string.seq_expand))
     }
-    if (expanded) content()
 }
 
 @Composable
@@ -65,10 +92,9 @@ fun SimpleEditor(
     var editingRowIndex by remember { mutableStateOf<Int?>(null) }
     var editingRowSnapshot by remember { mutableStateOf<SimpleExposureRow?>(null) }
     var expandedRows by remember { mutableStateOf<Set<Int>>(emptySet()) }
-    Card(
-        modifier = Modifier.fillMaxWidth().testTag("sequence-title").clickable {
-            targetEditorOpen = true
-        }
+    ObservatoryConsolePanel(
+        modifier = Modifier.testTag("sequence-title"),
+        onClick = { targetEditorOpen = true }
     ) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
@@ -87,7 +113,12 @@ fun SimpleEditor(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            Icon(Icons.Default.Edit, contentDescription = stringResource(Res.string.sequence_edit))
+            Icon(
+                Icons.Default.Edit,
+                contentDescription = stringResource(Res.string.sequence_edit),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp)
+            )
         }
     }
     if (targetEditorOpen) {
@@ -176,7 +207,7 @@ fun SimpleEditor(
         horizontalArrangement = Arrangement.End,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        TextButton(
+        ObservatorySecondaryButton(
             onClick = {
                 val base = if (draft.targets.isEmpty()) {
                     listOf(

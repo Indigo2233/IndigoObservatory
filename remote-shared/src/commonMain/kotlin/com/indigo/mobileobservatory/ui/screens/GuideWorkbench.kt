@@ -36,9 +36,10 @@ fun GuideWorkbench(
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val stacked = maxWidth < 480.dp
             val busy = running || calibrating || autoStarting
-            FlowRow(
-                Modifier.fillMaxWidth().padding(horizontal = 4.dp).testTag("guide-toolbar"),
-                horizontalArrangement = Arrangement.SpaceAround,
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp).testTag("guide-toolbar"),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 val button = Modifier.align(Alignment.CenterVertically)
                 ObservatoryBackButton(onBack = onBack, modifier = button)

@@ -61,6 +61,9 @@ import com.indigo.mobileobservatory.sequence.catalog.SequenceIssue
 import com.indigo.mobileobservatory.ui.components.formatDecimal
 import com.indigo.mobileobservatory.ui.components.ObservatoryActionButton
 import com.indigo.mobileobservatory.ui.components.ObservatoryBackButton
+import com.indigo.mobileobservatory.ui.components.ObservatoryPrimaryButton
+import com.indigo.mobileobservatory.ui.components.ObservatorySecondaryButton
+import com.indigo.mobileobservatory.ui.components.ObservatorySegmentedToggle
 import com.indigo.mobileobservatory.ui.components.ObservatorySectionHeader
 import com.indigo.mobileobservatory.ui.components.ObservatorySubpageHeader
 import com.indigo.mobileobservatory.ui.model.ObservatoryAutofocusProgressUi
@@ -696,22 +699,22 @@ private fun ColumnScope.SequenceWorkspaceContent(
             )
             if (active) {
                 if (state.isPaused()) {
-                    Button(
+                    ObservatoryPrimaryButton(
                         onClick = { actions.resume() },
                         enabled = state.canControl && !state.applying && !state.requiresSkip
                     ) { Text(stringResource(Res.string.resume)) }
                 } else {
-                    Button(
+                    ObservatorySecondaryButton(
                         onClick = { actions.pause() },
                         enabled = state.canControl && !state.applying
                     ) { Text(stringResource(Res.string.pause)) }
                 }
-                Button(
+                ObservatorySecondaryButton(
                     onClick = { actions.stop() },
                     enabled = state.canControl
                 ) { Text(stringResource(Res.string.sequence_stop)) }
             } else {
-                Button(
+                ObservatoryPrimaryButton(
                     onClick = { handleStart(false) },
                     enabled = state.canStart && !dirty && canEdit,
                     modifier = Modifier.testTag("sequence_start_plan")
@@ -942,17 +945,16 @@ private fun SequenceModeMenu(
     enabled: Boolean,
     onSelect: (String) -> Unit
 ) {
-    TextButton(
-        onClick = { onSelect(if (advanced) "simple" else "advanced") },
+    ObservatorySegmentedToggle(
+        options = listOf(
+            stringResource(Res.string.sequence_simple),
+            stringResource(Res.string.sequence_advanced)
+        ),
+        selectedIndex = if (advanced) 1 else 0,
+        onSelect = { index -> onSelect(if (index == 1) "advanced" else "simple") },
         enabled = enabled,
         modifier = Modifier.testTag("sequence_mode")
-    ) {
-        Text(
-            stringResource(
-                if (advanced) Res.string.sequence_advanced else Res.string.sequence_simple
-            )
-        )
-    }
+    )
 }
 
 @Composable

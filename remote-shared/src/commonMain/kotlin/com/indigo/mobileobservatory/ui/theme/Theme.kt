@@ -8,31 +8,31 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Color
 
 private val AstroDarkColorScheme = darkColorScheme(
-    primary = Color(0xFF8FA3FF),
-    onPrimary = Color(0xFF001A6E),
-    primaryContainer = Color(0xFF24336E),
-    onPrimaryContainer = Color(0xFFCFD8FF),
-    secondary = Color(0xFFA9C0FF),
-    onSecondary = Color(0xFF002D6E),
-    secondaryContainer = Color(0xFF1D3060),
-    onSecondaryContainer = Color(0xFFD9E2FF),
-    tertiary = Color(0xFFC3A0FF),
-    onTertiary = Color(0xFF3A0093),
-    tertiaryContainer = Color(0xFF3B1E77),
-    onTertiaryContainer = Color(0xFFE4D0FF),
-    error = Color(0xFFFFB4AB),
-    onError = Color(0xFF690005),
-    background = Color(0xFF0B0E14),
-    onBackground = Color(0xFFE6E9EF),
-    surface = Color(0xFF11151C),
-    onSurface = Color(0xFFE6E9EF),
-    surfaceVariant = Color(0xFF1A2029),
-    onSurfaceVariant = Color(0xFFA9B2C0),
-    outline = Color(0xFF6E7887),
-    outlineVariant = Color(0xFF2A313C),
+    primary = Color(0xFF2D6CDF),
+    onPrimary = Color(0xFFEAF2FF),
+    primaryContainer = Color(0xFF132645),
+    onPrimaryContainer = Color(0xFFB8D4FF),
+    secondary = Color(0xFF4A7BB8),
+    onSecondary = Color(0xFFE8F1FC),
+    secondaryContainer = Color(0xFF162840),
+    onSecondaryContainer = Color(0xFFC2DAFA),
+    tertiary = Color(0xFFE0A449),
+    onTertiary = Color(0xFF2B1A00),
+    tertiaryContainer = Color(0xFF3A2910),
+    onTertiaryContainer = Color(0xFFFFE1B3),
+    error = Color(0xFFE85D56),
+    onError = Color(0xFF2E0504),
+    background = Color(0xFF101620),
+    onBackground = Color(0xFFDCE6F2),
+    surface = Color(0xFF161F2D),
+    onSurface = Color(0xFFDCE6F2),
+    surfaceVariant = Color(0xFF1D283A),
+    onSurfaceVariant = Color(0xFF8FA3BC),
+    outline = Color(0xFF4E627D),
+    outlineVariant = Color(0xFF293850),
     inverseSurface = Color(0xFFE3E2E6),
     inverseOnSurface = Color(0xFF303034),
-    inversePrimary = Color(0xFF4A5BB8),
+    inversePrimary = Color(0xFF1F6FEB),
 )
 
 private val AstroRedColorScheme = darkColorScheme(
@@ -72,6 +72,15 @@ fun MobileObservatoryTheme(
     content: @Composable () -> Unit
 ) {
     val effectiveTypography = typography ?: platformObservatoryTypography()
+    val tabularTypography = effectiveTypography.copy(
+        titleMedium = effectiveTypography.titleMedium.copy(fontFeatureSettings = "tnum"),
+        titleSmall = effectiveTypography.titleSmall.copy(fontFeatureSettings = "tnum"),
+        bodyMedium = effectiveTypography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+        bodySmall = effectiveTypography.bodySmall.copy(fontFeatureSettings = "tnum"),
+        labelLarge = effectiveTypography.labelLarge.copy(fontFeatureSettings = "tnum"),
+        labelMedium = effectiveTypography.labelMedium.copy(fontFeatureSettings = "tnum"),
+        labelSmall = effectiveTypography.labelSmall.copy(fontFeatureSettings = "tnum"),
+    )
     CompositionLocalProvider(
         LocalObservatoryColors provides ObservatoryTokens.colors(redNightMode),
         LocalObservatoryDimens provides ObservatoryTokens.dimens,
@@ -79,7 +88,7 @@ fun MobileObservatoryTheme(
     ) {
         MaterialTheme(
             colorScheme = if (redNightMode) AstroRedColorScheme else AstroDarkColorScheme,
-            typography = effectiveTypography,
+            typography = tabularTypography,
             shapes = ObservatoryShapes,
             content = content
         )

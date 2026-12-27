@@ -32,17 +32,17 @@ data class ObservatoryColors(
 @Immutable
 data class ObservatoryDimens(
     val touchTarget: Dp = 48.dp,
-    val controlHeight: Dp = 44.dp,
+    val controlHeight: Dp = 38.dp,
     val headerHeight: Dp = 56.dp,
     val primaryButton: Dp = 56.dp,
     val statusBarHeight: Dp = 40.dp,
     val navBarHeight: Dp = 56.dp,
     val railWidthCompact: Dp = 56.dp,
     val railWidth: Dp = 72.dp,
-    val radiusSmall: Dp = 8.dp,
-    val radiusControl: Dp = 10.dp,
-    val radiusMedium: Dp = 12.dp,
-    val radiusLarge: Dp = 16.dp,
+    val radiusSmall: Dp = 4.dp,
+    val radiusControl: Dp = 6.dp,
+    val radiusMedium: Dp = 8.dp,
+    val radiusLarge: Dp = 10.dp,
     val gapXs: Dp = 4.dp,
     val gapS: Dp = 8.dp,
     val gapM: Dp = 12.dp,
@@ -69,12 +69,12 @@ private val RedNightStatus = ObservatoryStatusColors(
 
 private val DeepSpaceColors = ObservatoryColors(
     status = DeepSpaceStatus,
-    panel = Color(0xFF11151C),
-    card = Color(0xFF1A2029),
-    hairline = Color(0xFF2A313C),
+    panel = Color(0xFF161F2D),
+    card = Color(0xFF1D283A),
+    hairline = Color(0xFF293850),
     scrim = Color(0x99000000),
     onImage = Color(0xFFD9DEE7),
-    readout = Color(0xFFB9C7FF),
+    readout = Color(0xFF8FC4FF),
 )
 
 private val RedNightColors = ObservatoryColors(
@@ -99,9 +99,9 @@ val LocalObservatoryDimens = staticCompositionLocalOf { ObservatoryDimens() }
 val LocalRedNightMode = staticCompositionLocalOf { false }
 
 val ObservatoryShapes = Shapes(
-    extraSmall = RoundedCornerShape(8.dp),
-    small = RoundedCornerShape(10.dp),
-    medium = RoundedCornerShape(12.dp),
-    large = RoundedCornerShape(16.dp),
-    extraLarge = RoundedCornerShape(20.dp)
+    extraSmall = RoundedCornerShape(4.dp),
+    small = RoundedCornerShape(6.dp),
+    medium = RoundedCornerShape(8.dp),
+    large = RoundedCornerShape(10.dp),
+    extraLarge = RoundedCornerShape(12.dp)
 )
