@@ -8,14 +8,14 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Color
 
 private val AstroDarkColorScheme = darkColorScheme(
-    primary = Color(0xFF2D6CDF),
-    onPrimary = Color(0xFFEAF2FF),
-    primaryContainer = Color(0xFF132645),
-    onPrimaryContainer = Color(0xFFB8D4FF),
-    secondary = Color(0xFF4A7BB8),
-    onSecondary = Color(0xFFE8F1FC),
-    secondaryContainer = Color(0xFF162840),
-    onSecondaryContainer = Color(0xFFC2DAFA),
+    primary = Color(0xFF1F4E9E),
+    onPrimary = Color(0xFFE6EEFA),
+    primaryContainer = Color(0xFF11223D),
+    onPrimaryContainer = Color(0xFFA8C4E8),
+    secondary = Color(0xFF3A6296),
+    onSecondary = Color(0xFFE4ECF7),
+    secondaryContainer = Color(0xFF14243B),
+    onSecondaryContainer = Color(0xFFB3CAE6),
     tertiary = Color(0xFFE0A449),
     onTertiary = Color(0xFF2B1A00),
     tertiaryContainer = Color(0xFF3A2910),

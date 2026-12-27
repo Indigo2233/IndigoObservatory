@@ -74,7 +74,7 @@ private val DeepSpaceColors = ObservatoryColors(
     hairline = Color(0xFF293850),
     scrim = Color(0x99000000),
     onImage = Color(0xFFD9DEE7),
-    readout = Color(0xFF8FC4FF),
+    readout = Color(0xFF7CA4D8),
 )
 
 private val RedNightColors = ObservatoryColors(
