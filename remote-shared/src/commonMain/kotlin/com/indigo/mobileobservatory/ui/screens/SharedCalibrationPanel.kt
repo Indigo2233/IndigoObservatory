@@ -15,6 +15,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.indigo.mobileobservatory.remote.shared.resources.*
+import com.indigo.mobileobservatory.ui.components.ObservatorySecondaryButton
 import com.indigo.mobileobservatory.stacking.*
 import com.indigo.mobileobservatory.ui.components.NoticeTone
 import com.indigo.mobileobservatory.ui.components.ObservatoryNotice
@@ -22,7 +23,7 @@ import org.jetbrains.compose.resources.stringResource
 
 @Composable
 fun CalibrationEntry(selected: Set<CalibrationType>, onOpen: () -> Unit) {
-    OutlinedButton(onClick = onOpen, modifier = Modifier.fillMaxWidth().testTag("stack-calibration-open")) {
+    ObservatorySecondaryButton(onClick = onOpen, modifier = Modifier.fillMaxWidth().testTag("stack-calibration-open")) {
         val labels = CalibrationType.values().filter { it in selected }.map { calibrationShortLabel(it) }
         Text(stringResource(Res.string.stack_cal_entry, labels.joinToString(" + ").ifEmpty { stringResource(Res.string.stack_cal_none) }))
     }

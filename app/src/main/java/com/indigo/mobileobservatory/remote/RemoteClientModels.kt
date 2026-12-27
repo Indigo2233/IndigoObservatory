@@ -500,7 +500,10 @@ data class RemoteSequenceTargetTelemetry(
     val mosaicTraversal: String? = null,
     val mosaicStartCorner: String? = null,
     val mosaicCenterRaHours: Double? = null,
-    val mosaicCenterDecDeg: Double? = null
+    val mosaicCenterDecDeg: Double? = null,
+    val rows: List<RemoteSequenceRowTelemetry> = emptyList(),
+    val loopExposures: Boolean = false,
+    val loopCount: Int = 1
 )
 
 data class RemoteSequenceTelemetry(

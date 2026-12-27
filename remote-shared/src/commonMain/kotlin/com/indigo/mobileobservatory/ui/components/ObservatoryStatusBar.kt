@@ -160,7 +160,7 @@ private fun StatusPill(
 
     Surface(
         color = surfaceColor,
-        shape = RoundedCornerShape(50),
+        shape = RoundedCornerShape(6.dp),
         modifier = Modifier
             .height(32.dp)
             .then(

@@ -39,6 +39,9 @@
     <string name="sequence_interrupted">上次序列已中断。已保存的图像和拍摄计划可供查看。请核对剩余曝光，再开始新的拍摄。</string>
     <string name="sequence_mosaic_panel_coordinates">第 %1$d 行 · 第 %2$d 列 · 赤经 %3$s h · 赤纬 %4$s°</string>
     <string name="sequence_mosaic_panel_summary">马赛克面板：已启用 %1$d/%2$d</string>
+    <string name="sequence_targets_summary">目标列表：已启用 %1$d/%2$d</string>
+    <string name="sequence_mode_sequential">顺序拍摄</string>
+    <string name="sequence_mode_rotate">通道轮拍</string>
     <string name="sequence_move_down">下移</string>
     <string name="sequence_move_up">上移</string>
     <string name="sequence_offset">偏置</string>

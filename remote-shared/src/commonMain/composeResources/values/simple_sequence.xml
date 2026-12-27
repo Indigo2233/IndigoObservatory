@@ -39,6 +39,9 @@
     <string name="sequence_interrupted">The previous sequence was interrupted. Saved frames and the plan are available. Edit the remaining exposures before starting a new run.</string>
     <string name="sequence_mosaic_panel_coordinates">Row %1$d · column %2$d · RA %3$s h · Dec %4$s°</string>
     <string name="sequence_mosaic_panel_summary">Mosaic panels: %1$d/%2$d enabled</string>
+    <string name="sequence_targets_summary">Targets: %1$d/%2$d enabled</string>
+    <string name="sequence_mode_sequential">Sequential</string>
+    <string name="sequence_mode_rotate">Loop</string>
     <string name="sequence_move_down">Down</string>
     <string name="sequence_move_up">Up</string>
     <string name="sequence_offset">Offset</string>

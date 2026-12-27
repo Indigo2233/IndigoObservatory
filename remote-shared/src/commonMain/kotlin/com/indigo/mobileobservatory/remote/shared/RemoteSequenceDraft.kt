@@ -67,7 +67,10 @@ private fun decodeTarget(target: JsonObject) = SimpleSequenceTarget(
     mosaicTraversal = target.str("mosaicTraversal"),
     mosaicStartCorner = target.str("mosaicStartCorner"),
     mosaicCenterRaHours = target.dbl("mosaicCenterRaHours"),
-    mosaicCenterDecDeg = target.dbl("mosaicCenterDecDeg")
+    mosaicCenterDecDeg = target.dbl("mosaicCenterDecDeg"),
+    rows = target.arr("rows").orEmpty().map { decodeRow(requireNotNull(it as? JsonObject)) },
+    loopExposures = target.bool("loopExposures") ?: false,
+    loopCount = (target.integer("loopCount") ?: 1).coerceAtLeast(1)
 )
 
 internal fun encodeSimpleDraft(draft: SimpleSequenceDraft, expectedRevision: Int? = null): JsonObject = buildJsonObject {
@@ -130,4 +133,7 @@ private fun encodeTarget(target: SimpleSequenceTarget) = buildJsonObject {
     target.mosaicStartCorner?.let { put("mosaicStartCorner", it) }
     target.mosaicCenterRaHours?.let { put("mosaicCenterRaHours", it) }
     target.mosaicCenterDecDeg?.let { put("mosaicCenterDecDeg", it) }
+    if (target.rows.isNotEmpty()) put("rows", JsonArray(target.rows.map(::encodeRow)))
+    if (target.loopExposures) put("loopExposures", true)
+    if (target.loopCount != 1) put("loopCount", target.loopCount)
 }

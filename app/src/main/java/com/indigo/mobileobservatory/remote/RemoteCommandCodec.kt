@@ -400,7 +400,10 @@ data class RemoteSequenceTargetSpec(
     val mosaicTraversal: String? = null,
     val mosaicStartCorner: String? = null,
     val mosaicCenterRaHours: Double? = null,
-    val mosaicCenterDecDeg: Double? = null
+    val mosaicCenterDecDeg: Double? = null,
+    val rows: List<RemoteSequenceRowSpec> = emptyList(),
+    val loopExposures: Boolean = false,
+    val loopCount: Int = 1
 )
 
 internal class RemoteCommandException(message: String) : IllegalArgumentException(message)
@@ -1321,6 +1324,20 @@ internal object RemoteCommandCodec {
                     .put("mosaicStartCorner", target.mosaicStartCorner ?: JSONObject.NULL)
                     .put("mosaicCenterRaHours", target.mosaicCenterRaHours ?: JSONObject.NULL)
                     .put("mosaicCenterDecDeg", target.mosaicCenterDecDeg ?: JSONObject.NULL)
+                    .put("rows", org.json.JSONArray(target.rows.map { row ->
+                        JSONObject()
+                            .put("exposureSeconds", row.exposureSeconds)
+                            .put("gain", row.gain)
+                            .put("count", row.count)
+                            .put("filterName", row.filterName ?: JSONObject.NULL)
+                            .put("offset", row.offset)
+                            .put("binX", row.binX)
+                            .put("binY", row.binY)
+                            .put("imageType", row.imageType)
+                            .put("enabled", row.enabled)
+                    }))
+                    .put("loopExposures", target.loopExposures)
+                    .put("loopCount", target.loopCount)
             }))
             .put("fullDraft", command.fullDraft)
             .putOpt("expectedRevision", command.expectedRevision)
@@ -1965,7 +1982,10 @@ internal object RemoteCommandCodec {
                 mosaicTraversal = target.requireOptionalString("mosaicTraversal", 200),
                 mosaicStartCorner = target.requireOptionalString("mosaicStartCorner", 200),
                 mosaicCenterRaHours = target.requireOptionalDouble("mosaicCenterRaHours", 0.0, 24.0),
-                mosaicCenterDecDeg = target.requireOptionalDouble("mosaicCenterDecDeg", -90.0, 90.0)
+                mosaicCenterDecDeg = target.requireOptionalDouble("mosaicCenterDecDeg", -90.0, 90.0),
+                rows = parseSequenceRows(target.optJSONArray("rows")),
+                loopExposures = target.optBoolean("loopExposures", false),
+                loopCount = (target.requireOptionalInt("loopCount", 1, 10_000) ?: 1)
             )
         }
     }

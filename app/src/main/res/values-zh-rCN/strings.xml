@@ -251,7 +251,7 @@
     <!-- SettingsScreen -->
     <string name="settings">设置</string>
     <string name="save_location">存储位置</string>
-    <string name="save_location_desc">应用目录 Android/data/%1$s/files/\n录制文件按格式保存在 recordings/ 下。\n单张照片保存在 captures/ 下。\nMP4 图库副本保存在 Movies/MobileObservatory/。</string>
+    <string name="save_location_desc">Android/data/%1$s/files/（录像与照片目录）</string>
     <string name="debug">调试</string>
     <string name="export_log">导出日志</string>
     <string name="clear_log">清除日志</string>

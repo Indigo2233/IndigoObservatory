@@ -22,10 +22,32 @@ data class AutofocusRun(
 
 fun SimpleSequenceDraft.effectiveTargets(): List<SimpleSequenceTarget> =
     targets.ifEmpty {
-        listOf(SimpleSequenceTarget(title, raHours, decDegrees, positionAngleDeg))
+        listOf(SimpleSequenceTarget(title, raHours, decDegrees, positionAngleDeg, rows = rows))
     }
 
+fun SimpleSequenceDraft.effectiveRowsFor(target: SimpleSequenceTarget): List<SimpleExposureRow> =
+    target.rows.ifEmpty { rows }
+
 fun SimpleSequenceDraft.plannedFrames(): Int {
-    val framesPerTarget = rows.filter { it.enabled }.sumOf { it.count.coerceAtLeast(0) }
-    return framesPerTarget * effectiveTargets().count { it.enabled }
+    return effectiveTargets()
+        .filter { it.enabled }
+        .sumOf { target ->
+            val perPass = effectiveRowsFor(target).filter { it.enabled }.sumOf { it.count.coerceAtLeast(0) }
+            val multiplier = if (target.loopExposures) target.loopCount.coerceAtLeast(1) else 1
+            perPass * multiplier
+        }
+}
+
+fun SimpleSequenceDraft.overviewLines(): String {
+    val enabledTargets = effectiveTargets().filter { it.enabled }
+    val multi = enabledTargets.size > 1
+    return enabledTargets.mapNotNull { target ->
+        val targetRows = effectiveRowsFor(target).filter { it.enabled }
+        if (targetRows.isEmpty()) return@mapNotNull null
+        val loopSuffix = if (target.loopExposures) " (${target.loopCount.coerceAtLeast(1)}×)" else ""
+        val header = if (multi || target.loopExposures) "${target.name.ifBlank { "Target" }}$loopSuffix\n" else ""
+        header + targetRows.joinToString("\n") { row ->
+            listOfNotNull(row.filterName, "${row.count} × ${row.exposureSeconds} s").joinToString(" · ")
+        }
+    }.joinToString("\n")
 }

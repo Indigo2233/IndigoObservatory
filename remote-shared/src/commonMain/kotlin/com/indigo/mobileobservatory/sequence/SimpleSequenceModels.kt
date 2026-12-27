@@ -28,7 +28,10 @@ data class SimpleSequenceTarget(
     val mosaicTraversal: String? = null,
     val mosaicStartCorner: String? = null,
     val mosaicCenterRaHours: Double? = null,
-    val mosaicCenterDecDeg: Double? = null
+    val mosaicCenterDecDeg: Double? = null,
+    val rows: List<SimpleExposureRow> = emptyList(),
+    val loopExposures: Boolean = false,
+    val loopCount: Int = 1
 )
 
 data class SimpleSequenceDraft(

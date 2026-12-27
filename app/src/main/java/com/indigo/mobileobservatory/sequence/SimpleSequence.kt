@@ -149,7 +149,26 @@ private fun deepSkyTarget(
             }
             if (draft.guideBefore) add(bareInstruction(ids, "NINA.Sequencer.SequenceItem.Guider.StartGuiding"))
         }
-        addAll(draft.rows.map { row -> exposureLoop(ids, row) })
+        val targetRows = draft.effectiveRowsFor(sequenceTarget)
+        if (sequenceTarget.loopExposures) {
+            val rounds = sequenceTarget.loopCount.coerceAtLeast(1)
+            val rotateContainer = container(
+                ids,
+                "NINA.Sequencer.Container.SequentialContainer",
+                "Loop"
+            )
+            val loopCond = loopCondition(ids, rounds)
+            loopCond.fields["Parent"] = NinaValue.Ref(checkNotNull(rotateContainer.id))
+            rotateContainer.fields["Conditions"] = itemCollection(
+                ids,
+                "NINA.Sequencer.Conditions.ISequenceCondition, NINA.Sequencer",
+                listOf(loopCond)
+            )
+            attachChildren(rotateContainer, targetRows.map { row -> exposureLoop(ids, row) })
+            add(rotateContainer)
+        } else {
+            addAll(targetRows.map { row -> exposureLoop(ids, row) })
+        }
     }
     attachChildren(target, steps)
     return target
@@ -408,6 +427,7 @@ private fun parseSimpleSequenceFromNina(root: NinaNode): SimpleSequenceDraft? {
         val ra = dsoRaHours(container) ?: return@mapNotNull null
         val dec = dsoDecDegrees(container) ?: return@mapNotNull null
         val name = dsoTargetName(container) ?: container.textField("Name") ?: return@mapNotNull null
+        val (targetRows, isLoop, rounds) = parseTargetExposures(container)
         SimpleSequenceTarget(
             name = name,
             raHours = ra,
@@ -424,14 +444,17 @@ private fun parseSimpleSequenceFromNina(root: NinaNode): SimpleSequenceDraft? {
             mosaicTraversal = container.textField("MosaicTraversal"),
             mosaicStartCorner = container.textField("MosaicStartCorner"),
             mosaicCenterRaHours = container.doubleField("MosaicCenterRaHours"),
-            mosaicCenterDecDeg = container.doubleField("MosaicCenterDecDeg")
+            mosaicCenterDecDeg = container.doubleField("MosaicCenterDecDeg"),
+            rows = targetRows,
+            loopExposures = isLoop,
+            loopCount = rounds
         )
     }
     if (parsedTargets.isEmpty()) return null
 
     val primaryContainer = targetContainers.first()
     val primaryTarget = parsedTargets.first()
-    val rows = primaryContainer.childItems().mapNotNull(::parseSimpleExposureRow)
+    val rows = primaryTarget.rows
     if (rows.isEmpty()) return null
 
     val startItems = startArea?.childItems().orEmpty()
@@ -465,7 +488,7 @@ private fun parseSimpleSequenceFromNina(root: NinaNode): SimpleSequenceDraft? {
     val endCloseCover = endItems.any { it.className == "CloseCover" }
 
     val hasExplicitMultiTargets = parsedTargets.size > 1 ||
-        parsedTargets.any { it.panelNumber != null || !it.enabled }
+        parsedTargets.any { it.panelNumber != null || !it.enabled || it.loopExposures }
     val title = root.textField("Name")?.takeIf { it.isNotBlank() } ?: primaryTarget.name
     return SimpleSequenceDraft(
         title = title,
@@ -489,6 +512,27 @@ private fun parseSimpleSequenceFromNina(root: NinaNode): SimpleSequenceDraft? {
         targets = if (hasExplicitMultiTargets) parsedTargets else emptyList(),
         respectSiteHorizon = respectSiteHorizon
     )
+}
+
+private fun parseTargetExposures(container: NinaNode): Triple<List<SimpleExposureRow>, Boolean, Int> {
+    val children = container.childItems()
+    val rotateBlock = children.firstOrNull { node ->
+        if (node.className != "SequentialContainer") return@firstOrNull false
+        val hasLoop = node.collectionNodes("Conditions").any { it.className == "LoopCondition" }
+        hasLoop && node.childItems().any { parseSimpleExposureRow(it) != null }
+    }
+    if (rotateBlock != null) {
+        val loopCond = rotateBlock.collectionNodes("Conditions")
+            .firstOrNull { it.className == "LoopCondition" }
+        val rounds = (loopCond?.let { expressionNumber(it, "Iterations") } ?: 1.0)
+            .toInt().coerceAtLeast(1)
+        val innerRows = rotateBlock.childItems().mapNotNull(::parseSimpleExposureRow)
+        if (innerRows.isNotEmpty()) {
+            return Triple(innerRows, true, rounds)
+        }
+    }
+    val directRows = children.mapNotNull(::parseSimpleExposureRow)
+    return Triple(directRows, false, 1)
 }
 
 private fun parseSimpleExposureRow(loop: NinaNode): SimpleExposureRow? {

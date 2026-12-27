@@ -651,7 +651,7 @@ class SequenceRuntime(
             return
         }
         if (running() || (_state.value.phase == SequencePhase.Interrupted && !confirmRestart)) return
-        val trackDispatch = _mode.value == SequenceEditorMode.Simple && _draft.value.targets.isEmpty()
+        val trackDispatch = _mode.value == SequenceEditorMode.Simple && _draft.value.effectiveTargets().size == 1
         _remainingDraft.value = null
         _unconfirmedExposure.value = false
         val root = currentDocument()

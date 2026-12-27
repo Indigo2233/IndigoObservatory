@@ -168,7 +168,7 @@ fun ObservatoryStatusChip(
     Surface(
         modifier = modifier,
         color = color.copy(alpha = 0.14f),
-        shape = RoundedCornerShape(999.dp),
+        shape = RoundedCornerShape(6.dp),
         border = BorderStroke(1.dp, color.copy(alpha = 0.45f))
     ) {
         Text(

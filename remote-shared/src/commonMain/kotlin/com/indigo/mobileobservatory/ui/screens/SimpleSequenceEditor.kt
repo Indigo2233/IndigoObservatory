@@ -2,29 +2,40 @@
 
 package com.indigo.mobileobservatory.ui.screens
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import com.indigo.mobileobservatory.remote.shared.resources.*
 import com.indigo.mobileobservatory.sequence.*
 import com.indigo.mobileobservatory.ui.components.formatDecimal
 import com.indigo.mobileobservatory.ui.components.ObservatoryConsolePanel
+import com.indigo.mobileobservatory.ui.components.ObservatoryIconButton
 import com.indigo.mobileobservatory.ui.components.ObservatorySecondaryButton
+import com.indigo.mobileobservatory.ui.components.ObservatorySegmentedToggle
 import com.indigo.mobileobservatory.ui.components.SequenceDropdownField
 import com.indigo.mobileobservatory.ui.components.SequenceEditorDialog
 import com.indigo.mobileobservatory.ui.components.SequenceFormCard
@@ -89,12 +100,143 @@ fun SimpleEditor(
 ) {
     var targetEditorOpen by remember { mutableStateOf(false) }
     var editingMultiTargetIndex by remember { mutableStateOf<Int?>(null) }
+    var selectedTargetIndex by rememberSaveable { mutableStateOf(0) }
     var editingRowIndex by remember { mutableStateOf<Int?>(null) }
     var editingRowSnapshot by remember { mutableStateOf<SimpleExposureRow?>(null) }
     var expandedRows by remember { mutableStateOf<Set<Int>>(emptySet()) }
+
+    val targets = draft.effectiveTargets()
+    val safeIndex = selectedTargetIndex.coerceIn(0, targets.lastIndex.coerceAtLeast(0))
+    val currentTarget = targets[safeIndex]
+    val activeRows = draft.effectiveRowsFor(currentTarget)
+
+    fun updateTargetAt(idx: Int, transform: (SimpleSequenceTarget) -> SimpleSequenceTarget) {
+        if (draft.targets.isEmpty()) {
+            val next = transform(currentTarget)
+            val updatedTargets = if (next.loopExposures || !next.enabled) listOf(next) else emptyList()
+            onChange(
+                draft.copy(
+                    title = next.name,
+                    raHours = next.raHours,
+                    decDegrees = next.decDegrees,
+                    positionAngleDeg = next.positionAngleDeg,
+                    rows = next.rows.ifEmpty { draft.rows },
+                    targets = updatedTargets
+                )
+            )
+        } else {
+            val nextTargets = draft.targets.mapIndexed { i, t -> if (i == idx) transform(t) else t }
+            val primary = nextTargets.first()
+            onChange(
+                draft.copy(
+                    title = primary.name,
+                    raHours = primary.raHours,
+                    decDegrees = primary.decDegrees,
+                    positionAngleDeg = primary.positionAngleDeg,
+                    rows = primary.rows.ifEmpty { draft.rows },
+                    targets = nextTargets
+                )
+            )
+        }
+    }
+
+    fun updateActiveRows(nextRows: List<SimpleExposureRow>) {
+        if (draft.targets.isEmpty()) {
+            onChange(draft.copy(rows = nextRows))
+        } else {
+            updateTargetAt(safeIndex) { it.copy(rows = nextRows) }
+        }
+    }
+
+    // N.I.N.A.-style horizontal top target tab strip: [ Target 1 ] [ Target 2 ] [ + ]
+    Row(
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        targets.forEachIndexed { index, target ->
+            val selected = index == safeIndex
+            val tabShape = RoundedCornerShape(6.dp)
+            Box(
+                modifier = Modifier
+                    .clip(tabShape)
+                    .background(
+                        if (selected) MaterialTheme.colorScheme.primaryContainer
+                        else MaterialTheme.colorScheme.surface
+                    )
+                    .border(
+                        1.dp,
+                        if (selected) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.outlineVariant,
+                        tabShape
+                    )
+                    .clickable {
+                        selectedTargetIndex = index
+                        expandedRows = emptySet()
+                        editingRowIndex = null
+                    }
+                    .padding(horizontal = 12.dp, vertical = 7.dp)
+            ) {
+                Text(
+                    text = target.name.ifBlank { "Target ${index + 1}" },
+                    style = MaterialTheme.typography.labelLarge,
+                    textDecoration = if (target.enabled) TextDecoration.None else TextDecoration.LineThrough,
+                    color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1
+                )
+            }
+        }
+        ObservatoryIconButton(
+            icon = Icons.Default.Add,
+            contentDescription = stringResource(Res.string.sequence_add_target),
+            enabled = enabled,
+            size = 34.dp,
+            onClick = {
+                val base = if (draft.targets.isEmpty()) {
+                    listOf(
+                        SimpleSequenceTarget(
+                            name = draft.title.ifBlank { "Target 1" },
+                            raHours = draft.raHours,
+                            decDegrees = draft.decDegrees,
+                            positionAngleDeg = draft.positionAngleDeg,
+                            rows = draft.rows
+                        )
+                    )
+                } else {
+                    draft.targets
+                }
+                val seedRows = activeRows.ifEmpty { draft.rows }
+                val next = if (skyTarget != null) {
+                    SimpleSequenceTarget(
+                        name = skyTarget.name,
+                        raHours = skyTarget.raHours,
+                        decDegrees = skyTarget.decDeg,
+                        positionAngleDeg = skyTarget.positionAngleDeg,
+                        rows = seedRows
+                    )
+                } else {
+                    SimpleSequenceTarget(
+                        name = "Target ${base.size + 1}",
+                        raHours = draft.raHours,
+                        decDegrees = draft.decDegrees,
+                        positionAngleDeg = draft.positionAngleDeg,
+                        rows = seedRows
+                    )
+                }
+                onChange(draft.copy(targets = base + next))
+                selectedTargetIndex = base.size
+                expandedRows = emptySet()
+            }
+        )
+    }
+
     ObservatoryConsolePanel(
         modifier = Modifier.testTag("sequence-title"),
-        onClick = { targetEditorOpen = true }
+        onClick = {
+            if (draft.targets.isEmpty()) targetEditorOpen = true
+            else editingMultiTargetIndex = safeIndex
+        }
     ) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
@@ -103,12 +245,12 @@ fun SimpleEditor(
         ) {
             Column(Modifier.weight(1f)) {
                 Text(
-                    draft.title.ifBlank { stringResource(Res.string.sequence_target_name) },
+                    currentTarget.name.ifBlank { stringResource(Res.string.sequence_target_name) },
                     style = MaterialTheme.typography.titleMedium,
                     maxLines = 1
                 )
                 Text(
-                    "${formatDecimal(draft.raHours, 4)} h  ${formatDecimal(draft.decDegrees, 3)}°  J2000",
+                    "${formatDecimal(currentTarget.raHours, 4)} h  ${formatDecimal(currentTarget.decDegrees, 3)}°  PA ${formatDecimal(currentTarget.positionAngleDeg, 1)}° · J2000",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -118,6 +260,119 @@ fun SimpleEditor(
                 contentDescription = stringResource(Res.string.sequence_edit),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(18.dp)
+            )
+            if (targets.size > 1) {
+                IconButton(
+                    onClick = {
+                        val remaining = draft.targets.filterIndexed { i, _ -> i != safeIndex }
+                        val nextIdx = (safeIndex - 1).coerceAtLeast(0)
+                        selectedTargetIndex = nextIdx
+                        if (remaining.size == 1) {
+                            val only = remaining.first()
+                            onChange(
+                                draft.copy(
+                                    title = only.name,
+                                    raHours = only.raHours,
+                                    decDegrees = only.decDegrees,
+                                    positionAngleDeg = only.positionAngleDeg,
+                                    rows = only.rows.ifEmpty { draft.rows },
+                                    targets = if (only.loopExposures || !only.enabled) remaining else emptyList()
+                                )
+                            )
+                        } else {
+                            val primary = remaining.first()
+                            onChange(
+                                draft.copy(
+                                    title = primary.name,
+                                    raHours = primary.raHours,
+                                    decDegrees = primary.decDegrees,
+                                    positionAngleDeg = primary.positionAngleDeg,
+                                    rows = primary.rows.ifEmpty { draft.rows },
+                                    targets = remaining
+                                )
+                            )
+                        }
+                    },
+                    enabled = enabled,
+                    modifier = Modifier.size(32.dp)
+                ) {
+                    Icon(
+                        Icons.Default.Delete,
+                        contentDescription = stringResource(Res.string.sequence_delete),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            ObservatorySegmentedToggle(
+                options = listOf(
+                    stringResource(Res.string.sequence_mode_sequential),
+                    stringResource(Res.string.sequence_mode_rotate)
+                ),
+                selectedIndex = if (currentTarget.loopExposures) 1 else 0,
+                onSelect = { idx ->
+                    if (enabled) {
+                        updateTargetAt(safeIndex) {
+                            it.copy(
+                                loopExposures = idx == 1,
+                                loopCount = if (idx == 1) it.loopCount.coerceAtLeast(2) else 1
+                            )
+                        }
+                    }
+                },
+                enabled = enabled
+            )
+            if (currentTarget.loopExposures) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    ObservatoryIconButton(
+                        icon = Icons.Default.Remove,
+                        contentDescription = "-",
+                        enabled = enabled && currentTarget.loopCount > 1,
+                        size = 28.dp,
+                        onClick = {
+                            updateTargetAt(safeIndex) { it.copy(loopCount = (it.loopCount - 1).coerceAtLeast(1)) }
+                        }
+                    )
+                    Text(
+                        "${currentTarget.loopCount}×",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    ObservatoryIconButton(
+                        icon = Icons.Default.Add,
+                        contentDescription = "+",
+                        enabled = enabled && currentTarget.loopCount < 999,
+                        size = 28.dp,
+                        onClick = {
+                            updateTargetAt(safeIndex) { it.copy(loopCount = (it.loopCount + 1).coerceAtMost(999)) }
+                        }
+                    )
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            FilterChip(
+                selected = currentTarget.enabled,
+                onClick = {
+                    if (enabled) updateTargetAt(safeIndex) { it.copy(enabled = !it.enabled) }
+                },
+                enabled = enabled,
+                label = {
+                    Text(
+                        stringResource(
+                            if (currentTarget.enabled) Res.string.sequence_enabled else Res.string.sequence_disabled
+                        )
+                    )
+                }
             )
         }
     }
@@ -178,18 +433,14 @@ fun SimpleEditor(
                             val ra = raText.trim().toDoubleOrNull() ?: existing.raHours
                             val dec = decText.trim().toDoubleOrNull() ?: existing.decDegrees
                             val pa = paText.trim().toDoubleOrNull() ?: existing.positionAngleDeg
-                            onChange(
-                                draft.copy(
-                                    targets = draft.targets.mapIndexed { i, t ->
-                                        if (i == idx) t.copy(
-                                            name = nameText.trim().ifBlank { existing.name },
-                                            raHours = ra.coerceIn(0.0, 24.0),
-                                            decDegrees = dec.coerceIn(-90.0, 90.0),
-                                            positionAngleDeg = pa
-                                        ) else t
-                                    }
+                            updateTargetAt(idx) {
+                                it.copy(
+                                    name = nameText.trim().ifBlank { existing.name },
+                                    raHours = ra.coerceIn(0.0, 24.0),
+                                    decDegrees = dec.coerceIn(-90.0, 90.0),
+                                    positionAngleDeg = pa
                                 )
-                            )
+                            }
                             editingMultiTargetIndex = null
                         }
                     ) { Text(stringResource(Res.string.sequence_save)) }
@@ -202,164 +453,8 @@ fun SimpleEditor(
             )
         }
     }
-    Row(
-        Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.End,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        ObservatorySecondaryButton(
-            onClick = {
-                val base = if (draft.targets.isEmpty()) {
-                    listOf(
-                        SimpleSequenceTarget(
-                            name = draft.title.ifBlank { "Target 1" },
-                            raHours = draft.raHours,
-                            decDegrees = draft.decDegrees,
-                            positionAngleDeg = draft.positionAngleDeg
-                        )
-                    )
-                } else {
-                    draft.targets
-                }
-                val next = if (skyTarget != null) {
-                    SimpleSequenceTarget(
-                        name = skyTarget.name,
-                        raHours = skyTarget.raHours,
-                        decDegrees = skyTarget.decDeg,
-                        positionAngleDeg = skyTarget.positionAngleDeg
-                    )
-                } else {
-                    SimpleSequenceTarget(
-                        name = "Target ${base.size + 1}",
-                        raHours = draft.raHours,
-                        decDegrees = draft.decDegrees,
-                        positionAngleDeg = draft.positionAngleDeg
-                    )
-                }
-                onChange(draft.copy(targets = base + next))
-            },
-            enabled = enabled
-        ) {
-            Text("+ ${stringResource(Res.string.sequence_add_target)}")
-        }
-    }
-    if (draft.targets.isNotEmpty()) {
-        SequenceDisclosure(stringResource(Res.string.sequence_mosaic_panel_summary,
-            draft.targets.count { it.enabled }, draft.targets.size)) {
-            draft.targets.forEachIndexed { index, target ->
-                Card(Modifier.fillMaxWidth()) {
-                    Column(
-                        Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            FilterChip(
-                                selected = target.enabled,
-                                onClick = {
-                                    if (enabled) {
-                                        onChange(
-                                            draft.copy(
-                                                targets = draft.targets.mapIndexed { targetIndex, current ->
-                                                    if (targetIndex == index) {
-                                                        current.copy(enabled = !current.enabled)
-                                                    } else {
-                                                        current
-                                                    }
-                                                }
-                                            )
-                                        )
-                                    }
-                                },
-                                enabled = enabled,
-                                label = { Text(target.name) }
-                            )
-                            IconButton(
-                                onClick = { editingMultiTargetIndex = index },
-                                enabled = enabled,
-                                modifier = Modifier.size(32.dp)
-                            ) {
-                                Icon(
-                                    Icons.Default.Edit,
-                                    contentDescription = stringResource(Res.string.sequence_edit),
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                            if (draft.targets.size > 1) {
-                                IconButton(
-                                    onClick = {
-                                        onChange(draft.copy(targets = draft.targets.filterIndexed { i, _ -> i != index }))
-                                    },
-                                    enabled = enabled,
-                                    modifier = Modifier.size(32.dp)
-                                ) {
-                                    Icon(
-                                        Icons.Default.Delete,
-                                        contentDescription = stringResource(Res.string.sequence_delete),
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            }
-                            TextButton(
-                                onClick = {
-                                    onChange(
-                                        draft.copy(
-                                            targets = draft.targets.mapIndexed { targetIndex, current ->
-                                                current.copy(enabled = targetIndex == index)
-                                            }
-                                        )
-                                    )
-                                },
-                                enabled = enabled
-                            ) {
-                                Text(stringResource(Res.string.sequence_only_this_panel))
-                            }
-                        }
-                        Text(
-                            stringResource(
-                                Res.string.sequence_mosaic_panel_coordinates,
-                                target.panelRow ?: 1,
-                                target.panelColumn ?: 1,
-                                formatDecimal(target.raHours, 5),
-                                (if (target.decDegrees >= 0) "+" else "") + formatDecimal(target.decDegrees, 4)
-                            ),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            TextButton(
-                                onClick = {
-                                    if (index > 0) {
-                                        val reordered = draft.targets.toMutableList()
-                                        val item = reordered.removeAt(index)
-                                        reordered.add(index - 1, item)
-                                        onChange(draft.copy(targets = reordered))
-                                    }
-                                },
-                                enabled = enabled && index > 0
-                            ) { Text(stringResource(Res.string.sequence_move_up)) }
-                            TextButton(
-                                onClick = {
-                                    if (index < draft.targets.lastIndex) {
-                                        val reordered = draft.targets.toMutableList()
-                                        val item = reordered.removeAt(index)
-                                        reordered.add(index + 1, item)
-                                        onChange(draft.copy(targets = reordered))
-                                    }
-                                },
-                                enabled = enabled && index < draft.targets.lastIndex
-                            ) { Text(stringResource(Res.string.sequence_move_down)) }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    draft.rows.forEachIndexed { index, row ->
-        Card(Modifier.fillMaxWidth()) {
+    activeRows.forEachIndexed { index, row ->
+        ObservatoryConsolePanel {
             val expanded = index in expandedRows
             val filterLabel = if (!filterWheelConnected) {
                 row.filterName?.takeIf(String::isNotBlank)?.let {
@@ -422,7 +517,9 @@ fun SimpleEditor(
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         TextButton(onClick = {
-                            if (enabled) updateRow(draft, index, row.copy(enabled = !row.enabled), onChange)
+                            if (enabled) {
+                                updateActiveRows(activeRows.mapIndexed { i, r -> if (i == index) row.copy(enabled = !row.enabled) else r })
+                            }
                         }, enabled = enabled) {
                             Text(
                                 stringResource(
@@ -433,41 +530,41 @@ fun SimpleEditor(
                         }
                         TextButton(onClick = {
                             if (enabled) {
-                                val rows = draft.rows.toMutableList()
+                                val rows = activeRows.toMutableList()
                                 rows.add(index + 1, row)
-                                onChange(draft.copy(rows = rows))
+                                updateActiveRows(rows)
                             }
                         }, enabled = enabled) {
                             Text(stringResource(Res.string.sequence_copy))
                         }
                         TextButton(onClick = {
                             if (enabled && index > 0) {
-                                val rows = draft.rows.toMutableList()
+                                val rows = activeRows.toMutableList()
                                 val item = rows.removeAt(index)
                                 rows.add(index - 1, item)
-                                onChange(draft.copy(rows = rows))
+                                updateActiveRows(rows)
                                 expandedRows = emptySet()
                             }
                         }, enabled = enabled && index > 0) {
                             Text(stringResource(Res.string.sequence_move_up))
                         }
                         TextButton(onClick = {
-                            if (enabled && index < draft.rows.lastIndex) {
-                                val rows = draft.rows.toMutableList()
+                            if (enabled && index < activeRows.lastIndex) {
+                                val rows = activeRows.toMutableList()
                                 val item = rows.removeAt(index)
                                 rows.add(index + 1, item)
-                                onChange(draft.copy(rows = rows))
+                                updateActiveRows(rows)
                                 expandedRows = emptySet()
                             }
-                        }, enabled = enabled && index < draft.rows.lastIndex) {
+                        }, enabled = enabled && index < activeRows.lastIndex) {
                             Text(stringResource(Res.string.sequence_move_down))
                         }
                         TextButton(onClick = {
-                            if (enabled) {
-                                onChange(draft.copy(rows = draft.rows.filterIndexed { rowIndex, _ -> rowIndex != index }))
+                            if (enabled && activeRows.size > 1) {
+                                updateActiveRows(activeRows.filterIndexed { rowIndex, _ -> rowIndex != index })
                                 expandedRows = emptySet()
                             }
-                        }, enabled = enabled) {
+                        }, enabled = enabled && activeRows.size > 1) {
                             Icon(Icons.Default.Delete, contentDescription = null)
                             Text(stringResource(Res.string.sequence_remove))
                         }
@@ -479,7 +576,7 @@ fun SimpleEditor(
     val editIndex = editingRowIndex
     val editSnapshot = editingRowSnapshot
     if (editIndex != null && editSnapshot != null) {
-        val currentRow = draft.rows.getOrNull(editIndex)
+        val currentRow = activeRows.getOrNull(editIndex)
         if (currentRow == null) {
             LaunchedEffect(editIndex) {
                 editingRowIndex = null
@@ -494,7 +591,7 @@ fun SimpleEditor(
                 filterWheelConnected = filterWheelConnected,
                 filterNames = filterNames,
                 onApply = { next ->
-                    updateRow(draft, editIndex, next, onChange)
+                    updateActiveRows(activeRows.mapIndexed { i, r -> if (i == editIndex) next else r })
                     editingRowIndex = null
                     editingRowSnapshot = null
                 },
@@ -505,9 +602,12 @@ fun SimpleEditor(
             )
         }
     }
-    TextButton(onClick = {
-        if (enabled) onChange(draft.copy(rows = draft.rows + SimpleExposureRow(null, 30.0, -1, -1, 1)))
-    }, enabled = enabled) { Text(stringResource(Res.string.sequence_add_row)) }
+    ObservatorySecondaryButton(
+        onClick = {
+            if (enabled) updateActiveRows(activeRows + SimpleExposureRow(null, 30.0, -1, -1, 1))
+        },
+        enabled = enabled
+    ) { Text("+ ${stringResource(Res.string.sequence_add_row)}") }
     val preparation = listOfNotNull(
         Res.string.sequence_cool.takeIf { draft.coolToC != null },
         Res.string.sequence_slew.takeIf { draft.slewBefore },

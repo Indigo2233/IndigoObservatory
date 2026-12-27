@@ -814,12 +814,7 @@ private fun ColumnScope.SequenceWorkspaceContent(
                 val overview = if (advanced) {
                     stringResource(Res.string.sequence_overview, state.overviewZh, state.overviewEn)
                 } else {
-                    state.draft?.rows?.filter { it.enabled }?.joinToString("\n") { row ->
-                        listOfNotNull(
-                            row.filterName,
-                            row.count.toString() + " × " + row.exposureSeconds + " s"
-                        ).joinToString(" · ")
-                    }.orEmpty()
+                    state.draft?.overviewLines().orEmpty()
                 }
                 AlertDialog(
                     onDismissRequest = { pending = null },

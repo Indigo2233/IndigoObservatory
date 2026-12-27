@@ -2373,7 +2373,22 @@ internal class RemoteClientHttpSession private constructor(
                     mosaicTraversal = target.optString("mosaicTraversal").takeIf(String::isNotBlank),
                     mosaicStartCorner = target.optString("mosaicStartCorner").takeIf(String::isNotBlank),
                     mosaicCenterRaHours = target.optDoubleOrNull("mosaicCenterRaHours"),
-                    mosaicCenterDecDeg = target.optDoubleOrNull("mosaicCenterDecDeg")
+                    mosaicCenterDecDeg = target.optDoubleOrNull("mosaicCenterDecDeg"),
+                    rows = target.optJSONArray("rows").objects().map { row ->
+                        RemoteSequenceRowTelemetry(
+                            exposureSeconds = row.optDouble("exposureSeconds", 0.0),
+                            gain = row.optInt("gain", -1),
+                            count = row.optInt("count", 1),
+                            filterName = row.optString("filterName").takeIf(String::isNotBlank),
+                            offset = row.optInt("offset", -1),
+                            binX = row.optInt("binX", 1).coerceAtLeast(1),
+                            binY = row.optInt("binY", 1).coerceAtLeast(1),
+                            imageType = row.optString("imageType").takeIf(String::isNotBlank)?.uppercase() ?: "LIGHT",
+                            enabled = row.optBoolean("enabled", true)
+                        )
+                    },
+                    loopExposures = target.optBoolean("loopExposures", false),
+                    loopCount = target.optInt("loopCount", 1).coerceAtLeast(1)
                 )
             }
 

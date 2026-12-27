@@ -57,13 +57,32 @@ internal class ExposureDispatchLedger(private val directory: File) {
                 ?.childItems()?.singleOrNull()?.takeIf { it.className == "DeepSkyObjectContainer" } ?: return null
             val rows = linkedMapOf<String, SimpleExposureRow>()
             var previousRow: SimpleExposureRow? = null
-            for (loop in target.childItems().filterNot(::sequenceNodeDisabled)) {
+            val activeChildren = target.childItems().filterNot(::sequenceNodeDisabled)
+            val setupClasses = setOf(
+                "StopGuiding",
+                "SlewScopeToRaDec",
+                "Center",
+                "CenterAndRotate",
+                "RunAutofocus",
+                "StartGuiding"
+            )
+            val exposureChildren = activeChildren.filterNot { it.className in setupClasses }
+            val outerRotate = exposureChildren.singleOrNull()?.takeIf { node ->
+                node.className == "SequentialContainer" &&
+                    node.collectionNodes("Conditions").singleOrNull()?.className == "LoopCondition" &&
+                    node.childItems().filterNot(::sequenceNodeDisabled).all { recoverableRow(it) != null }
+            }
+            val outerRounds = outerRotate?.collectionNodes("Conditions")?.singleOrNull()
+                ?.intField("Iterations")?.takeIf { it > 0 } ?: 1
+            val exposureLoops = outerRotate?.childItems()?.filterNot(::sequenceNodeDisabled) ?: exposureChildren
+            for (loop in exposureLoops) {
                 val row = recoverableRow(loop) ?: return null
                 // Unspecified settings retain their prior value across rows, including a fully completed row.
                 val effective = row.second.copy(
                     filterName = row.second.filterName ?: previousRow?.filterName,
                     gain = row.second.gain.takeIf { it >= 0 } ?: previousRow?.gain ?: -1,
-                    offset = row.second.offset.takeIf { it >= 0 } ?: previousRow?.offset ?: -1
+                    offset = row.second.offset.takeIf { it >= 0 } ?: previousRow?.offset ?: -1,
+                    count = row.second.count * outerRounds
                 )
                 if (rows.put(row.first, effective) != null) return null
                 previousRow = effective

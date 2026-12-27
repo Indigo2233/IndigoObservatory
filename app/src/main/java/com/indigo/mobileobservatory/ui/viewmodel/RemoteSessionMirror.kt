@@ -840,7 +840,22 @@ internal fun remoteSimpleSequenceDraft(remote: RemoteClientState): SimpleSequenc
                 mosaicTraversal = target.mosaicTraversal,
                 mosaicStartCorner = target.mosaicStartCorner,
                 mosaicCenterRaHours = target.mosaicCenterRaHours,
-                mosaicCenterDecDeg = target.mosaicCenterDecDeg
+                mosaicCenterDecDeg = target.mosaicCenterDecDeg,
+                rows = target.rows.map { row ->
+                    SimpleExposureRow(
+                        filterName = row.filterName,
+                        exposureSeconds = row.exposureSeconds,
+                        gain = row.gain,
+                        offset = row.offset,
+                        count = row.count,
+                        binX = row.binX,
+                        binY = row.binY,
+                        enabled = row.enabled,
+                        imageType = row.imageType
+                    )
+                },
+                loopExposures = target.loopExposures,
+                loopCount = target.loopCount
             )
         }
     )

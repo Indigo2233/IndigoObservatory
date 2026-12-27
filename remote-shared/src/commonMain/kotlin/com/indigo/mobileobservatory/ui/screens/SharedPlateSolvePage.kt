@@ -47,6 +47,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.indigo.mobileobservatory.remote.shared.resources.*
+import com.indigo.mobileobservatory.ui.components.ObservatoryPrimaryButton
+import com.indigo.mobileobservatory.ui.components.ObservatorySecondaryButton
 import com.indigo.mobileobservatory.ui.components.NoticeTone
 import com.indigo.mobileobservatory.ui.components.ObservatoryCard
 import com.indigo.mobileobservatory.ui.components.ObservatoryItemLine
@@ -208,7 +210,7 @@ private fun androidx.compose.foundation.layout.ColumnScope.SharedPlateSolveConte
                 val onStop = actions.onStop
                 if (onStop != null) {
                     LinearProgressIndicator(Modifier.fillMaxWidth())
-                    OutlinedButton(
+                    ObservatorySecondaryButton(
                         onClick = onStop,
                         modifier = Modifier.testTag("plate-solve-stop")
                     ) {
@@ -413,11 +415,11 @@ internal fun SharedPlateSolveDatabaseCard(
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (database.downloading) {
-                    OutlinedButton(onClick = actions.onCancelDownload) {
+                    ObservatorySecondaryButton(onClick = actions.onCancelDownload) {
                         Text(stringResource(Res.string.cancel))
                     }
                 } else {
-                    Button(
+                    ObservatoryPrimaryButton(
                         onClick = actions.onDownloadDatabase,
                         enabled = !database.installed
                     ) {
@@ -425,7 +427,7 @@ internal fun SharedPlateSolveDatabaseCard(
                         Spacer(Modifier.width(6.dp))
                         Text(stringResource(Res.string.download_database, database.selected.name))
                     }
-                    OutlinedButton(
+                    ObservatorySecondaryButton(
                         onClick = actions.onDeleteDatabase,
                         enabled = database.installed
                     ) {
@@ -472,7 +474,7 @@ internal fun SharedSolveRunButton(
     onSolve: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Button(
+    ObservatoryPrimaryButton(
         onClick = onSolve,
         enabled = enabled,
         modifier = modifier.fillMaxWidth().testTag("remote-plate-solve")

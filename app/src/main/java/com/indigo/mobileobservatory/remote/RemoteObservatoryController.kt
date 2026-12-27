@@ -985,6 +985,20 @@ class RemoteObservatoryController internal constructor(
                 .put("mosaicStartCorner", target.mosaicStartCorner ?: JSONObject.NULL)
                 .put("mosaicCenterRaHours", target.mosaicCenterRaHours ?: JSONObject.NULL)
                 .put("mosaicCenterDecDeg", target.mosaicCenterDecDeg ?: JSONObject.NULL)
+                .put("rows", JSONArray(target.rows.map { row ->
+                    JSONObject()
+                        .put("exposureSeconds", row.exposureSeconds)
+                        .put("gain", row.gain)
+                        .put("count", row.count)
+                        .put("filterName", row.filterName ?: JSONObject.NULL)
+                        .put("offset", row.offset)
+                        .put("binX", row.binX)
+                        .put("binY", row.binY)
+                        .put("imageType", row.imageType)
+                        .put("enabled", row.enabled)
+                }))
+                .put("loopExposures", target.loopExposures)
+                .put("loopCount", target.loopCount)
         }))
         sequenceObject.put("templates", JSONArray(sequence.templateNames()))
             .put("setTemplates", JSONArray(sequence.setTemplateNames()))
@@ -2328,7 +2342,22 @@ class RemoteObservatoryController internal constructor(
                         mosaicTraversal = target.mosaicTraversal,
                         mosaicStartCorner = target.mosaicStartCorner,
                         mosaicCenterRaHours = target.mosaicCenterRaHours,
-                        mosaicCenterDecDeg = target.mosaicCenterDecDeg
+                        mosaicCenterDecDeg = target.mosaicCenterDecDeg,
+                        rows = target.rows.map { row ->
+                            SimpleExposureRow(
+                                filterName = row.filterName,
+                                exposureSeconds = row.exposureSeconds,
+                                gain = row.gain,
+                                offset = row.offset,
+                                count = row.count,
+                                binX = row.binX,
+                                binY = row.binY,
+                                enabled = row.enabled,
+                                imageType = row.imageType
+                            )
+                        },
+                        loopExposures = target.loopExposures,
+                        loopCount = target.loopCount
                     )
                 }
             ))

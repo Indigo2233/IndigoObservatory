@@ -273,6 +273,38 @@ class SequenceEditTest {
         assertTrue(sequenceNodeDisabled(exposure))
     }
 
+    @Test
+    fun `multi-target simple sequence with loop mode round-trips through NINA JSON`() {
+        val rowR = SimpleExposureRow("R", 120.0, 100, 10, 2)
+        val rowG = SimpleExposureRow("G", 120.0, 100, 10, 2)
+        val rowL = SimpleExposureRow("L", 60.0, 100, 10, 5)
+        val original = SimpleSequenceDraft(
+            title = "M31",
+            raHours = 0.712,
+            decDegrees = 41.269,
+            rows = listOf(rowL),
+            targets = listOf(
+                SimpleSequenceTarget("M31", 0.712, 41.269, rows = listOf(rowL), loopExposures = false, loopCount = 1),
+                SimpleSequenceTarget("M42", 5.588, -5.391, rows = listOf(rowR, rowG), loopExposures = true, loopCount = 5)
+            )
+        )
+        assertEquals(5 + (2 + 2) * 5, original.plannedFrames())
+
+        val nina = original.toNinaSequence()
+        val parsed = checkNotNull(SimpleSequenceDraft.fromNina(parseNinaSequence(nina.toJson())))
+        assertEquals(2, parsed.targets.size)
+        assertEquals("M31", parsed.targets[0].name)
+        assertEquals(false, parsed.targets[0].loopExposures)
+        assertEquals(1, parsed.targets[0].loopCount)
+        assertEquals(listOf(rowL), parsed.targets[0].rows)
+
+        assertEquals("M42", parsed.targets[1].name)
+        assertEquals(true, parsed.targets[1].loopExposures)
+        assertEquals(5, parsed.targets[1].loopCount)
+        assertEquals(listOf(rowR, rowG), parsed.targets[1].rows)
+        assertEquals(original.plannedFrames(), parsed.plannedFrames())
+    }
+
     private fun find(root: NinaNode, className: String): List<NinaNode> {
         val found = mutableListOf<NinaNode>()
         fun walk(node: NinaNode) {

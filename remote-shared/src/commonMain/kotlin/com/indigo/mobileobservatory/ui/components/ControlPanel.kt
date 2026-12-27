@@ -1107,7 +1107,7 @@ private fun PanelSectionTabs(
             Surface(
                 color = if (selected) MaterialTheme.colorScheme.primaryContainer
                 else MaterialTheme.colorScheme.surfaceVariant,
-                shape = RoundedCornerShape(50),
+                shape = RoundedCornerShape(6.dp),
                 modifier = Modifier
                     .sizeIn(minWidth = 48.dp, minHeight = 44.dp)
                     .testTag("capture-panel-tab-${section.name}")

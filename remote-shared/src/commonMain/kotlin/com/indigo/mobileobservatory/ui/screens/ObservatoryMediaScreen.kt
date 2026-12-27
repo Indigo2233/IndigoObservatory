@@ -644,7 +644,7 @@ fun ObservatoryMediaScreen(
                             },
                             color = if (active) MaterialTheme.colorScheme.primaryContainer
                             else MaterialTheme.colorScheme.surfaceVariant,
-                            shape = RoundedCornerShape(999.dp),
+                            shape = RoundedCornerShape(6.dp),
                             modifier = Modifier.testTag("media-category-${option.name}")
                         ) {
                             Text(

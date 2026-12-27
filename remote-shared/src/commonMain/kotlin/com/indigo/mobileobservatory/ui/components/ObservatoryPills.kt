@@ -55,7 +55,7 @@ fun ObservatoryPillRow(
             Surface(
                 color = if (selected) MaterialTheme.colorScheme.primaryContainer
                 else MaterialTheme.colorScheme.surfaceVariant,
-                shape = RoundedCornerShape(50),
+                shape = RoundedCornerShape(6.dp),
                 modifier = Modifier
                     .height(40.dp)
                     .clickable { onSelect(item.key) }

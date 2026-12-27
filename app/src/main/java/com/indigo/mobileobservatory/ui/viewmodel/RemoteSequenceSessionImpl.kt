@@ -270,7 +270,22 @@ internal fun remoteSequenceConfigureCommand(
                 mosaicTraversal = target.mosaicTraversal,
                 mosaicStartCorner = target.mosaicStartCorner,
                 mosaicCenterRaHours = target.mosaicCenterRaHours,
-                mosaicCenterDecDeg = target.mosaicCenterDecDeg
+                mosaicCenterDecDeg = target.mosaicCenterDecDeg,
+                rows = target.rows.map { row ->
+                    RemoteSequenceRowSpec(
+                        exposureSeconds = row.exposureSeconds,
+                        gain = row.gain,
+                        count = row.count,
+                        filterName = row.filterName,
+                        offset = row.offset,
+                        binX = row.binX,
+                        binY = row.binY,
+                        imageType = row.imageType,
+                        enabled = row.enabled
+                    )
+                },
+                loopExposures = target.loopExposures,
+                loopCount = target.loopCount
             )
         },
         fullDraft = true,

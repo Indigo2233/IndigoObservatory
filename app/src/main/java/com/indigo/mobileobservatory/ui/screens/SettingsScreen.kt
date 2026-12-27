@@ -18,6 +18,8 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.indigo.mobileobservatory.BuildConfig
+import com.indigo.mobileobservatory.ui.components.ObservatoryPrimaryButton
+import com.indigo.mobileobservatory.ui.components.ObservatorySecondaryButton
 import com.indigo.mobileobservatory.R
 import com.indigo.mobileobservatory.sequence.SequenceFeature
 import com.indigo.mobileobservatory.ui.components.ObservatoryPill
@@ -164,7 +166,7 @@ private fun UpdateSettingsSection(updateViewModel: UpdateViewModel) {
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.Start
     ) {
-        Button(
+        ObservatoryPrimaryButton(
             onClick = { updateViewModel.checkForUpdates(manual = true) },
             enabled = !updateState.isBusy
         ) {
@@ -194,7 +196,7 @@ private fun DiagnosticsSettingsPage() = SettingsPage {
     val context = LocalContext.current
     Text(stringResource(R.string.debug), style = MaterialTheme.typography.titleSmall)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Button(onClick = {
+        ObservatoryPrimaryButton(onClick = {
             val logFile = FileLogger.getLogFile()
             if (logFile != null && logFile.exists()) {
                 runCatching {
@@ -212,7 +214,7 @@ private fun DiagnosticsSettingsPage() = SettingsPage {
                 }.onFailure { error -> FileLogger.e("Settings", "Failed to share log: ${error.message}") }
             }
         }) { Text(stringResource(R.string.export_log)) }
-        OutlinedButton(onClick = FileLogger::clearLog) { Text(stringResource(R.string.clear_log)) }
+        ObservatorySecondaryButton(onClick = FileLogger::clearLog) { Text(stringResource(R.string.clear_log)) }
     }
     FileLogger.getLogFile()?.takeIf { it.exists() }?.let { logFile ->
         Text(

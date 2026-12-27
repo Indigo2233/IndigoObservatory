@@ -1,9 +1,9 @@
 <resources>
     <string name="gw_devices">Devices</string>
-    <string name="gw_start_exposure">Loop exposures</string>
+    <string name="gw_start_exposure">Exposure</string>
     <string name="gw_stop_exposure">Stop exposures</string>
     <string name="gw_auto_select">Auto-select</string>
-    <string name="gw_start_guiding">Start guiding</string>
+    <string name="gw_start_guiding">Guide</string>
     <string name="gw_stop_guiding">Stop guiding</string>
     <string name="gw_stop_calibration">Stop calibration</string>
     <string name="gw_rotate_preview">Rotate guide preview 90° clockwise</string>

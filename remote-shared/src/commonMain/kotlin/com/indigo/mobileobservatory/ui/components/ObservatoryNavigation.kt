@@ -154,7 +154,7 @@ private fun BottomBarItem(
                 .background(
                     color = if (selected) MaterialTheme.colorScheme.primaryContainer
                     else MaterialTheme.colorScheme.surface,
-                    shape = RoundedCornerShape(50)
+                    shape = RoundedCornerShape(6.dp)
                 ),
             contentAlignment = Alignment.Center
         ) {
@@ -257,7 +257,7 @@ private fun RailItem(
                 .background(
                     color = if (selected) MaterialTheme.colorScheme.primaryContainer
                     else MaterialTheme.colorScheme.surface,
-                    shape = RoundedCornerShape(50)
+                    shape = RoundedCornerShape(6.dp)
                 ),
             contentAlignment = Alignment.Center
         ) {

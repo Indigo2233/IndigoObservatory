@@ -17,6 +17,8 @@ import com.indigo.mobileobservatory.sequence.NinaNode
 import com.indigo.mobileobservatory.sequence.SequenceEditorDocument
 import com.indigo.mobileobservatory.sequence.SequenceSkyTarget
 import com.indigo.mobileobservatory.sequence.SimpleSequenceDraft
+import com.indigo.mobileobservatory.sequence.SimpleExposureRow
+import com.indigo.mobileobservatory.sequence.overviewLines
 import com.indigo.mobileobservatory.sequence.catalog.SequenceHardwareSnapshot
 import com.indigo.mobileobservatory.sequence.editorJson
 import com.indigo.mobileobservatory.sequence.findSequenceNode
@@ -132,10 +134,7 @@ fun ObservatorySequenceScreen(
     val overview = if (advanced) {
         stringResource(Res.string.sequence_overview, sequence.overviewZh, sequence.overviewEn)
     } else {
-        draft?.rows?.filter { it.enabled }?.joinToString("\n") { row ->
-            listOfNotNull(row.filterName, row.count.toString() + " × " + row.exposureSeconds + " s")
-                .joinToString(" · ")
-        }.orEmpty()
+        draft?.overviewLines().orEmpty()
     }
     val canStart = canEdit && !dirty && revision != null && sequence.overviewComplete &&
         overview.isNotBlank() &&
@@ -674,9 +673,19 @@ internal fun SimpleSequenceDraft.validForUpload(filterWheelConnected: Boolean = 
         positionAngleDeg in -360.0..360.0 && (coolToC == null || coolToC in -273.15..1000.0) &&
         (ditherEvery == null || ditherEvery in 1..1_000_000) && ditherPixels in 0.0..1000.0 &&
         (altitudeEndDeg == null || altitudeEndDeg in -90.0..90.0) &&
-        targets.size <= 500 && rows.size in 1..64 && rows.all {
-            it.exposureSeconds in 0.001..86400.0 && it.count in 1..10000 && it.gain in -1..10000 &&
-                it.offset in -1..1_000_000 && it.binX in 1..16 && it.binY in 1..16 &&
-                it.filterName.orEmpty().length <= 80 &&
-                (filterWheelConnected || it.filterName.isNullOrBlank())
+        targets.size <= 500 && rows.size in 1..64 &&
+        rows.all { it.validForUpload(filterWheelConnected) } &&
+        targets.all { target ->
+            target.name.isNotBlank() && target.name.length <= 80 &&
+                target.raHours in 0.0..24.0 && target.decDegrees in -90.0..90.0 &&
+                target.positionAngleDeg in -360.0..360.0 &&
+                target.loopCount in 1..10_000 &&
+                target.rows.size <= 64 &&
+                target.rows.all { it.validForUpload(filterWheelConnected) }
         }
+
+private fun SimpleExposureRow.validForUpload(filterWheelConnected: Boolean): Boolean =
+    exposureSeconds in 0.001..86400.0 && count in 1..10000 && gain in -1..10000 &&
+        offset in -1..1_000_000 && binX in 1..16 && binY in 1..16 &&
+        filterName.orEmpty().length <= 80 &&
+        (filterWheelConnected || filterName.isNullOrBlank())
