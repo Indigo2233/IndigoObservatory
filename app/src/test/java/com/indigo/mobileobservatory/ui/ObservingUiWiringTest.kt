@@ -943,7 +943,7 @@ class ObservingUiWiringTest {
         // A magnify control opens the viewer, so it does not depend on a hidden gesture.
         assertTrue(sharedStack.contains("fun SharedStackWorkflowScreen("))
         assertTrue(sharedStack.contains("fullscreenTestTag: String = \"stack-fullscreen-open\""))
-        assertTrue(sharedStack.contains("Modifier.testTag(fullscreenTestTag)"))
+        assertTrue(sharedStack.contains(".testTag(fullscreenTestTag)"))
         assertTrue(sharedStack.contains("onOpenFullscreen"))
         // The system back button closes the viewer.
         assertTrue(viewer.contains("BackHandler(onBack = onDismiss)"))
