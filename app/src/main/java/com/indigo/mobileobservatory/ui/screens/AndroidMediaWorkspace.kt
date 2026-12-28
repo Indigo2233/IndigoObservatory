@@ -23,6 +23,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -32,6 +33,7 @@ import com.indigo.mobileobservatory.media.LibraryImportViewModel
 import com.indigo.mobileobservatory.media.MediaBatchViewModel
 import com.indigo.mobileobservatory.media.MediaEditRecipeStore
 import com.indigo.mobileobservatory.media.MediaRename
+import com.indigo.mobileobservatory.media.MediaThumbnailLoader
 import com.indigo.mobileobservatory.media.MediaTrash
 import com.indigo.mobileobservatory.recording.MediaCategory
 import com.indigo.mobileobservatory.recording.MediaLibrary
@@ -644,6 +646,18 @@ internal fun AndroidMediaLibraryHost(
                         nativeCategoryFor(category)
                     )
                 }
+            }
+        }
+
+        override suspend fun loadThumbnail(item: ObservatoryMediaItem, sizePx: Int): ImageBitmap? {
+            if (!mediaItemIsFile(item)) return null
+            return if (remoteActive) {
+                val client = remoteClient ?: return null
+                if (!remoteCanRead) return null
+                val bytes = client.fetchFileThumbnail(item.id, sizePx) ?: return null
+                MediaThumbnailLoader.decodeSquareThumbnailBytes(bytes, sizePx)
+            } else {
+                MediaThumbnailLoader.loadSquareThumbnail(context, File(item.id), sizePx)
             }
         }
 

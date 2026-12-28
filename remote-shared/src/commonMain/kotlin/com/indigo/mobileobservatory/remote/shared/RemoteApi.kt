@@ -19,12 +19,14 @@ import io.ktor.client.request.header
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
+import io.ktor.client.statement.bodyAsChannel
 import io.ktor.client.statement.bodyAsText
 import io.ktor.client.statement.readRawBytes
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.contentType
 import io.ktor.http.encodeURLParameter
+import io.ktor.utils.io.cancel
 import io.ktor.utils.io.errors.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -257,11 +259,51 @@ class RemoteApi(
 
     internal suspend fun fetchFileFrame(fileId: String, index: Int, credential: String): Pair<ByteArray, Int> {
         require(index >= 0)
-        val response = get("/api/v1/files/${fileId.encodeURLParameter()}/preview?frame=$index", credential)
+        var response = get("/api/v1/files/${fileId.encodeURLParameter()}/preview?frame=$index", credential)
+        var retries = 0
+        while (response.status.value == 409 && retries < 2) {
+            response.releaseBody()
+            retries++
+            delay(180L)
+            response = get("/api/v1/files/${fileId.encodeURLParameter()}/preview?frame=$index", credential)
+        }
         if (response.status.value != 200) checkResponse(response, response.bodyAsText())
         val count = response.headers["X-Indigo-Frame-Count"]?.toIntOrNull()?.takeIf { it > index }
             ?: throw RemoteProtocolException("无效的预览帧")
         return response.readRawBytes() to count
+    }
+
+    internal suspend fun fetchFileThumbnail(fileId: String, sizePx: Int, credential: String): ByteArray? {
+        require(sizePx in 64..1024)
+        var response = get(
+            "/api/v1/files/${fileId.encodeURLParameter()}/preview?frame=0&size=$sizePx",
+            credential
+        )
+        var retries = 0
+        while (response.status.value == 409 && retries < 2) {
+            response.releaseBody()
+            retries++
+            delay(180L)
+            response = get(
+                "/api/v1/files/${fileId.encodeURLParameter()}/preview?frame=0&size=$sizePx",
+                credential
+            )
+        }
+        if (response.status.value != 200) {
+            response.releaseBody()
+            return null
+        }
+        val contentLength = response.headers["Content-Length"]?.toLongOrNull()
+        if (contentLength != null && contentLength > MAX_REMOTE_THUMBNAIL_BYTES) {
+            response.releaseBody()
+            return null
+        }
+        val bytes = response.readRawBytes()
+        return bytes.takeIf { it.size <= MAX_REMOTE_THUMBNAIL_BYTES }
+    }
+
+    private suspend fun HttpResponse.releaseBody() {
+        runCatching { bodyAsChannel().cancel() }
     }
 
     suspend fun fetchFileBytes(
@@ -470,6 +512,7 @@ data class RemoteControlResponse(
 
 internal const val REMOTE_CONTROL_HEADER = "X-Indigo-Control"
 internal const val REMOTE_INSTANCE_HEADER = "X-Indigo-Instance"
+private const val MAX_REMOTE_THUMBNAIL_BYTES = 4 * 1024 * 1024
 
 internal fun generateRemoteInstanceId(clientKind: String): String {
     val prefix = if (clientKind.equals("android", ignoreCase = true)) "android" else "web"

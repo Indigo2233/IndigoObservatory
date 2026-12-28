@@ -2,7 +2,11 @@ package com.indigo.mobileobservatory.remote.shared
 
 import android.content.ContentValues
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Rect
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
@@ -66,6 +70,45 @@ actual fun createRemotePlatformHttpClient(): HttpClient =
 
 actual fun decodeRemoteImage(bytes: ByteArray): ImageBitmap? =
     runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull()
+
+actual fun decodeRemoteThumbnail(bytes: ByteArray, sizePx: Int): ImageBitmap? = runCatching {
+    if (bytes.isEmpty() || sizePx !in 64..1024) return@runCatching null
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    val width = bounds.outWidth
+    val height = bounds.outHeight
+    if (width <= 0 || height <= 0) return@runCatching null
+    val shortSide = minOf(width, height)
+    var sample = 1
+    while (shortSide / (sample * 2) >= sizePx) {
+        sample *= 2
+    }
+    val decoded = BitmapFactory.decodeByteArray(
+        bytes,
+        0,
+        bytes.size,
+        BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+    ) ?: return@runCatching null
+    if (decoded.width == sizePx && decoded.height == sizePx) {
+        return@runCatching decoded.asImageBitmap()
+    }
+    val side = minOf(decoded.width, decoded.height)
+    val left = (decoded.width - side) / 2
+    val top = (decoded.height - side) / 2
+    val out = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    Canvas(out).drawBitmap(
+        decoded,
+        Rect(left, top, left + side, top + side),
+        Rect(0, 0, sizePx, sizePx),
+        paint
+    )
+    decoded.recycle()
+    out.asImageBitmap()
+}.getOrNull()
 
 actual fun remoteEpochMillis(): Long = System.currentTimeMillis()
 

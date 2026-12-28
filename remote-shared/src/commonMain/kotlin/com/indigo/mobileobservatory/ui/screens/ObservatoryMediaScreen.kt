@@ -1,8 +1,15 @@
 package com.indigo.mobileobservatory.ui.screens
 
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -11,15 +18,21 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
@@ -51,6 +64,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -74,7 +95,64 @@ import com.indigo.mobileobservatory.ui.model.ObservatoryMediaItem
 import com.indigo.mobileobservatory.ui.model.ObservatorySessionUi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import org.jetbrains.compose.resources.stringResource
+
+internal const val MEDIA_GRID_COLUMNS = 3
+internal const val MEDIA_GRID_THUMBNAIL_PX = 256
+internal const val MEDIA_GRID_VISIBLE_CELLS = 9
+
+internal class MediaThumbnailCache<T>(private val maxEntries: Int = 72) {
+    private val entries = LinkedHashMap<String, T>()
+
+    fun get(key: String): T? {
+        val existing = entries.remove(key) ?: return null
+        entries[key] = existing
+        return existing
+    }
+
+    fun put(key: String, value: T) {
+        entries.remove(key)
+        entries[key] = value
+        while (entries.size > maxEntries) {
+            val oldest = entries.keys.firstOrNull() ?: break
+            entries.remove(oldest)
+        }
+    }
+
+    fun size(): Int = entries.size
+
+    fun clear() {
+        entries.clear()
+    }
+}
+
+internal fun mediaThumbnailCacheKey(item: ObservatoryMediaItem, sizePx: Int = MEDIA_GRID_THUMBNAIL_PX): String =
+    "${item.id}|${item.modifiedMs}|${item.sizeBytes}|$sizePx"
+
+private val MediaNineGridIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "MediaNineGrid",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        val coords = floatArrayOf(3f, 10f, 17f)
+        path(fill = SolidColor(Color.Black)) {
+            for (y in coords) {
+                for (x in coords) {
+                    moveTo(x, y)
+                    horizontalLineTo(x + 4f)
+                    verticalLineTo(y + 4f)
+                    horizontalLineTo(x)
+                    close()
+                }
+            }
+        }
+    }.build()
+}
 
 @Composable
 fun ObservatoryMediaScreen(
@@ -99,8 +177,12 @@ fun ObservatoryMediaScreen(
     val media = state.media
     val fallbackListState = rememberLazyListState()
     val mediaListState = listState ?: fallbackListState
+    val mediaGridState = rememberLazyGridState()
     val trashListState = rememberLazyListState()
+    val thumbnailCache = remember { MediaThumbnailCache<ImageBitmap>() }
+    val thumbnailSemaphore = remember { Semaphore(3) }
     val scope = rememberCoroutineScope()
+    var gridMode by rememberSaveable { mutableStateOf(false) }
     var category by rememberSaveable { mutableStateOf(media.category) }
     var lastNonTrash by rememberSaveable {
         mutableStateOf(if (media.category == ObservatoryMediaCategory.TRASH) {
@@ -138,8 +220,12 @@ fun ObservatoryMediaScreen(
         closeSelection()
         actions.media.selectCategory(target)
         scope.launch {
-            if (target == ObservatoryMediaCategory.TRASH) trashListState.scrollToItem(0)
-            else mediaListState.scrollToItem(0)
+            if (target == ObservatoryMediaCategory.TRASH) {
+                trashListState.scrollToItem(0)
+            } else {
+                mediaListState.scrollToItem(0)
+                mediaGridState.scrollToItem(0)
+            }
         }
     }
     val returnFromTrash: () -> Unit = {
@@ -468,6 +554,25 @@ fun ObservatoryMediaScreen(
                             )
                         }
                     }
+                    if (!isTrash) {
+                        IconButton(
+                            onClick = { gridMode = !gridMode },
+                            enabled = !extras.busy,
+                            modifier = Modifier.testTag("media-view-mode-toggle")
+                        ) {
+                            Icon(
+                                imageVector = if (gridMode) {
+                                    Icons.AutoMirrored.Filled.List
+                                } else {
+                                    MediaNineGridIcon
+                                },
+                                contentDescription = stringResource(
+                                    if (gridMode) Res.string.media_view_list
+                                    else Res.string.media_view_grid
+                                )
+                            )
+                        }
+                    }
                     if (!isTrash && extras.canOpenStack) {
                         IconButton(
                             onClick = libraryActions::openPostStack,
@@ -761,6 +866,74 @@ fun ObservatoryMediaScreen(
                 }
             } else {
                 val listTag = if (isTrash) "media-trash-list" else "media-file-list"
+                val renderGridTile: @Composable (ObservatoryMediaItem, Modifier) -> Unit = { item, tileModifier ->
+                    MediaGridTile(
+                        item = item,
+                        thumbnailCache = thumbnailCache,
+                        thumbnailSemaphore = thumbnailSemaphore,
+                        loadThumbnail = { actions.media.loadThumbnail(item, MEDIA_GRID_THUMBNAIL_PX) },
+                        canControl = state.canControl,
+                        canWrite = canWrite,
+                        canTrash = canTrash,
+                        canDownload = state.canControl && media.canDownload && mediaItemIsFile(item),
+                        canShare = state.canControl && media.canShare && mediaItemIsFile(item),
+                        canEdit = state.canControl && media.canEdit &&
+                            mediaItemIsFile(item) &&
+                            mediaKindSupportsClientEdit(item.kind),
+                        canPostStack = state.canControl && media.canPostStack &&
+                            media.postStackKinds?.contains(item.kind.uppercase()) != false,
+                        canPlateSolve = state.canControl && media.canPlateSolve &&
+                            mediaItemSupportsPlateSolve(item),
+                        canReviewFrames = extras.canReviewFramesFor(item),
+                        canSolarReconstruct = extras.canSolarReconstruct &&
+                            item.kind.equals("SER", ignoreCase = true),
+                        selectionMode = selecting,
+                        checked = item.id in selectedSet,
+                        selectable = extras.canSelectMultiple && !extras.busy && !extras.batchBusy,
+                        busy = extras.busy || extras.batchBusy,
+                        onOpen = { actions.media.openItem(item) },
+                        onToggleSelect = {
+                            selectedIds = if (item.id in selectedSet) {
+                                selectedIds - item.id
+                            } else {
+                                selectedIds + item.id
+                            }
+                        },
+                        onLongSelect = {
+                            selecting = true
+                            selectedIds = listOf(item.id)
+                        },
+                        onDownload = {
+                            if (mediaItemIsFile(item)) actions.media.download(item)
+                        },
+                        onRename = {
+                            if (mediaItemIsFile(item)) {
+                                renameText = item.name.substringBeforeLast('.', item.name)
+                                renameTarget = item
+                            }
+                        },
+                        onReviewFrames = { libraryActions.reviewFrames(item) },
+                        onShare = {
+                            if (mediaItemIsFile(item)) actions.media.share(item)
+                        },
+                        onEdit = {
+                            if (mediaItemIsFile(item) &&
+                                mediaKindSupportsClientEdit(item.kind)
+                            ) {
+                                actions.media.edit(item)
+                            }
+                        },
+                        onPostStack = { actions.media.postStack(item) },
+                        onSolarReconstruct = { actions.media.solarReconstruct(item) },
+                        onPlateSolve = {
+                            if (mediaItemSupportsPlateSolve(item)) {
+                                actions.media.plateSolve(item)
+                            }
+                        },
+                        onMoveTrash = { trashTarget = item },
+                        modifier = tileModifier
+                    )
+                }
                 val renderItem: @Composable (Int, ObservatoryMediaItem) -> Unit = { index, item ->
                     Column(Modifier.fillMaxWidth()) {
                         if (index > 0) {
@@ -843,20 +1016,357 @@ fun ObservatoryMediaScreen(
                     }
                 }
                 if (boundedHeight) {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxWidth().weight(1f).testTag(listTag),
-                        state = if (isTrash) trashListState else mediaListState
-                    ) {
-                        itemsIndexed(shown, key = { _, item -> item.id }) { index, item ->
-                            renderItem(index, item)
+                    if (!isTrash && gridMode) {
+                        Box(
+                            modifier = Modifier.fillMaxWidth().weight(1f),
+                            contentAlignment = Alignment.TopCenter
+                        ) {
+                            LazyVerticalGrid(
+                                columns = GridCells.Fixed(MEDIA_GRID_COLUMNS),
+                                state = mediaGridState,
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier
+                                    .widthIn(max = 784.dp)
+                                    .fillMaxWidth()
+                                    .fillMaxHeight()
+                                    .testTag("media-file-grid")
+                            ) {
+                                items(shown, key = { it.id }) { item ->
+                                    renderGridTile(item, Modifier.fillMaxWidth())
+                                }
+                            }
+                        }
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier.fillMaxWidth().weight(1f).testTag(listTag),
+                            state = if (isTrash) trashListState else mediaListState
+                        ) {
+                            itemsIndexed(shown, key = { _, item -> item.id }) { index, item ->
+                                renderItem(index, item)
+                            }
                         }
                     }
                 } else {
-                    Column(modifier = Modifier.fillMaxWidth().testTag(listTag)) {
-                        shown.forEachIndexed { index, item -> renderItem(index, item) }
+                    if (!isTrash && gridMode) {
+                        Box(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentAlignment = Alignment.TopCenter
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .widthIn(max = 784.dp)
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 4.dp, vertical = 4.dp)
+                                    .testTag("media-file-grid"),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                shown.chunked(MEDIA_GRID_COLUMNS).forEach { rowItems ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        rowItems.forEach { item ->
+                                            renderGridTile(item, Modifier.weight(1f))
+                                        }
+                                        repeat(MEDIA_GRID_COLUMNS - rowItems.size) {
+                                            Spacer(Modifier.weight(1f))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        Column(modifier = Modifier.fillMaxWidth().testTag(listTag)) {
+                            shown.forEachIndexed { index, item -> renderItem(index, item) }
+                        }
                     }
                 }
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun MediaGridTile(
+    item: ObservatoryMediaItem,
+    thumbnailCache: MediaThumbnailCache<ImageBitmap>,
+    thumbnailSemaphore: Semaphore,
+    loadThumbnail: suspend () -> ImageBitmap?,
+    canControl: Boolean,
+    canWrite: Boolean,
+    canTrash: Boolean,
+    canDownload: Boolean,
+    canShare: Boolean,
+    canEdit: Boolean,
+    canPostStack: Boolean,
+    canPlateSolve: Boolean,
+    canReviewFrames: Boolean,
+    canSolarReconstruct: Boolean,
+    selectionMode: Boolean,
+    checked: Boolean,
+    selectable: Boolean,
+    busy: Boolean,
+    onOpen: () -> Unit,
+    onToggleSelect: () -> Unit,
+    onLongSelect: () -> Unit,
+    onDownload: () -> Unit,
+    onRename: () -> Unit,
+    onReviewFrames: () -> Unit,
+    onShare: () -> Unit,
+    onEdit: () -> Unit,
+    onPostStack: () -> Unit,
+    onSolarReconstruct: () -> Unit,
+    onPlateSolve: () -> Unit,
+    onMoveTrash: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var menu by remember { mutableStateOf(false) }
+    val cacheKey = mediaThumbnailCacheKey(item, MEDIA_GRID_THUMBNAIL_PX)
+    var thumbnail by remember(cacheKey) { mutableStateOf(thumbnailCache.get(cacheKey)) }
+    val selectLabel = stringResource(Res.string.media_batch_select)
+    val isFileEntry = mediaItemIsFile(item)
+    val canRename = canControl && canWrite && isFileEntry
+    val shape = RoundedCornerShape(6.dp)
+
+    LaunchedEffect(cacheKey) {
+        if (thumbnail != null) return@LaunchedEffect
+        val loaded = thumbnailSemaphore.withPermit {
+            thumbnailCache.get(cacheKey) ?: loadThumbnail()?.also { bitmap ->
+                thumbnailCache.put(cacheKey, bitmap)
+            }
+        }
+        if (loaded != null) {
+            thumbnail = loaded
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .aspectRatio(1f)
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .then(
+                if (selectionMode && checked) {
+                    Modifier.border(2.dp, MaterialTheme.colorScheme.primary, shape)
+                } else {
+                    Modifier
+                }
+            )
+            .testTag("media-grid-item-${item.id}")
+            .semantics { if (selectionMode) selected = checked }
+            .combinedClickable(
+                enabled = !busy,
+                onClick = { if (selectionMode) onToggleSelect() else onOpen() },
+                onLongClick = if (selectable && !selectionMode) onLongSelect else null,
+                onLongClickLabel = selectLabel
+            )
+    ) {
+        val bitmap = thumbnail
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap,
+                contentDescription = item.name,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Icon(
+                imageVector = mediaKindIcon(item.kind),
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.align(Alignment.Center).size(32.dp)
+            )
+        }
+
+        Surface(
+            color = Color.Black.copy(alpha = 0.62f),
+            shape = RoundedCornerShape(4.dp),
+            modifier = Modifier.align(Alignment.TopStart).padding(4.dp)
+        ) {
+            Text(
+                text = item.kind.uppercase().ifBlank { "FILE" },
+                style = MaterialTheme.typography.labelSmall,
+                color = Color.White,
+                maxLines = 1,
+                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+            )
+        }
+
+        if (selectionMode) {
+            Checkbox(
+                checked = checked,
+                onCheckedChange = null,
+                enabled = !busy,
+                modifier = Modifier.align(Alignment.TopEnd).padding(2.dp)
+            )
+        } else {
+            Box(modifier = Modifier.align(Alignment.TopEnd)) {
+                IconButton(
+                    onClick = { menu = true },
+                    enabled = !busy,
+                    modifier = Modifier.size(32.dp).testTag("media-file-menu-${item.name}")
+                ) {
+                    Icon(
+                        Icons.Default.MoreVert,
+                        stringResource(Res.string.media_file_actions, item.name),
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                MediaItemActionMenu(
+                    expanded = menu,
+                    onDismiss = { menu = false },
+                    item = item,
+                    isFileEntry = isFileEntry,
+                    canDownload = canDownload,
+                    canRename = canRename,
+                    canReviewFrames = canReviewFrames,
+                    canShare = canShare,
+                    canEdit = canEdit,
+                    canPostStack = canPostStack,
+                    canSolarReconstruct = canSolarReconstruct,
+                    canPlateSolve = canPlateSolve,
+                    canTrash = canTrash,
+                    onOpen = onOpen,
+                    onDownload = onDownload,
+                    onRename = onRename,
+                    onReviewFrames = onReviewFrames,
+                    onShare = onShare,
+                    onEdit = onEdit,
+                    onPostStack = onPostStack,
+                    onSolarReconstruct = onSolarReconstruct,
+                    onPlateSolve = onPlateSolve,
+                    onMoveTrash = onMoveTrash
+                )
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f))
+                    )
+                )
+                .padding(horizontal = 6.dp, vertical = 4.dp)
+        ) {
+            Text(
+                text = item.name,
+                style = MaterialTheme.typography.labelSmall,
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun MediaItemActionMenu(
+    expanded: Boolean,
+    onDismiss: () -> Unit,
+    item: ObservatoryMediaItem,
+    isFileEntry: Boolean,
+    canDownload: Boolean,
+    canRename: Boolean,
+    canReviewFrames: Boolean,
+    canShare: Boolean,
+    canEdit: Boolean,
+    canPostStack: Boolean,
+    canSolarReconstruct: Boolean,
+    canPlateSolve: Boolean,
+    canTrash: Boolean,
+    onOpen: () -> Unit,
+    onDownload: () -> Unit,
+    onRename: () -> Unit,
+    onReviewFrames: () -> Unit,
+    onShare: () -> Unit,
+    onEdit: () -> Unit,
+    onPostStack: () -> Unit,
+    onSolarReconstruct: () -> Unit,
+    onPlateSolve: () -> Unit,
+    onMoveTrash: () -> Unit
+) {
+    DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
+        DropdownMenuItem(
+            text = { Text(stringResource(Res.string.observatory_media_open)) },
+            onClick = { onDismiss(); onOpen() },
+            modifier = Modifier.testTag("media-open-${item.name}")
+        )
+        if (canDownload && isFileEntry) {
+            DropdownMenuItem(
+                text = { Text(stringResource(Res.string.observatory_media_download)) },
+                onClick = { onDismiss(); onDownload() },
+                modifier = Modifier.testTag("media-download-${item.name}")
+            )
+        }
+        if (canRename) {
+            DropdownMenuItem(
+                text = { Text(stringResource(Res.string.observatory_media_rename)) },
+                onClick = { onDismiss(); onRename() },
+                modifier = Modifier.testTag("media-rename-${item.name}")
+            )
+        }
+        if (canReviewFrames) {
+            DropdownMenuItem(
+                text = { Text(stringResource(Res.string.media_library_review_frames)) },
+                onClick = { onDismiss(); onReviewFrames() },
+                modifier = Modifier.testTag("media-review-${item.name}")
+            )
+        }
+        if (canShare && isFileEntry) {
+            DropdownMenuItem(
+                text = { Text(stringResource(Res.string.observatory_media_share)) },
+                onClick = { onDismiss(); onShare() },
+                modifier = Modifier.testTag("media-share-${item.name}")
+            )
+        }
+        if (canEdit && isFileEntry && mediaKindSupportsClientEdit(item.kind)) {
+            DropdownMenuItem(
+                text = { Text(stringResource(Res.string.media_edit_action)) },
+                onClick = {
+                    onDismiss()
+                    if (isFileEntry && mediaKindSupportsClientEdit(item.kind)) onEdit()
+                },
+                modifier = Modifier.testTag("media-edit-${item.name}")
+            )
+        }
+        if (canPostStack) {
+            DropdownMenuItem(
+                text = { Text(stringResource(Res.string.media_stack_action)) },
+                onClick = { onDismiss(); onPostStack() },
+                modifier = Modifier.testTag("media-stack-${item.name}")
+            )
+        }
+        if (canSolarReconstruct) {
+            DropdownMenuItem(
+                text = { Text(stringResource(Res.string.observatory_media_solar)) },
+                onClick = { onDismiss(); onSolarReconstruct() },
+                modifier = Modifier.testTag("media-solar-${item.name}")
+            )
+        }
+        if (canPlateSolve && mediaItemSupportsPlateSolve(item)) {
+            DropdownMenuItem(
+                text = { Text(stringResource(Res.string.observatory_media_plate_solve)) },
+                onClick = { onDismiss(); onPlateSolve() },
+                modifier = Modifier.testTag("media-plate-solve-${item.name}")
+            )
+        }
+        if (canTrash) {
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        stringResource(Res.string.observatory_media_move_trash),
+                        color = MaterialTheme.colorScheme.error
+                    )
+                },
+                onClick = { onDismiss(); onMoveTrash() }
+            )
         }
     }
 }
@@ -956,83 +1466,31 @@ private fun MediaRow(
                         stringResource(Res.string.media_file_actions, item.name)
                     )
                 }
-                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(Res.string.observatory_media_open)) },
-                        onClick = { menu = false; onOpen() },
-                        modifier = Modifier.testTag("media-open-${item.name}")
-                    )
-                    if (canDownload && isFileEntry) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(Res.string.observatory_media_download)) },
-                            onClick = { menu = false; onDownload() },
-                            modifier = Modifier.testTag("media-download-${item.name}")
-                        )
-                    }
-                    if (canRename) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(Res.string.observatory_media_rename)) },
-                            onClick = { menu = false; onRename() },
-                            modifier = Modifier.testTag("media-rename-${item.name}")
-                        )
-                    }
-                    if (canReviewFrames) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(Res.string.media_library_review_frames)) },
-                            onClick = { menu = false; onReviewFrames() },
-                            modifier = Modifier.testTag("media-review-${item.name}")
-                        )
-                    }
-                    if (canShare && isFileEntry) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(Res.string.observatory_media_share)) },
-                            onClick = { menu = false; onShare() },
-                            modifier = Modifier.testTag("media-share-${item.name}")
-                        )
-                    }
-                    if (canEdit && isFileEntry && mediaKindSupportsClientEdit(item.kind)) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(Res.string.media_edit_action)) },
-                            onClick = {
-                                menu = false
-                                if (isFileEntry && mediaKindSupportsClientEdit(item.kind)) onEdit()
-                            },
-                            modifier = Modifier.testTag("media-edit-${item.name}")
-                        )
-                    }
-                    if (canPostStack) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(Res.string.media_stack_action)) },
-                            onClick = { menu = false; onPostStack() },
-                            modifier = Modifier.testTag("media-stack-${item.name}")
-                        )
-                    }
-                    if (canSolarReconstruct) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(Res.string.observatory_media_solar)) },
-                            onClick = { menu = false; onSolarReconstruct() },
-                            modifier = Modifier.testTag("media-solar-${item.name}")
-                        )
-                    }
-                    if (canPlateSolve && mediaItemSupportsPlateSolve(item)) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(Res.string.observatory_media_plate_solve)) },
-                            onClick = { menu = false; onPlateSolve() },
-                            modifier = Modifier.testTag("media-plate-solve-${item.name}")
-                        )
-                    }
-                    if (canTrash) {
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    stringResource(Res.string.observatory_media_move_trash),
-                                    color = MaterialTheme.colorScheme.error
-                                )
-                            },
-                            onClick = { menu = false; onMoveTrash() }
-                        )
-                    }
-                }
+                MediaItemActionMenu(
+                    expanded = menu,
+                    onDismiss = { menu = false },
+                    item = item,
+                    isFileEntry = isFileEntry,
+                    canDownload = canDownload,
+                    canRename = canRename,
+                    canReviewFrames = canReviewFrames,
+                    canShare = canShare,
+                    canEdit = canEdit,
+                    canPostStack = canPostStack,
+                    canSolarReconstruct = canSolarReconstruct,
+                    canPlateSolve = canPlateSolve,
+                    canTrash = canTrash,
+                    onOpen = onOpen,
+                    onDownload = onDownload,
+                    onRename = onRename,
+                    onReviewFrames = onReviewFrames,
+                    onShare = onShare,
+                    onEdit = onEdit,
+                    onPostStack = onPostStack,
+                    onSolarReconstruct = onSolarReconstruct,
+                    onPlateSolve = onPlateSolve,
+                    onMoveTrash = onMoveTrash
+                )
             }
         }
     }

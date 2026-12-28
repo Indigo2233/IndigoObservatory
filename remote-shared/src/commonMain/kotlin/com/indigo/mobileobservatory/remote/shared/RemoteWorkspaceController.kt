@@ -19,10 +19,13 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
 import kotlin.concurrent.Volatile
@@ -32,11 +35,14 @@ class RemoteWorkspaceController(
     private val httpClient: HttpClient = createRemotePlatformHttpClient(),
     private val pollIntervalMs: Long = 500L,
     private val statePollRetryMaxMs: Long = 8_000L,
-    private val decodePreviewImage: (ByteArray) -> ImageBitmap? = ::decodeRemoteImage
+    private val decodePreviewImage: (ByteArray) -> ImageBitmap? = ::decodeRemoteImage,
+    private val decodeThumbnailImage: (ByteArray, Int) -> ImageBitmap? = ::decodeRemoteThumbnail
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val _state = MutableStateFlow(RemoteUiState())
     val state: StateFlow<RemoteUiState> = _state.asStateFlow()
+    private val previewSemaphore = Semaphore(1)
+    private val foregroundPreviewActive = MutableStateFlow(false)
 
     /** Client-side target search text. The target catalog lives on the client and never reaches the Host. */
     private val _targetQuery = MutableStateFlow("")
@@ -1082,9 +1088,15 @@ class RemoteWorkspaceController(
         if (!previewable || published.mediaPreview != request ||
             api !== currentApi || controlCredential != credential || !published.canControl) return
         filePreviewJob = scope.launch {
+            foregroundPreviewActive.value = true
             val result = try {
-                val (bytes, count) = if (frames) currentApi.fetchFileFrame(entry.id, index, credential)
-                    else currentApi.fetchFileBytes(entry.id, credential) to 1
+                val (bytes, count) = if (frames) {
+                    previewSemaphore.withPermit {
+                        currentApi.fetchFileFrame(entry.id, index, credential)
+                    }
+                } else {
+                    currentApi.fetchFileBytes(entry.id, credential) to 1
+                }
                 val bitmap = decodeRemoteImage(bytes)
                 request.copy(bitmap = bitmap, frameCount = count, loading = false,
                     error = if (bitmap == null) "无法显示此文件" else null)
@@ -1092,6 +1104,10 @@ class RemoteWorkspaceController(
                 throw failure
             } catch (failure: Throwable) {
                 request.copy(loading = false, error = failure.message ?: "无法读取文件")
+            } finally {
+                if (filePreviewJob === currentCoroutineContext()[Job]) {
+                    foregroundPreviewActive.value = false
+                }
             }
             _state.update {
                 if (api !== currentApi || controlCredential != credential || !it.canControl ||
@@ -1100,9 +1116,37 @@ class RemoteWorkspaceController(
         }
     }
 
+    suspend fun loadFileThumbnail(fileId: String, sizePx: Int = 256): ImageBitmap? {
+        val currentApi = api ?: return null
+        val credential = controlCredential ?: return null
+        val current = _state.value
+        if (!current.canControl || sizePx !in 64..1024) return null
+        if (current.snapshot?.supports("files.preview") != true) return null
+        val entry = current.files.files.firstOrNull { it.id == fileId } ?: return null
+        val kind = entry.kind.uppercase()
+        val previewable = kind in setOf("FIT", "FITS", "FTS", "SER", "PSER", "MP4", "JPG", "JPEG", "PNG", "WEBP")
+        if (!previewable) return null
+        foregroundPreviewActive.first { !it }
+        return previewSemaphore.withPermit {
+            if (api !== currentApi || controlCredential != credential || !_state.value.canControl) {
+                return@withPermit null
+            }
+            try {
+                val bytes = currentApi.fetchFileThumbnail(entry.id, sizePx, credential)
+                    ?: return@withPermit null
+                decodeThumbnailImage(bytes, sizePx)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+                null
+            }
+        }
+    }
+
     fun clearMediaPreview() {
         filePreviewJob?.cancel()
         filePreviewJob = null
+        foregroundPreviewActive.value = false
         _state.update { it.copy(mediaPreview = null) }
     }
 

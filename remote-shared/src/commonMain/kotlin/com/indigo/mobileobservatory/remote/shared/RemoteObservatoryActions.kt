@@ -36,6 +36,8 @@ import com.indigo.mobileobservatory.ui.model.ObservatoryNavigationActions
 import com.indigo.mobileobservatory.ui.model.ObservatoryTaskActions
 import com.indigo.mobileobservatory.ui.model.ObservatoryTargetUi
 import com.indigo.mobileobservatory.ui.model.sequenceAllowsEditing
+import androidx.compose.ui.graphics.ImageBitmap
+import com.indigo.mobileobservatory.ui.screens.mediaItemIsFile
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -1167,6 +1169,10 @@ fun remoteObservatoryActions(
         }
         override fun previewFrame(item: ObservatoryMediaItem, index: Int) {
             controller.findEntry(item.id)?.let { controller.openMediaPreview(it, index) }
+        }
+        override suspend fun loadThumbnail(item: ObservatoryMediaItem, sizePx: Int): ImageBitmap? {
+            if (!mediaItemIsFile(item)) return null
+            return controller.loadFileThumbnail(item.id, sizePx)
         }
         override fun rename(item: ObservatoryMediaItem, stem: String) {
             controller.renameFile(item.id, stem)

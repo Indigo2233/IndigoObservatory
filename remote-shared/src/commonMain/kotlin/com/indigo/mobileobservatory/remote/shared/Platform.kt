@@ -11,6 +11,7 @@ data class RemoteOpenedSession(
 
 expect fun createRemotePlatformHttpClient(): HttpClient
 expect fun decodeRemoteImage(bytes: ByteArray): ImageBitmap?
+expect fun decodeRemoteThumbnail(bytes: ByteArray, sizePx: Int): ImageBitmap?
 expect fun remoteEpochMillis(): Long
 expect fun remotePlatformName(): String
 expect suspend fun openRemoteSession(client: HttpClient, link: String?): RemoteOpenedSession

@@ -9,6 +9,9 @@ import io.ktor.client.engine.js.Js
 import kotlinx.browser.document
 import kotlinx.browser.window
 import org.jetbrains.skia.Image
+import org.jetbrains.skia.Rect
+import org.jetbrains.skia.SamplingMode
+import org.jetbrains.skia.Surface
 import org.w3c.dom.HTMLAnchorElement
 import org.w3c.dom.events.Event
 
@@ -28,6 +31,36 @@ actual fun createRemotePlatformHttpClient(): HttpClient =
 
 actual fun decodeRemoteImage(bytes: ByteArray): ImageBitmap? =
     runCatching { Image.makeFromEncoded(bytes).toComposeImageBitmap() }.getOrNull()
+
+actual fun decodeRemoteThumbnail(bytes: ByteArray, sizePx: Int): ImageBitmap? = runCatching {
+    if (bytes.isEmpty() || sizePx !in 64..1024) return@runCatching null
+    val image = Image.makeFromEncoded(bytes)
+    try {
+        if (image.width <= 0 || image.height <= 0) return@runCatching null
+        if (image.width == sizePx && image.height == sizePx) {
+            return@runCatching image.toComposeImageBitmap()
+        }
+        val side = minOf(image.width, image.height).toFloat()
+        val left = (image.width - side) / 2f
+        val top = (image.height - side) / 2f
+        val surface = Surface.makeRasterN32Premul(sizePx, sizePx)
+        try {
+            surface.canvas.drawImageRect(
+                image = image,
+                src = Rect.makeXYWH(left, top, side, side),
+                dst = Rect.makeWH(sizePx.toFloat(), sizePx.toFloat()),
+                samplingMode = SamplingMode.LINEAR,
+                paint = null,
+                strict = true
+            )
+            surface.makeImageSnapshot().toComposeImageBitmap()
+        } finally {
+            surface.close()
+        }
+    } finally {
+        image.close()
+    }
+}.getOrNull()
 
 actual fun remoteEpochMillis(): Long = jsDateNow().toLong()
 

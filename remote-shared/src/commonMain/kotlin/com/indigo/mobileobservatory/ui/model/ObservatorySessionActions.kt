@@ -1,5 +1,6 @@
 package com.indigo.mobileobservatory.ui.model
 
+import androidx.compose.ui.graphics.ImageBitmap
 import com.indigo.mobileobservatory.mount.MountDirection
 import com.indigo.mobileobservatory.mount.MountMotionState
 import com.indigo.mobileobservatory.mount.MountMotionType
@@ -286,6 +287,7 @@ interface ObservatoryMediaActions {
     fun openItem(item: ObservatoryMediaItem) {}
     fun preview(item: ObservatoryMediaItem) {}
     fun previewFrame(item: ObservatoryMediaItem, index: Int) {}
+    suspend fun loadThumbnail(item: ObservatoryMediaItem, sizePx: Int = 256): ImageBitmap? = null
     fun importMedia() {}
     fun cancelImport() {}
     fun rename(item: ObservatoryMediaItem, stem: String) {}

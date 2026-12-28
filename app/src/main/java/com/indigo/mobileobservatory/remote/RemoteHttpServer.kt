@@ -40,6 +40,7 @@ internal class RemoteHttpServer(
     private val downloadTickets: RemoteDownloadTicketRegistry = RemoteDownloadTicketRegistry(),
     private val bodyDrainTimeoutMs: Long = 500L,
     private val renderPreview: (java.io.File, Int, () -> Boolean) -> RemoteFilePreview? = ::renderRemoteFilePreview,
+    private val renderSizedPreview: ((java.io.File, Int, () -> Boolean, Int?) -> RemoteFilePreview?)? = null,
     private val previewFocus: (
         EncodedRemoteFrame,
         com.indigo.mobileobservatory.camera.Roi,
@@ -943,11 +944,25 @@ internal class RemoteHttpServer(
         if (id.isEmpty() || '/' in id) return notFound()
         val index = session.parameters["frame"]?.singleOrNull()?.toIntOrNull()?.takeIf { it >= 0 }
             ?: return badRequest("invalid preview frame")
+        val rawSize = session.parameters["size"]?.singleOrNull()
+        val sizePx = if (rawSize == null) {
+            null
+        } else {
+            rawSize.toIntOrNull()?.takeIf { it in 64..1024 }
+                ?: return badRequest("invalid preview size")
+        }
         if (!previewSlot.tryAcquire()) return conflict("preview busy")
         try {
             val source = (host as? RemoteFilePort)?.openRemoteFile(context, id) ?: return notFound()
             val frame = try {
-                renderPreview(source.file, index, context.checkControl)
+                when {
+                    renderSizedPreview != null ->
+                        renderSizedPreview.invoke(source.file, index, context.checkControl, sizePx)
+                    sizePx != null ->
+                        renderRemoteFilePreview(source.file, index, context.checkControl, sizePx)
+                    else ->
+                        renderPreview(source.file, index, context.checkControl)
+                }
             } catch (_: Exception) {
                 null
             }

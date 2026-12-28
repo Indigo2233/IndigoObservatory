@@ -16,4 +16,6 @@
     <string name="media_library_empty_trash_confirm">Permanently delete all items in Trash?</string>
     <string name="media_library_review_frames">Review frames</string>
     <string name="media_library_go_capture">Go to capture</string>
+    <string name="media_view_grid">Grid view</string>
+    <string name="media_view_list">List view</string>
 </resources>

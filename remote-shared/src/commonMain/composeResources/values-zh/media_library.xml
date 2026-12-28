@@ -16,4 +16,6 @@
     <string name="media_library_empty_trash_confirm">永久删除回收站中的所有项目？</string>
     <string name="media_library_review_frames">逐帧检查</string>
     <string name="media_library_go_capture">去拍摄</string>
+    <string name="media_view_grid">九宫格视图</string>
+    <string name="media_view_list">列表视图</string>
 </resources>

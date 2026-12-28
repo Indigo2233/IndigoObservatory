@@ -411,33 +411,35 @@ fun ControlPanel(
                     )
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        stringResource(Res.string.panel_long_exp),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                if (!captureSettingsOnly) {
                     Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (longExposureProgress.isNotEmpty()) {
-                            Text(
-                                longExposureProgress,
-                                fontSize = 10.sp,
-                                color = MaterialTheme.colorScheme.tertiary
+                        Text(
+                            stringResource(Res.string.panel_long_exp),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            if (longExposureProgress.isNotEmpty()) {
+                                Text(
+                                    longExposureProgress,
+                                    fontSize = 10.sp,
+                                    color = MaterialTheme.colorScheme.tertiary
+                                )
+                            }
+                            Switch(
+                                checked = camera.longExposureEnabled,
+                                onCheckedChange = actions::setLongExposure,
+                                enabled = manual,
+                                modifier = Modifier.height(24.dp)
                             )
                         }
-                        Switch(
-                            checked = camera.longExposureEnabled,
-                            onCheckedChange = actions::setLongExposure,
-                            enabled = manual,
-                            modifier = Modifier.height(24.dp)
-                        )
                     }
                 }
 

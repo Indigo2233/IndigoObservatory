@@ -153,6 +153,7 @@ fun PortraitCaptureControls(
     longExposureEnabled: Boolean,
     onToggleLongExposure: () -> Unit,
     canControl: Boolean = true,
+    longExposureProgress: String = "",
     safetyControls: @Composable () -> Unit = {}
 ) {
     var edit by rememberSaveable(canControl) { mutableStateOf<String?>(null) }
@@ -242,6 +243,14 @@ fun PortraitCaptureControls(
                                 modifier = Modifier.weight(1f),
                                 style = MaterialTheme.typography.labelMedium
                             )
+                            if (longExposureProgress.isNotEmpty()) {
+                                Text(
+                                    longExposureProgress,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.tertiary,
+                                    modifier = Modifier.padding(end = 8.dp)
+                                )
+                            }
                             Switch(checked = longExposureEnabled, onCheckedChange = null, enabled = canControl && manualEnabled)
                         }
                         ExposureSlider(

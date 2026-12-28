@@ -1056,6 +1056,7 @@ fun ObservatoryCapturePage(
                         actions.capture.setLongExposure(!camera.longExposureEnabled)
                     },
                     canControl = state.canControl,
+                    longExposureProgress = camera.longExposureProgress,
                     safetyControls = motionStop
                 )
             },

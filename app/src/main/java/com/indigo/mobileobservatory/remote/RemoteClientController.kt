@@ -34,6 +34,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -106,6 +108,7 @@ class RemoteClientController(
     private var trashListJob: Job? = null
     private val downloadMutexLock = Any()
     private val downloadMutexes = mutableMapOf<String, Mutex>()
+    private val thumbnailSemaphore = Semaphore(1)
     private val protectedCacheLock = Any()
     private val protectedCachePaths = mutableMapOf<String, Int>()
     private val retainedCacheLock = Any()
@@ -841,6 +844,24 @@ class RemoteClientController(
         }
         return downloadMutex(entry.id).withLock {
             downloadFileLocked(current, entry, cacheTarget(entry), prune = true)
+        }
+    }
+
+    suspend fun fetchFileThumbnail(fileId: String, sizePx: Int = 256): ByteArray? {
+        val current = session ?: return null
+        val currentState = _state.value
+        if (!currentState.isRemoteActive || !currentState.isController) return null
+        if (sizePx !in 64..1024) return null
+        return thumbnailSemaphore.withPermit {
+            withContext(Dispatchers.IO) {
+                try {
+                    current.fetchFileThumbnail(fileId, sizePx)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Throwable) {
+                    null
+                }
+            }
         }
     }
 
@@ -2058,6 +2079,40 @@ internal class RemoteClientHttpSession private constructor(
         } finally {
             connection.disconnect()
         }
+    }
+
+    fun fetchFileThumbnail(id: String, sizePx: Int): ByteArray? {
+        require(DOWNLOAD_ID_PATTERN.matches(id)) { "invalid Host file id" }
+        require(sizePx in 64..1024) { "invalid thumbnail size" }
+        repeat(3) { attempt ->
+            val connection = URL(
+                baseUrl,
+                "api/v1/files/" + urlEncode(id) + "/preview?frame=0&size=$sizePx"
+            ).openConnection() as HttpURLConnection
+            connection.requestMethod = "GET"
+            connection.instanceFollowRedirects = false
+            connection.connectTimeout = 5_000
+            connection.readTimeout = 10_000
+            connection.setRequestProperty("Accept", "image/jpeg")
+            connection.setRequestProperty("Cookie", cookie)
+            connection.setRequestProperty("Connection", "close")
+            connection.addControlHeaders()
+            try {
+                val code = connection.responseCode
+                if (code == HttpURLConnection.HTTP_CONFLICT && attempt < 2) {
+                    Thread.sleep(180L)
+                    return@repeat
+                }
+                if (code != HttpURLConnection.HTTP_OK) return null
+                val contentLength = connection.getHeaderFieldLong("Content-Length", -1L)
+                if (contentLength > 4L * 1024L * 1024L) return null
+                val bytes = connection.inputStream.use { it.readBytes() }
+                return bytes.takeIf { it.size <= 4 * 1024 * 1024 }
+            } finally {
+                connection.disconnect()
+            }
+        }
+        return null
     }
 
     /**
