@@ -7,11 +7,20 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.ui.Modifier
+import com.indigo.mobileobservatory.remote.shared.downloadSequenceJsonFile
+import com.indigo.mobileobservatory.remote.shared.remoteSequenceFilePicker
 import com.indigo.mobileobservatory.remote.shared.resources.Res
+import com.indigo.mobileobservatory.remote.shared.resources.sequence_file_error
+import com.indigo.mobileobservatory.remote.shared.resources.sequence_file_exported
+import com.indigo.mobileobservatory.remote.shared.resources.sequence_file_imported
+import com.indigo.mobileobservatory.remote.shared.resources.sequence_library_deleted
+import com.indigo.mobileobservatory.remote.shared.resources.sequence_library_renamed
+import com.indigo.mobileobservatory.remote.shared.resources.sequence_library_unsaved_changes
 import com.indigo.mobileobservatory.remote.shared.resources.sequence_overview
 import com.indigo.mobileobservatory.sequence.NinaNode
 import com.indigo.mobileobservatory.sequence.SequenceEditorDocument
@@ -22,6 +31,11 @@ import com.indigo.mobileobservatory.sequence.overviewLines
 import com.indigo.mobileobservatory.sequence.catalog.SequenceHardwareSnapshot
 import com.indigo.mobileobservatory.sequence.editorJson
 import com.indigo.mobileobservatory.sequence.findSequenceNode
+import com.indigo.mobileobservatory.sequence.parseEditorNode
+import com.indigo.mobileobservatory.sequence.sequenceFileStem
+import com.indigo.mobileobservatory.sequence.textField
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.launch
 import com.indigo.mobileobservatory.ui.model.ObservatoryActions
 import com.indigo.mobileobservatory.ui.model.ObservatorySessionUi
 import com.indigo.mobileobservatory.ui.model.ObservatorySequenceUi
@@ -91,8 +105,18 @@ fun ObservatorySequenceScreen(
     @Suppress("UNUSED_PARAMETER") editorSlot: (@Composable () -> Unit)? = null
 ) {
     val liveState = rememberUpdatedState(state)
+    val coroutineScope = rememberCoroutineScope()
     val sequence = state.sequence
     val revision = sequence.revision
+    var fileMessage by remember(state.baseUrl, state.mount.sessionId, state.control.role) {
+        mutableStateOf<String?>(null)
+    }
+    val importedText = stringResource(Res.string.sequence_file_imported, "%1\$s")
+    val exportedText = stringResource(Res.string.sequence_file_exported)
+    val deletedText = stringResource(Res.string.sequence_library_deleted, "%1\$s")
+    val renamedText = stringResource(Res.string.sequence_library_renamed, "%1\$s")
+    val fileErrorText = stringResource(Res.string.sequence_file_error, "%1\$s")
+    val unsavedText = stringResource(Res.string.sequence_library_unsaved_changes)
     val advanced = !sequence.mode.equals("simple", true)
 
     fun sessionAllowsEditing(live: ObservatorySessionUi, requiredMode: String? = null): Boolean {
@@ -460,7 +484,8 @@ fun ObservatorySequenceScreen(
         sessionKey = listOfNotNull(
             state.baseUrl, state.mount.sessionId?.toString(), state.control.role.name
         ).joinToString("|"),
-        controlEpoch = state.mount.controlEpoch
+        controlEpoch = state.mount.controlEpoch,
+        fileMessage = fileMessage
     )
     val workspaceGuard = workspaceUi.actionGuard()
 
@@ -553,6 +578,128 @@ fun ObservatorySequenceScreen(
                 !live.sequence.active && !live.sequence.locked && !live.sequence.applying &&
                 pending == null && tree?.dirty != true
             ) actions.tasks.loadSequenceTemplate("sequence", name, rev)
+        },
+        importFile = remoteSequenceFilePicker?.let { picker ->
+            {
+                val live = liveState.value
+                val rev = live.sequence.revision
+                if (pending != null || tree?.dirty == true) {
+                    fileMessage = unsavedText
+                } else if (live.canControl && live.capabilities.sequence && rev != null &&
+                    !live.sequence.active && !live.sequence.locked && !live.sequence.applying
+                ) {
+                    coroutineScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                        val picked = runCatching { picker.pickJsonFile() }
+                            .getOrElse { error ->
+                                fileMessage = fileErrorText.replace("%1\$s", error.message.orEmpty())
+                                return@launch
+                            } ?: return@launch
+                        if (picked.error != null) {
+                            fileMessage = fileErrorText.replace("%1\$s", picked.error)
+                            return@launch
+                        }
+                        val parsed = runCatching { parseEditorNode(picked.json) }.getOrElse { error ->
+                            fileMessage = fileErrorText.replace("%1\$s", error.message ?: "Invalid JSON")
+                            return@launch
+                        }
+                        if (parsed.className != "SequenceRootContainer") {
+                            fileMessage = fileErrorText.replace("%1\$s", "Expected a NINA sequence root")
+                            return@launch
+                        }
+                        if (pending != null || tree?.dirty == true) {
+                            fileMessage = unsavedText
+                            return@launch
+                        }
+                        val rawName = picked.name
+                            .substringAfterLast('/')
+                            .substringAfterLast('\\')
+                            .substringBeforeLast('.', missingDelimiterValue = picked.name)
+                            .ifBlank { parsed.textField("Name").orEmpty().ifBlank { "sequence" } }
+                        val stem = sequenceFileStem(rawName)
+                        val currentLive = liveState.value
+                        val currentRev = currentLive.sequence.revision ?: return@launch
+                        actions.tasks.importSequenceFile(stem, picked.json, currentRev) { newRev, savedName ->
+                            if (newRev != null && savedName != null) {
+                                pending = null
+                                tree = null
+                                fileMessage = importedText.replace("%1\$s", savedName)
+                            } else {
+                                fileMessage = fileErrorText.replace("%1\$s", "Upload failed")
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        exportFile = if (remoteSequenceFilePicker != null && useTree && !sequence.mode.equals("simple", ignoreCase = true)) {
+            {
+                val live = liveState.value
+                val rev = live.sequence.revision
+                val doc = tree
+                if (doc != null) {
+                    val name = sequenceFileStem(doc.root.textField("Name").orEmpty().ifBlank { "sequence" })
+                    downloadSequenceJsonFile("$name.json", doc.root.editorJson())
+                    fileMessage = exportedText
+                } else if (live.canControl && live.capabilities.sequence && rev != null) {
+                    actions.tasks.readSequenceDocument(rev) { json ->
+                        val fallback = sequenceFileStem(live.sequence.title.ifBlank { "sequence" })
+                        downloadSequenceJsonFile("$fallback.json", json)
+                        fileMessage = exportedText
+                    }
+                }
+            }
+        } else null,
+        exportTemplate = if (remoteSequenceFilePicker != null) {
+            { name ->
+                actions.tasks.readSequenceSnippet("sequence", name) { json ->
+                    downloadSequenceJsonFile("${sequenceFileStem(name)}.json", json)
+                    fileMessage = exportedText
+                }
+            }
+        } else null,
+        deleteTemplate = { name, onResult ->
+            val live = liveState.value
+            val rev = live.sequence.revision
+            if (live.canControl && live.capabilities.sequence && rev != null &&
+                !live.sequence.active && !live.sequence.locked && !live.sequence.applying
+            ) {
+                actions.tasks.deleteSequenceTemplate("sequence", name, rev) { newRevision ->
+                    if (newRevision != null) {
+                        tree?.let { doc ->
+                            if (doc.base == rev) doc.acknowledge(rev, newRevision)
+                        }
+                        fileMessage = deletedText.replace("%1\$s", name)
+                        onResult(true)
+                    } else {
+                        fileMessage = fileErrorText.replace("%1\$s", name)
+                        onResult(false)
+                    }
+                }
+            } else {
+                onResult(false)
+            }
+        },
+        renameTemplate = { name, newName, onResult ->
+            val live = liveState.value
+            val rev = live.sequence.revision
+            if (live.canControl && live.capabilities.sequence && rev != null &&
+                !live.sequence.active && !live.sequence.locked && !live.sequence.applying
+            ) {
+                actions.tasks.renameSequenceTemplate("sequence", name, newName, rev) { newRevision, renamed ->
+                    if (newRevision != null && renamed != null) {
+                        tree?.let { doc ->
+                            if (doc.base == rev) doc.acknowledge(rev, newRevision)
+                        }
+                        fileMessage = renamedText.replace("%1\$s", renamed)
+                        onResult(true)
+                    } else {
+                        fileMessage = fileErrorText.replace("%1\$s", newName)
+                        onResult(false)
+                    }
+                }
+            } else {
+                onResult(false)
+            }
         },
         requestDocument = ::requestTree,
         reloadAdvanced = {

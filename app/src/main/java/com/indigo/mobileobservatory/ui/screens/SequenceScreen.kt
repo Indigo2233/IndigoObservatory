@@ -58,7 +58,9 @@ import java.io.IOException
 import java.time.Instant
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.resume
 import org.json.JSONException
 
 /**
@@ -139,9 +141,17 @@ fun SequenceScreen(
                             input.bufferedReader(Charsets.UTF_8).use { it.readText() }
                         } ?: error("open")
                     }
-                    runtime.importJson(name, json)
+                    val savedName = suspendCancellableCoroutine<Result<String>> { continuation ->
+                        try {
+                            runtime.importJson(name, json) { importResult ->
+                                if (continuation.isActive) continuation.resume(importResult)
+                            }
+                        } catch (failure: Throwable) {
+                            if (continuation.isActive) continuation.resume(Result.failure(failure))
+                        }
+                    }.getOrThrow()
                     editorRequest++
-                    name ?: runtime.suggestedFileName()
+                    savedName.ifBlank { name ?: runtime.suggestedFileName() }
                 }
                 fileMessage = result.fold(
                     onSuccess = { fileImportedText.format(it) },
@@ -455,6 +465,48 @@ fun SequenceScreen(
                     pendingExportJson = runtime.exportJson()
                     exportLauncher.launch(runtime.suggestedFileName())
                 }.onFailure { fileMessage = fileErrorText.format(it.message.orEmpty()) }
+            }
+        },
+        exportTemplate = { name ->
+            if (canControlLive() && !runtime.running()) {
+                runtime.readSequenceTemplate(name) { result ->
+                    result.onSuccess { json ->
+                        pendingExportJson = json
+                        exportLauncher.launch("${com.indigo.mobileobservatory.sequence.sequenceFileStem(name)}.json")
+                    }.onFailure { error ->
+                        fileMessage = fileErrorText.format(error.message.orEmpty())
+                    }
+                }
+            }
+        },
+        deleteTemplate = { name, onResult ->
+            if (canControlLive() && !runtime.running()) {
+                runtime.deleteSequenceTemplate(name) { result ->
+                    result.onSuccess {
+                        fileMessage = null
+                        onResult(true)
+                    }.onFailure { error ->
+                        fileMessage = fileErrorText.format(error.message.orEmpty())
+                        onResult(false)
+                    }
+                }
+            } else {
+                onResult(false)
+            }
+        },
+        renameTemplate = { name, newName, onResult ->
+            if (canControlLive() && !runtime.running()) {
+                runtime.renameSequenceTemplate(name, newName) { result ->
+                    result.onSuccess {
+                        fileMessage = null
+                        onResult(true)
+                    }.onFailure { error ->
+                        fileMessage = fileErrorText.format(error.message.orEmpty())
+                        onResult(false)
+                    }
+                }
+            } else {
+                onResult(false)
             }
         },
         shareFile = {

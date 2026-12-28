@@ -724,12 +724,41 @@ fun remoteObservatoryActions(
                 it?.integer("revision")?.let(onSaved)
             }
         }
+        override fun importSequenceFile(
+            name: String,
+            json: String,
+            revision: Int,
+            onResult: (Int?, String?) -> Unit
+        ) {
+            val current = controller.state.value
+            if (!guardSequenceAction(current, revision = revision)) {
+                onResult(null, null)
+                return
+            }
+            controller.sendForResult(
+                RemoteCommands.saveSequenceTemplate("sequence", name, json, revision, apply = true),
+                onFailure = { onResult(null, null) }
+            ) { result ->
+                val live = controller.state.value
+                if (!guardSequenceAction(live)) {
+                    onResult(null, null)
+                    return@sendForResult
+                }
+                val newRev = result?.integer("revision")
+                if (newRev == null) {
+                    onResult(null, null)
+                    return@sendForResult
+                }
+                val savedName = result.str("name")?.takeIf(String::isNotBlank) ?: name
+                onResult(newRev, savedName)
+            }
+        }
         override fun readSequenceSnippet(kind: String, name: String, onRead: (String) -> Unit) {
             val current = controller.state.value
             val revision = current.snapshot?.sequence?.revision
             if (!guardSequenceAction(
                     current,
-                    requiredMode = "advanced",
+                    requiredMode = if (kind == "sequence") null else "advanced",
                     allowReadOnlyBusy = true
                 )
             ) return
@@ -737,7 +766,7 @@ fun remoteObservatoryActions(
                 val live = controller.state.value
                 if (!guardSequenceAction(
                         live,
-                        requiredMode = "advanced",
+                        requiredMode = if (kind == "sequence") null else "advanced",
                         revision = revision,
                         allowReadOnlyBusy = true
                     )
@@ -755,6 +784,59 @@ fun remoteObservatoryActions(
             val current = controller.state.value
             if (!guardSequenceAction(current, revision = applyRevision)) return
             controller.sendCommand(RemoteCommands.loadSequenceTemplate(kind, name, applyRevision))
+        }
+        override fun deleteSequenceTemplate(
+            kind: String,
+            name: String,
+            revision: Int,
+            onResult: (Int?) -> Unit
+        ) {
+            val current = controller.state.value
+            if (!guardSequenceAction(current, revision = revision)) {
+                onResult(null)
+                return
+            }
+            controller.sendForResult(
+                RemoteCommands.deleteSequenceTemplate(kind, name, revision),
+                onFailure = { onResult(null) }
+            ) { result ->
+                val live = controller.state.value
+                if (!guardSequenceAction(live)) {
+                    onResult(null)
+                    return@sendForResult
+                }
+                onResult(result?.integer("revision"))
+            }
+        }
+        override fun renameSequenceTemplate(
+            kind: String,
+            name: String,
+            newName: String,
+            revision: Int,
+            onResult: (Int?, String?) -> Unit
+        ) {
+            val current = controller.state.value
+            if (!guardSequenceAction(current, revision = revision)) {
+                onResult(null, null)
+                return
+            }
+            controller.sendForResult(
+                RemoteCommands.renameSequenceTemplate(kind, name, newName, revision),
+                onFailure = { onResult(null, null) }
+            ) { result ->
+                val live = controller.state.value
+                if (!guardSequenceAction(live)) {
+                    onResult(null, null)
+                    return@sendForResult
+                }
+                val newRev = result?.integer("revision")
+                if (newRev == null) {
+                    onResult(null, null)
+                    return@sendForResult
+                }
+                val renamed = result.str("name")?.takeIf(String::isNotBlank) ?: newName
+                onResult(newRev, renamed)
+            }
         }
         override fun openSequenceEditor() = navigation.openSequence()
         override fun startLiveStack() {

@@ -752,12 +752,19 @@ object RemoteCommands {
         put("expectedRevision", revision)
     }
 
-    fun saveSequenceTemplate(kind: String, name: String, json: String, revision: Int) = buildJsonObject {
+    fun saveSequenceTemplate(
+        kind: String,
+        name: String,
+        json: String,
+        revision: Int,
+        apply: Boolean = false
+    ) = buildJsonObject {
         put("type", "sequence.template.save")
         put("kind", kind)
         put("name", name)
         put("json", json)
         put("expectedRevision", revision)
+        if (apply) put("apply", true)
     }
 
     fun loadSequenceTemplate(kind: String, name: String, applyRevision: Int? = null): JsonObject = buildJsonObject {
@@ -765,6 +772,26 @@ object RemoteCommands {
         applyRevision?.let { put("applyRevision", it) }
         put("kind", kind)
         put("name", name)
+    }
+
+    fun deleteSequenceTemplate(kind: String, name: String, revision: Int): JsonObject = buildJsonObject {
+        put("type", "sequence.template.delete")
+        put("kind", kind)
+        put("name", name)
+        put("expectedRevision", revision)
+    }
+
+    fun renameSequenceTemplate(
+        kind: String,
+        name: String,
+        newName: String,
+        revision: Int
+    ): JsonObject = buildJsonObject {
+        put("type", "sequence.template.rename")
+        put("kind", kind)
+        put("name", name)
+        put("newName", newName)
+        put("expectedRevision", revision)
     }
 
     fun mainCameraScan(): JsonObject = buildJsonObject { put("type", "camera.main.scan") }

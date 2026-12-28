@@ -155,8 +155,17 @@ interface ObservatoryTaskActions {
     fun setSequenceMode(mode: String, revision: Int) {}
     fun writeSequenceDocument(json: String, revision: Int, onSaved: (Int) -> Unit) {}
     fun saveSequenceTemplate(kind: String, name: String, json: String, revision: Int, onSaved: (Int) -> Unit) {}
+    fun importSequenceFile(name: String, json: String, revision: Int, onResult: (Int?, String?) -> Unit) {}
     fun readSequenceSnippet(kind: String, name: String, onRead: (String) -> Unit) {}
     fun loadSequenceTemplate(kind: String, name: String, applyRevision: Int? = null) {}
+    fun deleteSequenceTemplate(kind: String, name: String, revision: Int, onResult: (Int?) -> Unit) {}
+    fun renameSequenceTemplate(
+        kind: String,
+        name: String,
+        newName: String,
+        revision: Int,
+        onResult: (Int?, String?) -> Unit
+    ) {}
     fun openSequenceEditor() {}
     fun startLiveStack() {}
     fun pauseLiveStack() {}

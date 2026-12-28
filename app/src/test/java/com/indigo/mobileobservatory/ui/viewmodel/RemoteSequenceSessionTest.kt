@@ -377,4 +377,62 @@ class RemoteSequenceSessionTest {
             sessionScope.cancel()
         }
     }
+
+    @Test
+    fun templateLibraryCommandsTrackHostRevisionAcrossImportRenameAndDelete() = runBlocking {
+        val advancedHost = RemoteClientState(
+            phase = RemoteClientPhase.CONNECTED,
+            sequence = RemoteSequenceTelemetry(
+                phase = "idle",
+                mode = "advanced",
+                revision = 5,
+                title = "Advanced Plan"
+            )
+        )
+        val stateFlow = MutableStateFlow(advancedHost)
+        val sent = mutableListOf<RemoteCommand>()
+        var hostRevision = 5
+        val transport = object : RemoteSequenceTransport {
+            override val state: StateFlow<RemoteClientState> = stateFlow
+            override suspend fun executeJsonAndWait(command: RemoteCommand): JSONObject {
+                sent += command
+                hostRevision += 1
+                return JSONObject()
+                    .put("ok", true)
+                    .put("result", JSONObject().put("revision", hostRevision).put("name", "Bench"))
+            }
+            override fun submit(command: RemoteCommand) {
+                sent += command
+            }
+        }
+        val sessionScope = CoroutineScope(coroutineContext + SupervisorJob())
+        try {
+            val session = RemoteSequenceSessionImpl(transport, sessionScope)
+            assertNull(session.snapshotRevision())
+
+            val imported = CompletableDeferred<Result<String>>()
+            session.importSequence("Bench", "{}") { imported.complete(it) }
+            assertTrue(withTimeout(3_000) { imported.await() }.isSuccess)
+            assertEquals(6, session.snapshotRevision())
+            assertEquals(5, (sent[0] as RemoteCommand.SaveSequenceTemplate).expectedRevision)
+
+            val renamed = CompletableDeferred<Result<String>>()
+            session.renameTemplate(com.indigo.mobileobservatory.sequence.SequenceTemplateKind.SEQUENCE, "Bench", "Bench2") {
+                renamed.complete(it)
+            }
+            assertTrue(withTimeout(3_000) { renamed.await() }.isSuccess)
+            assertEquals(7, session.snapshotRevision())
+            assertEquals(6, (sent[1] as RemoteCommand.RenameSequenceTemplate).expectedRevision)
+
+            val deleted = CompletableDeferred<Result<Unit>>()
+            session.deleteTemplate(com.indigo.mobileobservatory.sequence.SequenceTemplateKind.SEQUENCE, "Bench2") {
+                deleted.complete(it)
+            }
+            assertTrue(withTimeout(3_000) { deleted.await() }.isSuccess)
+            assertEquals(8, session.snapshotRevision())
+            assertEquals(7, (sent[2] as RemoteCommand.DeleteSequenceTemplate).expectedRevision)
+        } finally {
+            sessionScope.cancel()
+        }
+    }
 }

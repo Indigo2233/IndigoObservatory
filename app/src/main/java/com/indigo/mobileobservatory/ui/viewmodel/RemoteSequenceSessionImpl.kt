@@ -55,6 +55,15 @@ internal class RemoteSequenceSessionImpl(
 
     internal fun snapshotRevision(): Int? = syncedSnapshotRevision
 
+    private fun currentExpectedRevision(): Int? =
+        syncedSnapshotRevision ?: transport.state.value.sequence.revision
+
+    private fun updateRevisionFromResponse(response: JSONObject) {
+        response.optJSONObject("result")?.optInt("revision")?.takeIf { it > 0 }?.let {
+            syncedSnapshotRevision = it
+        }
+    }
+
     /**
      * Hydrate the legacy Android editor from the Host snapshot once per control
      * session and pin its revision. Subsequent telemetry polls must not advance
@@ -167,14 +176,23 @@ internal class RemoteSequenceSessionImpl(
     }
 
     override fun saveTemplate(kind: SequenceTemplateKind, name: String, json: String) {
-        transport.submit(
-            RemoteCommand.SaveSequenceTemplate(
-                kind.wireName,
-                name,
-                json,
-                expectedRevision = syncedSnapshotRevision
-            )
-        )
+        scope.launch {
+            try {
+                val response = transport.executeJsonAndWait(
+                    RemoteCommand.SaveSequenceTemplate(
+                        kind = kind.wireName,
+                        name = name,
+                        json = json,
+                        expectedRevision = currentExpectedRevision()
+                    )
+                )
+                updateRevisionFromResponse(response)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Throwable) {
+                // executeJsonAndWait already publishes command feedback on failure.
+            }
+        }
     }
 
     override fun loadTemplate(
@@ -192,6 +210,73 @@ internal class RemoteSequenceSessionImpl(
                 json
             }
             onLoaded(result)
+        }
+    }
+
+    override fun importSequence(
+        name: String,
+        json: String,
+        onImported: (Result<String>) -> Unit
+    ) {
+        scope.launch {
+            val result = runCatching {
+                val response = transport.executeJsonAndWait(
+                    RemoteCommand.SaveSequenceTemplate(
+                        kind = SequenceTemplateKind.SEQUENCE.wireName,
+                        name = name,
+                        json = json,
+                        expectedRevision = currentExpectedRevision(),
+                        apply = true
+                    )
+                )
+                updateRevisionFromResponse(response)
+                response.optJSONObject("result")?.optString("name")?.takeIf(String::isNotBlank) ?: name
+            }
+            onImported(result)
+        }
+    }
+
+    override fun deleteTemplate(
+        kind: SequenceTemplateKind,
+        name: String,
+        onResult: (Result<Unit>) -> Unit
+    ) {
+        scope.launch {
+            val result = runCatching {
+                val response = transport.executeJsonAndWait(
+                    RemoteCommand.DeleteSequenceTemplate(
+                        kind = kind.wireName,
+                        name = name,
+                        expectedRevision = currentExpectedRevision()
+                    )
+                )
+                updateRevisionFromResponse(response)
+                Unit
+            }
+            onResult(result)
+        }
+    }
+
+    override fun renameTemplate(
+        kind: SequenceTemplateKind,
+        name: String,
+        newName: String,
+        onResult: (Result<String>) -> Unit
+    ) {
+        scope.launch {
+            val result = runCatching {
+                val response = transport.executeJsonAndWait(
+                    RemoteCommand.RenameSequenceTemplate(
+                        kind = kind.wireName,
+                        name = name,
+                        newName = newName,
+                        expectedRevision = currentExpectedRevision()
+                    )
+                )
+                updateRevisionFromResponse(response)
+                response.optJSONObject("result")?.optString("name")?.takeIf(String::isNotBlank) ?: newName
+            }
+            onResult(result)
         }
     }
 }

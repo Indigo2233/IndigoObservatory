@@ -61,6 +61,20 @@ class RemoteSequenceDraftTest {
         assertEquals(7, RemoteCommands.startSequence(expectedRevision = 7).integer("expectedRevision"))
         assertEquals(7, RemoteCommands.loadSequenceTemplate("sequence", "M42", 7).integer("applyRevision"))
         assertNull(RemoteCommands.loadSequenceTemplate("sequence", "M42").integer("applyRevision"))
+        val importCmd = RemoteCommands.saveSequenceTemplate("sequence", "Bench", "{}", 7, apply = true)
+        assertEquals("sequence.template.save", importCmd.str("type"))
+        assertEquals(true, importCmd.bool("apply"))
+        assertEquals(7, importCmd.integer("expectedRevision"))
+        assertNull(RemoteCommands.saveSequenceTemplate("sequence", "Bench", "{}", 7).bool("apply"))
+        val deleteCmd = RemoteCommands.deleteSequenceTemplate("sequence", "Bench", 7)
+        assertEquals("sequence.template.delete", deleteCmd.str("type"))
+        assertEquals("Bench", deleteCmd.str("name"))
+        assertEquals(7, deleteCmd.integer("expectedRevision"))
+        val renameCmd = RemoteCommands.renameSequenceTemplate("sequence", "Bench", "Indoor", 7)
+        assertEquals("sequence.template.rename", renameCmd.str("type"))
+        assertEquals("Bench", renameCmd.str("name"))
+        assertEquals("Indoor", renameCmd.str("newName"))
+        assertEquals(7, renameCmd.integer("expectedRevision"))
     }
 
     @Test fun malformedGroupsDoNotSilentlyBecomePartialUpdates() {

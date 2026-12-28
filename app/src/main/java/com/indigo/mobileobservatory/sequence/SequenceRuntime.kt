@@ -68,6 +68,21 @@ interface SequenceRemoteSession {
     val templateCatalog: StateFlow<SequenceTemplateCatalog>
     fun saveTemplate(kind: SequenceTemplateKind, name: String, json: String)
     fun loadTemplate(kind: SequenceTemplateKind, name: String, onLoaded: (Result<String>) -> Unit)
+    fun importSequence(name: String, json: String, onImported: (Result<String>) -> Unit = {}) {
+        saveTemplate(SequenceTemplateKind.SEQUENCE, name, json)
+        onImported(Result.success(name))
+    }
+    fun deleteTemplate(kind: SequenceTemplateKind, name: String, onResult: (Result<Unit>) -> Unit = {}) {
+        onResult(Result.failure(UnsupportedOperationException("deleteTemplate")))
+    }
+    fun renameTemplate(
+        kind: SequenceTemplateKind,
+        name: String,
+        newName: String,
+        onResult: (Result<String>) -> Unit = {}
+    ) {
+        onResult(Result.failure(UnsupportedOperationException("renameTemplate")))
+    }
 }
 
 private const val MAX_SEQUENCE_TEMPLATE_BYTES = 400_000L
@@ -367,11 +382,10 @@ class SequenceRuntime(
         return file
     }
 
-    fun importJson(name: String?, json: String) {
+    fun importJson(name: String?, json: String, onCompleted: ((Result<String>) -> Unit)? = null) {
         check(!running()) { "Sequence is running" }
         val root = parseNinaSequence(json)
         require(root.className == "SequenceRootContainer") { "Expected a NINA sequence root" }
-        templatesDir.mkdirs()
         val stem = sequenceFileStem(
             name
                 ?.substringAfterLast('/')
@@ -380,12 +394,54 @@ class SequenceRuntime(
                 ?: root.textField("Name")
                 ?: "sequence"
         )
-        synchronized(SavedSequences) { File(templatesDir, "$stem.json").writeSequenceJson(root.toJson()) }
+        val serialized = root.toJson()
+        remote()?.let { session ->
+            session.importSequence(stem, serialized) { result ->
+                result.onSuccess { publishLoadedDocument(root) }
+                onCompleted?.invoke(result)
+            }
+            return
+        }
+        templatesDir.mkdirs()
+        synchronized(SavedSequences) { File(templatesDir, "$stem.json").writeSequenceJson(serialized) }
         _document.value = root
         _mode.value = SequenceEditorMode.Advanced
         history.clear()
         publishHistory()
         _generation.value = _generation.value + 1
+        onCompleted?.invoke(Result.success(stem))
+    }
+
+    fun deleteSequenceTemplate(name: String, onResult: (Result<Unit>) -> Unit = {}) {
+        remote()?.let { session ->
+            session.deleteTemplate(SequenceTemplateKind.SEQUENCE, name, onResult)
+            return
+        }
+        val outcome = runCatching { deleteTemplateLibraryEntry(SequenceTemplateKind.SEQUENCE, name) }
+        onResult(outcome)
+    }
+
+    fun renameSequenceTemplate(
+        fromName: String,
+        toName: String,
+        onResult: (Result<String>) -> Unit = {}
+    ) {
+        remote()?.let { session ->
+            session.renameTemplate(SequenceTemplateKind.SEQUENCE, fromName, toName, onResult)
+            return
+        }
+        val outcome = runCatching {
+            renameTemplateLibraryEntry(SequenceTemplateKind.SEQUENCE, fromName, toName)
+        }
+        onResult(outcome)
+    }
+
+    fun readSequenceTemplate(name: String, onLoaded: (Result<String>) -> Unit) {
+        remote()?.let { session ->
+            session.loadTemplate(SequenceTemplateKind.SEQUENCE, name, onLoaded)
+            return
+        }
+        onLoaded(runCatching { readTemplateLibraryEntry(SequenceTemplateKind.SEQUENCE, name) })
     }
 
     /** Load a Client-supplied document for the next run without replacing a saved Host template. */
@@ -607,7 +663,7 @@ class SequenceRuntime(
     }
 
     /** Host-side storage used by the authenticated Client template library. */
-    fun saveTemplateLibraryEntry(kind: SequenceTemplateKind, name: String, json: String) {
+    fun saveTemplateLibraryEntry(kind: SequenceTemplateKind, name: String, json: String): String {
         check(!running()) { "Sequence is running" }
         val node = parseNinaSequence(json)
         when (kind) {
@@ -618,10 +674,12 @@ class SequenceRuntime(
             SequenceTemplateKind.TARGET ->
                 require(node.className == "DeepSkyObjectContainer") { "Expected a DeepSkyObjectContainer template" }
         }
-        val file = templateLibraryFile(kind, sequenceFileStem(name))
+        val stem = sequenceFileStem(name)
+        val file = templateLibraryFile(kind, stem)
         file.parentFile?.mkdirs()
         synchronized(SavedSequences) { file.writeSequenceJson(node.toJson()) }
         _generation.value = _generation.value + 1
+        return stem
     }
 
     fun readTemplateLibraryEntry(kind: SequenceTemplateKind, name: String): String {
@@ -629,6 +687,36 @@ class SequenceRuntime(
         check(file.isFile) { "Sequence template not found" }
         check(file.length() <= MAX_SEQUENCE_TEMPLATE_BYTES) { "Sequence template is too large" }
         return file.readText()
+    }
+
+    fun deleteTemplateLibraryEntry(kind: SequenceTemplateKind, name: String) {
+        check(!running()) { "Sequence is running" }
+        val file = templateLibraryFile(kind, sequenceFileStem(name))
+        synchronized(SavedSequences) {
+            check(file.isFile) { "Sequence template not found" }
+            check(file.delete()) { "Could not delete sequence template" }
+        }
+        _generation.value = _generation.value + 1
+    }
+
+    fun renameTemplateLibraryEntry(kind: SequenceTemplateKind, fromName: String, toName: String): String {
+        check(!running()) { "Sequence is running" }
+        val fromStem = sequenceFileStem(fromName)
+        val toStem = sequenceFileStem(toName)
+        require(toName.isNotBlank() && toStem.isNotBlank()) { "New template name is blank" }
+        require(fromStem != toStem) { "Template name unchanged" }
+        val source = templateLibraryFile(kind, fromStem)
+        val target = templateLibraryFile(kind, toStem)
+        synchronized(SavedSequences) {
+            check(source.isFile) { "Sequence template not found" }
+            require(!target.exists()) { "Sequence template already exists" }
+            target.parentFile?.mkdirs()
+            if (!source.renameTo(target)) {
+                Files.move(source.toPath(), target.toPath())
+            }
+        }
+        _generation.value = _generation.value + 1
+        return toStem
     }
 
     private fun templateLibraryFile(kind: SequenceTemplateKind, stem: String): File = when (kind) {

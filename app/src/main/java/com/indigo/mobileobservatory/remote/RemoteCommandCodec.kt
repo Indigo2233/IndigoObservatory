@@ -93,9 +93,24 @@ sealed interface RemoteCommand {
     data class SetSequenceMode(val mode: String, val expectedRevision: Int) : RemoteCommand
     data class SetSequenceDocument(val json: String, val expectedRevision: Int? = null) : RemoteCommand
     data class SaveSequenceTemplate(
-        val kind: String, val name: String, val json: String, val expectedRevision: Int? = null
+        val kind: String,
+        val name: String,
+        val json: String,
+        val expectedRevision: Int? = null,
+        val apply: Boolean = false
     ) : RemoteCommand
     data class LoadSequenceTemplate(val kind: String, val name: String, val applyRevision: Int? = null) : RemoteCommand
+    data class DeleteSequenceTemplate(
+        val kind: String,
+        val name: String,
+        val expectedRevision: Int? = null
+    ) : RemoteCommand
+    data class RenameSequenceTemplate(
+        val kind: String,
+        val name: String,
+        val newName: String,
+        val expectedRevision: Int? = null
+    ) : RemoteCommand
     data object PauseSequence : RemoteCommand
     data object ResumeSequence : RemoteCommand
     data object StopSequence : RemoteCommand
@@ -589,12 +604,24 @@ internal object RemoteCommandCodec {
                 kind = parseSequenceTemplateKind(root.requireString("kind", 1, 16)),
                 name = parseSequenceTemplateName(root.requireString("name", 1, 160)),
                 json = root.requireString("json", 1, 400_000),
-                expectedRevision = root.requireOptionalInt("expectedRevision", 1, Int.MAX_VALUE)
+                expectedRevision = root.requireOptionalInt("expectedRevision", 1, Int.MAX_VALUE),
+                apply = root.optBoolean("apply", false)
             )
             "sequence.template.load" -> RemoteCommand.LoadSequenceTemplate(
                 kind = parseSequenceTemplateKind(root.requireString("kind", 1, 16)),
                 name = parseSequenceTemplateName(root.requireString("name", 1, 160)),
                 applyRevision = root.requireOptionalInt("applyRevision", 1, Int.MAX_VALUE)
+            )
+            "sequence.template.delete" -> RemoteCommand.DeleteSequenceTemplate(
+                kind = parseSequenceTemplateKind(root.requireString("kind", 1, 16)),
+                name = parseSequenceTemplateName(root.requireString("name", 1, 160)),
+                expectedRevision = root.requireOptionalInt("expectedRevision", 1, Int.MAX_VALUE)
+            )
+            "sequence.template.rename" -> RemoteCommand.RenameSequenceTemplate(
+                kind = parseSequenceTemplateKind(root.requireString("kind", 1, 16)),
+                name = parseSequenceTemplateName(root.requireString("name", 1, 160)),
+                newName = parseSequenceTemplateName(root.requireString("newName", 1, 160)),
+                expectedRevision = root.requireOptionalInt("expectedRevision", 1, Int.MAX_VALUE)
             )
             "sequence.pause" -> RemoteCommand.PauseSequence
             "sequence.resume" -> RemoteCommand.ResumeSequence
@@ -1367,11 +1394,23 @@ internal object RemoteCommandCodec {
             .put("name", command.name)
             .put("json", command.json)
             .putOpt("expectedRevision", command.expectedRevision)
+            .apply { if (command.apply) put("apply", true) }
         is RemoteCommand.LoadSequenceTemplate -> JSONObject()
             .put("type", "sequence.template.load")
             .put("kind", command.kind)
             .put("name", command.name)
             .putOpt("applyRevision", command.applyRevision)
+        is RemoteCommand.DeleteSequenceTemplate -> JSONObject()
+            .put("type", "sequence.template.delete")
+            .put("kind", command.kind)
+            .put("name", command.name)
+            .putOpt("expectedRevision", command.expectedRevision)
+        is RemoteCommand.RenameSequenceTemplate -> JSONObject()
+            .put("type", "sequence.template.rename")
+            .put("kind", command.kind)
+            .put("name", command.name)
+            .put("newName", command.newName)
+            .putOpt("expectedRevision", command.expectedRevision)
         RemoteCommand.PauseSequence -> JSONObject()
             .put("type", "sequence.pause")
         RemoteCommand.ResumeSequence -> JSONObject()

@@ -1565,6 +1565,8 @@ class RemoteClientController(
         is RemoteCommand.SetSequenceDocument -> "sequence.document.set"
         is RemoteCommand.SaveSequenceTemplate -> "sequence.template.save"
         is RemoteCommand.LoadSequenceTemplate -> "sequence.template.load"
+        is RemoteCommand.DeleteSequenceTemplate -> "sequence.template.delete"
+        is RemoteCommand.RenameSequenceTemplate -> "sequence.template.rename"
         RemoteCommand.PauseSequence -> "sequence.pause"
         RemoteCommand.ResumeSequence -> "sequence.resume"
         RemoteCommand.StopSequence -> "sequence.stop"

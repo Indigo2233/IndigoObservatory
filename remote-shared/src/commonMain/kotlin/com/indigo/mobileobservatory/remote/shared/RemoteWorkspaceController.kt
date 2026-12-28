@@ -403,57 +403,78 @@ class RemoteWorkspaceController(
     fun sendCommand(command: JsonObject, onSuccess: (() -> Unit)? = null) =
         sendForResult(command) { onSuccess?.invoke() }
 
-    internal fun sendForResult(command: JsonObject, onSuccess: (JsonObject?) -> Unit) {
+    internal fun sendForResult(
+        command: JsonObject,
+        onFailure: (() -> Unit)? = null,
+        onSuccess: (JsonObject?) -> Unit
+    ) {
         val currentApi = api
         if (currentApi == null) {
             publishFeedback(false, "未连接主机")
+            onFailure?.invoke()
             return
         }
         val current = _state.value
         if (current.role != RemoteWorkspaceRole.CONTROL) {
             publishFeedback(false, "只读观看，无法操作设备")
+            onFailure?.invoke()
             return
         }
         val credential = controlCredential
         if (!current.isController || credential == null) {
             publishFeedback(false, "请先申请控制权")
+            onFailure?.invoke()
             return
         }
         val type = command.str("type") ?: "command"
-        if (!current.canControl && type != RemoteCommands.mountStop().str("type")) return
+        if (!current.canControl && type != RemoteCommands.mountStop().str("type")) {
+            onFailure?.invoke()
+            return
+        }
         scope.launch {
-            if (api !== currentApi || credential != controlCredential) return@launch
+            if (api !== currentApi || credential != controlCredential) {
+                onFailure?.invoke()
+                return@launch
+            }
             _state.update { it.copy(busyCommand = type) }
             try {
                 val result = currentApi.submitCommand(command, credential) {
                     api === currentApi && controlCredential == credential && !closed
                 }
-                if (api !== currentApi || credential != controlCredential) return@launch
+                if (api !== currentApi || credential != controlCredential) {
+                    onFailure?.invoke()
+                    return@launch
+                }
                 _state.update {
                     it.copy(
                         busyCommand = null,
                         feedback = if (result.ok) null else RemoteFeedback(false, result.message, remoteEpochMillis())
                     )
                 }
-                if (result.ok) onSuccess(result.result)
+                if (result.ok) onSuccess(result.result) else onFailure?.invoke()
                 refreshSignal.trySend(Unit)
             } catch (failure: CancellationException) {
+                onFailure?.invoke()
                 throw failure
             } catch (failure: RemoteApiException) {
-                if (api !== currentApi || credential != controlCredential) return@launch
-                handleCommandFailure(failure)
-            } catch (failure: Throwable) {
-                if (api !== currentApi || credential != controlCredential) return@launch
-                _state.update {
-                    it.copy(
-                        busyCommand = null,
-                        feedback = RemoteFeedback(
-                            false,
-                            failure.message ?: "命令发送失败",
-                            remoteEpochMillis()
-                        )
-                    )
+                if (api === currentApi && credential == controlCredential) {
+                    handleCommandFailure(failure)
                 }
+                onFailure?.invoke()
+            } catch (failure: Throwable) {
+                if (api === currentApi && credential == controlCredential) {
+                    _state.update {
+                        it.copy(
+                            busyCommand = null,
+                            feedback = RemoteFeedback(
+                                false,
+                                failure.message ?: "命令发送失败",
+                                remoteEpochMillis()
+                            )
+                        )
+                    }
+                }
+                onFailure?.invoke()
             }
         }
     }

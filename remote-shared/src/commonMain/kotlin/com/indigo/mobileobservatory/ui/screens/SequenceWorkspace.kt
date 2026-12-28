@@ -298,6 +298,9 @@ data class SequenceWorkspaceActions(
     val importFile: (() -> Unit)? = null,
     val exportFile: (() -> Unit)? = null,
     val shareFile: (() -> Unit)? = null,
+    val deleteTemplate: ((name: String, onResult: (Boolean) -> Unit) -> Unit)? = null,
+    val renameTemplate: ((name: String, newName: String, onResult: (Boolean) -> Unit) -> Unit)? = null,
+    val exportTemplate: ((name: String) -> Unit)? = null,
     val reloadAdvanced: () -> Unit = {}
 )
 
@@ -381,10 +384,14 @@ private fun ColumnScope.SequenceWorkspaceContent(
         }
     }
     var templateQuery by rememberSaveable { mutableStateOf("") }
+    var showLibrary by remember(state.sessionKey, state.controlEpoch) { mutableStateOf(false) }
     var pending by remember { mutableStateOf<PendingSequenceAction?>(null) }
     val activePending = pending?.takeIf { it.guard.matches(state) }
     LaunchedEffect(currentGuard) {
         if (pending != null && pending?.guard != currentGuard) pending = null
+    }
+    LaunchedEffect(canEdit) {
+        if (!canEdit) showLibrary = false
     }
 
     fun handleStart(confirmRestartFlag: Boolean) {
@@ -455,6 +462,9 @@ private fun ColumnScope.SequenceWorkspaceContent(
                     state = state,
                     actions = actions,
                     enabled = canEdit,
+                    onOpenLibrary = {
+                        if (currentGuard.editableFor(state)) showLibrary = true
+                    },
                     onSaveTemplate = {
                         if (currentGuard.editableFor(state)) {
                             pending = PendingSequenceAction.SaveTemplate(currentGuard, state.draft?.title.orEmpty())
@@ -913,6 +923,27 @@ private fun ColumnScope.SequenceWorkspaceContent(
             }
         }
     }
+    if (showLibrary && canEdit) {
+        SequenceLibraryDialog(
+            state = state,
+            actions = actions,
+            onLoad = { name ->
+                val guard = state.actionGuard()
+                if (state.confirmTemplateLoad) {
+                    if (guard.editableFor(state) && !guard.simpleDirty && !guard.advancedDirty &&
+                        !guard.advancedLocked && guard.revision != null
+                    ) {
+                        showLibrary = false
+                        pending = PendingSequenceAction.LoadTemplate(guard, name)
+                    }
+                } else if (guard.editableFor(state) && !guard.advancedLocked) {
+                    showLibrary = false
+                    actions.loadTemplate(name)
+                }
+            },
+            onDismiss = { showLibrary = false }
+        )
+    }
 }
 
 @Composable
@@ -957,12 +988,21 @@ private fun SequenceFileMenu(
     state: SequenceWorkspaceUi,
     actions: SequenceWorkspaceActions,
     enabled: Boolean,
+    onOpenLibrary: () -> Unit,
     onSaveTemplate: () -> Unit,
     onConvertToAdvanced: () -> Unit
 ) {
     var expanded by remember { mutableStateOf(false) }
     val simple = state.mode.equals("simple", ignoreCase = true)
+    val hasLibrary = state.templates.isNotEmpty() ||
+        actions.importFile != null ||
+        actions.deleteTemplate != null ||
+        actions.renameTemplate != null ||
+        actions.exportTemplate != null
     val items = buildList {
+        if (hasLibrary) {
+            add(Res.string.sequence_library to onOpenLibrary)
+        }
         if (simple && actions.saveSimpleTemplate != null) {
             add(Res.string.sequence_save_as_template to onSaveTemplate)
         }
@@ -998,6 +1038,203 @@ private fun SequenceFileMenu(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun SequenceLibraryDialog(
+    state: SequenceWorkspaceUi,
+    actions: SequenceWorkspaceActions,
+    onLoad: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var renaming by remember { mutableStateOf<String?>(null) }
+    var renameInput by remember { mutableStateOf("") }
+    var deleting by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    val hasUnsaved = state.simpleDirty || state.advanced?.dirty == true
+    val canLoad = if (state.confirmTemplateLoad) {
+        !hasUnsaved && !state.locked && state.advanced?.locked != true && state.revision != null
+    } else {
+        !state.locked && state.advanced?.locked != true
+    }
+    val canImport = !state.confirmTemplateLoad || !hasUnsaved
+
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        title = { Text(stringResource(Res.string.sequence_library)) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                actions.importFile?.let { importAction ->
+                    OutlinedButton(
+                        onClick = {
+                            onDismiss()
+                            importAction()
+                        },
+                        enabled = !busy && canImport,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("sequence_library_import")
+                    ) {
+                        Text(stringResource(Res.string.sequence_import_file))
+                    }
+                }
+                if (state.confirmTemplateLoad && hasUnsaved) {
+                    Text(
+                        stringResource(Res.string.sequence_library_unsaved_changes),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (state.templates.isEmpty()) {
+                    Text(
+                        stringResource(Res.string.sequence_library_empty),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    state.templates.forEach { name ->
+                        Card(Modifier.fillMaxWidth()) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    name,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Row(
+                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    TextButton(
+                                        onClick = { onLoad(name) },
+                                        enabled = !busy && canLoad
+                                    ) {
+                                        Text(stringResource(Res.string.sequence_library_load))
+                                    }
+                                    actions.exportTemplate?.let { exportAction ->
+                                        TextButton(
+                                            onClick = { exportAction(name) },
+                                            enabled = !busy
+                                        ) {
+                                            Text(stringResource(Res.string.sequence_library_export))
+                                        }
+                                    }
+                                    actions.renameTemplate?.let {
+                                        TextButton(
+                                            onClick = {
+                                                renaming = name
+                                                renameInput = name
+                                            },
+                                            enabled = !busy
+                                        ) {
+                                            Text(stringResource(Res.string.sequence_library_rename))
+                                        }
+                                    }
+                                    actions.deleteTemplate?.let {
+                                        TextButton(
+                                            onClick = { deleting = name },
+                                            enabled = !busy
+                                        ) {
+                                            Text(
+                                                stringResource(Res.string.sequence_delete),
+                                                color = MaterialTheme.colorScheme.error
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss, enabled = !busy) {
+                Text(stringResource(Res.string.sequence_library_close))
+            }
+        }
+    )
+
+    renaming?.let { sourceName ->
+        val candidateStem = sequenceFileStem(renameInput)
+        val unchanged = candidateStem == sourceName
+        val duplicate = !unchanged && candidateStem in state.templates
+        val valid = renameInput.isNotBlank() && candidateStem.isNotBlank() && !unchanged && !duplicate
+        AlertDialog(
+            onDismissRequest = { if (!busy) renaming = null },
+            title = { Text(stringResource(Res.string.sequence_library_rename_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedTextField(
+                        value = renameInput,
+                        onValueChange = { renameInput = it },
+                        singleLine = true,
+                        label = { Text(stringResource(Res.string.sequence_library_rename_hint)) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (duplicate) {
+                        Text(
+                            stringResource(Res.string.sequence_library_exists),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                ObservatoryPrimaryButton(
+                    enabled = !busy && valid,
+                    onClick = {
+                        val renameAction = actions.renameTemplate ?: return@ObservatoryPrimaryButton
+                        busy = true
+                        renameAction(sourceName, candidateStem) {
+                            busy = false
+                            renaming = null
+                        }
+                    }
+                ) { Text(stringResource(Res.string.sequence_library_rename)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { renaming = null }, enabled = !busy) {
+                    Text(stringResource(Res.string.cancel))
+                }
+            }
+        )
+    }
+
+    deleting?.let { targetName ->
+        AlertDialog(
+            onDismissRequest = { if (!busy) deleting = null },
+            title = { Text(stringResource(Res.string.sequence_library_delete_title, targetName)) },
+            text = { Text(stringResource(Res.string.sequence_library_delete_hint)) },
+            confirmButton = {
+                ObservatoryPrimaryButton(
+                    enabled = !busy,
+                    onClick = {
+                        val deleteAction = actions.deleteTemplate ?: return@ObservatoryPrimaryButton
+                        busy = true
+                        deleteAction(targetName) {
+                            busy = false
+                            deleting = null
+                        }
+                    }
+                ) { Text(stringResource(Res.string.sequence_delete)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleting = null }, enabled = !busy) {
+                    Text(stringResource(Res.string.cancel))
+                }
+            }
+        )
     }
 }
 

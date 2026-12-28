@@ -110,6 +110,14 @@ internal fun validateRemoteSequenceCommand(
             expectedRevision = command.applyRevision
             requiresRevision = command.applyRevision != null
         }
+        is RemoteCommand.DeleteSequenceTemplate -> {
+            expectedRevision = command.expectedRevision
+            requiresRevision = true
+        }
+        is RemoteCommand.RenameSequenceTemplate -> {
+            expectedRevision = command.expectedRevision
+            requiresRevision = true
+        }
         else -> return
     }
     if (!requiresRevision) return

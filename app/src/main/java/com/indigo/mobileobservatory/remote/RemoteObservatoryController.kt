@@ -1258,6 +1258,8 @@ class RemoteObservatoryController internal constructor(
             command is RemoteCommand.SetSequenceDocument ||
             command is RemoteCommand.SaveSequenceTemplate ||
             command is RemoteCommand.LoadSequenceTemplate ||
+            command is RemoteCommand.DeleteSequenceTemplate ||
+            command is RemoteCommand.RenameSequenceTemplate ||
             command == RemoteCommand.PauseSequence ||
             command == RemoteCommand.ResumeSequence ||
             command == RemoteCommand.StopSequence ||
@@ -1490,8 +1492,10 @@ class RemoteObservatoryController internal constructor(
             }
             is RemoteCommand.SaveSequenceTemplate -> {
                 check(request.checkControl()) { "control authority changed" }
-                saveSequenceTemplate(command)
-                result = JSONObject().put("revision", sequenceRevision.current(viewModel.sequenceRuntime).revision)
+                val savedName = saveSequenceTemplate(command)
+                result = JSONObject()
+                    .put("revision", sequenceRevision.current(viewModel.sequenceRuntime).revision)
+                    .put("name", savedName)
             }
             is RemoteCommand.LoadSequenceTemplate -> {
                 val kind = SequenceTemplateKind.fromWire(command.kind)
@@ -1505,6 +1509,22 @@ class RemoteObservatoryController internal constructor(
                     check(request.checkControl()) { "control authority changed" }
                     runtime.importUnsavedDocument(json)
                 }
+            }
+            is RemoteCommand.DeleteSequenceTemplate -> {
+                check(request.checkControl()) { "control authority changed" }
+                val kind = SequenceTemplateKind.fromWire(command.kind)
+                    ?: error("unsupported sequence template kind")
+                viewModel.sequenceRuntime.deleteTemplateLibraryEntry(kind, command.name)
+                result = JSONObject().put("revision", sequenceRevision.current(viewModel.sequenceRuntime).revision)
+            }
+            is RemoteCommand.RenameSequenceTemplate -> {
+                check(request.checkControl()) { "control authority changed" }
+                val kind = SequenceTemplateKind.fromWire(command.kind)
+                    ?: error("unsupported sequence template kind")
+                val renamed = viewModel.sequenceRuntime.renameTemplateLibraryEntry(kind, command.name, command.newName)
+                result = JSONObject()
+                    .put("revision", sequenceRevision.current(viewModel.sequenceRuntime).revision)
+                    .put("name", renamed)
             }
             RemoteCommand.PauseSequence -> viewModel.sequenceRuntime.pause()
             RemoteCommand.ResumeSequence -> viewModel.sequenceRuntime.resume()
@@ -2379,10 +2399,18 @@ class RemoteObservatoryController internal constructor(
         runtime.importUnsavedDocument(command.json)
     }
 
-    private fun saveSequenceTemplate(command: RemoteCommand.SaveSequenceTemplate) {
+    private fun saveSequenceTemplate(command: RemoteCommand.SaveSequenceTemplate): String {
         val kind = SequenceTemplateKind.fromWire(command.kind)
             ?: error("unsupported sequence template kind")
-        viewModel.sequenceRuntime.saveTemplateLibraryEntry(kind, command.name, command.json)
+        if (command.apply) {
+            require(kind == SequenceTemplateKind.SEQUENCE) { "not a complete sequence" }
+        }
+        val runtime = viewModel.sequenceRuntime
+        val savedName = runtime.saveTemplateLibraryEntry(kind, command.name, command.json)
+        if (command.apply) {
+            runtime.importUnsavedDocument(command.json)
+        }
+        return savedName
     }
 
     private fun startSolarReconstruction(command: RemoteCommand.SolarReconstruct) {
