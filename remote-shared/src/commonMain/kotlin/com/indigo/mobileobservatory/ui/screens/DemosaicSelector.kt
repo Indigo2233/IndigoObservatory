@@ -1,4 +1,5 @@
 package com.indigo.mobileobservatory.ui.screens
+import com.indigo.mobileobservatory.ui.components.ObservatorySecondaryButton
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,8 +22,7 @@ fun DemosaicSelector(selected: DemosaicAlgorithm, enabled: Boolean,
     var pendingName by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(enabled) { if (!enabled) expanded = false }
     Box {
-        OutlinedButton(onClick = { expanded = true }, enabled = enabled,
-            modifier = Modifier.fillMaxWidth().testTag("stack-debayer-selector"), shape = MaterialTheme.shapes.small) {
+        ObservatorySecondaryButton(onClick = { expanded = true }, enabled = enabled, modifier = Modifier.fillMaxWidth().testTag("stack-debayer-selector")) {
             val label = if (selected == DemosaicAlgorithm.BILINEAR) stringResource(Res.string.stack_debayer_bilinear) else selected.name
             Text(stringResource(Res.string.stack_debayer_summary, label), Modifier.weight(1f))
             Icon(Icons.Default.ArrowDropDown, contentDescription = null)

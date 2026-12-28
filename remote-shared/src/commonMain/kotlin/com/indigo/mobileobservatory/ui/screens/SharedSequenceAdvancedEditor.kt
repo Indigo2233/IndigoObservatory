@@ -1,6 +1,7 @@
 @file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 
 package com.indigo.mobileobservatory.ui.screens
+import com.indigo.mobileobservatory.ui.components.ObservatoryPrimaryButton
 
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.clickable
@@ -664,7 +665,7 @@ private fun SequenceNodeEditorDialog(
             onDismissRequest = { confirmDiscard = false },
             title = { Text(if (chinese) "放弃修改？" else "Discard changes?") },
             confirmButton = {
-                Button(onClick = onDismiss, shape = MaterialTheme.shapes.small) {
+                ObservatoryPrimaryButton(onClick = onDismiss) {
                     Text(if (chinese) "放弃" else "Discard")
                 }
             },
@@ -812,13 +813,12 @@ private fun EditorBar(
                 )
             },
             confirmButton = {
-                Button(
+                ObservatoryPrimaryButton(
                     onClick = {
                         name = draftName
                         if (id != null) runtime.editSequence { setSequenceField(it, id, "Name", draftName) }
                         editingTitle = false
-                    },
-                    shape = MaterialTheme.shapes.small
+                    }
                 ) { Text(stringResource(Res.string.sequence_tree_apply)) }
             },
             dismissButton = {

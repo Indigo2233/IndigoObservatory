@@ -1,4 +1,6 @@
 package com.indigo.mobileobservatory.ui.screens
+import com.indigo.mobileobservatory.ui.components.ObservatoryPrimaryButton
+import com.indigo.mobileobservatory.ui.components.ObservatorySecondaryButton
 
 import android.graphics.Bitmap
 import androidx.compose.foundation.Image
@@ -102,10 +104,9 @@ fun RemoteLiveBroadcastSettingsPanel(
                         )
                         val openPermissionSettings = callbacks.onOpenPermissionSettings
                         if (openPermissionSettings != null) {
-                            OutlinedButton(
+                            ObservatorySecondaryButton(
                                 onClick = openPermissionSettings,
-                                modifier = Modifier.testTag("remote-live-open-settings"),
-                                shape = MaterialTheme.shapes.small
+                                modifier = Modifier.testTag("remote-live-open-settings")
                             ) {
                                 Text(stringResource(R.string.remote_live_broadcast_open_settings))
                             }
@@ -284,27 +285,24 @@ private fun BroadcastControls(
     ) {
         when (state.status) {
             RemoteLiveBroadcastUiStatus.STOPPED,
-            RemoteLiveBroadcastUiStatus.ERROR -> Button(
+            RemoteLiveBroadcastUiStatus.ERROR -> ObservatoryPrimaryButton(
                 onClick = { callbacks.onStart(state.draft.normalized()) },
                 enabled = state.canStart,
-                modifier = Modifier.testTag("remote-live-start"),
-                shape = MaterialTheme.shapes.small
+                modifier = Modifier.testTag("remote-live-start")
             ) {
                 Text(stringResource(R.string.remote_live_broadcast_start))
             }
-            RemoteLiveBroadcastUiStatus.LIVE -> Button(
+            RemoteLiveBroadcastUiStatus.LIVE -> ObservatoryPrimaryButton(
                 onClick = { callbacks.onPause() },
                 enabled = state.canPause,
-                modifier = Modifier.testTag("remote-live-pause"),
-                shape = MaterialTheme.shapes.small
+                modifier = Modifier.testTag("remote-live-pause")
             ) {
                 Text(stringResource(R.string.remote_live_broadcast_pause))
             }
-            RemoteLiveBroadcastUiStatus.PAUSED -> Button(
+            RemoteLiveBroadcastUiStatus.PAUSED -> ObservatoryPrimaryButton(
                 onClick = { callbacks.onResume() },
                 enabled = state.canResume,
-                modifier = Modifier.testTag("remote-live-resume"),
-                shape = MaterialTheme.shapes.small
+                modifier = Modifier.testTag("remote-live-resume")
             ) {
                 Text(stringResource(R.string.remote_live_broadcast_resume))
             }
@@ -317,19 +315,17 @@ private fun BroadcastControls(
         if (state.status != RemoteLiveBroadcastUiStatus.STOPPED &&
             state.status != RemoteLiveBroadcastUiStatus.ERROR
         ) {
-            OutlinedButton(
+            ObservatorySecondaryButton(
                 onClick = { callbacks.onStop() },
                 enabled = state.canStop,
-                modifier = Modifier.testTag("remote-live-stop"),
-                shape = MaterialTheme.shapes.small
+                modifier = Modifier.testTag("remote-live-stop")
             ) {
                 Text(stringResource(R.string.remote_live_broadcast_stop))
             }
-            OutlinedButton(
+            ObservatorySecondaryButton(
                 onClick = { callbacks.onRotateWatchCode() },
                 enabled = state.canRotateCode,
-                modifier = Modifier.testTag("remote-live-rotate-code"),
-                shape = MaterialTheme.shapes.small
+                modifier = Modifier.testTag("remote-live-rotate-code")
             ) {
                 Text(stringResource(R.string.remote_live_broadcast_rotate_code))
             }
@@ -398,13 +394,12 @@ private fun LiveBroadcastWatchLink(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.fillMaxWidth().testTag("remote-live-watch-url")
             )
-            OutlinedButton(
+            ObservatorySecondaryButton(
                 onClick = {
                     clipboard.setText(AnnotatedString(url))
                     callbacks.onWatchLinkCopied(url)
                 },
-                modifier = Modifier.testTag("remote-live-copy-link"),
-                shape = MaterialTheme.shapes.small
+                modifier = Modifier.testTag("remote-live-copy-link")
             ) {
                 Text(stringResource(R.string.remote_live_broadcast_copy_link))
             }

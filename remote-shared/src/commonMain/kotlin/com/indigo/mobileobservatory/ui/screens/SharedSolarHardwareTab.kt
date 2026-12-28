@@ -1,4 +1,5 @@
 package com.indigo.mobileobservatory.ui.screens
+import com.indigo.mobileobservatory.ui.components.ObservatoryPrimaryButton
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -176,7 +177,7 @@ fun SharedSolarHardwareTab(
                 style = MaterialTheme.typography.bodySmall)
         }
         if (demonstration && active && !manualRecording) {
-            Button(onClick = actions.onFinishTrial, shape = MaterialTheme.shapes.small) { Text(stringResource(Res.string.solar_hardware_finish)) }
+            ObservatoryPrimaryButton(onClick = actions.onFinishTrial) { Text(stringResource(Res.string.solar_hardware_finish)) }
         } else if (state.hardwareActive && !manualRecording && !demonstration) {
             if (state.mountTesting) {
                 Text(state.message ?: stringResource(if (phase == SolarScanPhase.PREFLIGHT)
@@ -187,9 +188,9 @@ fun SharedSolarHardwareTab(
             }
             if (details.appTimedSweep) Text(stringResource(Res.string.solar_trial_app_timing_notice))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = actions.onCancel, shape = MaterialTheme.shapes.small) { Text(stringResource(Res.string.solar_scan_stop)) }
+                ObservatoryPrimaryButton(onClick = actions.onCancel) { Text(stringResource(Res.string.solar_scan_stop)) }
                 if (state.trialMoving) {
-                    Button(onClick = actions.onFinishTrial, shape = MaterialTheme.shapes.small) { Text(stringResource(Res.string.solar_hardware_finish)) }
+                    ObservatoryPrimaryButton(onClick = actions.onFinishTrial) { Text(stringResource(Res.string.solar_hardware_finish)) }
                 }
             }
         }
@@ -214,7 +215,12 @@ fun SharedSolarHardwareTab(
         } else {
             if (!failed && !demonstration) state.message?.let { Text(it) }
             if (!active && actions.onToggleDemo != null) {
-                TextButton(onClick = actions.onToggleDemo, enabled = !state.busy) {
+                TextButton(
+                    onClick = actions.onToggleDemo,
+                    enabled = !state.busy,
+                    shape = MaterialTheme.shapes.small,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                ) {
                     Text(stringResource(if (demonstration) Res.string.solar_demo_exit else Res.string.solar_demo_open))
                 }
             }
@@ -324,7 +330,7 @@ fun SharedSolarHardwareTab(
                     if (returnExceedsTime) {
                         Text(stringResource(Res.string.solar_trial_pair_time), color = MaterialTheme.colorScheme.error)
                     }
-                    Button(onClick = { confirm = true }, enabled = canRepeat, shape = MaterialTheme.shapes.small) {
+                    ObservatoryPrimaryButton(onClick = { confirm = true }, enabled = canRepeat) {
                         Text(stringResource(Res.string.solar_hardware_auto))
                     }
                 }
@@ -431,7 +437,7 @@ private fun SolarTrialMountSetup(
     }
     Text(stringResource(Res.string.solar_hardware_tracking_status, stringResource(rateLabel)))
     if (trackingRate != "SOLAR") {
-        Button(enabled = enabled && canSetTracking, onClick = onSolarTracking, shape = MaterialTheme.shapes.small) {
+        ObservatoryPrimaryButton(enabled = enabled && canSetTracking, onClick = onSolarTracking) {
             Text(stringResource(Res.string.solar_hardware_set_tracking))
         }
     }
@@ -462,9 +468,9 @@ fun SolarManualTrialControls(
         else -> Res.string.solar_trial_prepare_handset
     }
     if (recording) {
-        Button(onClick = onFinish, shape = MaterialTheme.shapes.small) { Text(stringResource(Res.string.solar_trial_finish_recording)) }
+        ObservatoryPrimaryButton(onClick = onFinish) { Text(stringResource(Res.string.solar_trial_finish_recording)) }
     } else {
-        Button(enabled = startBlocker == null, onClick = onStart, shape = MaterialTheme.shapes.small) {
+        ObservatoryPrimaryButton(enabled = startBlocker == null, onClick = onStart) {
             Text(stringResource(Res.string.solar_trial_record_ser))
         }
         if (startBlocker != null) Text(startBlocker, color = MaterialTheme.colorScheme.error,
@@ -486,7 +492,7 @@ fun SolarTrialActions(
         Text(failure, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
             color = MaterialTheme.colorScheme.error)
     }
-    Button(onClick = onPrepareManual, enabled = manualBlocker == null, shape = MaterialTheme.shapes.small) {
+    ObservatoryPrimaryButton(onClick = onPrepareManual, enabled = manualBlocker == null) {
         Text(stringResource(Res.string.solar_trial_prepare))
     }
     if (manualBlocker != null) Text(manualBlocker, color = MaterialTheme.colorScheme.error,

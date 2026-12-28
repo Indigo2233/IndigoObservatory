@@ -37,7 +37,7 @@ fun StarMapGotoConfirmation(
             }
         },
         confirmButton = {
-            Button(onClick = onConfirm, shape = MaterialTheme.shapes.small) {
+            ObservatoryPrimaryButton(onClick = onConfirm) {
                 Text(stringResource(Res.string.execute_goto))
             }
         },
@@ -67,7 +67,7 @@ fun StarMapSyncConfirmation(
             }
         },
         confirmButton = {
-            Button(onClick = onConfirm, shape = MaterialTheme.shapes.small) {
+            ObservatoryPrimaryButton(onClick = onConfirm) {
                 Text(stringResource(Res.string.execute_sync))
             }
         },

@@ -234,15 +234,14 @@ fun SharedVirtualObservationBar(
                             Triple(Res.string.capture_virtual_up, 0.0, step),
                             Triple(Res.string.capture_virtual_down, 0.0, -step)
                         ).forEachIndexed { index, action ->
-                            OutlinedButton(
+                            ObservatorySecondaryButton(
                                 onClick = {
                                     eastDeg += action.second
                                     upDeg += action.third
                                     actions.adjustVirtualPole(action.second, action.third)
                                 },
                                 enabled = enabled,
-                                modifier = Modifier.testTag("virtual-adjust-$index"),
-                                shape = MaterialTheme.shapes.small
+                                modifier = Modifier.testTag("virtual-adjust-$index")
                             ) {
                                 Text(stringResource(action.first))
                             }

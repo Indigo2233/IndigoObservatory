@@ -135,7 +135,7 @@ internal fun SequenceEditorDialog(
                     ) {
                         Spacer(Modifier.weight(1f))
                         TextButton(onClick = onDismissRequest) { Text(dismissText) }
-                        Button(onClick = onConfirm, enabled = confirmEnabled, shape = MaterialTheme.shapes.small) { Text(confirmText) }
+                        ObservatoryPrimaryButton(onClick = onConfirm, enabled = confirmEnabled) { Text(confirmText) }
                     }
                 }
             }

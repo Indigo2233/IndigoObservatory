@@ -546,8 +546,7 @@ internal fun IrisAssistantOverlay(
                                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     for (id in starters) {
                                         val prompt = stringResource(id)
-                                        OutlinedButton(onClick = { send(prompt) },
-                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp), shape = MaterialTheme.shapes.small) {
+                                        ObservatorySecondaryButton(onClick = { send(prompt) }, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)) {
                                             Text(prompt)
                                         }
                                     }
@@ -792,7 +791,7 @@ private fun IrisCaptureConfirmationCard(
                 TextButton(onClick = { onDecision(false) }, modifier = Modifier.testTag("iris-capture-cancel")) {
                     Text(stringResource(R.string.iris_action_cancel))
                 }
-                Button(onClick = { onDecision(true) }, modifier = Modifier.testTag("iris-capture-confirm"), shape = MaterialTheme.shapes.small) {
+                ObservatoryPrimaryButton(onClick = { onDecision(true) }, modifier = Modifier.testTag("iris-capture-confirm")) {
                     Text(confirm)
                 }
             }
@@ -815,7 +814,7 @@ internal fun IrisDraftCard(
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (onOpen != null) {
-                    Button(onClick = onOpen, enabled = enabled, modifier = Modifier.testTag("iris-open-sequence"), shape = MaterialTheme.shapes.small) {
+                    ObservatoryPrimaryButton(onClick = onOpen, enabled = enabled, modifier = Modifier.testTag("iris-open-sequence")) {
                         Text(stringResource(R.string.iris_open_saved_sequence))
                     }
                 }

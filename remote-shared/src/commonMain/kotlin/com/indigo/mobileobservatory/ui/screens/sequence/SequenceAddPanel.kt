@@ -1,6 +1,7 @@
 @file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 
 package com.indigo.mobileobservatory.ui.screens.sequence
+import com.indigo.mobileobservatory.ui.components.ObservatoryPrimaryButton
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
@@ -527,7 +528,7 @@ private fun TemplatesContent(
                 )
             },
             confirmButton = {
-                Button(
+                ObservatoryPrimaryButton(
                     onClick = {
                         val trimmed = renameDraft.trim()
                         if (trimmed.isNotBlank() && trimmed != oldName) {
@@ -535,8 +536,7 @@ private fun TemplatesContent(
                         }
                         renaming = null
                     },
-                    enabled = renameDraft.trim().isNotBlank(),
-                    shape = MaterialTheme.shapes.small
+                    enabled = renameDraft.trim().isNotBlank()
                 ) { Text(stringResource(Res.string.sequence_save)) }
             },
             dismissButton = {
@@ -621,7 +621,7 @@ private fun TargetsContent(
                 )
             },
             confirmButton = {
-                Button(
+                ObservatoryPrimaryButton(
                     onClick = {
                         val trimmed = renameDraft.trim()
                         if (trimmed.isNotBlank() && trimmed != oldName) {
@@ -629,8 +629,7 @@ private fun TargetsContent(
                         }
                         renaming = null
                     },
-                    enabled = renameDraft.trim().isNotBlank(),
-                    shape = MaterialTheme.shapes.small
+                    enabled = renameDraft.trim().isNotBlank()
                 ) { Text(stringResource(Res.string.sequence_save)) }
             },
             dismissButton = {
@@ -665,7 +664,7 @@ private fun TargetsContent(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Button(onClick = onAddSkyTarget, modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.small) {
+                    ObservatoryPrimaryButton(onClick = onAddSkyTarget, modifier = Modifier.fillMaxWidth()) {
                         Text(stringResource(Res.string.sequence_add_from_star_map))
                     }
                 }

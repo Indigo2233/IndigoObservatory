@@ -1,6 +1,7 @@
 @file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 
 package com.indigo.mobileobservatory.ui.screens
+import com.indigo.mobileobservatory.ui.components.ObservatorySecondaryButton
 
 import android.graphics.Bitmap
 import android.widget.Toast
@@ -646,16 +647,16 @@ internal fun AppRecordingPicker(vm: CameraViewModel, onDismiss: () -> Unit,
                         deepSkyLights -> R.string.stack_light_sequences_empty
                         else -> R.string.stack_no_recordings
                     }))
-                    if (deepSkyLights) OutlinedButton(onClick = {
+                    if (deepSkyLights) ObservatorySecondaryButton(onClick = {
                         vm.setCaptureFrameType(null); vm.setRecordFormat("FITS"); onCamera()
-                    }, enabled = !recording && !finalizing, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.stack_cal_go_fits_camera)) }
-                    else if (!chooseStills && !fitsOnly) OutlinedButton(onClick = { vm.setRecordFormat("SER"); onCamera() }, enabled = !recording && !finalizing, shape = MaterialTheme.shapes.small) {
+                    }, enabled = !recording && !finalizing) { Text(stringResource(R.string.stack_cal_go_fits_camera)) }
+                    else if (!chooseStills && !fitsOnly) ObservatorySecondaryButton(onClick = { vm.setRecordFormat("SER"); onCamera() }, enabled = !recording && !finalizing) {
                         Text(stringResource(R.string.stack_prepare_ser))
                     }
                 } else LazyColumn(Modifier.fillMaxWidth().heightIn(max = 340.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(displayFiles, key = { it.file.absolutePath }) { entry ->
                         val path = entry.file.absolutePath
-                        OutlinedButton(onClick = {
+                        ObservatorySecondaryButton(onClick = {
                             if (chooseStills) {
                                 selectedPaths = if (path in selectedPaths) selectedPaths - path else selectedPaths + path
                             } else if (remoteActive) {
@@ -665,7 +666,7 @@ internal fun AppRecordingPicker(vm: CameraViewModel, onDismiss: () -> Unit,
                                     }
                                 }
                             } else onSelect(entry.file)
-                        }, modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.small) {
+                        }, modifier = Modifier.fillMaxWidth()) {
                             if (chooseStills) Checkbox(checked = path in selectedPaths, onCheckedChange = null)
                             Column(Modifier.fillMaxWidth()) {
                                 Text(entry.name, style = MaterialTheme.typography.bodyMedium)

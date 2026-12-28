@@ -1,6 +1,7 @@
 @file:OptIn(ExperimentalMaterial3Api::class)
 
 package com.indigo.mobileobservatory.ui.screens
+import com.indigo.mobileobservatory.ui.components.ObservatoryPrimaryButton
 
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -370,8 +371,7 @@ fun StarMapFovSheet(
             )
             val canConfirm = computation?.hasOverlay == true && telescopeDraftValid && endpointDraftValid && !configurationConfirmed
             val confirmLabel = stringResource(if (configurationConfirmed) Res.string.wf_optics_confirmed else Res.string.wf_optics_use_setup)
-            if (!showFramingControls) Button(onClick = onConfirmConfiguration, enabled = canConfirm,
-                modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.small) { Text(confirmLabel) }
+            if (!showFramingControls) ObservatoryPrimaryButton(onClick = onConfirmConfiguration, enabled = canConfirm, modifier = Modifier.fillMaxWidth()) { Text(confirmLabel) }
             else TextButton(onClick = onConfirmConfiguration, enabled = canConfirm) { Text(confirmLabel) }
 
             if (showOverlaySwitch) Row(

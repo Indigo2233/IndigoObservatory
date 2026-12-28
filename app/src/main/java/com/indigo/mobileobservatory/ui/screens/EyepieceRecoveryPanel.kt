@@ -1,4 +1,5 @@
 package com.indigo.mobileobservatory.ui.screens
+import com.indigo.mobileobservatory.ui.components.ObservatoryPrimaryButton
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
@@ -86,11 +87,11 @@ internal fun EyepieceRecoveryPanel(
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(stringResource(fixState.hint), Modifier.testTag("eyepiece-recovery-guidance"))
             if (fixState == EyepieceFixState.GUIDING) {
-                Button(onClick = onClose, modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.small) {
+                ObservatoryPrimaryButton(onClick = onClose, modifier = Modifier.fillMaxWidth()) {
                     Text(stringResource(R.string.sse_recovery_continue))
                 }
                 TextButton(onClick = onMeasure, enabled = canMeasure) { Text(stringResource(R.string.sse_refresh_fix)) }
-            } else Button(onClick = onMeasure, enabled = canMeasure, modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.small) {
+            } else ObservatoryPrimaryButton(onClick = onMeasure, enabled = canMeasure, modifier = Modifier.fillMaxWidth()) {
                 Text(stringResource(if (fixState == EyepieceFixState.FIRST) R.string.sse_recovery_locate else R.string.sse_refresh_fix))
             }
             if (onChangeField != null) TextButton(onClick = onChangeField) {

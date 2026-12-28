@@ -1,4 +1,7 @@
 package com.indigo.mobileobservatory.ui.screens
+import com.indigo.mobileobservatory.ui.components.ObservatoryPrimaryButton
+import com.indigo.mobileobservatory.ui.components.ObservatorySecondaryButton
+import com.indigo.mobileobservatory.ui.components.ObservatoryTonalButton
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -93,18 +96,16 @@ fun StarMapTargetCard(
             }
             if (onPushTo != null) {
                 if (pushToTonal) {
-                    FilledTonalButton(
+                    ObservatoryTonalButton(
                         onClick = onPushTo,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = MaterialTheme.shapes.small
+                        modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(stringResource(Res.string.push_to_title))
                     }
                 } else {
-                    Button(
+                    ObservatoryPrimaryButton(
                         onClick = onPushTo,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = MaterialTheme.shapes.small
+                        modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(stringResource(Res.string.push_to_title))
                     }
@@ -116,14 +117,13 @@ fun StarMapTargetCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     if (supportsGoto) {
-                        Button(
+                        ObservatoryPrimaryButton(
                             enabled = canGoto,
                             onClick = onGoto,
                             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
                             modifier = Modifier
                                 .weight(1f)
-                                .defaultMinSize(minWidth = 0.dp),
-                            shape = MaterialTheme.shapes.small
+                                .defaultMinSize(minWidth = 0.dp)
                         ) {
                             Text(
                                 stringResource(Res.string.goto_label),
@@ -134,14 +134,13 @@ fun StarMapTargetCard(
                         }
                     }
                     if (supportsSync) {
-                        FilledTonalButton(
+                        ObservatoryTonalButton(
                             enabled = canSync,
                             onClick = onSync,
                             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
                             modifier = Modifier
                                 .weight(1f)
-                                .defaultMinSize(minWidth = 0.dp),
-                            shape = MaterialTheme.shapes.small
+                                .defaultMinSize(minWidth = 0.dp)
                         ) {
                             Text(
                                 stringResource(Res.string.sync_label),
@@ -153,12 +152,11 @@ fun StarMapTargetCard(
                     }
                 }
                 if (supportsGoto) {
-                    OutlinedButton(
+                    ObservatorySecondaryButton(
                         enabled = canGoto,
                         onClick = onPrecisionGoto,
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = MaterialTheme.shapes.small
+                        modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
                             stringResource(Res.string.precision_goto_label),
@@ -170,11 +168,10 @@ fun StarMapTargetCard(
                 }
             }
             if (onUseCapture != null) {
-                FilledTonalButton(
+                ObservatoryTonalButton(
                     onClick = onUseCapture,
                     enabled = useCaptureEnabled,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = MaterialTheme.shapes.small
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(stringResource(Res.string.observatory_sky_use_capture))
                 }

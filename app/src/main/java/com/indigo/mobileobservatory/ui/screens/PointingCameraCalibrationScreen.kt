@@ -1,4 +1,6 @@
 package com.indigo.mobileobservatory.ui.screens
+import com.indigo.mobileobservatory.ui.components.ObservatoryPrimaryButton
+import com.indigo.mobileobservatory.ui.components.ObservatorySecondaryButton
 
 import android.Manifest
 import android.os.SystemClock
@@ -343,7 +345,7 @@ fun CalibrationWizardScreen(viewModel: CameraViewModel, onBack: () -> Unit,
                         CalibrationBlocker.PHONE_LENS, CalibrationBlocker.AUXILIARY_CAMERA) }
                     OutlinedButton(onClick = { showSource = true }, modifier = Modifier.fillMaxWidth().testTag("pointing-source"),
                         border = BorderStroke(1.dp, if (sourceBlocked) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outline),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = if (sourceBlocked) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary), shape = MaterialTheme.shapes.small) { Text(sourceName) }
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = if (sourceBlocked) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary), shape = MaterialTheme.shapes.small, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)) { Text(sourceName) }
                     Text(stringResource(R.string.wfc_reference), style = MaterialTheme.typography.titleSmall)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(!mainCamera, { mainCamera = false }, label = { Text(stringResource(R.string.wfp_eyepiece)) }, shape = MaterialTheme.shapes.small)
@@ -365,18 +367,16 @@ fun CalibrationWizardScreen(viewModel: CameraViewModel, onBack: () -> Unit,
                     if (setup.canAdjust) TextButton(onClick = ::beginAdjustment, enabled = ready,
                         modifier = Modifier.testTag("pointing-adjust")) { Text(stringResource(R.string.wfc_adjust)) }
                     if (relation?.canCheckRemount() == true && installation != PointingInstallation.UNFIXED) {
-                        Button(onClick = { beginRemount(relation) },
-                            modifier = Modifier.fillMaxWidth().testTag("pointing-check-remount"), shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.sse_p2_remount)) }
+                        ObservatoryPrimaryButton(onClick = { beginRemount(relation) }, modifier = Modifier.fillMaxWidth().testTag("pointing-check-remount")) { Text(stringResource(R.string.sse_p2_remount)) }
                         TextButton(onClick = ::beginCalibration, enabled = readiness.canStart,
                             modifier = Modifier.testTag("pointing-begin")) { Text(stringResource(R.string.sse_p2_refit)) }
-                    } else Button(onClick = ::beginCalibration, enabled = readiness.canStart,
-                        modifier = Modifier.fillMaxWidth().testTag("pointing-begin"), shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.wfp_begin)) }
+                    } else ObservatoryPrimaryButton(onClick = ::beginCalibration, enabled = readiness.canStart, modifier = Modifier.fillMaxWidth().testTag("pointing-begin")) { Text(stringResource(R.string.wfp_begin)) }
                     PointingAdvancedToggle(options) { options = !options }
                     if (options) {
                         TextButton(onClick = { showSite = true }) { Text(stringResource(R.string.wf_observer_site)) }
-                        OutlinedButton(onClick = { opticsTrain = OpticsTrainId.PRIMARY }, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.wfc_main_optics)) }
+                        ObservatorySecondaryButton(onClick = { opticsTrain = OpticsTrainId.PRIMARY }) { Text(stringResource(R.string.wfc_main_optics)) }
                         if (!phone) {
-                            OutlinedButton(onClick = { opticsTrain = OpticsTrainId.SECONDARY }, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.wfc_source_optics)) }
+                            ObservatorySecondaryButton(onClick = { opticsTrain = OpticsTrainId.SECONDARY }) { Text(stringResource(R.string.wfc_source_optics)) }
                             Text(stringResource(R.string.wfa_exposure))
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) { listOf(.5f, 1f, 2f, 5f).forEach { seconds ->
                                 FilterChip(kotlin.math.abs(exposureUs / 1_000_000f - seconds) < .01f,
@@ -412,12 +412,12 @@ fun CalibrationWizardScreen(viewModel: CameraViewModel, onBack: () -> Unit,
                             color = if (result.passed) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error)
                         if (result.passed) {
                             if (effectiveMirror) Text(stringResource(R.string.sse_p2_mirror_check), style = MaterialTheme.typography.bodySmall)
-                            Button(onClick = {
+                            ObservatoryPrimaryButton(onClick = {
                                 prefs.edit().putString("pointing_camera_lens_id", lensId).putString("pointing_installation_phone", installation.name).apply()
                                 task.reset(); onBack()
-                            }, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.wfp_continue)) }
+                            }) { Text(stringResource(R.string.wfp_continue)) }
                         } else {
-                            Button(onClick = { task.reset() }, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.sse_p2_check_again)) }
+                            ObservatoryPrimaryButton(onClick = { task.reset() }) { Text(stringResource(R.string.sse_p2_check_again)) }
                             TextButton(onClick = ::beginCalibration, enabled = readiness.canStart) { Text(stringResource(R.string.sse_p2_refit)) }
                         }
                     } else {
@@ -426,7 +426,7 @@ fun CalibrationWizardScreen(viewModel: CameraViewModel, onBack: () -> Unit,
                             Checkbox(locked, { locked = it }, enabled = !draft.busy)
                             Text(stringResource(R.string.wfc_locked))
                         }
-                        if (!mainCamera) OutlinedButton(onClick = { showStars = true }, enabled = !draft.busy, shape = MaterialTheme.shapes.small) {
+                        if (!mainCamera) ObservatorySecondaryButton(onClick = { showStars = true }, enabled = !draft.busy) {
                             Text(star?.let { it.name ?: "HIP ${it.hip}" } ?: stringResource(R.string.wfp_choose_star))
                         }
                         PointingCalibrationBlockers(readiness.acquisitionIssues, ::resolve)
@@ -434,11 +434,10 @@ fun CalibrationWizardScreen(viewModel: CameraViewModel, onBack: () -> Unit,
                             LinearProgressIndicator(Modifier.fillMaxWidth())
                             TextButton(onClick = ::stop) { Text(stringResource(R.string.wfp_cancel)) }
                         } else if (relation?.invalidReason == PHONE_REMOUNT_PENDING) {
-                            Button(onClick = {
+                            ObservatoryPrimaryButton(onClick = {
                                 task.checkRemount(repository, key, paths, relation, SystemClock.elapsedRealtime(), requireNotNull(workingField),
                                     onFailure = { context.getString(R.string.sse_p2_remount_unusable) }, capture = ::capture)
-                            }, enabled = readiness.canStart && (mainCamera || star != null),
-                                modifier = Modifier.testTag("pointing-remount-expose"), shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.sse_p2_check_expose)) }
+                            }, enabled = readiness.canStart && (mainCamera || star != null), modifier = Modifier.testTag("pointing-remount-expose")) { Text(stringResource(R.string.sse_p2_check_expose)) }
                         } else if (lens != null) Text(stringResource(R.string.wfp_configuration_changed), color = MaterialTheme.colorScheme.error)
                     }
                 }
@@ -447,7 +446,7 @@ fun CalibrationWizardScreen(viewModel: CameraViewModel, onBack: () -> Unit,
                     Text(stringResource(if (draft.saved) R.string.wfp_saved else R.string.wfp_verified), style = MaterialTheme.typography.titleMedium)
                     PointingRelationshipSummary(fit, sourceName)
                     Text(stringResource(R.string.wfp_residual, fit.residualDeg * 60))
-                    Button(onClick = {
+                    ObservatoryPrimaryButton(onClick = {
                         if (draft.saved) { task.reset(); onBack() }
                         else if (task.save(repository, key, context.getString(R.string.wfp_configuration_changed))) {
                             if (phone && lens != null) draft.capturedRaw?.let { usedRaw ->
@@ -457,7 +456,7 @@ fun CalibrationWizardScreen(viewModel: CameraViewModel, onBack: () -> Unit,
                                 .putString("pointing_camera_lens_id", if (phone) lensId else prefs.getString("pointing_camera_lens_id", null))
                                 .putString("pointing_installation_$sourcePath", installation.name).apply()
                         }
-                    }, modifier = Modifier.testTag("pointing-save"), shape = MaterialTheme.shapes.small) { Text(stringResource(if (draft.saved) R.string.wfp_continue else R.string.wfp_save)) }
+                    }, modifier = Modifier.testTag("pointing-save")) { Text(stringResource(if (draft.saved) R.string.wfp_continue else R.string.wfp_save)) }
                 }
                 else -> {
                     Text(stringResource(if (step == CalibrationStep.ALIGN) R.string.wfc_adjust_title else if (draft.first == null)
@@ -465,7 +464,7 @@ fun CalibrationWizardScreen(viewModel: CameraViewModel, onBack: () -> Unit,
                     Text(stringResource(if (step == CalibrationStep.ALIGN) R.string.wfc_adjust_hint else if (mainCamera)
                         R.string.wfp_camera_pair else R.string.wfp_center_star))
                     if (effectiveMirror && step != CalibrationStep.ALIGN) Text(stringResource(R.string.wfp_mirror_sample, draft.mirrorTraining.size + 1))
-                    if (!mainCamera) OutlinedButton(onClick = { showStars = true }, enabled = !draft.busy, shape = MaterialTheme.shapes.small) {
+                    if (!mainCamera) ObservatorySecondaryButton(onClick = { showStars = true }, enabled = !draft.busy) {
                         Text(star?.let { it.name ?: "HIP ${it.hip}" } ?: stringResource(R.string.wfp_choose_star))
                     }
                     draft.alignmentPair?.let { pair ->
@@ -476,7 +475,7 @@ fun CalibrationWizardScreen(viewModel: CameraViewModel, onBack: () -> Unit,
                     if (draft.busy || planning) {
                         if (waitingForCenter) {
                             Text(stringResource(R.string.wfa_center_now))
-                            Button(onClick = { centerConfirmation?.complete(ObservationStamp(System.currentTimeMillis(), SystemClock.elapsedRealtime(), 0, 2)) }, shape = MaterialTheme.shapes.small) {
+                            ObservatoryPrimaryButton(onClick = { centerConfirmation?.complete(ObservationStamp(System.currentTimeMillis(), SystemClock.elapsedRealtime(), 0, 2)) }) {
                                 Text(stringResource(R.string.wfa_confirm_center))
                             }
                         } else {
@@ -485,17 +484,16 @@ fun CalibrationWizardScreen(viewModel: CameraViewModel, onBack: () -> Unit,
                                 stringResource(R.string.wfp_auto_progress, minOf(it.first + 1, it.second), it.second)
                             } ?: stringResource(R.string.wfp_sampling))
                         }
-                        OutlinedButton(onClick = ::stop, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.wfp_cancel)) }
+                        ObservatorySecondaryButton(onClick = ::stop) { Text(stringResource(R.string.wfp_cancel)) }
                     } else {
                         PointingCalibrationBlockers(readiness.acquisitionIssues, ::resolve)
-                        Button(onClick = { if (step == CalibrationStep.ALIGN) locked = false; sample() },
-                            enabled = ready && (mainCamera || star != null), modifier = Modifier.testTag("pointing-sample"), shape = MaterialTheme.shapes.small) {
+                        ObservatoryPrimaryButton(onClick = { if (step == CalibrationStep.ALIGN) locked = false; sample() }, enabled = ready && (mainCamera || star != null), modifier = Modifier.testTag("pointing-sample")) {
                             Text(stringResource(if (step == CalibrationStep.ALIGN) R.string.wfc_measure else if (mainCamera)
                                 R.string.wfp_capture_pair else if (phone) R.string.wfp_centered_capture else R.string.wfa_sample))
                         }
                         if (step == CalibrationStep.ALIGN) {
                             Row { Checkbox(locked, { locked = it }); Text(stringResource(R.string.wfc_locked)) }
-                            OutlinedButton(onClick = ::beginCalibration, enabled = setup.canCalibrate && ready, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.wfc_lock_continue)) }
+                            ObservatorySecondaryButton(onClick = ::beginCalibration, enabled = setup.canCalibrate && ready) { Text(stringResource(R.string.wfc_lock_continue)) }
                         } else if (automaticReady) TextButton(onClick = ::previewPlan) { Text(stringResource(R.string.wfp_auto_sampling)) }
                         TextButton(onClick = { task.reset(); step = CalibrationStep.SETUP }) { Text(stringResource(R.string.wfc_change_setup)) }
                     }

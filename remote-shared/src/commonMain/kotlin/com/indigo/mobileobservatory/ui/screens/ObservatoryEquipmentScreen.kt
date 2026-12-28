@@ -263,7 +263,6 @@ private fun EquipmentDetail(
         ObservatoryActionButton(
             text = stringResource(Res.string.observatory_back),
             onClick = onBack,
-            modifier = Modifier.width(88.dp)
         )
         Text(
             equipmentDeviceLabel(deviceKey, device?.label),

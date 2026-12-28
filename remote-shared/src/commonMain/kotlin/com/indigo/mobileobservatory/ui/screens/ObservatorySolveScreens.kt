@@ -1,4 +1,5 @@
 package com.indigo.mobileobservatory.ui.screens
+import com.indigo.mobileobservatory.ui.components.ObservatoryPrimaryButton
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Spacer
@@ -288,10 +289,9 @@ fun ObservatoryPlateSolveScreen(
 
 @Composable
 fun SolvedFrameAction(open: () -> Unit) {
-    Button(
+    ObservatoryPrimaryButton(
         onClick = open,
-        modifier = Modifier.fillMaxWidth().testTag("plate-solve-view-framing"),
-        shape = MaterialTheme.shapes.small
+        modifier = Modifier.fillMaxWidth().testTag("plate-solve-view-framing")
     ) {
         Icon(Icons.Default.Star, contentDescription = null, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(8.dp))

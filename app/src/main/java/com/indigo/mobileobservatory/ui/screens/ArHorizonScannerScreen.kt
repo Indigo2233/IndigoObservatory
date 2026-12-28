@@ -1,4 +1,7 @@
 package com.indigo.mobileobservatory.ui.screens
+import com.indigo.mobileobservatory.ui.components.ObservatoryPrimaryButton
+import com.indigo.mobileobservatory.ui.components.ObservatorySecondaryButton
+import androidx.compose.foundation.layout.PaddingValues
 
 import android.Manifest
 import android.app.Activity
@@ -1171,12 +1174,11 @@ fun ArHorizonScannerScreen(
                             )
 
                             if (phase == ArScannerPhase.SCANNING && sectorSnapshot.sampleCount > 0 && !inGhostZone) {
-                                OutlinedButton(
+                                ObservatorySecondaryButton(
                                     onClick = {
                                         triggerFinalize(scan.frames?.sweep?.bestMatchedLoopDeg())
                                     },
-                                    modifier = Modifier.weight(1f),
-                                    shape = MaterialTheme.shapes.small
+                                    modifier = Modifier.weight(1f)
                                 ) {
                                     Text(
                                         text = stringResource(R.string.horizon_finish_scan),
@@ -1189,13 +1191,12 @@ fun ArHorizonScannerScreen(
                         }
 
                         if (phase == ArScannerPhase.READY) {
-                            Button(
+                            ObservatoryPrimaryButton(
                                 onClick = { startNewScan() },
                                 enabled = canScan,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .testTag("ar-horizon-start-scan"),
-                                shape = MaterialTheme.shapes.small
+                                    .testTag("ar-horizon-start-scan")
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.CameraAlt,
@@ -1224,7 +1225,8 @@ fun ArHorizonScannerScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("ar-horizon-close-loop"),
-                                shape = MaterialTheme.shapes.small
+                                shape = MaterialTheme.shapes.small,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Check,
@@ -1297,12 +1299,11 @@ private fun CameraPermissionGate(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center
                     )
-                    Button(
+                    ObservatoryPrimaryButton(
                         onClick = onRequestPermission,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .testTag("ar-horizon-grant-camera"),
-                        shape = MaterialTheme.shapes.small
+                            .testTag("ar-horizon-grant-camera")
                     ) {
                         Text(stringResource(R.string.horizon_grant_camera))
                     }
@@ -1769,11 +1770,10 @@ private fun ScannerReviewSheet(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                OutlinedButton(
+                ObservatorySecondaryButton(
                     onClick = onRescan,
                     enabled = !saving,
-                    modifier = Modifier.weight(1f),
-                    shape = MaterialTheme.shapes.small
+                    modifier = Modifier.weight(1f)
                 ) {
                     Icon(
                         imageVector = Icons.Default.Refresh,
@@ -1783,13 +1783,12 @@ private fun ScannerReviewSheet(
                     Spacer(Modifier.width(6.dp))
                     Text(stringResource(R.string.horizon_rescan))
                 }
-                Button(
+                ObservatoryPrimaryButton(
                     onClick = onSaveAndActivate,
                     enabled = !saving && points.isNotEmpty(),
                     modifier = Modifier
                         .weight(1.4f)
-                        .testTag("ar-horizon-save-activate"),
-                    shape = MaterialTheme.shapes.small
+                        .testTag("ar-horizon-save-activate")
                 ) {
                     if (saving) {
                         CircularProgressIndicator(

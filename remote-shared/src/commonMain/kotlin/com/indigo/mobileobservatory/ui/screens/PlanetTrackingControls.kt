@@ -1,4 +1,5 @@
 package com.indigo.mobileobservatory.ui.screens
+import com.indigo.mobileobservatory.ui.components.ObservatorySecondaryButton
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -109,7 +110,7 @@ fun PlanetTrackingDialog(
                     if (!ui.hasFreshMountTarget) {
                         Text(stringResource(Res.string.planet_track_mount_wait), style = MaterialTheme.typography.bodySmall)
                     }
-                    OutlinedButton(onClick = arm, enabled = ui.hasFreshMountTarget, shape = MaterialTheme.shapes.small) {
+                    ObservatorySecondaryButton(onClick = arm, enabled = ui.hasFreshMountTarget) {
                         Text(stringResource(Res.string.planet_track_arm))
                     }
                 }

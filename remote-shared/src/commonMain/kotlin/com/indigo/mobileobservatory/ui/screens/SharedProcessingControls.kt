@@ -1,6 +1,7 @@
 @file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class, androidx.compose.material3.ExperimentalMaterial3Api::class)
 
 package com.indigo.mobileobservatory.ui.screens
+import com.indigo.mobileobservatory.ui.components.ObservatorySecondaryButton
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
@@ -33,7 +34,7 @@ fun SharedProcessingControls(
                 ProcessingPreset.RAW -> Res.string.stack_raw; ProcessingPreset.NATURAL -> Res.string.stack_natural; ProcessingPreset.INTENSE -> Res.string.stack_intense
             })) }, shape = MaterialTheme.shapes.small) }
     }
-    OutlinedButton(onClick = onAutoStretch, enabled = !busy, modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.small) {
+    ObservatorySecondaryButton(onClick = onAutoStretch, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
         Text(stringResource(Res.string.stack_auto_stretch))
     }
     Text(stringResource(Res.string.stack_auto_stretch_hint), style = MaterialTheme.typography.bodySmall)
@@ -41,7 +42,7 @@ fun SharedProcessingControls(
         StackSlider(commitOnRelease, Res.string.stack_brightness, p.brightness, .05..8.0) { update(p.copy(brightness = it)) }
     if (p.preset != ProcessingPreset.RAW && p.whiteBalanceEnabled)
         SwitchLine(Res.string.stack_auto_wb, p.autoWhiteBalance) { update(p.copy(autoWhiteBalance = it)) }
-    if (p.preset != ProcessingPreset.RAW) OutlinedButton(onClick = onBackground, modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.small) {
+    if (p.preset != ProcessingPreset.RAW) ObservatorySecondaryButton(onClick = onBackground, modifier = Modifier.fillMaxWidth()) {
         Text(stringResource(Res.string.stack_bg_entry, backgroundModeLabel(p.background)))
     }
     Text(stringResource(Res.string.stack_processing_reset_note), style = MaterialTheme.typography.bodySmall)
@@ -67,7 +68,7 @@ fun SharedProcessingControls(
         SwitchLine(Res.string.stack_saturation_enabled, p.saturationEnabled) { update(p.copy(saturationEnabled = it)) }
         if (p.saturationEnabled) StackSlider(commitOnRelease, Res.string.stack_saturation, p.saturation, 0.0..2.0) { update(p.copy(saturation = it)) }
     }
-    OutlinedButton(onClick = onReset, modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.small) { Text(stringResource(Res.string.stack_reset_recipe)) }
+    ObservatorySecondaryButton(onClick = onReset, modifier = Modifier.fillMaxWidth()) { Text(stringResource(Res.string.stack_reset_recipe)) }
 }
 
 @Composable

@@ -117,8 +117,7 @@ fun SharedStackRoiPanel(
         if (maximum != null) {
             Text(stringResource(Res.string.stack_roi_maximum, maximum.width, maximum.height),
                 modifier = Modifier.testTag("stack-roi-maximum"), color = maxColor, style = MaterialTheme.typography.titleSmall)
-            Button(onClick = { changed = !onApply(maximum, choice) }, enabled = !applying && context.blockedReason == null && maximum != current,
-                modifier = Modifier.fillMaxWidth().testTag("stack-roi-apply"), shape = MaterialTheme.shapes.small) { Text(stringResource(Res.string.stack_roi_apply)) }
+            ObservatoryPrimaryButton(onClick = { changed = !onApply(maximum, choice) }, enabled = !applying && context.blockedReason == null && maximum != current, modifier = Modifier.fillMaxWidth().testTag("stack-roi-apply")) { Text(stringResource(Res.string.stack_roi_apply)) }
         } else if (advice != null) Text(stringResource(Res.string.stack_roi_unavailable), style = MaterialTheme.typography.bodySmall)
         when (application.phase) {
             StackRoiApplyPhase.APPLYING -> Text(stringResource(Res.string.stack_roi_applying), Modifier.testTag("stack-roi-result"))

@@ -1,4 +1,5 @@
 package com.indigo.mobileobservatory.ui.screens
+import com.indigo.mobileobservatory.ui.components.ObservatoryPrimaryButton
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -36,11 +37,10 @@ fun VirtualObservationEntry(vm: CameraViewModel) {
             Text(stringResource(R.string.virtual_title), style = MaterialTheme.typography.titleMedium)
             Text(stringResource(R.string.virtual_description), style = MaterialTheme.typography.bodySmall)
             if (displayedMessage.isNotEmpty()) Text(displayedMessage, color = MaterialTheme.colorScheme.error)
-            Button(
+            ObservatoryPrimaryButton(
                 onClick = if (remoteActive && effectiveActive) vm::stopVirtualObservation else vm::startVirtualObservation,
                 enabled = if (remoteActive) !effectiveBusy else session == null && !busy,
-                modifier = Modifier.testTag(if (remoteActive && effectiveActive) "virtual-remote-stop" else "virtual-start"),
-                shape = MaterialTheme.shapes.small
+                modifier = Modifier.testTag(if (remoteActive && effectiveActive) "virtual-remote-stop" else "virtual-start")
             ) {
                 Text(stringResource(when {
                     remoteActive && effectiveActive -> R.string.sim_camera_stop

@@ -1,6 +1,7 @@
 @file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 
 package com.indigo.mobileobservatory.ui.screens
+import com.indigo.mobileobservatory.ui.components.ObservatoryPrimaryButton
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -429,7 +430,7 @@ fun SimpleEditor(
                     }
                 },
                 confirmButton = {
-                    Button(
+                    ObservatoryPrimaryButton(
                         onClick = {
                             val ra = raText.trim().toDoubleOrNull() ?: existing.raHours
                             val dec = decText.trim().toDoubleOrNull() ?: existing.decDegrees
@@ -443,8 +444,7 @@ fun SimpleEditor(
                                 )
                             }
                             editingMultiTargetIndex = null
-                        },
-                        shape = MaterialTheme.shapes.small
+                        }
                     ) { Text(stringResource(Res.string.sequence_save)) }
                 },
                 dismissButton = {
@@ -772,7 +772,7 @@ private fun SimpleTargetDialog(
             modifier = Modifier.fillMaxWidth()
         )
         if (skyTarget != null) {
-            OutlinedButton(
+            ObservatorySecondaryButton(
                 onClick = {
                     edited = edited.copy(
                         title = skyTarget.name,
@@ -782,8 +782,7 @@ private fun SimpleTargetDialog(
                     )
                 },
                 enabled = enabled && edited.targets.isEmpty(),
-                modifier = Modifier.fillMaxWidth(),
-                shape = MaterialTheme.shapes.small
+                modifier = Modifier.fillMaxWidth()
             ) {
                 Text(stringResource(Res.string.sequence_from_star_map, skyTarget.name))
             }

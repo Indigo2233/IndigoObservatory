@@ -1,4 +1,7 @@
 package com.indigo.mobileobservatory.ui.screens
+import com.indigo.mobileobservatory.ui.components.ObservatoryPrimaryButton
+import com.indigo.mobileobservatory.ui.components.ObservatorySecondaryButton
+import com.indigo.mobileobservatory.ui.components.ObservatoryTonalButton
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -110,8 +113,8 @@ fun MountControlScreen(
         }
         if (onOpenStarMap != null || onOpenPolarAlignment != null) {
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (onOpenStarMap != null) FilledTonalButton(onClick = onOpenStarMap, shape = MaterialTheme.shapes.small) { Text(stringResource(Res.string.star_map)) }
-                if (onOpenPolarAlignment != null) FilledTonalButton(onClick = onOpenPolarAlignment, shape = MaterialTheme.shapes.small) {
+                if (onOpenStarMap != null) ObservatoryTonalButton(onClick = onOpenStarMap) { Text(stringResource(Res.string.star_map)) }
+                if (onOpenPolarAlignment != null) ObservatoryTonalButton(onClick = onOpenPolarAlignment) {
                     Text(stringResource(Res.string.polar_alignment))
                 }
             }
@@ -119,8 +122,8 @@ fun MountControlScreen(
         if (onOpenPushTo != null || onOpenTargetLibrary != null) {
             Row(Modifier.fillMaxWidth().padding(top = 4.dp).horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (onOpenPushTo != null) FilledTonalButton(onClick = onOpenPushTo, shape = MaterialTheme.shapes.small) { Text(stringResource(Res.string.push_to_title)) }
-                if (onOpenTargetLibrary != null) FilledTonalButton(onClick = onOpenTargetLibrary, shape = MaterialTheme.shapes.small) {
+                if (onOpenPushTo != null) ObservatoryTonalButton(onClick = onOpenPushTo) { Text(stringResource(Res.string.push_to_title)) }
+                if (onOpenTargetLibrary != null) ObservatoryTonalButton(onClick = onOpenTargetLibrary) {
                     Text(stringResource(Res.string.target_library_title))
                 }
             }
@@ -133,7 +136,7 @@ fun MountControlScreen(
                     Text(stringResource(Res.string.guiding_module_description), style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.outline)
                 }
-                FilledTonalButton(onClick = onOpenGuiding, shape = MaterialTheme.shapes.small) { Text(stringResource(Res.string.guiding)) }
+                ObservatoryTonalButton(onClick = onOpenGuiding) { Text(stringResource(Res.string.guiding)) }
             }
         }
         Spacer(Modifier.height(8.dp))
@@ -163,8 +166,8 @@ private fun MountStateChip(mount: ObservatoryMountUi) {
         mount.connected -> if (mount.busy) DeviceStatusCode.ACTIVE else DeviceStatusCode.READY
         else -> DeviceStatusCode.OFF
     })
-    Surface(color = accent.copy(alpha = 0.18f), shape = MaterialTheme.shapes.small, modifier = Modifier.heightIn(min = 36.dp)) {
-        Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically,
+    Surface(color = accent.copy(alpha = 0.18f), shape = MaterialTheme.shapes.small, modifier = Modifier.heightIn(min = 30.dp)) {
+        Row(Modifier.padding(horizontal = 9.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Box(Modifier.size(8.dp).background(accent, CircleShape))
             Text(mountConnectionLabel(mount), style = MaterialTheme.typography.labelMedium,
@@ -226,7 +229,7 @@ private fun MountDeviceCard(
                 }
                 Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Button(
+                    ObservatoryPrimaryButton(
                         onClick = {
                             when {
                                 cancellable -> actions.cancelMountConnection()
@@ -235,8 +238,7 @@ private fun MountDeviceCard(
                             }
                         },
                         enabled = cancellable || mount.canDisconnect || (mount.canConfigure && edit == null),
-                        modifier = Modifier.heightIn(min = 48.dp),
-                        shape = MaterialTheme.shapes.small
+                        modifier = Modifier.heightIn(min = 48.dp)
                     ) {
                         if (mount.busy || mount.connecting) {
                             CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
@@ -248,9 +250,7 @@ private fun MountDeviceCard(
                             else -> Res.string.connect
                         }))
                     }
-                    OutlinedButton(onClick = actions::readMountCoordinates,
-                        enabled = mount.canRead && mount.canReadCoordinates,
-                        modifier = Modifier.heightIn(min = 48.dp), shape = MaterialTheme.shapes.small) {
+                    ObservatorySecondaryButton(onClick = actions::readMountCoordinates, enabled = mount.canRead && mount.canReadCoordinates, modifier = Modifier.heightIn(min = 48.dp)) {
                         Icon(Icons.Default.Refresh, contentDescription = null)
                         Text(stringResource(Res.string.refresh_coordinates))
                     }
@@ -278,7 +278,7 @@ private fun MountDeviceCard(
                             if (mount.siteUsesLocalConfiguration) Text(stringResource(Res.string.wf_mount_local_site),
                                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        OutlinedButton(onClick = { showSiteTime = true }, enabled = !mount.busy && mount.canUseSiteTime, shape = MaterialTheme.shapes.small) {
+                        ObservatorySecondaryButton(onClick = { showSiteTime = true }, enabled = !mount.busy && mount.canUseSiteTime) {
                             Text(stringResource(Res.string.wf_mount_site_time))
                         }
                     }
@@ -331,12 +331,11 @@ private fun MountSiteTimePanel(mount: ObservatoryMountUi, actions: ObservatoryMo
                 style = MaterialTheme.typography.bodySmall)
             Text(stringResource(Res.string.sync_site_hint), style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
-            FilledTonalButton(onClick = { actions.readMountSite(); onDismiss() },
-                enabled = ready && mount.canReadSite, modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.small) {
+            ObservatoryTonalButton(onClick = { actions.readMountSite(); onDismiss() }, enabled = ready && mount.canReadSite, modifier = Modifier.fillMaxWidth()) {
                 Text(stringResource(if (local) Res.string.wf_mount_read_app_site else Res.string.mount_to_app))
             }
             if (mount.canUsePhoneSite) {
-                FilledTonalButton(
+                ObservatoryTonalButton(
                     onClick = {
                         syncing = true
                         error = null
@@ -354,8 +353,7 @@ private fun MountSiteTimePanel(mount: ObservatoryMountUi, actions: ObservatoryMo
                         }
                     },
                     enabled = ready && mount.canSubmitSite,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = MaterialTheme.shapes.small
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     if (syncing) {
                         CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
@@ -375,22 +373,19 @@ private fun MountSiteTimePanel(mount: ObservatoryMountUi, actions: ObservatoryMo
                     OutlinedTextField(lon, { lon = it }, label = { Text(stringResource(Res.string.mount_longitude)) },
                         singleLine = true, modifier = Modifier.weight(1f))
                 }
-                FilledTonalButton(onClick = {
+                ObservatoryTonalButton(onClick = {
                     if (latitude != null && longitude != null) {
                         actions.setMountSite(latitude, longitude)
                         onDismiss()
                     }
-                }, enabled = ready && latitude != null && longitude != null && mount.canSubmitSite,
-                    modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.small) {
+                }, enabled = ready && latitude != null && longitude != null && mount.canSubmitSite, modifier = Modifier.fillMaxWidth()) {
                     Text(stringResource(if (local) Res.string.mount_save_app_site else Res.string.mount_write_site))
                 }
             }
-            FilledTonalButton(onClick = { actions.readMountTime(); onDismiss() },
-                enabled = ready && mount.canReadTime, modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.small) {
+            ObservatoryTonalButton(onClick = { actions.readMountTime(); onDismiss() }, enabled = ready && mount.canReadTime, modifier = Modifier.fillMaxWidth()) {
                 Text(stringResource(Res.string.mount_time_to_app))
             }
-            FilledTonalButton(onClick = { actions.syncMountTime(); onDismiss() },
-                enabled = ready && mount.canChangeMotion && mount.canWriteTime, modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.small) {
+            ObservatoryTonalButton(onClick = { actions.syncMountTime(); onDismiss() }, enabled = ready && mount.canChangeMotion && mount.canWriteTime, modifier = Modifier.fillMaxWidth()) {
                 Text(stringResource(Res.string.phone_time_to_mount))
             }
             if (!mount.canReadTime && !mount.canWriteTime) Text(stringResource(Res.string.mount_time_sync_unsupported),

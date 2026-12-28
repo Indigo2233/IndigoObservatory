@@ -1,4 +1,6 @@
 package com.indigo.mobileobservatory.ui.screens
+import com.indigo.mobileobservatory.ui.components.ObservatoryPrimaryButton
+import com.indigo.mobileobservatory.ui.components.ObservatorySecondaryButton
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -105,7 +107,7 @@ private fun RemoteMediaEditorUnsupported(
                 color = Color(0xFFFF8A80),
                 style = MaterialTheme.typography.bodyMedium
             )
-            OutlinedButton(onClick = onBack, shape = MaterialTheme.shapes.small) {
+            ObservatorySecondaryButton(onClick = onBack) {
                 Text(stringResource(R.string.back))
             }
         }
@@ -247,13 +249,13 @@ private fun RemoteMediaEditorDownload(
                     style = MaterialTheme.typography.bodyMedium
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Button(onClick = {
+                    ObservatoryPrimaryButton(onClick = {
                         error = null
                         attempt++
-                    }, shape = MaterialTheme.shapes.small) {
+                    }) {
                         Text(stringResource(R.string.retry))
                     }
-                    OutlinedButton(onClick = { releaseAndClose(notify = true) }, shape = MaterialTheme.shapes.small) {
+                    ObservatorySecondaryButton(onClick = { releaseAndClose(notify = true) }) {
                         Text(stringResource(R.string.back))
                     }
                 }
@@ -279,7 +281,7 @@ private fun RemoteMediaEditorDownload(
                 } else {
                     LinearProgressIndicator(Modifier.fillMaxWidth())
                 }
-                OutlinedButton(onClick = { releaseAndClose(notify = true) }, shape = MaterialTheme.shapes.small) {
+                ObservatorySecondaryButton(onClick = { releaseAndClose(notify = true) }) {
                     Text(stringResource(R.string.cancel))
                 }
             }

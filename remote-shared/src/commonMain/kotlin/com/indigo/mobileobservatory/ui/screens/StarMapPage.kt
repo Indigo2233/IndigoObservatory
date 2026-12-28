@@ -1,6 +1,8 @@
 @file:OptIn(ExperimentalLayoutApi::class)
 
 package com.indigo.mobileobservatory.ui.screens
+import com.indigo.mobileobservatory.ui.components.ObservatoryPrimaryButton
+import com.indigo.mobileobservatory.ui.components.ObservatorySecondaryButton
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -291,13 +293,12 @@ fun StarMapPage(
                     if (actions.onOpenPushTo != null &&
                         (!selection.cardVisible || selection.target == null)
                     ) {
-                        Button(
+                        ObservatoryPrimaryButton(
                             onClick = {
                                 actions.onHudInteraction()
                                 actions.onOpenPushTo?.invoke()
                             },
-                            modifier = Modifier.testTag("sky-open-push-to"),
-                            shape = MaterialTheme.shapes.small
+                            modifier = Modifier.testTag("sky-open-push-to")
                         ) {
                             Icon(Icons.Default.MyLocation, null, Modifier.size(16.dp))
                             Text(
@@ -397,10 +398,10 @@ fun StarMapPage(
                                 color = MaterialTheme.colorScheme.error,
                                 style = MaterialTheme.typography.bodySmall
                             )
-                            OutlinedButton(onClick = {
+                            ObservatorySecondaryButton(onClick = {
                                 actions.onHudInteraction()
                                 actions.onReloadMap()
-                            }, shape = MaterialTheme.shapes.small) {
+                            }) {
                                 Text(stringResource(Res.string.reload_star_map))
                             }
                             if (actions.onUseTargetLibrary != null) {
@@ -686,19 +687,17 @@ private fun StarMapSensorAngleControls(
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
             modifier = Modifier.weight(1f).testTag("star-map-sensor-angle")
         )
-        OutlinedButton(
+        ObservatorySecondaryButton(
             enabled = state.angularControlsEnabled,
             onClick = { actions.onSensorAngleAdjust(-1.0) },
             contentPadding = PaddingValues(horizontal = 8.dp),
-            modifier = Modifier.defaultMinSize(minWidth = 0.dp),
-            shape = MaterialTheme.shapes.small
+            modifier = Modifier.defaultMinSize(minWidth = 0.dp)
         ) { Text("−1°") }
-        OutlinedButton(
+        ObservatorySecondaryButton(
             enabled = state.angularControlsEnabled,
             onClick = { actions.onSensorAngleAdjust(1.0) },
             contentPadding = PaddingValues(horizontal = 8.dp),
-            modifier = Modifier.defaultMinSize(minWidth = 0.dp),
-            shape = MaterialTheme.shapes.small
+            modifier = Modifier.defaultMinSize(minWidth = 0.dp)
         ) { Text("+1°") }
     }
     Row(
@@ -778,22 +777,20 @@ private fun StarMapSensorAngleControls(
                 Text(stringResource(Res.string.fov_calibrate_rotator_angle))
             }
         }
-        OutlinedButton(
+        ObservatorySecondaryButton(
             enabled = state.angularControlsEnabled && state.canMoveRotator && targetAngle != null,
             onClick = actions.onMoveRotatorToComposition,
-            modifier = Modifier.fillMaxWidth().testTag("star-map-rotate-composition"),
-            shape = MaterialTheme.shapes.small
+            modifier = Modifier.fillMaxWidth().testTag("star-map-rotate-composition")
         ) {
             Text(stringResource(Res.string.fov_rotate_to_composition))
         }
     }
     val addMosaic = actions.onAddMosaicToSequence
     if (state.canAddMosaicToSequence && addMosaic != null) {
-        OutlinedButton(
+        ObservatorySecondaryButton(
             onClick = addMosaic,
             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-            modifier = Modifier.fillMaxWidth().testTag("star-map-add-mosaic"),
-            shape = MaterialTheme.shapes.small
+            modifier = Modifier.fillMaxWidth().testTag("star-map-add-mosaic")
         ) {
             Text(
                 stringResource(Res.string.sequence_add_from_star_map),

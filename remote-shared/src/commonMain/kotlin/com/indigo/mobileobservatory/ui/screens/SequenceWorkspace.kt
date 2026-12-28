@@ -568,9 +568,9 @@ private fun ColumnScope.SequenceWorkspaceContent(
         val advancedConflict = state.advancedConflict
         if (simpleConflict || advancedConflict) {
             Text(stringResource(Res.string.sequence_conflict), color = MaterialTheme.colorScheme.error)
-            OutlinedButton(onClick = {
+            ObservatorySecondaryButton(onClick = {
                 if (advancedConflict) actions.reloadAdvanced() else actions.reloadSimple()
-            }, shape = MaterialTheme.shapes.small) {
+            }) {
                 Text(stringResource(Res.string.sequence_reload))
             }
             return@SequenceWorkspaceContent
@@ -642,7 +642,7 @@ private fun ColumnScope.SequenceWorkspaceContent(
             } else if (state.advancedLoading) {
                 LinearProgressIndicator(Modifier.fillMaxWidth())
             } else {
-                OutlinedButton(onClick = actions.requestDocument, shape = MaterialTheme.shapes.small) {
+                ObservatorySecondaryButton(onClick = actions.requestDocument) {
                     Text(stringResource(Res.string.sequence_tree_retry))
                 }
             }
@@ -676,11 +676,10 @@ private fun ColumnScope.SequenceWorkspaceContent(
                         stringResource(if (state.simpleValid) Res.string.sequence_unsaved else Res.string.sequence_invalid),
                         style = MaterialTheme.typography.bodySmall
                     )
-                    Button(
+                    ObservatoryPrimaryButton(
                         onClick = { actions.saveSimple() },
                         enabled = canEdit && state.simpleValid && state.simpleSaveEnabled,
-                        modifier = Modifier.fillMaxWidth().testTag("sequence-save"),
-                        shape = MaterialTheme.shapes.small
+                        modifier = Modifier.fillMaxWidth().testTag("sequence-save")
                     ) {
                         Text(stringResource(Res.string.observatory_sequence_save_config))
                     }
@@ -773,14 +772,14 @@ private fun ColumnScope.SequenceWorkspaceContent(
                     title = { Text(stringResource(Res.string.sequence_load_confirm, item.name)) },
                     text = { Text(stringResource(Res.string.sequence_load_hint)) },
                     confirmButton = {
-                        Button(enabled = valid, onClick = {
+                        ObservatoryPrimaryButton(enabled = valid, onClick = {
                             val guard = item.guard
                             val name = item.name
                             pending = null
                             if (guard.editableFor(state) && !guard.simpleDirty && !guard.advancedDirty &&
                                 !guard.advancedLocked && guard.revision != null
                             ) actions.loadTemplate(name)
-                        }, shape = MaterialTheme.shapes.small) { Text(stringResource(Res.string.sequence_load_apply)) }
+                        }) { Text(stringResource(Res.string.sequence_load_apply)) }
                     },
                     dismissButton = {
                         TextButton(onClick = { pending = null }) {
@@ -795,13 +794,13 @@ private fun ColumnScope.SequenceWorkspaceContent(
                     onDismissRequest = { pending = null },
                     title = { Text(stringResource(Res.string.sequence_tree_import_confirm)) },
                     confirmButton = {
-                        Button(enabled = valid, onClick = {
+                        ObservatoryPrimaryButton(enabled = valid, onClick = {
                             val guard = item.guard
                             pending = null
                             if (guard.editableFor(state) && !guard.simpleDirty && !guard.advancedDirty) {
                                 actions.setMode("import")
                             }
-                        }, shape = MaterialTheme.shapes.small) { Text(stringResource(Res.string.sequence_tree_import)) }
+                        }) { Text(stringResource(Res.string.sequence_tree_import)) }
                     },
                     dismissButton = {
                         TextButton(onClick = { pending = null }) {
@@ -832,11 +831,11 @@ private fun ColumnScope.SequenceWorkspaceContent(
                         }
                     },
                     confirmButton = {
-                        Button(enabled = item.guard.startableFor(state), onClick = {
+                        ObservatoryPrimaryButton(enabled = item.guard.startableFor(state), onClick = {
                             val guard = item.guard
                             pending = null
                             if (guard.startableFor(state)) actions.start(false, guard)
-                        }, shape = MaterialTheme.shapes.small) { Text(stringResource(Res.string.sequence_start)) }
+                        }) { Text(stringResource(Res.string.sequence_start)) }
                     },
                     dismissButton = {
                         TextButton(onClick = { pending = null }) {
@@ -1107,14 +1106,14 @@ fun SequenceAdvancedEditorHost(
             title = { Text(dialogTitle) },
             text = dialogBody?.let { body -> { Text(body) } },
             confirmButton = {
-                Button(enabled = editable && !tooLarge, onClick = {
+                ObservatoryPrimaryButton(enabled = editable && !tooLarge, onClick = {
                     val current = pendingSave?.takeIf {
                         it == pending && it.guard == actionGuard &&
                             it.baseRevision == ui.baseRevision && it.generation == ui.generation
                     }
                     pendingSave = null
                     if (current != null) performSave(current.kind, current.id, current.name)
-                }, shape = MaterialTheme.shapes.small) { Text(stringResource(Res.string.sequence_save)) }
+                }) { Text(stringResource(Res.string.sequence_save)) }
             },
             dismissButton = {
                 TextButton(onClick = { pendingSave = null }) { Text(stringResource(Res.string.cancel)) }
@@ -1187,11 +1186,10 @@ fun SequenceAdvancedEditorHost(
     if (saved) Text(stringResource(Res.string.sequence_tree_saved))
     if (ui.dirty) {
         Text(stringResource(Res.string.sequence_unsaved))
-        Button(
+        ObservatoryPrimaryButton(
             enabled = editable && !tooLarge && !ui.applying,
             modifier = Modifier.fillMaxWidth().testTag("sequence_tree_apply"),
-            onClick = { actions.apply() },
-            shape = MaterialTheme.shapes.small
+            onClick = { actions.apply() }
         ) { Text(stringResource(Res.string.sequence_tree_apply)) }
         TextButton(onClick = { actions.discard() }, enabled = editable) {
             Text(stringResource(Res.string.sequence_reload))

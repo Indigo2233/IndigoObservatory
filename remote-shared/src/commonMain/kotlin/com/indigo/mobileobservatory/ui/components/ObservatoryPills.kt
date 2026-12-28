@@ -57,14 +57,14 @@ fun ObservatoryPillRow(
                 else MaterialTheme.colorScheme.surfaceVariant,
                 shape = RoundedCornerShape(6.dp),
                 modifier = Modifier
-                    .height(40.dp)
+                    .height(32.dp)
                     .clickable { onSelect(item.key) }
                     .semantics {
                         contentDescription = item.contentDescription ?: item.label
                     }
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 14.dp),
+                    modifier = Modifier.padding(horizontal = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {

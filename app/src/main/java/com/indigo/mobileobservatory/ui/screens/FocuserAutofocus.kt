@@ -1,4 +1,6 @@
 package com.indigo.mobileobservatory.ui.screens
+import com.indigo.mobileobservatory.ui.components.ObservatoryPrimaryButton
+import com.indigo.mobileobservatory.ui.components.ObservatorySecondaryButton
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.Canvas
@@ -92,13 +94,11 @@ internal fun AutofocusCard(
                 Text(stringResource(blocked), style = MaterialTheme.typography.bodySmall)
             }
             if (progress.running) {
-                OutlinedButton(onClick = onStop, enabled = progress.phase != AutofocusPhase.STOPPING,
-                    modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.small) {
+                ObservatorySecondaryButton(onClick = onStop, enabled = progress.phase != AutofocusPhase.STOPPING, modifier = Modifier.fillMaxWidth()) {
                     Text(stringResource(R.string.autofocus_stop))
                 }
             } else {
-                Button(onClick = { onStart(settings) }, enabled = blocked == null && settings.valid,
-                    modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.small) {
+                ObservatoryPrimaryButton(onClick = { onStart(settings) }, enabled = blocked == null && settings.valid, modifier = Modifier.fillMaxWidth()) {
                     Text(stringResource(R.string.autofocus_start))
                 }
             }

@@ -1,4 +1,5 @@
 package com.indigo.mobileobservatory.ui.screens
+import com.indigo.mobileobservatory.ui.components.ObservatorySecondaryButton
 
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -96,8 +97,8 @@ fun SharedGuideSettingsDialog(
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (canGuideControl && guiding) OutlinedButton(onClick = { actions.stopGuiding() }, shape = MaterialTheme.shapes.small) { Text(stringResource(Res.string.gw_stop_guiding)) }
-                        if (canGuideControl && exposing) OutlinedButton(onClick = { actions.setExposureRunning(false) }, shape = MaterialTheme.shapes.small) { Text(stringResource(Res.string.gw_stop_exposure)) }
+                        if (canGuideControl && guiding) ObservatorySecondaryButton(onClick = { actions.stopGuiding() }) { Text(stringResource(Res.string.gw_stop_guiding)) }
+                        if (canGuideControl && exposing) ObservatorySecondaryButton(onClick = { actions.setExposureRunning(false) }) { Text(stringResource(Res.string.gw_stop_exposure)) }
                     }
                     TextButton(onClick = onDismiss, modifier = Modifier.testTag("guide-settings-close")) { Text(stringResource(Res.string.close)) }
                 }
@@ -209,8 +210,7 @@ private fun GuideCalibrationSettings(
         }), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.tertiary) }
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedButton(onClick = { if (calibrating) actions.stopGuiding() else actions.startCalibration() },
-            enabled = canGuideControl && !running, shape = MaterialTheme.shapes.small) {
+        ObservatorySecondaryButton(onClick = { if (calibrating) actions.stopGuiding() else actions.startCalibration() }, enabled = canGuideControl && !running) {
             Text(stringResource(if (calibrating) Res.string.gw_stop_guiding else Res.string.calibration))
         }
         TextButton(onClick = actions::clearCalibration, enabled = !calibrating && !running) { Text(stringResource(Res.string.clear)) }
@@ -356,7 +356,7 @@ private fun GuideToggle(label: String, checked: Boolean, change: (Boolean) -> Un
 private fun <T> GuideSettingsChoice(values: List<T>, selected: T, label: (T) -> String, change: (T) -> Unit, enabled: Boolean = true) {
     var open by remember { mutableStateOf(false) }
     Box {
-        OutlinedButton(onClick = { open = true }, enabled = enabled && values.isNotEmpty(), shape = MaterialTheme.shapes.small) { Text(label(selected)) }
+        ObservatorySecondaryButton(onClick = { open = true }, enabled = enabled && values.isNotEmpty()) { Text(label(selected)) }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             values.forEach { value -> DropdownMenuItem(text = { Text(label(value)) }, onClick = { open = false; change(value) }) }
         }

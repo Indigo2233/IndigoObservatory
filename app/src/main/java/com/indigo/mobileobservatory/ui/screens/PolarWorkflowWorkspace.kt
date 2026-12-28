@@ -1,4 +1,5 @@
 package com.indigo.mobileobservatory.ui.screens
+import com.indigo.mobileobservatory.ui.components.ObservatorySecondaryButton
 
 import android.graphics.Bitmap
 import androidx.compose.foundation.background
@@ -129,8 +130,7 @@ internal fun PolarWorkflowPreview(
         Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 if (prominentStop) {
-                    OutlinedButton(onClick = onStop,
-                        modifier = Modifier.weight(1f).testTag("polar-preview-stop"), shape = MaterialTheme.shapes.small) { Text(stopText) }
+                    ObservatorySecondaryButton(onClick = onStop, modifier = Modifier.weight(1f).testTag("polar-preview-stop")) { Text(stopText) }
                     IconButton(onClick = { source?.let { onInspect(it) } }, enabled = source?.isFile == true,
                         modifier = Modifier.testTag("polar-preview-expand")) {
                         Icon(Icons.Default.Fullscreen, stringResource(R.string.polar_view_sample))
@@ -138,8 +138,7 @@ internal fun PolarWorkflowPreview(
                 } else {
                     Text(label, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge, maxLines = 1,
                         overflow = TextOverflow.Ellipsis)
-                    if (busy && showInlineStop) OutlinedButton(onClick = onStop,
-                        modifier = Modifier.testTag("polar-preview-stop"), shape = MaterialTheme.shapes.small) { Text(stopText) }
+                    if (busy && showInlineStop) ObservatorySecondaryButton(onClick = onStop, modifier = Modifier.testTag("polar-preview-stop")) { Text(stopText) }
                     TextButton(onClick = { source?.let { onInspect(it) } }, enabled = source?.isFile == true,
                         modifier = Modifier.testTag("polar-preview-expand")) { Text(stringResource(R.string.polar_view_sample)) }
                 }

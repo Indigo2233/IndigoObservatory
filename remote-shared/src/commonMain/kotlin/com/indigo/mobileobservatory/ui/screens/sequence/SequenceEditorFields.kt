@@ -1,4 +1,5 @@
 package com.indigo.mobileobservatory.ui.screens.sequence
+import com.indigo.mobileobservatory.ui.components.ObservatorySecondaryButton
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -275,20 +276,18 @@ private fun DeepSkyObjectFields(
     if (sky == null) {
         SequenceInlineNotice(stringResource(Res.string.sequence_from_star_map_empty))
     } else {
-        OutlinedButton(
+        ObservatorySecondaryButton(
             onClick = { actions.onApplySkyTarget(id) },
             enabled = actions.enabled,
-            modifier = Modifier.fillMaxWidth(),
-            shape = MaterialTheme.shapes.small
+            modifier = Modifier.fillMaxWidth()
         ) {
             Text(stringResource(Res.string.sequence_from_star_map, sky.name))
         }
     }
-    OutlinedButton(
+    ObservatorySecondaryButton(
         onClick = { actions.onApplyPointing(id) },
         enabled = actions.enabled && actions.pointingRaHours != null && actions.pointingDecDeg != null,
-        modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.small
+        modifier = Modifier.fillMaxWidth()
     ) {
         Text(stringResource(Res.string.sequence_from_pointing))
     }

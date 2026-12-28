@@ -89,7 +89,7 @@ fun StarMapPrecisionGotoConfirmation(
             }
         },
         confirmButton = {
-            Button(enabled = valid, onClick = {
+            ObservatoryPrimaryButton(enabled = valid, onClick = {
                 prefs.edit().putFloat("precision_exposure_us", requireNotNull(exposureUs))
                     .putFloat("precision_search_radius_deg", requireNotNull(searchRadius))
                     .putFloat("plate_focal_length_mm", requireNotNull(focalValue))
@@ -97,7 +97,7 @@ fun StarMapPrecisionGotoConfirmation(
                         if (gainValue == null) remove("precision_gain") else putFloat("precision_gain", gainValue)
                     }.apply()
                 onConfirm()
-            }, shape = MaterialTheme.shapes.small) {
+            }) {
                 Text(stringResource(R.string.execute_precision_goto))
             }
         },

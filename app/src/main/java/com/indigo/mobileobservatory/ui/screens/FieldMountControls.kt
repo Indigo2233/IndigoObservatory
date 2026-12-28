@@ -1,4 +1,6 @@
 package com.indigo.mobileobservatory.ui.screens
+import com.indigo.mobileobservatory.ui.components.ObservatoryPrimaryButton
+import com.indigo.mobileobservatory.ui.components.ObservatorySecondaryButton
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -68,8 +70,7 @@ internal fun FieldMountControls(viewModel: CameraViewModel, target: StarMapTarge
             if (guiding || calibrating || recording) {
                 Text(stringResource(R.string.field_mount_equipment_busy), style = MaterialTheme.typography.bodySmall)
             } else {
-                if (canCheck) OutlinedButton(onClick = { pending = FieldMountConfirmation(FieldMountAction.CHECK_POINTING, reference) }, enabled = ready,
-                    modifier = Modifier.testTag("field-mount-check"), shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.field_mount_verify)) }
+                if (canCheck) ObservatorySecondaryButton(onClick = { pending = FieldMountConfirmation(FieldMountAction.CHECK_POINTING, reference) }, enabled = ready, modifier = Modifier.testTag("field-mount-check")) { Text(stringResource(R.string.field_mount_verify)) }
                 TextButton(onClick = { pending = FieldMountConfirmation(FieldMountAction.OFFSET_CENTER, reference) }, enabled = ready,
                     modifier = Modifier.testTag("field-mount-center")) { Text(stringResource(R.string.field_mount_center)) }
             }
@@ -115,13 +116,13 @@ internal fun FieldMountControls(viewModel: CameraViewModel, target: StarMapTarge
                 if (!ready) Text(stringResource(R.string.field_mount_equipment_busy), color = MaterialTheme.colorScheme.error)
             }
         },
-        confirmButton = { Button(enabled = ready, onClick = {
-            val now = target.fieldMountCoordinates(site) ?: return@Button
+        confirmButton = { ObservatoryPrimaryButton(enabled = ready, onClick = {
+            val now = target.fieldMountCoordinates(site) ?: return@ObservatoryPrimaryButton
             pending = null
             viewModel.startPrecisionGoto(name = target.name, raHours = now.raHours, decDeg = now.decDeg, frame = "JNOW",
                 fieldRequest = FieldMountRequest(action, revision, initialized,
                     movingTarget = target.solarBody?.let { FieldMountMovingTarget(it, requireNotNull(site)) }), fieldReference = shown)
-        }, shape = MaterialTheme.shapes.small) { Text(stringResource(label)) } },
+        }) { Text(stringResource(label)) } },
         dismissButton = { TextButton(onClick = { pending = null }) { Text(stringResource(R.string.cancel)) } })
 }
 

@@ -1,4 +1,6 @@
 package com.indigo.mobileobservatory.ui.screens
+import com.indigo.mobileobservatory.ui.components.ObservatoryPrimaryButton
+import com.indigo.mobileobservatory.ui.components.ObservatorySecondaryButton
 
 import android.Manifest
 import android.content.pm.PackageManager
@@ -291,7 +293,7 @@ internal fun RemoteObservatorySettingsPage(viewModel: CameraViewModel) {
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Button(
+                ObservatoryPrimaryButton(
                     onClick = {
                         scanHostQr.launch(ScanOptions()
                             .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
@@ -301,8 +303,7 @@ internal fun RemoteObservatorySettingsPage(viewModel: CameraViewModel) {
                     },
                     enabled = clientState.phase == RemoteClientPhase.STOPPED ||
                         clientState.phase == RemoteClientPhase.ERROR,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = MaterialTheme.shapes.small
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(stringResource(R.string.remote_scan_shared_qr))
                 }
@@ -331,19 +332,17 @@ internal fun RemoteObservatorySettingsPage(viewModel: CameraViewModel) {
                 ) {
                     // One client entry opens the shared remote workspace. An existing legacy
                     // session remains visible below and can be disconnected without being restarted.
-                    Button(
+                    ObservatoryPrimaryButton(
                         onClick = { viewModel.openSharedRemote(controlLink) },
                         enabled = controlLink.isNotBlank(),
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = MaterialTheme.shapes.small
+                        modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(stringResource(R.string.remote_open_shared_workspace))
                     }
                 } else {
-                    OutlinedButton(
+                    ObservatorySecondaryButton(
                         onClick = viewModel.remoteClient::disconnect,
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = MaterialTheme.shapes.small
+                        modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(stringResource(R.string.remote_disconnect))
                     }
@@ -355,23 +354,21 @@ internal fun RemoteObservatorySettingsPage(viewModel: CameraViewModel) {
 
         when (state.phase) {
             RemoteHostPhase.STOPPED, RemoteHostPhase.ERROR -> {
-                Button(
+                ObservatoryPrimaryButton(
                     onClick = { startRemote(useHotspot = false) },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = MaterialTheme.shapes.small
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(stringResource(R.string.remote_start_lan))
                 }
-                OutlinedButton(onClick = ::startHotspot, modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.small) {
+                ObservatorySecondaryButton(onClick = ::startHotspot, modifier = Modifier.fillMaxWidth()) {
                     Text(stringResource(R.string.remote_start_hotspot))
                 }
             }
             RemoteHostPhase.STARTING, RemoteHostPhase.RUNNING, RemoteHostPhase.STOPPING -> {
-                OutlinedButton(
+                ObservatorySecondaryButton(
                     onClick = viewModel.remoteObservatory::stop,
                     enabled = state.phase != RemoteHostPhase.STOPPING,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = MaterialTheme.shapes.small
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(stringResource(R.string.remote_stop))
                 }
@@ -465,11 +462,10 @@ internal fun RemoteObservatorySettingsPage(viewModel: CameraViewModel) {
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    OutlinedButton(
+                    ObservatorySecondaryButton(
                         onClick = { confirmRevokeControl = true },
                         enabled = revokeAvailable,
-                        modifier = Modifier.fillMaxWidth().testTag("remote-revoke-control"),
-                        shape = MaterialTheme.shapes.small
+                        modifier = Modifier.fillMaxWidth().testTag("remote-revoke-control")
                     ) {
                         Text(revokeControlLabel)
                     }
@@ -506,7 +502,7 @@ internal fun RemoteObservatorySettingsPage(viewModel: CameraViewModel) {
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = {
+                        ObservatoryPrimaryButton(onClick = {
                             pendingStart.value = null
                             runCatching {
                                 batteryOptimizationRequest.launch(Intent(
@@ -516,13 +512,12 @@ internal fun RemoteObservatorySettingsPage(viewModel: CameraViewModel) {
                             }.onFailure {
                                 AppSettingsNavigator.openApplicationDetails(context)
                             }
-                        }, modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.small) {
+                        }, modifier = Modifier.fillMaxWidth()) {
                             Text(stringResource(R.string.remote_allow_background))
                         }
-                        OutlinedButton(
+                        ObservatorySecondaryButton(
                             onClick = { AppSettingsNavigator.openApplicationDetails(context) },
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = MaterialTheme.shapes.small
+                            modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(stringResource(R.string.remote_open_app_settings))
                         }

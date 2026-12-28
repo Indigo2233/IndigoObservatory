@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -173,7 +174,7 @@ fun ObservatoryStatusChip(
     ) {
         Text(
             text = text,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
             color = color,
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.Medium,
@@ -193,51 +194,48 @@ fun ObservatoryActionButton(
 ) {
     val accent = observatoryToneColor(tone)
     val primary = tone != ObservatoryButtonTone.NEUTRAL
-    if (primary) {
-        Surface(
-            onClick = onClick,
-            enabled = enabled && !busy,
-            modifier = modifier.heightIn(min = ObservatoryTheme.dimens.controlHeight),
-            color = if (enabled) accent.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-            shape = RoundedCornerShape(ObservatoryTheme.dimens.radiusControl),
-            border = BorderStroke(
-                1.dp,
-                if (enabled) accent.copy(alpha = 0.65f) else ObservatoryTheme.colors.hairline
-            )
-        ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
-            ) {
-                if (busy) {
-                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = accent)
-                } else {
-                    Text(
-                        text = text,
-                        color = if (enabled) accent else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-        }
-    } else {
-        OutlinedButton(
-            onClick = onClick,
-            enabled = enabled && !busy,
-            modifier = modifier.heightIn(min = ObservatoryTheme.dimens.controlHeight),
-            shape = RoundedCornerShape(ObservatoryTheme.dimens.radiusControl),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)
+    val containerColor = when {
+        primary && enabled -> accent.copy(alpha = 0.18f)
+        primary -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+        enabled -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+        else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.30f)
+    }
+    val borderColor = when {
+        primary && enabled -> accent.copy(alpha = 0.65f)
+        !primary && enabled -> MaterialTheme.colorScheme.outline
+        else -> ObservatoryTheme.colors.hairline
+    }
+    val textColor = when {
+        primary && enabled -> accent
+        !primary && enabled -> MaterialTheme.colorScheme.onSurface
+        else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+    }
+    Surface(
+        onClick = onClick,
+        enabled = enabled && !busy,
+        modifier = modifier,
+        color = containerColor,
+        shape = RoundedCornerShape(ObservatoryTheme.dimens.radiusControl),
+        border = BorderStroke(1.dp, borderColor)
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .defaultMinSize(minWidth = 44.dp, minHeight = ObservatoryTheme.dimens.controlHeight)
+                .padding(horizontal = 11.dp, vertical = 5.dp)
         ) {
             if (busy) {
-                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                CircularProgressIndicator(
+                    Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                    color = if (primary) accent else MaterialTheme.colorScheme.onSurface
+                )
             } else {
                 Text(
                     text = text,
+                    color = textColor,
                     style = MaterialTheme.typography.labelLarge,
+                    fontWeight = if (primary) FontWeight.SemiBold else FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -332,7 +330,7 @@ fun ObservatoryChoiceRow(
                 enabled = enabled,
                 modifier = Modifier.weight(1f),
                 color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
-                shape = RoundedCornerShape(8.dp),
+                shape = RoundedCornerShape(ObservatoryTheme.dimens.radiusControl),
                 border = BorderStroke(
                     1.dp,
                     if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)
@@ -340,7 +338,7 @@ fun ObservatoryChoiceRow(
                 )
             ) {
                 Box(
-                    Modifier.heightIn(min = 40.dp).padding(horizontal = 6.dp, vertical = 4.dp),
+                    Modifier.heightIn(min = ObservatoryTheme.dimens.controlHeight).padding(horizontal = 6.dp, vertical = 4.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(

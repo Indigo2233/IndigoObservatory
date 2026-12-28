@@ -1,4 +1,5 @@
 package com.indigo.mobileobservatory.ui.screens
+import com.indigo.mobileobservatory.ui.components.ObservatoryPrimaryButton
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.horizontalScroll
@@ -139,8 +140,7 @@ internal fun SettingsDraftEditor(
                 if (invalid.isNotEmpty()) Text(stringResource(R.string.wf_edit_invalid), color = MaterialTheme.colorScheme.error)
                 if (error != null) Text(if (error == "device_changed") stringResource(R.string.wf_edit_device_changed) else error.orEmpty(), color = MaterialTheme.colorScheme.error)
                 if (saved) Text(stringResource(R.string.wf_edit_saved), color = MaterialTheme.colorScheme.primary)
-                Button(onClick = save, enabled = sameDevice && invalid.isEmpty() && !saving && active.dirty,
-                    modifier = Modifier.fillMaxWidth().testTag("device-settings-save"), shape = MaterialTheme.shapes.small) {
+                ObservatoryPrimaryButton(onClick = save, enabled = sameDevice && invalid.isEmpty() && !saving && active.dirty, modifier = Modifier.fillMaxWidth().testTag("device-settings-save")) {
                     Text(stringResource(if (saving) R.string.wf_edit_saving else R.string.device_settings_apply))
                 }
                 extraControls(sameDevice && !saving)

@@ -1,4 +1,5 @@
 package com.indigo.mobileobservatory.ui.screens
+import com.indigo.mobileobservatory.ui.components.ObservatorySecondaryButton
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -38,24 +39,24 @@ internal fun AuxiliaryCalibrationRecovery(databaseReady: Boolean, auxiliaryMissi
     onMainConnect: () -> Unit, onGuide: () -> Unit) {
     if (!databaseReady) {
         Text(stringResource(R.string.wfa_database_required))
-        OutlinedButton(onClick = onPlateSolve, modifier = Modifier.testTag("auxiliary-install-database"), shape = MaterialTheme.shapes.small) {
+        ObservatorySecondaryButton(onClick = onPlateSolve, modifier = Modifier.testTag("auxiliary-install-database")) {
             Text(stringResource(R.string.wfa_install_database))
         }
     }
     if (auxiliaryMissing) {
         Text(stringResource(R.string.wfa_no_camera))
-        OutlinedButton(onClick = onAuxiliaryConnect, modifier = Modifier.testTag("auxiliary-reconnect"), shape = MaterialTheme.shapes.small) {
+        ObservatorySecondaryButton(onClick = onAuxiliaryConnect, modifier = Modifier.testTag("auxiliary-reconnect")) {
             Text(stringResource(R.string.select_guide_camera))
         }
     }
     if (mainMissing) {
         Text(stringResource(R.string.wfa_connect_main))
-        OutlinedButton(onClick = onMainConnect, modifier = Modifier.testTag("auxiliary-connect-main"), shape = MaterialTheme.shapes.small) {
+        ObservatorySecondaryButton(onClick = onMainConnect, modifier = Modifier.testTag("auxiliary-connect-main")) {
             Text(stringResource(R.string.camera))
         }
     }
     if (guiding) {
         Text(stringResource(R.string.wfa_stop_guiding))
-        OutlinedButton(onClick = onGuide, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.wfa_open_guiding)) }
+        ObservatorySecondaryButton(onClick = onGuide) { Text(stringResource(R.string.wfa_open_guiding)) }
     }
 }

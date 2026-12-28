@@ -1,4 +1,5 @@
 package com.indigo.mobileobservatory.ui.screens
+import com.indigo.mobileobservatory.ui.components.ObservatorySecondaryButton
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -24,8 +25,7 @@ fun SharedSerCfaSelector(selected: String, enabled: Boolean,
         "AUTO" -> auto; "MONO" -> mono; else -> mode
     }
     Box {
-        OutlinedButton(onClick = { expanded = true }, enabled = enabled,
-            modifier = Modifier.fillMaxWidth().testTag("stack-cfa-selector"), shape = MaterialTheme.shapes.small) {
+        ObservatorySecondaryButton(onClick = { expanded = true }, enabled = enabled, modifier = Modifier.fillMaxWidth().testTag("stack-cfa-selector")) {
             Text(stringResource(Res.string.stack_cfa_summary, display(selected)), Modifier.weight(1f))
             Icon(Icons.Default.ArrowDropDown, contentDescription = null)
         }

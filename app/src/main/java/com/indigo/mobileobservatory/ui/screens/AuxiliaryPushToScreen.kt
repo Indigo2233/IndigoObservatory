@@ -1,4 +1,6 @@
 package com.indigo.mobileobservatory.ui.screens
+import com.indigo.mobileobservatory.ui.components.ObservatoryPrimaryButton
+import com.indigo.mobileobservatory.ui.components.ObservatorySecondaryButton
 
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
@@ -359,13 +361,13 @@ fun AuxiliaryPushToScreen(viewModel: CameraViewModel, target: SkyDirection?, tar
         }
     }
     val sampleActions: @Composable () -> Unit = {
-        if (relation == null) OutlinedButton(onClick = { cancelCapture(); onCalibration() }, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.wfa_title)) }
+        if (relation == null) ObservatorySecondaryButton(onClick = { cancelCapture(); onCalibration() }) { Text(stringResource(R.string.wfa_title)) }
         if (site == null) {
             siteFailure?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            OutlinedButton(onClick = { showSite = true }, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.wf_observer_site)) }
+            ObservatorySecondaryButton(onClick = { showSite = true }) { Text(stringResource(R.string.wf_observer_site)) }
         }
         if (solving) TextButton(onClick = ::cancelCapture) { Text(stringResource(R.string.wfp_cancel)) }
-        else Button(onClick = { capture(true) }, enabled = canSample, shape = MaterialTheme.shapes.small) {
+        else ObservatoryPrimaryButton(onClick = { capture(true) }, enabled = canSample) {
             Text(stringResource(R.string.wfa_push_sample))
         }
         if (eyeReply && endpoint == PointingOpticsEndpoint.EYEPIECE && !solving)

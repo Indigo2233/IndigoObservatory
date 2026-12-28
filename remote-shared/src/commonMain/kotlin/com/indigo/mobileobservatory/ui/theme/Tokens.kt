@@ -32,9 +32,9 @@ data class ObservatoryColors(
 @Immutable
 data class ObservatoryDimens(
     val touchTarget: Dp = 48.dp,
-    val controlHeight: Dp = 38.dp,
+    val controlHeight: Dp = 32.dp,
     val headerHeight: Dp = 56.dp,
-    val primaryButton: Dp = 56.dp,
+    val primaryButton: Dp = 44.dp,
     val statusBarHeight: Dp = 40.dp,
     val navBarHeight: Dp = 56.dp,
     val railWidthCompact: Dp = 56.dp,

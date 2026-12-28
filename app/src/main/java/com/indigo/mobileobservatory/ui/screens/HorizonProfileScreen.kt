@@ -1,4 +1,7 @@
 package com.indigo.mobileobservatory.ui.screens
+import com.indigo.mobileobservatory.ui.components.ObservatoryPrimaryButton
+import com.indigo.mobileobservatory.ui.components.ObservatorySecondaryButton
+import com.indigo.mobileobservatory.ui.components.ObservatoryTonalButton
 
 import android.content.Context
 import android.net.Uri
@@ -362,27 +365,25 @@ fun HorizonProfileScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Button(
+                ObservatoryPrimaryButton(
                     enabled = canSwitchProfile,
                     onClick = ::launchScanner,
-                    modifier = Modifier.testTag("horizon-scan-button"),
-                    shape = MaterialTheme.shapes.small
+                    modifier = Modifier.testTag("horizon-scan-button")
                 ) {
                     Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text(stringResource(R.string.horizon_scan_action))
                 }
-                OutlinedButton(
+                ObservatorySecondaryButton(
                     enabled = canSwitchProfile,
                     onClick = { importLauncher.launch(arrayOf("text/*", "application/octet-stream", "*/*")) },
-                    modifier = Modifier.testTag("horizon-import-button"),
-                    shape = MaterialTheme.shapes.small
+                    modifier = Modifier.testTag("horizon-import-button")
                 ) {
                     Icon(Icons.Default.FileUpload, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(stringResource(R.string.horizon_import_hrz))
                 }
-                OutlinedButton(
+                ObservatorySecondaryButton(
                     enabled = canSwitchProfile,
                     modifier = Modifier.testTag("horizon-create-manual"),
                     onClick = {
@@ -420,8 +421,7 @@ fun HorizonProfileScreen(
                                 onActiveProfileChanged(created)
                             }
                         }
-                    },
-                    shape = MaterialTheme.shapes.small
+                    }
                 ) {
                     Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
@@ -593,21 +593,19 @@ fun HorizonProfileScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Button(
+                                ObservatoryPrimaryButton(
                                     enabled = !exit.saving,
                                     onClick = ::saveRidge,
-                                    modifier = Modifier.weight(1f),
-                                    shape = MaterialTheme.shapes.small
+                                    modifier = Modifier.weight(1f)
                                 ) {
                                     Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(6.dp))
                                     Text(stringResource(R.string.horizon_save_edits))
                                 }
-                                OutlinedButton(
+                                ObservatorySecondaryButton(
                                     enabled = !exit.saving,
                                     onClick = back,
-                                    modifier = Modifier.weight(1f),
-                                    shape = MaterialTheme.shapes.small
+                                    modifier = Modifier.weight(1f)
                                 ) {
                                     Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(6.dp))
@@ -620,25 +618,24 @@ fun HorizonProfileScreen(
                                 verticalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                FilledTonalButton(
+                                ObservatoryTonalButton(
                                     enabled = displayPoints.isNotEmpty() && canSwitchProfile,
                                     onClick = {
                                         initialPoints = displayPoints
                                         editPoints = displayPoints
                                         editingActiveRidge = true
-                                    },
-                                    shape = MaterialTheme.shapes.small
+                                    }
                                 ) {
                                     Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
                                     Text(stringResource(R.string.horizon_edit_ridge))
                                 }
-                                FilledTonalButton(onClick = { showCalibrateDialog = true }, shape = MaterialTheme.shapes.small) {
+                                ObservatoryTonalButton(onClick = { showCalibrateDialog = true }) {
                                     Icon(Icons.Default.Explore, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
                                     Text(stringResource(R.string.horizon_calibrate_north))
                                 }
-                                OutlinedButton(onClick = { startExport(current) }, shape = MaterialTheme.shapes.small) {
+                                ObservatorySecondaryButton(onClick = { startExport(current) }) {
                                     Icon(Icons.Default.FileDownload, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
                                     Text(stringResource(R.string.horizon_export_hrz))
@@ -1136,10 +1133,9 @@ internal fun TrueNorthCalibrationSection(
                     )
                     val chosen = anchors.getOrNull(selectedAnchorIndex)
                     if (chosen != null) {
-                        FilledTonalButton(
+                        ObservatoryTonalButton(
                             onClick = { onApplyCalibration(anchorObservedAzimuthDeg, chosen.azimuthDeg) },
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = MaterialTheme.shapes.small
+                            modifier = Modifier.fillMaxWidth()
                         ) {
                             Icon(Icons.Default.Explore, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
@@ -1181,15 +1177,14 @@ internal fun TrueNorthCalibrationSection(
                     modifier = Modifier.fillMaxWidth()
                 )
                 val parsedBearing = bearingInput.trim().toDoubleOrNull()?.takeIf { it.isFinite() }
-                FilledTonalButton(
+                ObservatoryTonalButton(
                     enabled = parsedBearing != null,
                     onClick = {
                         parsedBearing?.let { trueBearing ->
                             onApplyCalibration(anchorObservedAzimuthDeg, trueBearing)
                         }
                     },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = MaterialTheme.shapes.small
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     Icon(Icons.Default.Explore, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))

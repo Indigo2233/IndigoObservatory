@@ -1,4 +1,6 @@
 package com.indigo.mobileobservatory.ui.screens
+import com.indigo.mobileobservatory.ui.components.ObservatoryPrimaryButton
+import com.indigo.mobileobservatory.ui.components.ObservatorySecondaryButton
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -121,21 +123,15 @@ fun LiveStackControls(
         if (atCaptureLimit) limitActions()
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
             when (phase) {
-                LiveStackPhase.EMPTY -> Button(onClick = onStart, enabled = !blocked && !calibrationBusy,
-                    shape = RoundedCornerShape(6.dp),
-                    modifier = Modifier.weight(1.35f), contentPadding = PaddingValues(horizontal = 12.dp)) {
+                LiveStackPhase.EMPTY -> ObservatoryPrimaryButton(onClick = onStart, enabled = !blocked && !calibrationBusy, modifier = Modifier.weight(1.35f), contentPadding = PaddingValues(horizontal = 12.dp)) {
                     Icon(Icons.Default.PlayArrow, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp))
                     Text(stringResource(Res.string.stack_start), maxLines = 1)
                 }
-                LiveStackPhase.RUNNING -> Button(onClick = onPause, enabled = enabled,
-                    shape = RoundedCornerShape(6.dp),
-                    modifier = Modifier.weight(1.35f), contentPadding = PaddingValues(horizontal = 12.dp)) {
+                LiveStackPhase.RUNNING -> ObservatoryPrimaryButton(onClick = onPause, enabled = enabled, modifier = Modifier.weight(1.35f), contentPadding = PaddingValues(horizontal = 12.dp)) {
                     Icon(Icons.Default.Pause, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp))
                     Text(stringResource(Res.string.stack_pause), maxLines = 1)
                 }
-                LiveStackPhase.PAUSED -> if (!atCaptureLimit) Button(onClick = onStart, enabled = enabled,
-                    shape = RoundedCornerShape(6.dp),
-                    modifier = Modifier.weight(1.35f), contentPadding = PaddingValues(horizontal = 12.dp)) {
+                LiveStackPhase.PAUSED -> if (!atCaptureLimit) ObservatoryPrimaryButton(onClick = onStart, enabled = enabled, modifier = Modifier.weight(1.35f), contentPadding = PaddingValues(horizontal = 12.dp)) {
                     Icon(Icons.Default.PlayArrow, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp))
                     Text(stringResource(Res.string.stack_resume), maxLines = 1)
                 }
@@ -147,11 +143,9 @@ fun LiveStackControls(
             FilterChip(selected = showStack, onClick = { if (!showStack) onToggleDisplay() },
                 shape = MaterialTheme.shapes.small,
                 label = { Text(stringResource(Res.string.stack_accumulated), maxLines = 1, overflow = TextOverflow.Ellipsis) })
-            if (phase != LiveStackPhase.EMPTY) OutlinedButton(enabled = enabled, onClick = {
+            if (phase != LiveStackPhase.EMPTY) ObservatorySecondaryButton(enabled = enabled, onClick = {
                 if (accepted > 0 || hasResult) confirmReset = true else onReset()
-            },
-                shape = RoundedCornerShape(6.dp),
-                modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 10.dp)) {
+            }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 10.dp)) {
                 Text(stringResource(Res.string.stack_reset), maxLines = 1)
             }
         }

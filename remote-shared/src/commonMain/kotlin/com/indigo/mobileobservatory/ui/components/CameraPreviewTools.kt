@@ -328,7 +328,7 @@ fun CameraPreviewTools(
             }
         },
         confirmButton = {
-            Button(onClick = { showLp750Help = false }, shape = MaterialTheme.shapes.small) {
+            ObservatoryPrimaryButton(onClick = { showLp750Help = false }) {
                 Text(stringResource(Res.string.ok))
             }
         }

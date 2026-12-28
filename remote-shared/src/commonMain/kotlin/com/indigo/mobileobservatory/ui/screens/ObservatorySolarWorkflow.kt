@@ -1,4 +1,5 @@
 package com.indigo.mobileobservatory.ui.screens
+import com.indigo.mobileobservatory.ui.components.ObservatoryPrimaryButton
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -238,11 +239,10 @@ fun SolarReconstructionHost(
                             panel = SolarReconstructionPanel.STATUS
                         }) { Text(stringResource(Res.string.solar_reconstruction_status)) }
                     }
-                    Button(
+                    ObservatoryPrimaryButton(
                         onClick = { if (ui.busy) actions.cancel() else actions.reconstruct() },
                         enabled = if (ui.busy) ui.canControl else canReconstruct,
-                        modifier = Modifier.fillMaxWidth().testTag("solar-reconstruct-action"),
-                        shape = MaterialTheme.shapes.small
+                        modifier = Modifier.fillMaxWidth().testTag("solar-reconstruct-action")
                     ) {
                         Icon(if (ui.busy) Icons.Default.Stop else Icons.Default.Image, contentDescription = null)
                         Spacer(Modifier.width(8.dp))

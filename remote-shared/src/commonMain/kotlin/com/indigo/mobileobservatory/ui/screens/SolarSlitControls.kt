@@ -1,4 +1,5 @@
 package com.indigo.mobileobservatory.ui.screens
+import com.indigo.mobileobservatory.ui.components.ObservatorySecondaryButton
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
@@ -61,10 +62,10 @@ fun SolarSlitControls(
             SolarSlitRunMode(tracking ?: SolarSlitModeRecord(mode), history.lastOrNull()?.status)
         } else {
             Box {
-                OutlinedButton(
-                    onClick = { menu = true }, enabled = !busy,
-                    modifier = Modifier.fillMaxWidth().testTag("solar-slit-mode"),
-                    shape = MaterialTheme.shapes.small
+                ObservatorySecondaryButton(
+                    onClick = { menu = true },
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth().testTag("solar-slit-mode")
                 ) {
                     Text(label, Modifier.weight(1f))
                     Icon(Icons.Default.ArrowDropDown, contentDescription = null)

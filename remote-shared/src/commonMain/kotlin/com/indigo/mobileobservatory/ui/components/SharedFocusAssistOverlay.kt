@@ -229,12 +229,11 @@ private fun FocusSelectionBar(
                 Icon(Icons.Default.Check, stringResource(Res.string.capture_focus_apply), Modifier.size(18.dp))
             }
         } else {
-            FilledTonalButton(
+            ObservatoryTonalButton(
                 onClick = onApply,
                 enabled = canApply,
                 modifier = Modifier.testTag("focus-apply"),
-                contentPadding = PaddingValues(horizontal = 8.dp),
-                shape = MaterialTheme.shapes.small
+                contentPadding = PaddingValues(horizontal = 8.dp)
             ) {
                 Text(stringResource(Res.string.capture_focus_apply))
             }

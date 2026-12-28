@@ -1,4 +1,6 @@
 package com.indigo.mobileobservatory.ui.screens
+import com.indigo.mobileobservatory.ui.components.ObservatoryPrimaryButton
+import com.indigo.mobileobservatory.ui.components.ObservatorySecondaryButton
 
 import android.graphics.Bitmap
 import android.widget.Toast
@@ -200,9 +202,9 @@ private fun FrameReview(
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically) {
                     Text(stringResource(if (excluded) R.string.stack_frame_excluded else R.string.stack_frame_kept))
-                    OutlinedButton(onClick = {
+                    ObservatorySecondaryButton(onClick = {
                         selection = if (excluded) selection.restore(frame..frame) else selection.exclude(frame..frame)
-                    }, shape = MaterialTheme.shapes.small) { Text(stringResource(if (excluded) R.string.stack_restore_frame else R.string.stack_exclude_frame)) }
+                    }) { Text(stringResource(if (excluded) R.string.stack_restore_frame else R.string.stack_exclude_frame)) }
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     TextButton(onClick = { rangeOpen = true }) { Text(stringResource(R.string.stack_edit_frame_range)) }
@@ -216,7 +218,7 @@ private fun FrameReview(
                 if (error != null) Text(error, color = MaterialTheme.colorScheme.error)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     TextButton(onClick = onDismiss, enabled = !working) { Text(stringResource(R.string.cancel)) }
-                    Button(onClick = { onRequest(selection) }, enabled = !working && selection.count in 1 until total, shape = MaterialTheme.shapes.small) {
+                    ObservatoryPrimaryButton(onClick = { onRequest(selection) }, enabled = !working && selection.count in 1 until total) {
                         Text(stringResource(R.string.stack_apply_frame_selection))
                     }
                 }

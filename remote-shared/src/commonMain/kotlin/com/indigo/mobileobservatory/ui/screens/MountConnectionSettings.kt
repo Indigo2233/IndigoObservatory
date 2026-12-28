@@ -1,4 +1,6 @@
 package com.indigo.mobileobservatory.ui.screens
+import com.indigo.mobileobservatory.ui.components.ObservatorySecondaryButton
+import com.indigo.mobileobservatory.ui.components.ObservatoryTonalButton
 
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -83,7 +85,7 @@ internal fun MountConnectionSettings(
         "USB_SERIAL" -> {
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                FilledTonalButton(onClick = actions::scanMount, enabled = enabled && setup.canScan, shape = MaterialTheme.shapes.small) {
+                ObservatoryTonalButton(onClick = actions::scanMount, enabled = enabled && setup.canScan) {
                     Icon(Icons.Default.Refresh, contentDescription = null)
                     Text(stringResource(Res.string.scan))
                 }
@@ -102,14 +104,14 @@ internal fun MountConnectionSettings(
             }
         }
         "BLUETOOTH" -> {
-            FilledTonalButton(onClick = actions::scanMountBluetooth, enabled = enabled && setup.canScan, shape = MaterialTheme.shapes.small) {
+            ObservatoryTonalButton(onClick = actions::scanMountBluetooth, enabled = enabled && setup.canScan) {
                 Icon(Icons.Default.Refresh, contentDescription = null)
                 Text(stringResource(Res.string.paired_devices))
             }
             if (setup.bluetoothPermissionDenied) {
                 Text(stringResource(if (setup.bluetoothNeedsSettings) Res.string.nearby_devices_permission_denied_forever
                     else Res.string.nearby_devices_permission_required), color = MaterialTheme.colorScheme.error)
-                if (setup.bluetoothNeedsSettings) OutlinedButton(onClick = actions::openMountPermissionSettings, shape = MaterialTheme.shapes.small) {
+                if (setup.bluetoothNeedsSettings) ObservatorySecondaryButton(onClick = actions::openMountPermissionSettings) {
                     Text(stringResource(Res.string.open_app_settings))
                 }
             }
@@ -123,9 +125,9 @@ internal fun MountConnectionSettings(
     }
     if (draft != null) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilledTonalButton(onClick = { actions.editMountEndpoint(draft) }, enabled = enabled &&
+            ObservatoryTonalButton(onClick = { actions.editMountEndpoint(draft) }, enabled = enabled &&
                 draft.host?.isBlank() != true && (draft.port == null || (draft.port.toIntOrNull() ?: 0) in 1..65535) &&
-                (draft.baudRate == null || (draft.baudRate.toIntOrNull() ?: 0) > 0), shape = MaterialTheme.shapes.small) {
+                (draft.baudRate == null || (draft.baudRate.toIntOrNull() ?: 0) > 0)) {
                 Text(stringResource(Res.string.observatory_apply))
             }
             TextButton(onClick = onDiscard, enabled = enabled) { Text(stringResource(Res.string.cancel)) }

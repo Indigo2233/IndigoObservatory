@@ -1,4 +1,6 @@
 package com.indigo.mobileobservatory.ui.screens
+import com.indigo.mobileobservatory.ui.components.ObservatoryPrimaryButton
+import com.indigo.mobileobservatory.ui.components.ObservatorySecondaryButton
 
 import android.app.Activity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -231,17 +233,15 @@ fun PhoneCameraDebugScreen(onBack: () -> Unit) {
                     color = MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.bodyMedium
                 )
-                Button(
+                ObservatoryPrimaryButton(
                     onClick = { withCameraPermission { refreshLenses() } },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = MaterialTheme.shapes.small
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(stringResource(R.string.phone_camera_grant_permission))
                 }
-                OutlinedButton(
+                ObservatorySecondaryButton(
                     onClick = { openAppSettings() },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = MaterialTheme.shapes.small
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(stringResource(R.string.open_app_settings))
                 }
@@ -342,18 +342,17 @@ fun PhoneCameraDebugScreen(onBack: () -> Unit) {
                 Text(stringResource(R.string.phone_camera_prefer_raw))
             }
 
-            Button(
+            ObservatoryPrimaryButton(
                 onClick = {
                     withCameraPermission { refreshLenses() }
                 },
                 enabled = !busy,
-                modifier = Modifier.fillMaxWidth(),
-                shape = MaterialTheme.shapes.small
+                modifier = Modifier.fillMaxWidth()
             ) {
                 Text(stringResource(R.string.phone_camera_probe_capabilities))
             }
 
-            Button(
+            ObservatoryPrimaryButton(
                 onClick = {
                     withCameraPermission {
                         val cameraId = selectedCameraId
@@ -458,8 +457,7 @@ fun PhoneCameraDebugScreen(onBack: () -> Unit) {
                     }
                 },
                 enabled = !busy,
-                modifier = Modifier.fillMaxWidth(),
-                shape = MaterialTheme.shapes.small
+                modifier = Modifier.fillMaxWidth()
             ) {
                 Text(stringResource(R.string.phone_camera_capture))
             }

@@ -179,11 +179,10 @@ private fun IrisConnectionForm(
                 label = { Text(stringResource(R.string.iris_model)) },
                 placeholder = { Text(stringResource(R.string.iris_model_id_hint)) },
                 modifier = Modifier.weight(1f).focusRequester(modelFocus).testTag("iris-model"))
-            OutlinedButton(onClick = {
+            ObservatorySecondaryButton(onClick = {
                 focusManager.clearFocus()
                 pickingModel = true
-            }, enabled = editable && endpoint.isNotBlank() && key.isNotBlank(),
-                modifier = Modifier.testTag("iris-list-models"), shape = MaterialTheme.shapes.small) {
+            }, enabled = editable && endpoint.isNotBlank() && key.isNotBlank(), modifier = Modifier.testTag("iris-list-models")) {
                 Text(stringResource(R.string.iris_choose_model))
             }
         }
@@ -214,7 +213,7 @@ private fun IrisConnectionForm(
         }
         if (errorRes != 0) Text(stringResource(errorRes), color = MaterialTheme.colorScheme.error)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = {
+            ObservatoryPrimaryButton(onClick = {
                 busy = true
                 errorRes = 0
                 scope.launch(ticket) {
@@ -233,8 +232,7 @@ private fun IrisConnectionForm(
                     catch (e: Exception) { errorRes = irisErrorLabel(e) }
                     finally { busy = false }
                 }
-            }, enabled = editable && key.isNotBlank() && model.isNotBlank() && endpoint.isNotBlank(),
-                modifier = Modifier.testTag("iris-enable"), shape = MaterialTheme.shapes.small) {
+            }, enabled = editable && key.isNotBlank() && model.isNotBlank() && endpoint.isNotBlank(), modifier = Modifier.testTag("iris-enable")) {
                 Text(stringResource(if (busy) R.string.iris_connecting else R.string.iris_enable))
             }
             TextButton(onClick = close) { Text(stringResource(android.R.string.cancel)) }

@@ -1,6 +1,7 @@
 @file:OptIn(ExperimentalMaterial3Api::class)
 
 package com.indigo.mobileobservatory.ui.screens
+import androidx.compose.foundation.layout.PaddingValues
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -871,7 +872,8 @@ fun MountStopButton(state: MountMotionState, onStop: () -> Unit) {
             containerColor = MaterialTheme.colorScheme.error,
             contentColor = MaterialTheme.colorScheme.onError
         ),
-        shape = MaterialTheme.shapes.small
+        shape = MaterialTheme.shapes.small,
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
     ) {
         if (state.isStopping) {
             CircularProgressIndicator(

@@ -1,4 +1,6 @@
 package com.indigo.mobileobservatory.ui.screens
+import com.indigo.mobileobservatory.ui.components.ObservatoryPrimaryButton
+import com.indigo.mobileobservatory.ui.components.ObservatorySecondaryButton
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.ScrollState
@@ -107,11 +109,10 @@ fun SharedPolarWorkflowPage(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Button(
+                            ObservatoryPrimaryButton(
                                 onClick = banner.onStop,
                                 enabled = banner.stopEnabled,
-                                modifier = Modifier.testTag("polar-stop"),
-                                shape = MaterialTheme.shapes.small
+                                modifier = Modifier.testTag("polar-stop")
                             ) {
                                 Text(stringResource(Res.string.polar_workflow_stop))
                             }
@@ -123,20 +124,18 @@ fun SharedPolarWorkflowPage(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.testTag("polar-retry-actions")
                         ) {
-                            Button(
+                            ObservatoryPrimaryButton(
                                 onClick = retry.onRetrySolve,
                                 enabled = retry.actionsEnabled,
-                                modifier = Modifier.testTag("polar-retry-current"),
-                                shape = MaterialTheme.shapes.small
+                                modifier = Modifier.testTag("polar-retry-current")
                             ) {
                                 Text(stringResource(Res.string.polar_retry_solve))
                             }
                             if (retry.showRecapture) {
-                                OutlinedButton(
+                                ObservatorySecondaryButton(
                                     onClick = retry.onRecapture,
                                     enabled = retry.actionsEnabled,
-                                    modifier = Modifier.testTag("polar-recapture-current"),
-                                    shape = MaterialTheme.shapes.small
+                                    modifier = Modifier.testTag("polar-recapture-current")
                                 ) {
                                     Text(stringResource(Res.string.polar_recapture_sample))
                                 }
@@ -191,7 +190,7 @@ fun SharedPolarWorkflowPage(
                     state.error?.let { error ->
                         Text(error.message, color = MaterialTheme.colorScheme.error)
                         if (error.openSettings) {
-                            OutlinedButton(onClick = error.onOpenSettings, shape = MaterialTheme.shapes.small) {
+                            ObservatorySecondaryButton(onClick = error.onOpenSettings) {
                                 Text(stringResource(Res.string.open_app_settings))
                             }
                         }
@@ -205,22 +204,20 @@ fun SharedPolarWorkflowPage(
                                 SharedPolarPrimaryActionButton(action, Modifier.testTag("polar-run"))
                             }
                             state.nextPoint?.let { next ->
-                                Button(
+                                ObservatoryPrimaryButton(
                                     onClick = next.onClick,
                                     enabled = next.enabled,
-                                    modifier = Modifier.testTag("polar-next-point"),
-                                    shape = MaterialTheme.shapes.small
+                                    modifier = Modifier.testTag("polar-next-point")
                                 ) {
                                     Text(stringResource(Res.string.polar_next_point))
                                 }
                             }
                             state.stopAction?.let { stop ->
                                 if (stop.visible) {
-                                    OutlinedButton(
+                                    ObservatorySecondaryButton(
                                         onClick = stop.onClick,
                                         enabled = stop.enabled,
-                                        modifier = Modifier.testTag("polar-stop"),
-                                        shape = MaterialTheme.shapes.small
+                                        modifier = Modifier.testTag("polar-stop")
                                     ) {
                                         Text(stringResource(sharedPolarStopLabel(stop.label)))
                                     }
@@ -390,13 +387,12 @@ private fun SharedPolarQuickWorkflow(ui: PolarQuickWorkflowUi) {
 @Composable
 private fun SharedPolarPrimaryActionButton(action: PolarPrimaryActionUi, modifier: Modifier = Modifier) {
     var confirm by remember(action.confirmationDistance) { mutableStateOf(false) }
-    Button(
+    ObservatoryPrimaryButton(
         onClick = {
             if (action.requiresConfirmation) confirm = true else action.onClick()
         },
         enabled = action.enabled,
-        modifier = modifier,
-        shape = MaterialTheme.shapes.small
+        modifier = modifier
     ) {
         Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(6.dp))
@@ -407,13 +403,12 @@ private fun SharedPolarPrimaryActionButton(action: PolarPrimaryActionUi, modifie
             onDismissRequest = { confirm = false },
             text = { Text(stringResource(Res.string.polar_confirm_motion, action.confirmationDistance)) },
             confirmButton = {
-                Button(
+                ObservatoryPrimaryButton(
                     onClick = {
                         confirm = false
                         action.onClick()
                     },
-                    enabled = action.enabled,
-                    shape = MaterialTheme.shapes.small
+                    enabled = action.enabled
                 ) {
                     Text(stringResource(Res.string.polar_start_auto))
                 }
@@ -554,7 +549,7 @@ private fun SharedPolarParameters(parameters: PolarParametersUi) {
             TextButton(onClick = parameters.axis.onMoveMount, enabled = parameters.axis.canMoveMount) {
                 Text(stringResource(Res.string.move_ra))
             }
-            OutlinedButton(onClick = parameters.axis.onStopMount, enabled = parameters.axis.mountBusy, shape = MaterialTheme.shapes.small) {
+            ObservatorySecondaryButton(onClick = parameters.axis.onStopMount, enabled = parameters.axis.mountBusy) {
                 Text(stringResource(Res.string.stop))
             }
         }
@@ -649,11 +644,10 @@ private fun SharedPolarSamples(
             SharedPolarSampleCard(sample, samplePreview)
         }
         if (samples.showCalculate) {
-            Button(
+            ObservatoryPrimaryButton(
                 onClick = samples.onCalculate,
                 enabled = samples.calculateEnabled,
-                modifier = Modifier.testTag("polar-calculate"),
-                shape = MaterialTheme.shapes.small
+                modifier = Modifier.testTag("polar-calculate")
             ) {
                 Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
@@ -698,30 +692,27 @@ fun SharedPolarSampleCard(
         }
         if (sample.actionsVisible) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
+                ObservatorySecondaryButton(
                     onClick = sample.onViewImage,
                     enabled = sample.available,
-                    modifier = Modifier.testTag("polar-view-${sample.index}"),
-                    shape = MaterialTheme.shapes.small
+                    modifier = Modifier.testTag("polar-view-${sample.index}")
                 ) {
                     Text(stringResource(Res.string.polar_view_sample))
                 }
-                Button(
+                ObservatoryPrimaryButton(
                     onClick = sample.onSolve,
                     enabled = sample.available && sample.actionsEnabled && !sample.solving,
-                    modifier = Modifier.testTag("polar-retry-${sample.index}"),
-                    shape = MaterialTheme.shapes.small
+                    modifier = Modifier.testTag("polar-retry-${sample.index}")
                 ) {
                     Text(stringResource(Res.string.solve))
                 }
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (sample.showRecapture) {
-                    OutlinedButton(
+                    ObservatorySecondaryButton(
                         onClick = sample.onRecapture,
                         enabled = sample.actionsEnabled,
-                        modifier = Modifier.testTag("polar-recapture-${sample.index}"),
-                        shape = MaterialTheme.shapes.small
+                        modifier = Modifier.testTag("polar-recapture-${sample.index}")
                     ) {
                         Text(stringResource(Res.string.polar_recapture_sample))
                     }

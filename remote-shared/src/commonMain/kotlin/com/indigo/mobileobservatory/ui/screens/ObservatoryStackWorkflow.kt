@@ -4,6 +4,9 @@
 )
 
 package com.indigo.mobileobservatory.ui.screens
+import com.indigo.mobileobservatory.ui.components.ObservatoryPrimaryButton
+import com.indigo.mobileobservatory.ui.components.ObservatorySecondaryButton
+import androidx.compose.foundation.layout.PaddingValues
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -674,14 +677,14 @@ fun SharedStackWorkflowScreen(
                         )
                         Text("${task.completed} / ${task.total}")
                     } else LinearProgressIndicator(Modifier.fillMaxWidth())
-                    OutlinedButton(onClick = actions.onCancelTask, modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.small) {
+                    ObservatorySecondaryButton(onClick = actions.onCancelTask, modifier = Modifier.fillMaxWidth()) {
                         Text(stringResource(Res.string.cancel))
                     }
                 }
                 if (ui.rendering && !task.busy) {
                     Text(stringResource(Res.string.stack_rendering))
                     LinearProgressIndicator(Modifier.fillMaxWidth())
-                    OutlinedButton(onClick = actions.onCancelRendering, modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.small) {
+                    ObservatorySecondaryButton(onClick = actions.onCancelRendering, modifier = Modifier.fillMaxWidth()) {
                         Text(stringResource(Res.string.cancel))
                     }
                 }
@@ -750,7 +753,7 @@ private fun StackExportedCard(files: List<String>, actions: StackPageActions) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 val png = files.firstOrNull { it.endsWith(".png", true) }
                 if (png != null) {
-                    Button(onClick = { actions.onOpenResult(png) }, shape = MaterialTheme.shapes.small) {
+                    ObservatoryPrimaryButton(onClick = { actions.onOpenResult(png) }) {
                         Text(stringResource(Res.string.stack_view_saved))
                     }
                 }
@@ -758,7 +761,7 @@ private fun StackExportedCard(files: List<String>, actions: StackPageActions) {
                     it.endsWith(".fits", true) || it.endsWith(".fit", true)
                 }
                 if (linear != null) {
-                    OutlinedButton(onClick = { actions.onOpenResult(linear) }, shape = MaterialTheme.shapes.small) {
+                    ObservatorySecondaryButton(onClick = { actions.onOpenResult(linear) }) {
                         Text(stringResource(Res.string.stack_edit_linear))
                     }
                 }
@@ -822,10 +825,10 @@ private fun LiveStackSection(
                         limitPaused = false,
                         onContinueWithoutLimit = actions.onContinueAfterCaptureLimit
                     ) { open ->
-                        OutlinedButton(onClick = open, shape = MaterialTheme.shapes.small) { Text(stringResource(Res.string.stack_change_limit)) }
+                        ObservatorySecondaryButton(onClick = open) { Text(stringResource(Res.string.stack_change_limit)) }
                     }
                 }
-                Button(onClick = actions.onContinueAfterCaptureLimit, shape = MaterialTheme.shapes.small) {
+                ObservatoryPrimaryButton(onClick = actions.onContinueAfterCaptureLimit) {
                     Text(stringResource(Res.string.capture_limit_continue))
                 }
             }
@@ -841,33 +844,30 @@ private fun LiveStackSection(
             )
             if (canControl && (phase == LiveStackPhase.EMPTY || phase == LiveStackPhase.PAUSED)) {
                 live.recommendedBin?.let { bin ->
-                    OutlinedButton(
+                    ObservatorySecondaryButton(
                         onClick = { actions.onUseRecommendedBin(bin) },
-                        enabled = live.recordingFrames == null && !task.busy && !live.offlineLocked,
-                        shape = MaterialTheme.shapes.small
+                        enabled = live.recordingFrames == null && !task.busy && !live.offlineLocked
                     ) { Text(stringResource(Res.string.stack_use_hardware_bin, bin)) }
                 }
                 live.recommendedRoi?.let { roi ->
-                    OutlinedButton(
+                    ObservatorySecondaryButton(
                         onClick = { actions.onUseRecommendedRoi(roi) },
-                        enabled = live.recordingFrames == null && !task.busy && !live.offlineLocked,
-                        shape = MaterialTheme.shapes.small
+                        enabled = live.recordingFrames == null && !task.busy && !live.offlineLocked
                     ) { Text(stringResource(Res.string.stack_use_roi, roi.width, roi.height)) }
                 }
                 when (live.readinessCode) {
-                    "disable_auto_exposure" -> OutlinedButton(onClick = actions.onDisableAutoExposure, shape = MaterialTheme.shapes.small) {
+                    "disable_auto_exposure" -> ObservatorySecondaryButton(onClick = actions.onDisableAutoExposure) {
                         Text(stringResource(Res.string.stack_disable_ae))
                     }
-                    "capture_paused" -> OutlinedButton(onClick = actions.onResumeCapture, shape = MaterialTheme.shapes.small) {
+                    "capture_paused" -> ObservatorySecondaryButton(onClick = actions.onResumeCapture) {
                         Text(stringResource(Res.string.stack_resume_capture))
                     }
                 }
             }
             if (canControl && live.supportsPlanner && !live.offlineLocked) {
-                OutlinedButton(
+                ObservatorySecondaryButton(
                     onClick = onOpenRoiPlanner,
-                    modifier = Modifier.fillMaxWidth().testTag("stack-roi-open"),
-                    shape = MaterialTheme.shapes.small
+                    modifier = Modifier.fillMaxWidth().testTag("stack-roi-open")
                 ) { Text(stringResource(Res.string.stack_roi_title)) }
             }
             if (canControl) {
@@ -931,7 +931,7 @@ private fun LiveStackSection(
                 Text(stringResource(Res.string.stack_reset_required))
             }
             if (showExportInPanel && live.hasResult && canControl) {
-                Button(onClick = actions.onExport, modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.small) {
+                ObservatoryPrimaryButton(onClick = actions.onExport, modifier = Modifier.fillMaxWidth()) {
                     Text(stringResource(Res.string.stack_export))
                 }
             }
@@ -966,9 +966,9 @@ private fun LiveStackSection(
                         else Res.string.stack_rendering)
                 )
                 LinearProgressIndicator(Modifier.fillMaxWidth())
-                OutlinedButton(onClick = {
+                ObservatorySecondaryButton(onClick = {
                     if (live.exporting) actions.onCancelTask() else actions.onCancelRendering()
-                }, shape = MaterialTheme.shapes.small) {
+                }) {
                     Text(stringResource(Res.string.cancel))
                 }
             }
@@ -997,13 +997,12 @@ private fun StackLiveDock(ui: StackPageUi, actions: StackPageActions) {
                     limitPaused = false,
                     onContinueWithoutLimit = actions.onContinueAfterCaptureLimit
                 ) { open ->
-                    OutlinedButton(onClick = open, shape = MaterialTheme.shapes.small) { Text(stringResource(Res.string.stack_change_limit)) }
+                    ObservatorySecondaryButton(onClick = open) { Text(stringResource(Res.string.stack_change_limit)) }
                 }
             }
-            Button(
+            ObservatoryPrimaryButton(
                 onClick = actions.onContinueAfterCaptureLimit,
-                enabled = ui.canControl,
-                shape = MaterialTheme.shapes.small
+                enabled = ui.canControl
             ) { Text(stringResource(Res.string.capture_limit_continue)) }
         }
         return
@@ -1038,11 +1037,11 @@ private fun StackLiveDock(ui: StackPageUi, actions: StackPageActions) {
             overflow = TextOverflow.Ellipsis
         )
         if (live.phase == LiveStackPhase.RUNNING) {
-            Button(onClick = actions.onPauseLive, enabled = ui.canControl, shape = MaterialTheme.shapes.small) {
+            ObservatoryPrimaryButton(onClick = actions.onPauseLive, enabled = ui.canControl) {
                 Icon(Icons.Default.Pause, null, Modifier.size(18.dp))
             }
         } else if (live.phase == LiveStackPhase.PAUSED) {
-            Button(onClick = actions.onStartLive, enabled = ui.canControl, shape = MaterialTheme.shapes.small) {
+            ObservatoryPrimaryButton(onClick = actions.onStartLive, enabled = ui.canControl) {
                 Icon(Icons.Default.PlayArrow, null, Modifier.size(18.dp))
             }
         }
@@ -1117,20 +1116,18 @@ private fun OfflineStackSection(
             )
         }
     }
-    Button(
+    ObservatoryPrimaryButton(
         onClick = onBrowseRecordings,
         enabled = canControl && !task.busy,
-        modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.small
+        modifier = Modifier.fillMaxWidth()
     ) {
         Text(stringResource(if (target == StackTarget.DEEP_SKY) Res.string.stack_pick_lights
             else Res.string.stack_local_files))
     }
-    OutlinedButton(
+    ObservatorySecondaryButton(
         onClick = onChooseFiles,
         enabled = canControl && !task.busy,
-        modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.small
+        modifier = Modifier.fillMaxWidth()
     ) {
         Text(stringResource(if (target == StackTarget.DEEP_SKY) Res.string.stack_import_lights
             else Res.string.stack_import_other))
@@ -1297,11 +1294,10 @@ private fun OfflineStackSection(
                     modifier = Modifier.testTag("offline-budget"),
                     primaryAction = plan.suggestedBin?.let { suggestedBin ->
                         @Composable {
-                            Button(
+                            ObservatoryPrimaryButton(
                                 onClick = { onSoftwareBin(suggestedBin) },
                                 enabled = canControl && !task.busy,
-                                modifier = Modifier.testTag("offline-bin-suggested"),
-                                shape = MaterialTheme.shapes.small
+                                modifier = Modifier.testTag("offline-bin-suggested")
                             ) {
                                 Text(stringResource(Res.string.stack_offline_use_bin, suggestedBin))
                             }
@@ -1327,13 +1323,12 @@ private fun OfflineStackSection(
             }
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = onOpenFullFrame, enabled = canControl && !task.busy, shape = MaterialTheme.shapes.small) {
+            ObservatorySecondaryButton(onClick = onOpenFullFrame, enabled = canControl && !task.busy) {
                 Text(stringResource(Res.string.stack_full_frame))
             }
-            OutlinedButton(
+            ObservatorySecondaryButton(
                 onClick = onDrawRoi,
-                enabled = canControl && !task.busy && offline.sourcePreviewAvailable,
-                shape = MaterialTheme.shapes.small
+                enabled = canControl && !task.busy && offline.sourcePreviewAvailable
             ) { Text(stringResource(Res.string.stack_draw_roi)) }
         }
         TextButton(onClick = { onExactRange(!exactRange) }) {
@@ -1354,13 +1349,12 @@ private fun OfflineStackSection(
             StackSwitchLine(Res.string.stack_local_alignment, localAlignment, canControl && !task.busy) {
                 onLocalAlignment(it)
             }
-            Button(
+            ObservatoryPrimaryButton(
                 onClick = {
                     region?.let { actions.onAnalyze(it, localAlignment, softwareBin) }
                 },
                 enabled = canAnalyze,
-                modifier = Modifier.fillMaxWidth().testTag("offline-analyze"),
-                shape = MaterialTheme.shapes.small
+                modifier = Modifier.fillMaxWidth().testTag("offline-analyze")
             ) { Text(stringResource(Res.string.stack_analyze)) }
             if (task.histogram.isNotEmpty()) {
                 Text(
@@ -1399,15 +1393,14 @@ private fun OfflineStackSection(
                     stringResource(Res.string.stack_selection_hint),
                     style = MaterialTheme.typography.bodySmall
                 )
-                Button(
+                ObservatoryPrimaryButton(
                     onClick = {
-                        val p = percent.toDoubleOrNull() ?: return@Button
+                    val p = percent.toDoubleOrNull() ?: return@ObservatoryPrimaryButton
                         val n = count.toLongOrNull()
                         region?.let { actions.onStackPlanetary(p, n, it, localAlignment, softwareBin) }
                     },
                     enabled = canStackPlanetary,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = MaterialTheme.shapes.small
+                    modifier = Modifier.fillMaxWidth()
                 ) { Text(stringResource(Res.string.stack_align)) }
             }
             task.planetaryStats?.let { stats ->
@@ -1457,11 +1450,10 @@ private fun OfflineStackSection(
                 }
             }
         } else {
-            Button(
+            ObservatoryPrimaryButton(
                 onClick = { region?.let { actions.onStackDeepSky(it, softwareBin) } },
                 enabled = canStackDeepSky,
-                modifier = Modifier.fillMaxWidth().testTag("stack-deep-sky-start"),
-                shape = MaterialTheme.shapes.small
+                modifier = Modifier.fillMaxWidth().testTag("stack-deep-sky-start")
             ) { Text(stringResource(Res.string.stack_deep_sky_start)) }
             task.deepSkyStats?.let { stats ->
                 Text(
@@ -1509,11 +1501,10 @@ private fun OfflineStackSection(
                 }
             }
         }
-        OutlinedButton(
+        ObservatorySecondaryButton(
             onClick = actions.onClearOffline,
             enabled = canControl && !task.busy,
-            modifier = Modifier.fillMaxWidth(),
-            shape = MaterialTheme.shapes.small
+            modifier = Modifier.fillMaxWidth()
         ) { Text(stringResource(Res.string.stack_clear_offline)) }
     }
 }
@@ -1547,7 +1538,8 @@ private fun StackLiveRoiDialog(
                             containerColor = MaterialTheme.colorScheme.error,
                             contentColor = MaterialTheme.colorScheme.onError
                         ),
-                        shape = MaterialTheme.shapes.small
+                        shape = MaterialTheme.shapes.small,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
                     ) { Text("STOP") }
                     IconButton(onClick = onDismiss) {
                         Icon(Icons.Default.Close, stringResource(Res.string.close))

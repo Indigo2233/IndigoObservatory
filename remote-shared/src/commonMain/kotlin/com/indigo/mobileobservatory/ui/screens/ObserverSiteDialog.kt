@@ -1,4 +1,6 @@
 package com.indigo.mobileobservatory.ui.screens
+import com.indigo.mobileobservatory.ui.components.ObservatoryPrimaryButton
+import com.indigo.mobileobservatory.ui.components.ObservatorySecondaryButton
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -162,11 +164,10 @@ fun ObserverSiteDialog(
                 modifier = Modifier.heightIn(max = 440.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Button(
+                ObservatoryPrimaryButton(
                     enabled = platform.supportsPhoneLocation && !phoneBusy && !mountBusy,
                     onClick = { locatePhone() },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = MaterialTheme.shapes.small
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
                         stringResource(
@@ -253,15 +254,14 @@ fun ObserverSiteDialog(
                         }
                     }
                     if (canWriteMountSite && writeMountSiteAction != null) {
-                        OutlinedButton(
+                        ObservatorySecondaryButton(
                             enabled = valid && !mountBusy && !phoneBusy,
                             onClick = {
-                                val site = currentDraftSite() ?: return@OutlinedButton
+                            val site = currentDraftSite() ?: return@ObservatorySecondaryButton
                                 writeMountSiteAction?.invoke(site)
                                 status = mountSent
                             },
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = MaterialTheme.shapes.small
+                            modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(stringResource(Res.string.mount_write_site))
                         }

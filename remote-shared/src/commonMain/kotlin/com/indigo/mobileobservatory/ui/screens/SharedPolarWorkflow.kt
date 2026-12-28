@@ -1,4 +1,5 @@
 package com.indigo.mobileobservatory.ui.screens
+import com.indigo.mobileobservatory.ui.components.ObservatorySecondaryButton
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.toggleable
@@ -104,9 +105,7 @@ fun PolarExposureControls(
                 }
             }
         )
-        OutlinedButton(onClick = { focus.clearFocus(); onCapture() },
-            enabled = connected && captureEnabled && !busy && valid,
-            modifier = Modifier.heightIn(min = 48.dp).testTag("polar-test-capture"), shape = MaterialTheme.shapes.small) {
+        ObservatorySecondaryButton(onClick = { focus.clearFocus(); onCapture() }, enabled = connected && captureEnabled && !busy && valid, modifier = Modifier.heightIn(min = 48.dp).testTag("polar-test-capture")) {
             Text(stringResource(Res.string.polar_test_capture))
         }
     }

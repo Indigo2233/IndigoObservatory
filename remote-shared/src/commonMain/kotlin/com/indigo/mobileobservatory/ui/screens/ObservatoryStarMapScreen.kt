@@ -1,6 +1,7 @@
 @file:OptIn(ExperimentalLayoutApi::class)
 
 package com.indigo.mobileobservatory.ui.screens
+import com.indigo.mobileobservatory.ui.components.ObservatoryPrimaryButton
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -739,7 +740,7 @@ private fun ObservatoryStarMapContent(
                 }
             },
             confirmButton = {
-                Button(
+                ObservatoryPrimaryButton(
                     onClick = {
                         precisionConfirmation = null
                         if (canGoto && target.hasPosition) {
@@ -752,8 +753,7 @@ private fun ObservatoryStarMapContent(
                             )
                         }
                     },
-                    enabled = canGoto && target.hasPosition,
-                    shape = MaterialTheme.shapes.small
+                    enabled = canGoto && target.hasPosition
                 ) {
                     Text(stringResource(Res.string.execute_goto))
                 }

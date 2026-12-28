@@ -1167,11 +1167,10 @@ fun ObservatoryCapturePage(
                             ) {
                                 Text(stringResource(Res.string.capture_solar_roi_adjust))
                             }
-                            Button(
+                            ObservatoryPrimaryButton(
                                 enabled = writable && !recording.active && !recording.finalizing &&
                                     !camera.roiApplying && effectiveDraft != appliedRoi,
-                                onClick = { applyDraftRoi() },
-                                shape = MaterialTheme.shapes.small
+                                onClick = { applyDraftRoi() }
                             ) {
                                 Text(stringResource(Res.string.observatory_capture_roi_apply))
                             }

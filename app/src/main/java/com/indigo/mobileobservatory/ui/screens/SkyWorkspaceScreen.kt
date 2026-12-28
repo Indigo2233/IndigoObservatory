@@ -306,7 +306,7 @@ internal fun SkyWorkspaceScreen(viewModel: CameraViewModel, selectedTarget: Star
                 if (canGoto || hasProgress) {
                     FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (canGoto) {
-                            OutlinedButton(onClick = { pendingGoto = selectedTarget }, enabled = !mountBusy, shape = MaterialTheme.shapes.small) {
+                            ObservatorySecondaryButton(onClick = { pendingGoto = selectedTarget }, enabled = !mountBusy) {
                                 Text(stringResource(R.string.goto_label))
                             }
                         }
@@ -341,24 +341,22 @@ internal fun SkyWorkspaceScreen(viewModel: CameraViewModel, selectedTarget: Star
             title = { Text(importName) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Button(
+                    ObservatoryPrimaryButton(
                         onClick = {
                             viewModel.addSequenceSkyTarget(importName, importRa, importDec)
                             pendingSequenceImport = null
                         },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = MaterialTheme.shapes.small
+                        modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(stringResource(R.string.sequence_add_target))
                     }
                     existingTargets.forEach { (targetId, targetLabel) ->
-                        OutlinedButton(
+                        ObservatorySecondaryButton(
                             onClick = {
                                 viewModel.replaceSequenceSkyTarget(targetId, importName, importRa, importDec)
                                 pendingSequenceImport = null
                             },
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = MaterialTheme.shapes.small
+                            modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(targetLabel)
                         }
@@ -477,7 +475,7 @@ private fun NativeSkyToolbar(
                     Icon(Icons.Default.MyLocation, stringResource(R.string.sse_find_with_scope))
                 }
             } else {
-                Button(onClick = onPush, modifier = action, contentPadding = PaddingValues(horizontal = 14.dp), shape = MaterialTheme.shapes.small) {
+                ObservatoryPrimaryButton(onClick = onPush, modifier = action, contentPadding = PaddingValues(horizontal = 14.dp)) {
                     Icon(Icons.Default.MyLocation, null, Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(stringResource(R.string.push_to_title), maxLines = 1)

@@ -22,7 +22,7 @@ fun MountConnectionActionButton(
     onCancel: () -> Unit,
     onDisconnect: () -> Unit
 ) {
-    Button(
+    ObservatoryPrimaryButton(
         onClick = {
             when (state.action) {
                 MountConnectionAction.CONNECT -> onConnect()
@@ -30,8 +30,7 @@ fun MountConnectionActionButton(
                 MountConnectionAction.DISCONNECT -> onDisconnect()
             }
         },
-        enabled = state.actionEnabled,
-        shape = MaterialTheme.shapes.small
+        enabled = state.actionEnabled
     ) {
         if (state.showProgress) {
             CircularProgressIndicator(

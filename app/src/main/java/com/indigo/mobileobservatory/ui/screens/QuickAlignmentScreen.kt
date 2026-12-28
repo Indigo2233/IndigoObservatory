@@ -1,4 +1,6 @@
 package com.indigo.mobileobservatory.ui.screens
+import com.indigo.mobileobservatory.ui.components.ObservatoryPrimaryButton
+import com.indigo.mobileobservatory.ui.components.ObservatoryTonalButton
 
 import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
@@ -199,11 +201,10 @@ internal fun QuickAlignmentSteps(
                         onFreeze = { if (frozen == null) frozen = it },
                         onPoint = { point = it })
                     if (picking && !ambiguousLens) {
-                        FilledTonalButton(
+                        ObservatoryTonalButton(
                             onClick = { if (frozen == null) frozen = scene else retake() },
                             modifier = Modifier.align(Alignment.TopEnd).padding(4.dp).testTag("quick-freeze"),
-                            contentPadding = PaddingValues(horizontal = 12.dp),
-                            shape = MaterialTheme.shapes.small
+                            contentPadding = PaddingValues(horizontal = 12.dp)
                         ) {
                             Text(stringResource(if (frozen == null) R.string.sse_quick_freeze else R.string.sse_quick_retake))
                         }
@@ -225,8 +226,7 @@ internal fun QuickAlignmentSteps(
                 if (ambiguousLens || (failure != 0 && onSwitchLens != null)) {
                     if (ambiguousLens) Text(stringResource(if (onSwitchLens == null) R.string.sse_no_identifiable_lens
                         else R.string.sse_quick_choose_physical), style = MaterialTheme.typography.bodyMedium)
-                    if (onSwitchLens != null) Button(onClick = onSwitchLens,
-                        modifier = Modifier.fillMaxWidth().testTag("quick-switch-lens"), shape = MaterialTheme.shapes.small) {
+                    if (onSwitchLens != null) ObservatoryPrimaryButton(onClick = onSwitchLens, modifier = Modifier.fillMaxWidth().testTag("quick-switch-lens")) {
                         Text(stringResource(R.string.sse_switch_lens))
                     }
                     TextButton(onClick = onAdvanced) { Text(stringResource(R.string.sse_other_source)) }
@@ -239,7 +239,7 @@ internal fun QuickAlignmentSteps(
                             FilterChip(mirrored, { mirrored = true }, label = { Text(stringResource(R.string.sse_quick_mirror)) }, shape = MaterialTheme.shapes.small)
                         }
                     }
-                    Button(onClick = {
+                    ObservatoryPrimaryButton(onClick = {
                         if (!picking) picking = true
                         else {
                             val selected = point
@@ -250,8 +250,7 @@ internal fun QuickAlignmentSteps(
                                 else failure = if (capture.hasIdentifiableLens) R.string.sse_quick_geometry_error else R.string.sse_quick_choose_physical
                             }
                         }
-                    }, enabled = canAdvance,
-                        modifier = Modifier.fillMaxWidth().testTag("quick-next"), shape = MaterialTheme.shapes.small) {
+                    }, enabled = canAdvance, modifier = Modifier.fillMaxWidth().testTag("quick-next")) {
                         Text(stringResource(if (picking) R.string.sse_quick_confirm else R.string.sse_quick_centered))
                     }
                     TextButton(onClick = onAdvanced) { Text(stringResource(R.string.sse_quick_other_method)) }

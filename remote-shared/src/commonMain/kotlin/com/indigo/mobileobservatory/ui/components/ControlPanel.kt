@@ -145,12 +145,11 @@ fun ControlPanel(
                         Text(camera.name.orEmpty(), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1)
                     }
-                    FilledTonalButton(
+                    ObservatoryTonalButton(
                         onClick = onSwitchCamera,
                         enabled = enabled,
                         modifier = Modifier.heightIn(min = 32.dp),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                        shape = MaterialTheme.shapes.small
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
                     ) {
                         Icon(Icons.Default.CameraAlt, null, modifier = Modifier.size(14.dp))
                         Spacer(Modifier.width(4.dp))
@@ -241,7 +240,7 @@ fun ControlPanel(
                                     label = { Text(stringResource(Res.string.panel_target_temp_label), fontSize = 9.sp) },
                                     suffix = { Text(stringResource(Res.string.panel_celsius_suffix), fontSize = 9.sp) }
                                 )
-                                FilledTonalButton(
+                                ObservatoryTonalButton(
                                     enabled = enabled,
                                     onClick = {
                                         userTargetText.toIntOrNull()?.let { t ->
@@ -254,8 +253,7 @@ fun ControlPanel(
                                         }
                                     },
                                     modifier = Modifier.heightIn(min = 44.dp),
-                                    contentPadding = PaddingValues(horizontal = 8.dp),
-                                    shape = MaterialTheme.shapes.small
+                                    contentPadding = PaddingValues(horizontal = 8.dp)
                                 ) { Text(stringResource(Res.string.panel_set), fontSize = 10.sp) }
                             }
 
@@ -289,10 +287,10 @@ fun ControlPanel(
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                FilledTonalButton(
+                                ObservatoryTonalButton(
                                     enabled = enabled,
                                     onClick = {
-                                        val target = userTargetText.toIntOrNull() ?: return@FilledTonalButton
+                                    val target = userTargetText.toIntOrNull() ?: return@ObservatoryTonalButton
                                         val clamped = target.coerceIn(
                                             minTenths / 10,
                                             maxTenths / 10
@@ -300,8 +298,7 @@ fun ControlPanel(
                                         actions.startCoolDown(clamped * 10, coolDuration)
                                     },
                                     modifier = Modifier.weight(1f).heightIn(min = 32.dp),
-                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
-                                    shape = MaterialTheme.shapes.small
+                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
                                 ) {
                                     Icon(Icons.Default.AcUnit, null, modifier = Modifier.size(12.dp))
                                     Spacer(Modifier.width(2.dp))
@@ -382,12 +379,11 @@ fun ControlPanel(
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
                 // Scan button
-                OutlinedButton(
+                ObservatorySecondaryButton(
                     onClick = onScanDevices,
                     enabled = enabled,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 32.dp),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                    shape = MaterialTheme.shapes.small
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
                 ) {
                     Icon(Icons.Default.Search, null, modifier = Modifier.size(14.dp))
                     Spacer(Modifier.width(4.dp))
@@ -698,12 +694,11 @@ fun ControlPanel(
                             TextButton(enabled = enabled, onClick = { onRoiChange(RoiEditing.fullFrame(limits)) }) {
                                 Text(stringResource(Res.string.panel_reset_roi), fontSize = 11.sp)
                             }
-                            Button(
+                            ObservatoryPrimaryButton(
                                 onClick = onApplyRoi,
                                 enabled = enabled && !camera.roiApplying && roi != appliedRoi,
                                 modifier = Modifier.weight(1f).heightIn(min = 36.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp),
-                                shape = MaterialTheme.shapes.small
+                                contentPadding = PaddingValues(horizontal = 12.dp)
                             ) {
                                 Icon(Icons.Default.Check, null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))

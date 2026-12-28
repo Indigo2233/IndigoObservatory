@@ -1,4 +1,6 @@
 package com.indigo.mobileobservatory.ui.screens
+import com.indigo.mobileobservatory.ui.components.ObservatoryPrimaryButton
+import com.indigo.mobileobservatory.ui.components.ObservatorySecondaryButton
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -1456,7 +1458,7 @@ private fun MediaDetailPreview(
             onStep = {},
             modifier = previewModifier,
             placeholder = {
-                Button(onClick = actions::onExternalPlay, shape = MaterialTheme.shapes.small) {
+                ObservatoryPrimaryButton(onClick = actions::onExternalPlay) {
                     Text(stringResource(Res.string.media_parity_play))
                 }
             },
@@ -1551,26 +1553,23 @@ private fun MediaDetailEditPanel(
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(
+            ObservatorySecondaryButton(
                 onClick = { actions.onExport(MediaImageExportFormat.JPG) },
                 enabled = !edit.exporting && edit.inlineAvailable,
                 contentPadding = exportPadding,
-                modifier = Modifier.weight(1f),
-                shape = MaterialTheme.shapes.small
+                modifier = Modifier.weight(1f)
             ) { Text(stringResource(Res.string.media_detail_save_jpg)) }
-            OutlinedButton(
+            ObservatorySecondaryButton(
                 onClick = { actions.onExport(MediaImageExportFormat.PNG) },
                 enabled = !edit.exporting && edit.inlineAvailable,
                 contentPadding = exportPadding,
-                modifier = Modifier.weight(1f),
-                shape = MaterialTheme.shapes.small
+                modifier = Modifier.weight(1f)
             ) { Text(stringResource(Res.string.media_detail_save_png)) }
-            Button(
+            ObservatoryPrimaryButton(
                 onClick = { actions.onExport(MediaImageExportFormat.FIT) },
                 enabled = !edit.exporting && edit.inlineAvailable,
                 contentPadding = exportPadding,
-                modifier = Modifier.weight(1f),
-                shape = MaterialTheme.shapes.small
+                modifier = Modifier.weight(1f)
             ) { Text(stringResource(Res.string.media_detail_save_fit)) }
         }
         if (edit.exporting || edit.preparing) {
@@ -1609,10 +1608,9 @@ private fun MediaDetailEditPanel(
                     color = onImage,
                     style = MaterialTheme.typography.bodySmall
                 )
-                OutlinedButton(
+                ObservatorySecondaryButton(
                     onClick = onViewLinearSource,
-                    enabled = !edit.exporting,
-                    shape = MaterialTheme.shapes.small
+                    enabled = !edit.exporting
                 ) { Text(stringResource(Res.string.media_detail_linear_source)) }
             }
             Row(

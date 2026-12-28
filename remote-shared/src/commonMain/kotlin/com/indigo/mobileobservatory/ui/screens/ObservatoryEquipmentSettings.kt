@@ -1,4 +1,5 @@
 package com.indigo.mobileobservatory.ui.screens
+import com.indigo.mobileobservatory.ui.components.ObservatoryPrimaryButton
 
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -840,11 +841,10 @@ fun ObservatoryEquipmentSettingsPage(
                 if (saved) {
                     Text(stringResource(Res.string.equipment_settings_saved), color = MaterialTheme.colorScheme.primary)
                 }
-                Button(
+                ObservatoryPrimaryButton(
                     onClick = save,
                     enabled = canSave && active.dirty,
-                    modifier = Modifier.fillMaxWidth().testTag("device-settings-save"),
-                    shape = MaterialTheme.shapes.small
+                    modifier = Modifier.fillMaxWidth().testTag("device-settings-save")
                 ) {
                     Text(
                         stringResource(
