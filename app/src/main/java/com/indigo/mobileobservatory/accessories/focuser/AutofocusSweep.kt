@@ -1,9 +1,17 @@
 package com.indigo.mobileobservatory.accessories.focuser
 
+import com.indigo.mobileobservatory.domain.callObservatoryDomain
+import com.indigo.mobileobservatory.domain.observatoryBoolean
+import com.indigo.mobileobservatory.domain.observatoryDouble
+import com.indigo.mobileobservatory.domain.observatoryObject
+import com.indigo.mobileobservatory.domain.observatoryString
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import org.json.JSONArray
+import org.json.JSONObject
 
 internal data class AutofocusSettings(
     val exposureSeconds: Double = 2.0,
@@ -17,11 +25,31 @@ internal data class AutofocusSettings(
 
 internal data class FocusMeasurement(val hfr: Double, val uncertainty: Double, val stars: Int)
 internal data class FocusSample(val position: Int, val measurement: FocusMeasurement)
-internal data class FocusFit(val center: Double, val scale: Double, val a: Double, val b: Double, val c: Double) {
-    val bestPosition: Double get() = center - scale * b / (2 * a)
+internal enum class FocusCurveModel { HYPERBOLIC, QUADRATIC }
+
+internal data class FocusFit(
+    val center: Double,
+    val scale: Double,
+    val a: Double,
+    val b: Double,
+    val c: Double,
+    val model: FocusCurveModel = FocusCurveModel.HYPERBOLIC,
+    val rSquared: Double = 1.0
+) {
+    val bestPosition: Double
+        get() = when (model) {
+            FocusCurveModel.HYPERBOLIC -> center
+            FocusCurveModel.QUADRATIC -> center - scale * b / (2 * a)
+        }
+
     fun valueAt(position: Double): Double {
-        val x = (position - center) / scale
-        return (a * x + b) * x + c
+        return when (model) {
+            FocusCurveModel.HYPERBOLIC -> (a / scale) * hypot(position - center, scale)
+            FocusCurveModel.QUADRATIC -> {
+                val x = (position - center) / scale
+                (a * x + b) * x + c
+            }
+        }
     }
 }
 
@@ -61,46 +89,39 @@ internal fun fitFocusCurve(samples: List<FocusSample>): FocusFit? {
     val points = samples.distinctBy { it.position }.sortedBy { it.position }
     if (points.size < 5 || points.any { !it.measurement.hfr.isFinite() || it.measurement.hfr <= 0 ||
             !it.measurement.uncertainty.isFinite() }) return null
-    val low = points.first().position.toDouble()
-    val high = points.last().position.toDouble()
-    val center = (low + high) / 2
-    val scale = (high - low) / 2
-    val matrix = Array(3) { DoubleArray(4) }
-    for ((position, measurement) in points) {
-        val x = (position - center) / scale
-        val basis = doubleArrayOf(x * x, x, 1.0)
-        val weight = 1.0 / measurement.uncertainty.coerceIn(0.08, 2.0).let { it * it }
-        for (row in basis.indices) {
-            for (col in basis.indices) matrix[row][col] += weight * basis[row] * basis[col]
-            matrix[row][3] += weight * basis[row] * measurement.hfr
-        }
+    val payload = JSONObject().put(
+        "samples",
+        JSONArray(
+            points.map { sample ->
+                JSONObject()
+                    .put("position", sample.position)
+                    .put("hfr", sample.measurement.hfr)
+                    .put("uncertainty", sample.measurement.uncertainty)
+                    .put("stars", sample.measurement.stars)
+            }
+        )
+    )
+    val response = callObservatoryDomain("autofocus.fitCurve", payload).observatoryObject() ?: return null
+    if (response.opt("valid").observatoryBoolean() != true) return null
+    val bestPosition = response.opt("bestPosition").observatoryDouble() ?: return null
+    val minHfr = response.opt("minHfr").observatoryDouble() ?: return null
+    val scaleB = response.opt("scaleB").observatoryDouble() ?: return null
+    val rSquared = response.opt("rSquared").observatoryDouble() ?: return null
+    val model = when (response.opt("model").observatoryString()?.lowercase()) {
+        "quadratic" -> FocusCurveModel.QUADRATIC
+        else -> FocusCurveModel.HYPERBOLIC
     }
-    for (col in matrix.indices) {
-        val pivot = (col..2).maxBy { abs(matrix[it][col]) }
-        val row = matrix[pivot]
-        matrix[pivot] = matrix[col]
-        matrix[col] = row
-        val factor = row[col]
-        if (abs(factor) < 1e-10) return null
-        for (i in col..3) row[i] /= factor
-        for (i in matrix.indices) {
-            if (i == col) continue
-            val multiple = matrix[i][col]
-            for (j in col..3) matrix[i][j] -= multiple * row[j]
-        }
-    }
-    val fit = FocusFit(center, scale, matrix[0][3], matrix[1][3], matrix[2][3])
-    if (fit.a <= 0) return null
-    val best = fit.bestPosition
-    val minimum = fit.valueAt(best)
-    if (!best.isFinite() || minimum <= 0 || minimum < points.minOf { it.measurement.hfr } * 0.7 ||
-        points.count { it.position < best } < 2 || points.count { it.position > best } < 2) return null
-    val rise = requiredHfrRise(minimum)
-    if (fit.valueAt(low) - minimum < rise || fit.valueAt(high) - minimum < rise) return null
-    val average = points.map { it.measurement.hfr }.average()
-    val residual = points.sumOf { (fit.valueAt(it.position.toDouble()) - it.measurement.hfr).let { d -> d * d } }
-    val variance = points.sumOf { (it.measurement.hfr - average).let { d -> d * d } }
-    return fit.takeIf { variance > 0 && residual <= variance * 0.30 }
+    if (!bestPosition.isFinite() || !minHfr.isFinite() || !scaleB.isFinite() ||
+        minHfr <= 0.0 || scaleB <= 0.0) return null
+    return FocusFit(
+        center = bestPosition,
+        scale = scaleB,
+        a = minHfr,
+        b = 0.0,
+        c = minHfr,
+        model = model,
+        rSquared = rSquared
+    )
 }
 
 internal fun autofocusPositions(origin: Int, limits: IntRange, step: Int, offsets: Int): List<Int> =

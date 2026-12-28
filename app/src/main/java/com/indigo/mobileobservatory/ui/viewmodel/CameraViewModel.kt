@@ -148,6 +148,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import com.indigo.mobileobservatory.accessories.focuser.AutofocusFailure
+import com.indigo.mobileobservatory.accessories.focuser.AutofocusIssue
 import com.indigo.mobileobservatory.accessories.focuser.AutofocusMeter
 import com.indigo.mobileobservatory.accessories.focuser.AutofocusPhase
 import com.indigo.mobileobservatory.accessories.focuser.AutofocusProgress
@@ -8002,7 +8003,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private val _autofocusProgress = MutableStateFlow(AutofocusProgress())
     internal val autofocusProgress: StateFlow<AutofocusProgress> =
         remoteMirror.override(_autofocusProgress.asStateFlow()) { remoteAutofocusProgress(it) }
-    private var standaloneAutofocus: Job? = null
+    @Volatile private var activeAutofocusJob: Job? = null
+
+    private inline fun requireAutofocusDevice(condition: Boolean, lazyMessage: () -> String) {
+        if (!condition) throw DeviceUnavailable(lazyMessage())
+    }
 
     internal fun autofocusSettings(): AutofocusSettings = AutofocusSettings(
         exposureSeconds = prefs.getFloat("autofocus_exposure_s", 2f).toDouble(),
@@ -8027,7 +8032,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             .putInt("autofocus_step_size", settings.stepSize).putInt("autofocus_offset_steps", settings.offsetSteps)
             .putInt("autofocus_frames_per_point", settings.framesPerPosition).apply()
         _autofocusProgress.value = AutofocusProgress(AutofocusPhase.BASELINE)
-        standaloneAutofocus = viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+        viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            val job = currentCoroutineContext()[Job]
+            activeAutofocusJob = job
             try {
                 val result = withContext(Dispatchers.IO) { captureAutofocusSweep(settings) }
                 _autofocusProgress.value = result.copy(detail = _autofocusProgress.value.detail)
@@ -8038,6 +8045,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 FileLogger.e(TAG, "Autofocus failed", failure)
                 _autofocusProgress.update { it.copy(phase = AutofocusPhase.FAILED,
                     issue = (failure as? AutofocusFailure)?.issue, detail = it.detail ?: failure.message) }
+            } finally {
+                if (activeAutofocusJob === job) activeAutofocusJob = null
             }
         }
     }
@@ -8051,10 +8060,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun stopLocalAutofocus() {
-        val job = standaloneAutofocus ?: return
-        if (!job.isActive) return
-        _autofocusProgress.update { it.copy(phase = AutofocusPhase.STOPPING) }
-        job.cancel()
+        val job = activeAutofocusJob
+        if (job != null && job.isActive) {
+            _autofocusProgress.update { it.copy(phase = AutofocusPhase.STOPPING) }
+            job.cancel()
+            return
+        }
+        if (eafMoving.value) eafCtrl.halt()
     }
 
     internal fun sequenceStartBlockedByAutofocus(): Boolean {
@@ -8063,26 +8075,30 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         return true
     }
 
-    private suspend fun captureAutofocusSweep(settings: AutofocusSettings): AutofocusProgress = captureSettingsMutex.withLock {
+    private suspend fun captureAutofocusSweep(
+        settings: AutofocusSettings,
+        allowDuringSequence: Boolean = false
+    ): AutofocusProgress = captureSettingsMutex.withLock {
         val cam = cameraManager.activeCamera ?: throw DeviceUnavailable(app.getString(R.string.autofocus_connect_camera))
         val deviceId = activeFocuserDeviceId.value
-        val info = eafInfo.value
-        check(eafConnected.value && deviceId != null && info != null && !eafMoving.value) {
+        val info = eafInfo.value ?: throw DeviceUnavailable(app.getString(R.string.autofocus_focuser_busy))
+        requireAutofocusDevice(eafConnected.value && deviceId != null && !eafMoving.value) {
             app.getString(R.string.autofocus_focuser_busy)
         }
-        check(cam.isOpen.value && cam.recordsLiveViewAsScience && !cam.currentPixelFormat.isRgb) {
+        requireAutofocusDevice(cam.isOpen.value && cam.recordsLiveViewAsScience && !cam.currentPixelFormat.isRgb) {
             app.getString(R.string.autofocus_raw_required)
         }
         val scope = currentCoroutineContext()
         val exposureUs = (settings.exposureSeconds * 1_000_000.0).toFloat()
-        check(exposureUs in cam.exposureRange.min..cam.hwExposureMaxUs) {
+        requireAutofocusDevice(exposureUs in cam.exposureRange.min..cam.hwExposureMaxUs) {
             app.getString(R.string.polar_exposure_out_of_range, cam.exposureRange.min / 1_000_000f, cam.hwExposureMaxUs / 1_000_000f)
         }
         synchronized(recordingLifecycleLock) {
-            check(!_isRecording.value && recordingWriteSession == null && currentRecordingFile == null &&
+            requireAutofocusDevice(!_isRecording.value && recordingWriteSession == null && currentRecordingFile == null &&
                 stacking.live.state.value.phase != LiveStackPhase.RUNNING && frameSnapshots.currentState == null &&
                 pendingCaptureChanges.get() == 0 && autoExposureController.mode == AutoExposureMode.OFF &&
-                !precisionGotoProgress.value.isActive && (!SequenceFeature.ENABLED || !sequenceRuntime.running()) &&
+                !precisionGotoProgress.value.isActive &&
+                (allowDuringSequence || !SequenceFeature.ENABLED || !sequenceRuntime.running()) &&
                 tryClaimPrimaryCapture(cam)) { app.getString(R.string.autofocus_capture_busy) }
         }
         val origin = eafPosition.value
@@ -8098,14 +8114,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         fun sameFocuser() = eafConnected.value && activeFocuserDeviceId.value == deviceId
         fun checkOptics() {
             scope.ensureActive()
-            check(sameFocuser()) { app.getString(R.string.autofocus_focuser_busy) }
-            check(!filterWheelMoving.value && filterWheelPosition.value == filter &&
+            requireAutofocusDevice(sameFocuser()) { app.getString(R.string.autofocus_focuser_busy) }
+            requireAutofocusDevice(!filterWheelMoving.value && filterWheelPosition.value == filter &&
                 activeFilterWheelDeviceId.value == filterDevice && filterWheelConnected.value == filterConnected) {
                 app.getString(R.string.autofocus_filter_changed)
             }
         }
         suspend fun move(position: Int) {
-            check(sameFocuser() && position in limits) { app.getString(R.string.autofocus_focuser_busy) }
+            requireAutofocusDevice(sameFocuser() && position in limits) { app.getString(R.string.autofocus_focuser_busy) }
             if (!eafMoving.value && eafPosition.value == position) return
             moved = true
             eafCtrl.moveTo(position)
@@ -8118,13 +8134,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             scienceProvenance.clear()
             _scienceCaptureReady.value = false
             withContext(NonCancellable) { cam.stopCapture() }
-            check(cam.isCaptureStopped) { app.getString(R.string.polar_capture_stop_failed) }
+            requireAutofocusDevice(cam.isCaptureStopped) { app.getString(R.string.polar_capture_stop_failed) }
             checkOptics()
-            check(cameraManager.activeCamera === cam && cam.isOpen.value) { app.getString(R.string.autofocus_connect_camera) }
+            requireAutofocusDevice(cameraManager.activeCamera === cam && cam.isOpen.value) { app.getString(R.string.autofocus_connect_camera) }
             cam.longExposureEnabled = oldLongExposure || exposureUs > ExposureLimits.SHORT_MAX_US
             exposureWriteMutex.withLock { cam.setExposureTime(exposureUs) }
             val exposure = cam.currentExposureUs
-            check(com.indigo.mobileobservatory.polar.PolarExposure.matchesReadback(exposureUs, exposure)) {
+            requireAutofocusDevice(com.indigo.mobileobservatory.polar.PolarExposure.matchesReadback(exposureUs, exposure)) {
                 app.getString(R.string.polar_exposure_not_applied, exposureUs / 1_000_000f, exposure / 1_000_000f)
             }
             val gain = cam.currentGain
@@ -8203,7 +8219,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             while (sameDevice() && !eafCommandFailed.value && !reached()) delay(100)
             sameDevice() && !eafCommandFailed.value && reached()
         }
-        check(done == true) { app.getString(R.string.autofocus_focuser_busy) }
+        requireAutofocusDevice(done == true) { app.getString(R.string.autofocus_focuser_busy) }
     }
 
     suspend fun moveFocuserAndWait(position: Int) {
@@ -8218,36 +8234,55 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         throw IllegalStateException("focuser")
     }
 
+    @Suppress("UNUSED_PARAMETER")
     suspend fun runSequenceAutofocus(destDir: File): AutofocusRun {
         if (!eafConnected.value) throw DeviceUnavailable("focuser")
-        val origin = eafPosition.value
-        val samples = mutableListOf<Pair<Int, Double>>()
-        var bestPosition = origin
-        var bestHfr = Double.POSITIVE_INFINITY
-        for (delta in listOf(-200, -100, 0, 100, 200)) {
-            val position = (origin + delta).coerceAtLeast(0)
-            moveFocuserAndWait(position)
-            val frame = captureSequenceLight(1.0, -1, -1, destDir)
-            val hfr = frame.hfr ?: continue
-            samples += position to hfr
-            if (hfr < bestHfr) {
-                bestHfr = hfr
-                bestPosition = position
+        val settings = autofocusSettings()
+        _autofocusProgress.value = AutofocusProgress(AutofocusPhase.BASELINE)
+        val parentContext = currentCoroutineContext()
+        return try {
+            val result = coroutineScope {
+                val job = async(Dispatchers.IO) {
+                    captureAutofocusSweep(settings, allowDuringSequence = true)
+                }
+                activeAutofocusJob = job
+                try {
+                    job.await()
+                } finally {
+                    if (activeAutofocusJob === job) activeAutofocusJob = null
+                }
             }
+            _autofocusProgress.value = result.copy(detail = _autofocusProgress.value.detail)
+            val target = result.target ?: eafPosition.value
+            val hfr = result.validation?.hfr
+                ?: result.fit?.let { it.valueAt(it.bestPosition) }
+                ?: result.samples.minOfOrNull { it.measurement.hfr }
+                ?: throw AutofocusFailure(AutofocusIssue.VALIDATION)
+            AutofocusRun(
+                atMillis = System.currentTimeMillis(),
+                temperatureC = connectedCameraTemperatureC(),
+                filter = currentFilterName(),
+                position = target,
+                hfr = hfr,
+                curve = result.samples
+                    .sortedBy { it.position }
+                    .map { it.position to it.measurement.hfr }
+            )
+        } catch (cancel: CancellationException) {
+            _autofocusProgress.update { it.copy(phase = AutofocusPhase.STOPPED) }
+            if (!parentContext.isActive) throw cancel
+            throw DeviceUnavailable(app.getString(R.string.autofocus_stopped))
+        } catch (failure: Exception) {
+            FileLogger.e(TAG, "Sequence autofocus failed", failure)
+            _autofocusProgress.update {
+                it.copy(
+                    phase = AutofocusPhase.FAILED,
+                    issue = (failure as? AutofocusFailure)?.issue,
+                    detail = it.detail ?: failure.message
+                )
+            }
+            throw failure
         }
-        if (samples.isEmpty()) {
-            throw IllegalStateException("autofocus")
-        }
-
-        moveFocuserAndWait(bestPosition)
-        return AutofocusRun(
-            atMillis = System.currentTimeMillis(),
-            temperatureC = connectedCameraTemperatureC(),
-            filter = currentFilterName(),
-            position = bestPosition,
-            hfr = bestHfr,
-            curve = samples
-        )
     }
 
     val horizonRepository: com.indigo.mobileobservatory.horizon.HorizonProfileRepository by lazy {

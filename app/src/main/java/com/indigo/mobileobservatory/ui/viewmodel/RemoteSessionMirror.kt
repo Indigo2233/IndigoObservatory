@@ -14,6 +14,7 @@ import com.indigo.mobileobservatory.accessories.SerialAccessoryRole
 import com.indigo.mobileobservatory.accessories.focuser.AutofocusIssue
 import com.indigo.mobileobservatory.accessories.focuser.AutofocusPhase
 import com.indigo.mobileobservatory.accessories.focuser.AutofocusProgress
+import com.indigo.mobileobservatory.accessories.focuser.FocusCurveModel
 import com.indigo.mobileobservatory.accessories.focuser.FocusFit
 import com.indigo.mobileobservatory.accessories.focuser.FocusMeasurement
 import com.indigo.mobileobservatory.accessories.focuser.FocusSample
@@ -989,7 +990,21 @@ internal fun remoteAutofocusProgress(remote: RemoteClientState): AutofocusProgre
             )
         },
         baseline = measurement(progress.baseline),
-        fit = progress.fit?.let { FocusFit(it.center, it.scale, it.a, it.b, it.c) },
+        fit = progress.fit?.let {
+            FocusFit(
+                center = it.center,
+                scale = it.scale,
+                a = it.a,
+                b = it.b,
+                c = it.c,
+                model = if (it.model.equals("hyperbolic", ignoreCase = true)) {
+                    FocusCurveModel.HYPERBOLIC
+                } else {
+                    FocusCurveModel.QUADRATIC
+                },
+                rSquared = it.rSquared
+            )
+        },
         target = progress.target,
         validation = measurement(progress.validation),
         sampledPositions = progress.sampledPositions.coerceAtLeast(0),

@@ -2,6 +2,7 @@
 
 mod apk_delta;
 mod astro;
+mod autofocus;
 mod blind_solver;
 mod computation;
 mod gemini;
@@ -24,6 +25,7 @@ fn dispatch(operation: &str, input: &Value) -> Result<Value, String> {
     match operation {
         "computation.registry" => computation::registry(input),
         "computation.execute" => computation::execute(input),
+        "autofocus.fitCurve" => autofocus::fit_curve(input),
         "apkDelta.buildIndex" => apk_delta::build_index(input),
         "apkDelta.prepare" => apk_delta::prepare(input),
         "gemini.identity" => gemini::parse_identity(input),

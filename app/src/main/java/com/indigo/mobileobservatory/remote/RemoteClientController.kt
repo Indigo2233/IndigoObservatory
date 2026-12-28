@@ -3136,7 +3136,9 @@ private fun parseAutofocus(obj: JSONObject?): RemoteAutofocusTelemetry {
                 scale = fit.optDouble("scale", 0.0),
                 a = fit.optDouble("a", 0.0),
                 b = fit.optDouble("b", 0.0),
-                c = fit.optDouble("c", 0.0)
+                c = fit.optDouble("c", 0.0),
+                model = fit.optString("model", "quadratic").ifBlank { "quadratic" },
+                rSquared = fit.optDouble("rSquared", 1.0)
             )
         },
         target = obj.optIntOrNull("target"),

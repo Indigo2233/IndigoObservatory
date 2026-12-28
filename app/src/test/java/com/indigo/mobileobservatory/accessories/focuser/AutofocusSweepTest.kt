@@ -4,6 +4,7 @@ import com.indigo.mobileobservatory.camera.CameraCfaLayout
 import com.indigo.mobileobservatory.camera.FrameData
 import com.indigo.mobileobservatory.camera.PixelFormat
 import kotlin.math.exp
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*
@@ -21,6 +22,8 @@ class AutofocusSweepTest {
             publish = states::add)
         assertEquals(AutofocusPhase.COMPLETE, result.phase)
         assertEquals(1232, result.target)
+        assertEquals(FocusCurveModel.HYPERBOLIC, result.fit!!.model)
+        assertTrue(result.fit!!.rSquared > 0.99)
         assertEquals(listOf(1450, 1400, 1350), moves.take(3))
         assertEquals(listOf(1282, 1232), moves.takeLast(2))
         assertTrue(result.validation!!.hfr < result.baseline!!.hfr)
@@ -37,6 +40,22 @@ class AutofocusSweepTest {
         assertTrue(result.plannedPositions > 5)
         assertEquals(575, result.target)
         assertEquals(emptyList<Int>(), autofocusPositions(Int.MAX_VALUE, 0..1000, 25, 4))
+    }
+
+    @Test
+    fun fitSuppressesNoisyOutlierUsingMeasurementUncertainty() {
+        val optimum = 2400
+        val samples = listOf(2200, 2250, 2300, 2350, 2400, 2450, 2500, 2550, 2600).map { pos ->
+            val base = reading(pos, optimum)
+            if (pos == 2200) {
+                FocusSample(pos, FocusMeasurement(base.hfr + 1.4, 1.8, base.stars))
+            } else {
+                FocusSample(pos, base)
+            }
+        }
+        val fit = checkNotNull(fitFocusCurve(samples))
+        assertEquals(FocusCurveModel.HYPERBOLIC, fit.model)
+        assertEquals(optimum.toDouble(), fit.bestPosition, 4.0)
     }
 
     @Test
@@ -84,7 +103,9 @@ class AutofocusSweepTest {
     }
 
     private fun reading(position: Int, optimum: Int): FocusMeasurement {
-        val x = (position - optimum) / 100.0
-        return FocusMeasurement(2.0 + 0.4 * x * x, 0.1, 9)
+        val minHfr = 2.0
+        val scaleB = 120.0
+        val hfr = (minHfr / scaleB) * hypot((position - optimum).toDouble(), scaleB)
+        return FocusMeasurement(hfr, 0.1, 9)
     }
 }
