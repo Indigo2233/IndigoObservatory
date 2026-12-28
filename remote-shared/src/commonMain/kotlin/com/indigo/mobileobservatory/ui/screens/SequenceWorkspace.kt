@@ -373,6 +373,7 @@ private fun ColumnScope.SequenceWorkspaceContent(
     val advanced = !state.mode.equals("simple", ignoreCase = true)
     val currentGuard = state.actionGuard()
     val canEdit = currentGuard.editableFor(state)
+    val libraryAllowed = state.canControl && !active && !interrupted && !state.locked && !state.requiresSkip
     val offlineEdits = state.showsOfflineDraftNotice()
     val chartColor = if (state.redNightMode) Color(0xFFE53935) else MaterialTheme.colorScheme.primary
     LaunchedEffect(
@@ -390,8 +391,8 @@ private fun ColumnScope.SequenceWorkspaceContent(
     LaunchedEffect(currentGuard) {
         if (pending != null && pending?.guard != currentGuard) pending = null
     }
-    LaunchedEffect(canEdit) {
-        if (!canEdit) showLibrary = false
+    LaunchedEffect(libraryAllowed) {
+        if (!libraryAllowed) showLibrary = false
     }
 
     fun handleStart(confirmRestartFlag: Boolean) {
@@ -923,7 +924,7 @@ private fun ColumnScope.SequenceWorkspaceContent(
             }
         }
     }
-    if (showLibrary && canEdit) {
+    if (showLibrary && libraryAllowed) {
         SequenceLibraryDialog(
             state = state,
             actions = actions,
@@ -1052,6 +1053,7 @@ private fun SequenceLibraryDialog(
     var renameInput by remember { mutableStateOf("") }
     var deleting by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
+    val actionBusy = busy || state.applying
     val hasUnsaved = state.simpleDirty || state.advanced?.dirty == true
     val canLoad = if (state.confirmTemplateLoad) {
         !hasUnsaved && !state.locked && state.advanced?.locked != true && state.revision != null
@@ -1060,181 +1062,182 @@ private fun SequenceLibraryDialog(
     }
     val canImport = !state.confirmTemplateLoad || !hasUnsaved
 
-    AlertDialog(
-        onDismissRequest = { if (!busy) onDismiss() },
-        title = { Text(stringResource(Res.string.sequence_library)) },
-        text = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                actions.importFile?.let { importAction ->
-                    OutlinedButton(
+    val sourceName = renaming
+    val deleteTarget = deleting
+    when {
+        sourceName != null -> {
+            val candidateStem = sequenceFileStem(renameInput)
+            val unchanged = candidateStem == sourceName
+            val duplicate = !unchanged && candidateStem in state.templates
+            val valid = renameInput.isNotBlank() && candidateStem.isNotBlank() && !unchanged && !duplicate
+            AlertDialog(
+                onDismissRequest = { if (!actionBusy) renaming = null },
+                title = { Text(stringResource(Res.string.sequence_library_rename_title)) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedTextField(
+                            value = renameInput,
+                            onValueChange = { renameInput = it },
+                            singleLine = true,
+                            label = { Text(stringResource(Res.string.sequence_library_rename_hint)) },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        if (duplicate) {
+                            Text(
+                                stringResource(Res.string.sequence_library_exists),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    ObservatoryPrimaryButton(
+                        enabled = !actionBusy && valid,
                         onClick = {
-                            onDismiss()
-                            importAction()
-                        },
-                        enabled = !busy && canImport,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("sequence_library_import")
-                    ) {
-                        Text(stringResource(Res.string.sequence_import_file))
+                            val renameAction = actions.renameTemplate ?: return@ObservatoryPrimaryButton
+                            busy = true
+                            renameAction(sourceName, candidateStem) {
+                                busy = false
+                                renaming = null
+                            }
+                        }
+                    ) { Text(stringResource(Res.string.sequence_library_rename)) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { renaming = null }, enabled = !actionBusy) {
+                        Text(stringResource(Res.string.cancel))
                     }
                 }
-                if (state.confirmTemplateLoad && hasUnsaved) {
-                    Text(
-                        stringResource(Res.string.sequence_library_unsaved_changes),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+            )
+        }
+        deleteTarget != null -> {
+            AlertDialog(
+                onDismissRequest = { if (!actionBusy) deleting = null },
+                title = { Text(stringResource(Res.string.sequence_library_delete_title, deleteTarget)) },
+                text = { Text(stringResource(Res.string.sequence_library_delete_hint)) },
+                confirmButton = {
+                    ObservatoryPrimaryButton(
+                        enabled = !actionBusy,
+                        onClick = {
+                            val deleteAction = actions.deleteTemplate ?: return@ObservatoryPrimaryButton
+                            busy = true
+                            deleteAction(deleteTarget) {
+                                busy = false
+                                deleting = null
+                            }
+                        }
+                    ) { Text(stringResource(Res.string.sequence_delete)) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { deleting = null }, enabled = !actionBusy) {
+                        Text(stringResource(Res.string.cancel))
+                    }
                 }
-                if (state.templates.isEmpty()) {
-                    Text(
-                        stringResource(Res.string.sequence_library_empty),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                } else {
-                    state.templates.forEach { name ->
-                        Card(Modifier.fillMaxWidth()) {
-                            Column(
-                                modifier = Modifier.padding(10.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
+            )
+        }
+        else -> {
+            AlertDialog(
+                onDismissRequest = { if (!actionBusy) onDismiss() },
+                title = { Text(stringResource(Res.string.sequence_library)) },
+                text = {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        actions.importFile?.let { importAction ->
+                            OutlinedButton(
+                                onClick = importAction,
+                                enabled = !actionBusy && canImport,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("sequence_library_import")
                             ) {
-                                Text(
-                                    name,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Row(
-                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    TextButton(
-                                        onClick = { onLoad(name) },
-                                        enabled = !busy && canLoad
+                                Text(stringResource(Res.string.sequence_import_file))
+                            }
+                        }
+                        if (state.confirmTemplateLoad && hasUnsaved) {
+                            Text(
+                                stringResource(Res.string.sequence_library_unsaved_changes),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (state.templates.isEmpty()) {
+                            Text(
+                                stringResource(Res.string.sequence_library_empty),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else {
+                            state.templates.forEach { name ->
+                                Card(Modifier.fillMaxWidth()) {
+                                    Column(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
-                                        Text(stringResource(Res.string.sequence_library_load))
-                                    }
-                                    actions.exportTemplate?.let { exportAction ->
-                                        TextButton(
-                                            onClick = { exportAction(name) },
-                                            enabled = !busy
+                                        Text(
+                                            name,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Row(
+                                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                                         ) {
-                                            Text(stringResource(Res.string.sequence_library_export))
-                                        }
-                                    }
-                                    actions.renameTemplate?.let {
-                                        TextButton(
-                                            onClick = {
-                                                renaming = name
-                                                renameInput = name
-                                            },
-                                            enabled = !busy
-                                        ) {
-                                            Text(stringResource(Res.string.sequence_library_rename))
-                                        }
-                                    }
-                                    actions.deleteTemplate?.let {
-                                        TextButton(
-                                            onClick = { deleting = name },
-                                            enabled = !busy
-                                        ) {
-                                            Text(
-                                                stringResource(Res.string.sequence_delete),
-                                                color = MaterialTheme.colorScheme.error
-                                            )
+                                            TextButton(
+                                                onClick = { onLoad(name) },
+                                                enabled = !actionBusy && canLoad
+                                            ) {
+                                                Text(stringResource(Res.string.sequence_library_load))
+                                            }
+                                            actions.exportTemplate?.let { exportAction ->
+                                                TextButton(
+                                                    onClick = { exportAction(name) },
+                                                    enabled = !actionBusy
+                                                ) {
+                                                    Text(stringResource(Res.string.sequence_library_export))
+                                                }
+                                            }
+                                            actions.renameTemplate?.let {
+                                                TextButton(
+                                                    onClick = {
+                                                        renaming = name
+                                                        renameInput = name
+                                                    },
+                                                    enabled = !actionBusy
+                                                ) {
+                                                    Text(stringResource(Res.string.sequence_library_rename))
+                                                }
+                                            }
+                                            actions.deleteTemplate?.let {
+                                                TextButton(
+                                                    onClick = { deleting = name },
+                                                    enabled = !actionBusy
+                                                ) {
+                                                    Text(
+                                                        stringResource(Res.string.sequence_delete),
+                                                        color = MaterialTheme.colorScheme.error
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
                     }
+                },
+                confirmButton = {
+                    TextButton(onClick = onDismiss, enabled = !actionBusy) {
+                        Text(stringResource(Res.string.sequence_library_close))
+                    }
                 }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss, enabled = !busy) {
-                Text(stringResource(Res.string.sequence_library_close))
-            }
+            )
         }
-    )
-
-    renaming?.let { sourceName ->
-        val candidateStem = sequenceFileStem(renameInput)
-        val unchanged = candidateStem == sourceName
-        val duplicate = !unchanged && candidateStem in state.templates
-        val valid = renameInput.isNotBlank() && candidateStem.isNotBlank() && !unchanged && !duplicate
-        AlertDialog(
-            onDismissRequest = { if (!busy) renaming = null },
-            title = { Text(stringResource(Res.string.sequence_library_rename_title)) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OutlinedTextField(
-                        value = renameInput,
-                        onValueChange = { renameInput = it },
-                        singleLine = true,
-                        label = { Text(stringResource(Res.string.sequence_library_rename_hint)) },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    if (duplicate) {
-                        Text(
-                            stringResource(Res.string.sequence_library_exists),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                ObservatoryPrimaryButton(
-                    enabled = !busy && valid,
-                    onClick = {
-                        val renameAction = actions.renameTemplate ?: return@ObservatoryPrimaryButton
-                        busy = true
-                        renameAction(sourceName, candidateStem) {
-                            busy = false
-                            renaming = null
-                        }
-                    }
-                ) { Text(stringResource(Res.string.sequence_library_rename)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { renaming = null }, enabled = !busy) {
-                    Text(stringResource(Res.string.cancel))
-                }
-            }
-        )
-    }
-
-    deleting?.let { targetName ->
-        AlertDialog(
-            onDismissRequest = { if (!busy) deleting = null },
-            title = { Text(stringResource(Res.string.sequence_library_delete_title, targetName)) },
-            text = { Text(stringResource(Res.string.sequence_library_delete_hint)) },
-            confirmButton = {
-                ObservatoryPrimaryButton(
-                    enabled = !busy,
-                    onClick = {
-                        val deleteAction = actions.deleteTemplate ?: return@ObservatoryPrimaryButton
-                        busy = true
-                        deleteAction(targetName) {
-                            busy = false
-                            deleting = null
-                        }
-                    }
-                ) { Text(stringResource(Res.string.sequence_delete)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { deleting = null }, enabled = !busy) {
-                    Text(stringResource(Res.string.cancel))
-                }
-            }
-        )
     }
 }
 
