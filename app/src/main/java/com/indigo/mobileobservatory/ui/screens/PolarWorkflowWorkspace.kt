@@ -130,7 +130,7 @@ internal fun PolarWorkflowPreview(
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 if (prominentStop) {
                     OutlinedButton(onClick = onStop,
-                        modifier = Modifier.weight(1f).testTag("polar-preview-stop")) { Text(stopText) }
+                        modifier = Modifier.weight(1f).testTag("polar-preview-stop"), shape = MaterialTheme.shapes.small) { Text(stopText) }
                     IconButton(onClick = { source?.let { onInspect(it) } }, enabled = source?.isFile == true,
                         modifier = Modifier.testTag("polar-preview-expand")) {
                         Icon(Icons.Default.Fullscreen, stringResource(R.string.polar_view_sample))
@@ -139,7 +139,7 @@ internal fun PolarWorkflowPreview(
                     Text(label, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge, maxLines = 1,
                         overflow = TextOverflow.Ellipsis)
                     if (busy && showInlineStop) OutlinedButton(onClick = onStop,
-                        modifier = Modifier.testTag("polar-preview-stop")) { Text(stopText) }
+                        modifier = Modifier.testTag("polar-preview-stop"), shape = MaterialTheme.shapes.small) { Text(stopText) }
                     TextButton(onClick = { source?.let { onInspect(it) } }, enabled = source?.isFile == true,
                         modifier = Modifier.testTag("polar-preview-expand")) { Text(stringResource(R.string.polar_view_sample)) }
                 }

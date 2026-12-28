@@ -176,7 +176,7 @@ fun SharedSolarHardwareTab(
                 style = MaterialTheme.typography.bodySmall)
         }
         if (demonstration && active && !manualRecording) {
-            Button(onClick = actions.onFinishTrial) { Text(stringResource(Res.string.solar_hardware_finish)) }
+            Button(onClick = actions.onFinishTrial, shape = MaterialTheme.shapes.small) { Text(stringResource(Res.string.solar_hardware_finish)) }
         } else if (state.hardwareActive && !manualRecording && !demonstration) {
             if (state.mountTesting) {
                 Text(state.message ?: stringResource(if (phase == SolarScanPhase.PREFLIGHT)
@@ -187,9 +187,9 @@ fun SharedSolarHardwareTab(
             }
             if (details.appTimedSweep) Text(stringResource(Res.string.solar_trial_app_timing_notice))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = actions.onCancel) { Text(stringResource(Res.string.solar_scan_stop)) }
+                Button(onClick = actions.onCancel, shape = MaterialTheme.shapes.small) { Text(stringResource(Res.string.solar_scan_stop)) }
                 if (state.trialMoving) {
-                    Button(onClick = actions.onFinishTrial) { Text(stringResource(Res.string.solar_hardware_finish)) }
+                    Button(onClick = actions.onFinishTrial, shape = MaterialTheme.shapes.small) { Text(stringResource(Res.string.solar_hardware_finish)) }
                 }
             }
         }
@@ -311,7 +311,7 @@ fun SharedSolarHardwareTab(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             for (option in listOf(2, 4, 6)) {
                                 FilterChip(selected = count == option, onClick = { countText = option.toString() },
-                                    enabled = !state.busy, label = { Text(option.toString()) })
+                                    enabled = !state.busy, label = { Text(option.toString()) }, shape = MaterialTheme.shapes.small)
                             }
                         }
                     }
@@ -324,7 +324,7 @@ fun SharedSolarHardwareTab(
                     if (returnExceedsTime) {
                         Text(stringResource(Res.string.solar_trial_pair_time), color = MaterialTheme.colorScheme.error)
                     }
-                    Button(onClick = { confirm = true }, enabled = canRepeat) {
+                    Button(onClick = { confirm = true }, enabled = canRepeat, shape = MaterialTheme.shapes.small) {
                         Text(stringResource(Res.string.solar_hardware_auto))
                     }
                 }
@@ -431,7 +431,7 @@ private fun SolarTrialMountSetup(
     }
     Text(stringResource(Res.string.solar_hardware_tracking_status, stringResource(rateLabel)))
     if (trackingRate != "SOLAR") {
-        Button(enabled = enabled && canSetTracking, onClick = onSolarTracking) {
+        Button(enabled = enabled && canSetTracking, onClick = onSolarTracking, shape = MaterialTheme.shapes.small) {
             Text(stringResource(Res.string.solar_hardware_set_tracking))
         }
     }
@@ -441,7 +441,7 @@ private fun SolarTrialMountSetup(
             FilterChip(selected = rate == option, enabled = enabled && canSetSlewRate,
                 onClick = { onRateChange(option) },
                 label = { Text(stringResource(if (option == MountSlewRate.RATE_16X) Res.string.solar_hardware_find_rate
-                    else Res.string.solar_hardware_fast_rate)) })
+                    else Res.string.solar_hardware_fast_rate)) }, shape = MaterialTheme.shapes.small)
         }
     }
 }
@@ -462,9 +462,9 @@ fun SolarManualTrialControls(
         else -> Res.string.solar_trial_prepare_handset
     }
     if (recording) {
-        Button(onClick = onFinish) { Text(stringResource(Res.string.solar_trial_finish_recording)) }
+        Button(onClick = onFinish, shape = MaterialTheme.shapes.small) { Text(stringResource(Res.string.solar_trial_finish_recording)) }
     } else {
-        Button(enabled = startBlocker == null, onClick = onStart) {
+        Button(enabled = startBlocker == null, onClick = onStart, shape = MaterialTheme.shapes.small) {
             Text(stringResource(Res.string.solar_trial_record_ser))
         }
         if (startBlocker != null) Text(startBlocker, color = MaterialTheme.colorScheme.error,
@@ -486,7 +486,7 @@ fun SolarTrialActions(
         Text(failure, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
             color = MaterialTheme.colorScheme.error)
     }
-    Button(onClick = onPrepareManual, enabled = manualBlocker == null) {
+    Button(onClick = onPrepareManual, enabled = manualBlocker == null, shape = MaterialTheme.shapes.small) {
         Text(stringResource(Res.string.solar_trial_prepare))
     }
     if (manualBlocker != null) Text(manualBlocker, color = MaterialTheme.colorScheme.error,

@@ -241,7 +241,8 @@ fun SharedVirtualObservationBar(
                                     actions.adjustVirtualPole(action.second, action.third)
                                 },
                                 enabled = enabled,
-                                modifier = Modifier.testTag("virtual-adjust-$index")
+                                modifier = Modifier.testTag("virtual-adjust-$index"),
+                                shape = MaterialTheme.shapes.small
                             ) {
                                 Text(stringResource(action.first))
                             }

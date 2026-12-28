@@ -149,7 +149,8 @@ fun ControlPanel(
                         onClick = onSwitchCamera,
                         enabled = enabled,
                         modifier = Modifier.heightIn(min = 32.dp),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        shape = MaterialTheme.shapes.small
                     ) {
                         Icon(Icons.Default.CameraAlt, null, modifier = Modifier.size(14.dp))
                         Spacer(Modifier.width(4.dp))
@@ -253,7 +254,8 @@ fun ControlPanel(
                                         }
                                     },
                                     modifier = Modifier.heightIn(min = 44.dp),
-                                    contentPadding = PaddingValues(horizontal = 8.dp)
+                                    contentPadding = PaddingValues(horizontal = 8.dp),
+                                    shape = MaterialTheme.shapes.small
                                 ) { Text(stringResource(Res.string.panel_set), fontSize = 10.sp) }
                             }
 
@@ -274,7 +276,8 @@ fun ControlPanel(
                                             actions.setTargetTemperature(preset * 10)
                                         },
                                         label = { Text("${preset}°", fontSize = 9.sp) },
-                                        modifier = Modifier.heightIn(min = 32.dp)
+                                        modifier = Modifier.heightIn(min = 32.dp),
+                                        shape = MaterialTheme.shapes.small
                                     )
                                 }
                             }
@@ -297,7 +300,8 @@ fun ControlPanel(
                                         actions.startCoolDown(clamped * 10, coolDuration)
                                     },
                                     modifier = Modifier.weight(1f).heightIn(min = 32.dp),
-                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                                    shape = MaterialTheme.shapes.small
                                 ) {
                                     Icon(Icons.Default.AcUnit, null, modifier = Modifier.size(12.dp))
                                     Spacer(Modifier.width(2.dp))
@@ -328,7 +332,8 @@ fun ControlPanel(
                                     contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
                                     colors = ButtonDefaults.filledTonalButtonColors(
                                         containerColor = MaterialTheme.colorScheme.tertiaryContainer
-                                    )
+                                    ),
+                                    shape = MaterialTheme.shapes.small
                                 ) {
                                     Icon(Icons.Default.Whatshot, null, modifier = Modifier.size(12.dp))
                                     Spacer(Modifier.width(2.dp))
@@ -381,7 +386,8 @@ fun ControlPanel(
                     onClick = onScanDevices,
                     enabled = enabled,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 32.dp),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    shape = MaterialTheme.shapes.small
                 ) {
                     Icon(Icons.Default.Search, null, modifier = Modifier.size(14.dp))
                     Spacer(Modifier.width(4.dp))
@@ -662,7 +668,8 @@ fun ControlPanel(
                                         enabled = enabled,
                                         selected = roi.width == preset.width && roi.height == preset.height,
                                         onClick = { onRoiChange(RoiEditing.normalize(preset, limits)) },
-                                        label = { Text(label, fontSize = 10.sp, maxLines = 1, softWrap = false) }
+                                        label = { Text(label, fontSize = 10.sp, maxLines = 1, softWrap = false) },
+                                        shape = MaterialTheme.shapes.small
                                     )
                                 }
                             }
@@ -695,7 +702,8 @@ fun ControlPanel(
                                 onClick = onApplyRoi,
                                 enabled = enabled && !camera.roiApplying && roi != appliedRoi,
                                 modifier = Modifier.weight(1f).heightIn(min = 36.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp)
+                                contentPadding = PaddingValues(horizontal = 12.dp),
+                                shape = MaterialTheme.shapes.small
                             ) {
                                 Icon(Icons.Default.Check, null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
@@ -971,7 +979,7 @@ private fun LabeledCameraOptions(label: String, options: @Composable () -> Unit)
 @Composable
 private fun CameraOptionChip(label: String, selected: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
     FilterChip(selected = selected, enabled = enabled, onClick = onClick,
-        label = { Text(label, fontSize = 10.sp, maxLines = 1, softWrap = false) })
+        label = { Text(label, fontSize = 10.sp, maxLines = 1, softWrap = false) }, shape = MaterialTheme.shapes.small)
 }
 
 private fun panelFormatName(format: String, detectedDepth: Int): String {

@@ -169,17 +169,20 @@ internal fun SequenceAddPanel(
             FilterChip(
                 selected = tab == SequenceAddTab.Instructions,
                 onClick = { tab = SequenceAddTab.Instructions },
-                label = { Text(stringResource(Res.string.sequence_tab_instructions)) }
+                label = { Text(stringResource(Res.string.sequence_tab_instructions)) },
+                shape = MaterialTheme.shapes.small
             )
             FilterChip(
                 selected = tab == SequenceAddTab.Templates,
                 onClick = { tab = SequenceAddTab.Templates },
-                label = { Text(stringResource(Res.string.sequence_templates)) }
+                label = { Text(stringResource(Res.string.sequence_templates)) },
+                shape = MaterialTheme.shapes.small
             )
             FilterChip(
                 selected = tab == SequenceAddTab.Targets,
                 onClick = { tab = SequenceAddTab.Targets },
-                label = { Text(stringResource(Res.string.sequence_tab_targets)) }
+                label = { Text(stringResource(Res.string.sequence_tab_targets)) },
+                shape = MaterialTheme.shapes.small
             )
         }
         when (tab) {
@@ -349,7 +352,7 @@ private fun CategoryCard(
         selected = false,
         onClick = onClick,
         modifier = modifier.heightIn(min = 60.dp),
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(8.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f))
     ) {
@@ -532,7 +535,8 @@ private fun TemplatesContent(
                         }
                         renaming = null
                     },
-                    enabled = renameDraft.trim().isNotBlank()
+                    enabled = renameDraft.trim().isNotBlank(),
+                    shape = MaterialTheme.shapes.small
                 ) { Text(stringResource(Res.string.sequence_save)) }
             },
             dismissButton = {
@@ -625,7 +629,8 @@ private fun TargetsContent(
                         }
                         renaming = null
                     },
-                    enabled = renameDraft.trim().isNotBlank()
+                    enabled = renameDraft.trim().isNotBlank(),
+                    shape = MaterialTheme.shapes.small
                 ) { Text(stringResource(Res.string.sequence_save)) }
             },
             dismissButton = {
@@ -644,7 +649,7 @@ private fun TargetsContent(
         if (skyTarget != null) {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
+                shape = RoundedCornerShape(8.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f))
             ) {
@@ -660,7 +665,7 @@ private fun TargetsContent(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    Button(onClick = onAddSkyTarget, modifier = Modifier.fillMaxWidth()) {
+                    Button(onClick = onAddSkyTarget, modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.small) {
                         Text(stringResource(Res.string.sequence_add_from_star_map))
                     }
                 }

@@ -202,7 +202,8 @@ internal fun QuickAlignmentSteps(
                         FilledTonalButton(
                             onClick = { if (frozen == null) frozen = scene else retake() },
                             modifier = Modifier.align(Alignment.TopEnd).padding(4.dp).testTag("quick-freeze"),
-                            contentPadding = PaddingValues(horizontal = 12.dp)
+                            contentPadding = PaddingValues(horizontal = 12.dp),
+                            shape = MaterialTheme.shapes.small
                         ) {
                             Text(stringResource(if (frozen == null) R.string.sse_quick_freeze else R.string.sse_quick_retake))
                         }
@@ -225,7 +226,7 @@ internal fun QuickAlignmentSteps(
                     if (ambiguousLens) Text(stringResource(if (onSwitchLens == null) R.string.sse_no_identifiable_lens
                         else R.string.sse_quick_choose_physical), style = MaterialTheme.typography.bodyMedium)
                     if (onSwitchLens != null) Button(onClick = onSwitchLens,
-                        modifier = Modifier.fillMaxWidth().testTag("quick-switch-lens")) {
+                        modifier = Modifier.fillMaxWidth().testTag("quick-switch-lens"), shape = MaterialTheme.shapes.small) {
                         Text(stringResource(R.string.sse_switch_lens))
                     }
                     TextButton(onClick = onAdvanced) { Text(stringResource(R.string.sse_other_source)) }
@@ -234,8 +235,8 @@ internal fun QuickAlignmentSteps(
                         style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onBackground)
                     if (!picking) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterChip(!mirrored, { mirrored = false }, label = { Text(stringResource(R.string.sse_quick_direct)) })
-                            FilterChip(mirrored, { mirrored = true }, label = { Text(stringResource(R.string.sse_quick_mirror)) })
+                            FilterChip(!mirrored, { mirrored = false }, label = { Text(stringResource(R.string.sse_quick_direct)) }, shape = MaterialTheme.shapes.small)
+                            FilterChip(mirrored, { mirrored = true }, label = { Text(stringResource(R.string.sse_quick_mirror)) }, shape = MaterialTheme.shapes.small)
                         }
                     }
                     Button(onClick = {
@@ -250,7 +251,7 @@ internal fun QuickAlignmentSteps(
                             }
                         }
                     }, enabled = canAdvance,
-                        modifier = Modifier.fillMaxWidth().testTag("quick-next")) {
+                        modifier = Modifier.fillMaxWidth().testTag("quick-next"), shape = MaterialTheme.shapes.small) {
                         Text(stringResource(if (picking) R.string.sse_quick_confirm else R.string.sse_quick_centered))
                     }
                     TextButton(onClick = onAdvanced) { Text(stringResource(R.string.sse_quick_other_method)) }

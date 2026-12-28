@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Fullscreen
@@ -64,6 +65,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
@@ -83,6 +86,8 @@ import com.indigo.mobileobservatory.ui.components.ControlPanel
 import com.indigo.mobileobservatory.ui.components.ControlPanelSection
 import com.indigo.mobileobservatory.ui.components.LocalPreviewFocusMeter
 import com.indigo.mobileobservatory.ui.components.ObservatoryActionButton
+import com.indigo.mobileobservatory.ui.components.ObservatoryDivider
+import com.indigo.mobileobservatory.ui.components.ObservatoryIconButton
 import com.indigo.mobileobservatory.ui.components.ObservatoryPrimaryButton
 import com.indigo.mobileobservatory.ui.components.ObservatorySecondaryButton
 import com.indigo.mobileobservatory.ui.components.ObservatoryButtonTone
@@ -105,6 +110,7 @@ import com.indigo.mobileobservatory.ui.components.solarRoiAvailable
 import com.indigo.mobileobservatory.ui.components.solarRoiIssue
 import com.indigo.mobileobservatory.ui.model.ObservatoryActions
 import com.indigo.mobileobservatory.ui.model.ObservatoryRoiUi
+import com.indigo.mobileobservatory.ui.model.ObservatorySequenceUi
 import com.indigo.mobileobservatory.ui.model.ObservatorySessionUi
 import com.indigo.mobileobservatory.ui.model.toMountMotionState
 import com.indigo.mobileobservatory.ui.theme.ObservatoryTheme
@@ -615,6 +621,20 @@ fun ObservatoryCapturePage(
                 }
             }
         }
+        if (captureSequenceStripVisible(state)) {
+            CaptureSequenceStatusStrip(
+                sequence = state.sequence,
+                exposureCountdownSeconds = if (!camera.simulated && camera.exposureCountdown > 0.05f) {
+                    camera.exposureCountdown.toDouble()
+                } else {
+                    null
+                },
+                canControl = state.canControl,
+                onPause = actions.tasks::pauseSequence,
+                onResume = actions.tasks::resumeSequence,
+                onOpenSequence = actions.navigation::openSequence
+            )
+        }
         CapturePreviewLayout(
             portrait = portrait,
             showControls = connected && panelVisible,
@@ -692,7 +712,7 @@ fun ObservatoryCapturePage(
                                 enabled = state.canControl,
                                 color = if (camera.previewPaused) MaterialTheme.colorScheme.errorContainer
                                 else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.92f),
-                                shape = CircleShape,
+                                shape = MaterialTheme.shapes.small,
                                 shadowElevation = 2.dp,
                                 modifier = Modifier
                                     .size(44.dp)
@@ -772,13 +792,14 @@ fun ObservatoryCapturePage(
                                 )
                             } else if (recording.active) {
                                 Surface(
-                                    color = Color(0xAAFF0000),
+                                    color = MaterialTheme.colorScheme.error,
                                     shape = MaterialTheme.shapes.small
                                 ) {
                                     Text(
                                         " ${stringResource(Res.string.observatory_capture_status_recording)} ",
-                                        color = Color.White,
+                                        color = MaterialTheme.colorScheme.onError,
                                         fontSize = 12.sp,
+                                         fontWeight = FontWeight.SemiBold,
                                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                     )
                                 }
@@ -813,17 +834,17 @@ fun ObservatoryCapturePage(
                                 contentAlignment = Alignment.Center
                             ) {
                                 CircularProgressIndicator(
-                                    progress = camera.exposureProgress,
+                                    progress = { camera.exposureProgress },
                                     modifier = Modifier.size(72.dp),
                                     strokeWidth = 4.dp,
-                                    color = Color(0xBBFFFFFF)
+                                    color = ObservatoryTheme.colors.onImage.copy(alpha = 0.82f)
                                 )
                                 Text(
                                     stringResource(
                                         Res.string.capture_countdown_format,
                                         formatDecimal(camera.exposureCountdown.toDouble(), 1)
                                     ),
-                                    color = Color.White,
+                                    color = ObservatoryTheme.colors.onImage,
                                     fontSize = 14.sp,
                                     fontFamily = FontFamily.Monospace
                                 )
@@ -1149,7 +1170,8 @@ fun ObservatoryCapturePage(
                             Button(
                                 enabled = writable && !recording.active && !recording.finalizing &&
                                     !camera.roiApplying && effectiveDraft != appliedRoi,
-                                onClick = { applyDraftRoi() }
+                                onClick = { applyDraftRoi() },
+                                shape = MaterialTheme.shapes.small
                             ) {
                                 Text(stringResource(Res.string.observatory_capture_roi_apply))
                             }
@@ -1265,10 +1287,10 @@ private fun CameraConnectionContent(
             modifier = modifier,
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Icon(Icons.Default.ErrorOutline, stringResource(Res.string.error), tint = Color(0xFFFF6666))
-            Text(camera.error, color = Color(0xFFFF6666), fontSize = 13.sp)
+            Icon(Icons.Default.ErrorOutline, stringResource(Res.string.error), tint = MaterialTheme.colorScheme.error)
+            Text(camera.error, color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
             Spacer(Modifier.height(8.dp))
-            Button(onClick = requestConnect) { Text(stringResource(Res.string.capture_camera_retry)) }
+            ObservatoryPrimaryButton(onClick = requestConnect) { Text(stringResource(Res.string.capture_camera_retry)) }
         }
         camera.connecting -> Column(
             modifier = modifier,
@@ -1350,5 +1372,137 @@ private fun CameraConnectionContent(
                 }
             }
         }
+    }
+}
+
+internal fun captureSequenceStripVisible(state: ObservatorySessionUi): Boolean =
+    state.capabilities.sequence && state.sequence.active
+
+internal fun captureSequenceProgressLabel(sequence: ObservatorySequenceUi): String {
+    val planned = sequence.plannedFrames?.takeIf { it > 0 }
+    return if (planned != null) "${sequence.framesDone}/$planned" else "${sequence.framesDone}"
+}
+
+internal fun captureSequenceDisplayTitle(sequence: ObservatorySequenceUi): String =
+    if (sequence.mode.equals("advanced", ignoreCase = true)) {
+        sequence.planTitle.ifBlank { sequence.title }
+    } else {
+        sequence.title.ifBlank { sequence.planTitle }
+    }
+
+internal fun captureSequenceCanPause(canControl: Boolean, sequence: ObservatorySequenceUi): Boolean =
+    canControl && !sequence.applying && sequence.running
+
+internal fun captureSequenceCanResume(canControl: Boolean, sequence: ObservatorySequenceUi): Boolean =
+    canControl && !sequence.applying &&
+        sequence.phase.equals("paused", ignoreCase = true) &&
+        !sequence.requiresSkip
+
+@Composable
+private fun CaptureSequenceStatusStrip(
+    sequence: ObservatorySequenceUi,
+    exposureCountdownSeconds: Double?,
+    canControl: Boolean,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
+    onOpenSequence: () -> Unit
+) {
+    val accent = if (sequence.paused) {
+        ObservatoryTheme.colors.status.neutral
+    } else {
+        ObservatoryTheme.colors.status.active
+    }
+    val statusLabel = stringResource(
+        if (sequence.paused) Res.string.seq_paused else Res.string.sequence_running
+    )
+    val targetLabel = captureSequenceDisplayTitle(sequence)
+    val framesLabel = captureSequenceProgressLabel(sequence)
+    val canTogglePause = if (sequence.paused) {
+        captureSequenceCanResume(canControl, sequence)
+    } else {
+        captureSequenceCanPause(canControl, sequence)
+    }
+    val detailText = listOfNotNull(
+        targetLabel.takeIf { it.isNotBlank() },
+        sequence.message?.takeIf { it.isNotBlank() }
+    ).joinToString(" · ")
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surface)
+            .testTag("capture-sequence-strip")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onOpenSequence)
+                .padding(horizontal = 10.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .background(accent, CircleShape)
+            )
+            Text(
+                text = statusLabel,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = accent,
+                maxLines = 1
+            )
+            Text(
+                text = framesLabel,
+                style = MaterialTheme.typography.labelMedium,
+                fontFamily = FontFamily.Monospace,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1
+            )
+            if (exposureCountdownSeconds != null) {
+                Text(
+                    text = stringResource(
+                        Res.string.capture_countdown_format,
+                        formatDecimal(exposureCountdownSeconds, 1)
+                    ),
+                    style = MaterialTheme.typography.labelMedium,
+                    fontFamily = FontFamily.Monospace,
+                    color = ObservatoryTheme.colors.readout,
+                    maxLines = 1
+                )
+            }
+            if (detailText.isNotBlank()) {
+                Text(
+                    text = detailText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+            } else {
+                Spacer(Modifier.weight(1f))
+            }
+            ObservatoryIconButton(
+                icon = if (sequence.paused) Icons.Default.PlayArrow else Icons.Default.Pause,
+                contentDescription = stringResource(
+                    if (sequence.paused) Res.string.observatory_resume else Res.string.observatory_pause
+                ),
+                onClick = if (sequence.paused) onResume else onPause,
+                enabled = canTogglePause,
+                active = !sequence.paused,
+                size = 30.dp,
+                modifier = Modifier.testTag("capture-sequence-pause-resume")
+            )
+            ObservatoryIconButton(
+                icon = Icons.Default.ChevronRight,
+                contentDescription = stringResource(Res.string.observatory_tool_sequence),
+                onClick = onOpenSequence,
+                size = 30.dp,
+                modifier = Modifier.testTag("capture-sequence-open")
+            )
+        }
+        ObservatoryDivider()
     }
 }

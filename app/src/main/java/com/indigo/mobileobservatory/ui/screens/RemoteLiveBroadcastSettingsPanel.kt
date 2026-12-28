@@ -104,7 +104,8 @@ fun RemoteLiveBroadcastSettingsPanel(
                         if (openPermissionSettings != null) {
                             OutlinedButton(
                                 onClick = openPermissionSettings,
-                                modifier = Modifier.testTag("remote-live-open-settings")
+                                modifier = Modifier.testTag("remote-live-open-settings"),
+                                shape = MaterialTheme.shapes.small
                             ) {
                                 Text(stringResource(R.string.remote_live_broadcast_open_settings))
                             }
@@ -150,7 +151,8 @@ fun RemoteLiveBroadcastSettingsPanel(
                         enabled = state.configEditable,
                         onClick = { edit { it.copy(sourceMode = mode) } },
                         label = { Text(sourceLabel(mode)) },
-                        modifier = Modifier.testTag("remote-live-source-${mode.name.lowercase()}")
+                        modifier = Modifier.testTag("remote-live-source-${mode.name.lowercase()}"),
+                        shape = MaterialTheme.shapes.small
                     )
                 }
             }
@@ -285,21 +287,24 @@ private fun BroadcastControls(
             RemoteLiveBroadcastUiStatus.ERROR -> Button(
                 onClick = { callbacks.onStart(state.draft.normalized()) },
                 enabled = state.canStart,
-                modifier = Modifier.testTag("remote-live-start")
+                modifier = Modifier.testTag("remote-live-start"),
+                shape = MaterialTheme.shapes.small
             ) {
                 Text(stringResource(R.string.remote_live_broadcast_start))
             }
             RemoteLiveBroadcastUiStatus.LIVE -> Button(
                 onClick = { callbacks.onPause() },
                 enabled = state.canPause,
-                modifier = Modifier.testTag("remote-live-pause")
+                modifier = Modifier.testTag("remote-live-pause"),
+                shape = MaterialTheme.shapes.small
             ) {
                 Text(stringResource(R.string.remote_live_broadcast_pause))
             }
             RemoteLiveBroadcastUiStatus.PAUSED -> Button(
                 onClick = { callbacks.onResume() },
                 enabled = state.canResume,
-                modifier = Modifier.testTag("remote-live-resume")
+                modifier = Modifier.testTag("remote-live-resume"),
+                shape = MaterialTheme.shapes.small
             ) {
                 Text(stringResource(R.string.remote_live_broadcast_resume))
             }
@@ -315,14 +320,16 @@ private fun BroadcastControls(
             OutlinedButton(
                 onClick = { callbacks.onStop() },
                 enabled = state.canStop,
-                modifier = Modifier.testTag("remote-live-stop")
+                modifier = Modifier.testTag("remote-live-stop"),
+                shape = MaterialTheme.shapes.small
             ) {
                 Text(stringResource(R.string.remote_live_broadcast_stop))
             }
             OutlinedButton(
                 onClick = { callbacks.onRotateWatchCode() },
                 enabled = state.canRotateCode,
-                modifier = Modifier.testTag("remote-live-rotate-code")
+                modifier = Modifier.testTag("remote-live-rotate-code"),
+                shape = MaterialTheme.shapes.small
             ) {
                 Text(stringResource(R.string.remote_live_broadcast_rotate_code))
             }
@@ -396,7 +403,8 @@ private fun LiveBroadcastWatchLink(
                     clipboard.setText(AnnotatedString(url))
                     callbacks.onWatchLinkCopied(url)
                 },
-                modifier = Modifier.testTag("remote-live-copy-link")
+                modifier = Modifier.testTag("remote-live-copy-link"),
+                shape = MaterialTheme.shapes.small
             ) {
                 Text(stringResource(R.string.remote_live_broadcast_copy_link))
             }

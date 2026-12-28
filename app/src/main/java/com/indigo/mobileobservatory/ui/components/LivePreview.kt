@@ -129,7 +129,11 @@ fun LivePreview(
     }
     val imageDescription = stringResource(R.string.image_desc)
     val resetDescription = stringResource(R.string.fit_to_view)
-    val trackingColor = ObservatoryTheme.colors.status.active
+    val redNight = ObservatoryTheme.redNight
+    val statusColors = ObservatoryTheme.colors.status
+    val trackingColor = statusColors.active
+    val roiStrokeColor = if (redNight) statusColors.ready.copy(alpha = 0.70f) else Color(0x996AD8FF)
+    val centerMarkerColor = if (redNight) statusColors.danger.copy(alpha = 0.85f) else Color(0xE600E5FF)
     val roiStrokeWidthPx = with(LocalDensity.current) { 1.25.dp.toPx() }
 
     val imageBitmapCache = remember { IdentityHashMap<Bitmap, androidx.compose.ui.graphics.ImageBitmap>() }
@@ -257,7 +261,15 @@ fun LivePreview(
                         }
                     }
                 }
-                drawCaptureRoi(proposedRoi, sourceRoi, imgW, imgH, roiStrokeWidthPx, displayScale)
+                drawCaptureRoi(
+                    proposedRoi,
+                    sourceRoi,
+                    imgW,
+                    imgH,
+                    roiStrokeWidthPx,
+                    displayScale,
+                    roiStrokeColor
+                )
                 if (trackingWindow != null && sourceSize.width > 0 && sourceSize.height > 0) {
                     val sx = imgW / sourceSize.width
                     val sy = imgH / sourceSize.height
@@ -277,7 +289,7 @@ fun LivePreview(
                     drawRect(trackingColor, topLeft, boxSize, style = Stroke(stroke))
                 }
                 if (showCenterMarker) {
-                    drawCaptureMarker(imgW, imgH, displayScale)
+                    drawCaptureMarker(imgW, imgH, displayScale, centerMarkerColor)
                 }
             }
         }

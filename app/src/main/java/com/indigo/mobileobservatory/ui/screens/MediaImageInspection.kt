@@ -149,9 +149,9 @@ internal fun MediaImageInspection(
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = ::reset) { Text(stringResource(R.string.media_inspect_fit)) }
             TextButton(onClick = { nativeRequested = true; pendingOneToOne = true; nativeAttempt++ }, enabled = !loading) { Text("1:1") }
-            if (before != null) FilterChip(selected = compare, onClick = { compare = !compare }, label = { Text(stringResource(R.string.media_inspect_compare)) })
-            FilterChip(selected = histogramVisible, onClick = { histogramVisible = !histogramVisible }, label = { Text(stringResource(R.string.media_inspect_histogram)) })
-            FilterChip(selected = clippingVisible, onClick = { clippingVisible = !clippingVisible }, label = { Text(stringResource(R.string.media_inspect_clipping)) })
+            if (before != null) FilterChip(selected = compare, onClick = { compare = !compare }, label = { Text(stringResource(R.string.media_inspect_compare)) }, shape = MaterialTheme.shapes.small)
+            FilterChip(selected = histogramVisible, onClick = { histogramVisible = !histogramVisible }, label = { Text(stringResource(R.string.media_inspect_histogram)) }, shape = MaterialTheme.shapes.small)
+            FilterChip(selected = clippingVisible, onClick = { clippingVisible = !clippingVisible }, label = { Text(stringResource(R.string.media_inspect_clipping)) }, shape = MaterialTheme.shapes.small)
         }
         Box(Modifier.weight(1f).fillMaxWidth().clipToBounds().onSizeChanged { viewport = it }) {
             Canvas(Modifier.fillMaxSize().semantics { contentDescription = description }

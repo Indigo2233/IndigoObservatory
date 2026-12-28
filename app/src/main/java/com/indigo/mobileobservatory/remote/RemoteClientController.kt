@@ -2623,6 +2623,7 @@ internal class RemoteClientHttpSession private constructor(
                     locked = sequence?.optBoolean("locked", false) ?: false,
                     requiresSkip = sequence?.optBoolean("requiresSkip", false) ?: false,
                     title = sequence?.optString("title")?.takeIf(String::isNotBlank),
+                    planTitle = sequence?.optString("planTitle")?.takeIf(String::isNotBlank),
                     raHours = sequence?.optDoubleOrNull("raHours"),
                     decDegrees = sequence?.optDoubleOrNull("decDegrees"),
                     exposureSeconds = sequence?.optDoubleOrNull("exposureSeconds"),

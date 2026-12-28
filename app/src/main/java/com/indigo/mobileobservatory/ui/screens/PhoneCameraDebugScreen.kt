@@ -233,13 +233,15 @@ fun PhoneCameraDebugScreen(onBack: () -> Unit) {
                 )
                 Button(
                     onClick = { withCameraPermission { refreshLenses() } },
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = MaterialTheme.shapes.small
                 ) {
                     Text(stringResource(R.string.phone_camera_grant_permission))
                 }
                 OutlinedButton(
                     onClick = { openAppSettings() },
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = MaterialTheme.shapes.small
                 ) {
                     Text(stringResource(R.string.open_app_settings))
                 }
@@ -267,7 +269,8 @@ fun PhoneCameraDebugScreen(onBack: () -> Unit) {
                                 capabilityText = lens.summaryLines().joinToString("\n")
                             },
                             enabled = !busy,
-                            label = { Text(lens.displayLabel) }
+                            label = { Text(lens.displayLabel) },
+                            shape = MaterialTheme.shapes.small
                         )
                     }
                 }
@@ -344,7 +347,8 @@ fun PhoneCameraDebugScreen(onBack: () -> Unit) {
                     withCameraPermission { refreshLenses() }
                 },
                 enabled = !busy,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.small
             ) {
                 Text(stringResource(R.string.phone_camera_probe_capabilities))
             }
@@ -454,7 +458,8 @@ fun PhoneCameraDebugScreen(onBack: () -> Unit) {
                     }
                 },
                 enabled = !busy,
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.small
             ) {
                 Text(stringResource(R.string.phone_camera_capture))
             }

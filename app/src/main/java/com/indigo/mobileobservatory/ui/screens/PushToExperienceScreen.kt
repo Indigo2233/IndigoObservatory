@@ -170,7 +170,7 @@ internal fun PushToTrialActions(hasPhoto: Boolean, attempted: Boolean, solving: 
     val testLabel = stringResource(if (attempted) R.string.sse_test_again else R.string.sse_test_sky)
     Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
         Button(onClick = if (alignFirst) onAlign else onTest, enabled = alignFirst || !solving,
-            modifier = Modifier.fillMaxWidth().testTag(if (alignFirst) "sse-align" else "sse-test-sky")) {
+            modifier = Modifier.fillMaxWidth().testTag(if (alignFirst) "sse-align" else "sse-test-sky"), shape = MaterialTheme.shapes.small) {
             Text(if (alignFirst) alignLabel else testLabel)
         }
         if (!solving) {
@@ -1243,26 +1243,26 @@ fun PushToScreen(
                 when {
                     restoreCamera -> {
                         Button(onClick = { requestCamera(PushCameraAction.RESTORE_ACCESS) },
-                            modifier = Modifier.fillMaxWidth().testTag("push-restore-camera")) {
+                            modifier = Modifier.fillMaxWidth().testTag("push-restore-camera"), shape = MaterialTheme.shapes.small) {
                             Text(stringResource(if (openPermissionSettings) R.string.open_app_settings else R.string.phone_camera_grant_permission))
                         }
                     }
                     offerOtherTarget && !cameraMissing -> {
                         Button(onClick = { if (returnTargetName == null) showTargetSheet = true else onBack() },
-                            modifier = Modifier.fillMaxWidth().testTag("push-above-horizon-target")) {
+                            modifier = Modifier.fillMaxWidth().testTag("push-above-horizon-target"), shape = MaterialTheme.shapes.small) {
                             Text(if (returnTargetName == null) stringResource(R.string.push_to_change_target)
                                 else stringResource(R.string.sse_recovery_return, returnTargetName))
                         }
                     }
                     cameraMissing -> {
-                        FilledTonalButton(onClick = if (chooseSource) ({ showSettings = true }) else onCalibration) {
+                        FilledTonalButton(onClick = if (chooseSource) ({ showSettings = true }) else onCalibration, shape = MaterialTheme.shapes.small) {
                             Text(stringResource(if (chooseSource) R.string.sse_choose_camera else R.string.sse_other_source))
                         }
                     }
                     showDiagnostic && !calibrationNeeded -> {
                         if (capturedFrame == null || blankSky) Button(onClick = {
                             requestCamera(if (singleTrial) PushCameraAction.TEST_SKY else PushCameraAction.DIAGNOSTIC)
-                        }) { Text(stringResource(R.string.sse_test_again)) }
+                        }, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.sse_test_again)) }
                         TextButton(onClick = { closeDiagnostic() }) { Text(stringResource(R.string.sse_test_telescope)) }
                     }
                     showDiagnostic || calibrationNeeded -> {
@@ -1270,14 +1270,14 @@ fun PushToScreen(
                             solving = solving, blankSky = blankSky, onAlign = { requestCamera(PushCameraAction.ALIGN) },
                             onTest = { requestCamera(if (showDiagnostic && !singleTrial) PushCameraAction.DIAGNOSTIC else PushCameraAction.TEST_SKY) })
                     }
-                    targetName.isBlank() -> FilledTonalButton(onClick = { showTargetSheet = true }) {
+                    targetName.isBlank() -> FilledTonalButton(onClick = { showTargetSheet = true }, shape = MaterialTheme.shapes.small) {
                         Text(stringResource(R.string.push_to_pick_target))
                     }
-                    site == null -> Button(onClick = { showSiteDialog = true }, modifier = Modifier.fillMaxWidth()) {
+                    site == null -> Button(onClick = { showSiteDialog = true }, modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.small) {
                         Text(stringResource(R.string.wf_observer_site))
                     }
                     precisionNeedsMotion -> {
-                        Button(onClick = { sensorRestart++ }, modifier = Modifier.testTag("push-restart-motion")) {
+                        Button(onClick = { sensorRestart++ }, modifier = Modifier.testTag("push-restart-motion"), shape = MaterialTheme.shapes.small) {
                             Text(stringResource(R.string.sse_restart_sensor))
                         }
                         TextButton(onClick = {
@@ -1285,17 +1285,17 @@ fun PushToScreen(
                         }) { Text(stringResource(if (quickAlignment != null) R.string.sse_use_quick else R.string.sse_align)) }
                     }
                     onTarget || awaitingEyepieceReply -> {
-                        FilledTonalButton(onClick = { if (returnTargetName == null) showTargetSheet = true else onBack() }) {
+                        FilledTonalButton(onClick = { if (returnTargetName == null) showTargetSheet = true else onBack() }, shape = MaterialTheme.shapes.small) {
                             Text(if (returnTargetName == null) stringResource(R.string.sse_found_next)
                                 else stringResource(R.string.sse_recovery_return, returnTargetName))
                         }
                         TextButton(onClick = { showMissed = true }) { Text(stringResource(R.string.sse_missed)) }
                     }
-                    quick == null && configuredField == null -> FilledTonalButton(onClick = { opticsDialog = true }) {
+                    quick == null && configuredField == null -> FilledTonalButton(onClick = { opticsDialog = true }, shape = MaterialTheme.shapes.small) {
                         Text(stringResource(R.string.wf_optics_title))
                     }
                     else -> FilledTonalButton(onClick = { startSolve(auto = false, forceSingleFrame = true) },
-                        enabled = canCaptureNow, modifier = Modifier.testTag("push-primary-action")) {
+                        enabled = canCaptureNow, modifier = Modifier.testTag("push-primary-action"), shape = MaterialTheme.shapes.small) {
                         Text(stringResource(when {
                             needsSingleFrameVerification -> R.string.wfp_verify_single_frame
                             verificationState.consecutiveFailures > 0 -> R.string.sse_retry_now
@@ -1474,7 +1474,7 @@ fun PushToScreen(
                 }
                 if (quick == null && matchingCalibration == null) {
                     FilterChip(selected = testMirrored, onClick = { testMirrored = !testMirrored },
-                        label = { Text(stringResource(R.string.sse_test_mirror)) })
+                        label = { Text(stringResource(R.string.sse_test_mirror)) }, shape = MaterialTheme.shapes.small)
                 }
                 if (selectedCamera == null && cameraGranted) {
                     TextButton(onClick = { loadCameras() }) {
@@ -1699,7 +1699,8 @@ internal fun CaptureSettingsCard(
                             FilterChip(
                                 selected = burstFrameCount.toInt() == count,
                                 onClick = { onBurstFrameCountChanged(count.toFloat()) },
-                                label = { Text(stringResource(R.string.push_to_burst_frames_chip, count)) }
+                                label = { Text(stringResource(R.string.push_to_burst_frames_chip, count)) },
+                                shape = MaterialTheme.shapes.small
                             )
                         }
                     }

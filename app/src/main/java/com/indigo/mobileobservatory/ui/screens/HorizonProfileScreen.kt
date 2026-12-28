@@ -365,7 +365,8 @@ fun HorizonProfileScreen(
                 Button(
                     enabled = canSwitchProfile,
                     onClick = ::launchScanner,
-                    modifier = Modifier.testTag("horizon-scan-button")
+                    modifier = Modifier.testTag("horizon-scan-button"),
+                    shape = MaterialTheme.shapes.small
                 ) {
                     Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
@@ -374,7 +375,8 @@ fun HorizonProfileScreen(
                 OutlinedButton(
                     enabled = canSwitchProfile,
                     onClick = { importLauncher.launch(arrayOf("text/*", "application/octet-stream", "*/*")) },
-                    modifier = Modifier.testTag("horizon-import-button")
+                    modifier = Modifier.testTag("horizon-import-button"),
+                    shape = MaterialTheme.shapes.small
                 ) {
                     Icon(Icons.Default.FileUpload, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
@@ -418,7 +420,8 @@ fun HorizonProfileScreen(
                                 onActiveProfileChanged(created)
                             }
                         }
-                    }
+                    },
+                    shape = MaterialTheme.shapes.small
                 ) {
                     Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
@@ -593,7 +596,8 @@ fun HorizonProfileScreen(
                                 Button(
                                     enabled = !exit.saving,
                                     onClick = ::saveRidge,
-                                    modifier = Modifier.weight(1f)
+                                    modifier = Modifier.weight(1f),
+                                    shape = MaterialTheme.shapes.small
                                 ) {
                                     Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(6.dp))
@@ -602,7 +606,8 @@ fun HorizonProfileScreen(
                                 OutlinedButton(
                                     enabled = !exit.saving,
                                     onClick = back,
-                                    modifier = Modifier.weight(1f)
+                                    modifier = Modifier.weight(1f),
+                                    shape = MaterialTheme.shapes.small
                                 ) {
                                     Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(6.dp))
@@ -621,18 +626,19 @@ fun HorizonProfileScreen(
                                         initialPoints = displayPoints
                                         editPoints = displayPoints
                                         editingActiveRidge = true
-                                    }
+                                    },
+                                    shape = MaterialTheme.shapes.small
                                 ) {
                                     Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
                                     Text(stringResource(R.string.horizon_edit_ridge))
                                 }
-                                FilledTonalButton(onClick = { showCalibrateDialog = true }) {
+                                FilledTonalButton(onClick = { showCalibrateDialog = true }, shape = MaterialTheme.shapes.small) {
                                     Icon(Icons.Default.Explore, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
                                     Text(stringResource(R.string.horizon_calibrate_north))
                                 }
-                                OutlinedButton(onClick = { startExport(current) }) {
+                                OutlinedButton(onClick = { startExport(current) }, shape = MaterialTheme.shapes.small) {
                                     Icon(Icons.Default.FileDownload, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(6.dp))
                                     Text(stringResource(R.string.horizon_export_hrz))
@@ -1055,18 +1061,21 @@ internal fun TrueNorthCalibrationSection(
                 FilterChip(
                     selected = mode == HorizonNorthMode.COMPASS,
                     onClick = { mode = HorizonNorthMode.COMPASS },
-                    label = { Text(stringResource(R.string.horizon_north_mode_compass)) }
+                    label = { Text(stringResource(R.string.horizon_north_mode_compass)) },
+                    shape = MaterialTheme.shapes.small
                 )
             }
             FilterChip(
                 selected = mode == HorizonNorthMode.CELESTIAL,
                 onClick = { mode = HorizonNorthMode.CELESTIAL },
-                label = { Text(stringResource(R.string.horizon_north_mode_celestial)) }
+                label = { Text(stringResource(R.string.horizon_north_mode_celestial)) },
+                shape = MaterialTheme.shapes.small
             )
             FilterChip(
                 selected = mode == HorizonNorthMode.BEARING,
                 onClick = { mode = HorizonNorthMode.BEARING },
-                label = { Text(stringResource(R.string.horizon_north_mode_bearing)) }
+                label = { Text(stringResource(R.string.horizon_north_mode_bearing)) },
+                shape = MaterialTheme.shapes.small
             )
         }
 
@@ -1107,7 +1116,8 @@ internal fun TrueNorthCalibrationSection(
                                             anchor.altitudeDeg
                                         )
                                     )
-                                }
+                                },
+                                shape = MaterialTheme.shapes.small
                             )
                         }
                     }
@@ -1128,7 +1138,8 @@ internal fun TrueNorthCalibrationSection(
                     if (chosen != null) {
                         FilledTonalButton(
                             onClick = { onApplyCalibration(anchorObservedAzimuthDeg, chosen.azimuthDeg) },
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = MaterialTheme.shapes.small
                         ) {
                             Icon(Icons.Default.Explore, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
@@ -1156,7 +1167,8 @@ internal fun TrueNorthCalibrationSection(
                         FilterChip(
                             selected = bearingInput == deg,
                             onClick = { bearingInput = deg },
-                            label = { Text(label) }
+                            label = { Text(label) },
+                            shape = MaterialTheme.shapes.small
                         )
                     }
                 }
@@ -1176,7 +1188,8 @@ internal fun TrueNorthCalibrationSection(
                             onApplyCalibration(anchorObservedAzimuthDeg, trueBearing)
                         }
                     },
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = MaterialTheme.shapes.small
                 ) {
                     Icon(Icons.Default.Explore, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))

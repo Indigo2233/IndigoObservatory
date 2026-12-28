@@ -59,7 +59,7 @@ fun SharedStackRoiPanel(
             Text("Bin", modifier = Modifier.align(Alignment.CenterVertically))
             CameraBinningOptions.forEach { bin ->
                 FilterChip(selected = context.hardwareBin * software == bin,
-                    enabled = context.blockedReason == null && !applying, onClick = { onBin(bin) }, label = { Text("$bin×") })
+                    enabled = context.blockedReason == null && !applying, onClick = { onBin(bin) }, label = { Text("$bin×") }, shape = MaterialTheme.shapes.small)
             }
         }
         Text(stringResource(Res.string.stack_roi_bins, context.hardwareBin, software), style = MaterialTheme.typography.labelMedium)
@@ -77,7 +77,7 @@ fun SharedStackRoiPanel(
                         StackRoiAspect.SQUARE -> "1:1"
                         StackRoiAspect.FOUR_THREE -> "4:3"
                         StackRoiAspect.SIXTEEN_NINE -> "16:9"
-                    }) })
+                    }) }, shape = MaterialTheme.shapes.small)
             }
         }
         val outline = MaterialTheme.colorScheme.outline
@@ -118,7 +118,7 @@ fun SharedStackRoiPanel(
             Text(stringResource(Res.string.stack_roi_maximum, maximum.width, maximum.height),
                 modifier = Modifier.testTag("stack-roi-maximum"), color = maxColor, style = MaterialTheme.typography.titleSmall)
             Button(onClick = { changed = !onApply(maximum, choice) }, enabled = !applying && context.blockedReason == null && maximum != current,
-                modifier = Modifier.fillMaxWidth().testTag("stack-roi-apply")) { Text(stringResource(Res.string.stack_roi_apply)) }
+                modifier = Modifier.fillMaxWidth().testTag("stack-roi-apply"), shape = MaterialTheme.shapes.small) { Text(stringResource(Res.string.stack_roi_apply)) }
         } else if (advice != null) Text(stringResource(Res.string.stack_roi_unavailable), style = MaterialTheme.typography.bodySmall)
         when (application.phase) {
             StackRoiApplyPhase.APPLYING -> Text(stringResource(Res.string.stack_roi_applying), Modifier.testTag("stack-roi-result"))

@@ -43,6 +43,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import com.indigo.mobileobservatory.ui.theme.ObservatoryTheme
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -162,7 +163,8 @@ fun ObservatoryTargetLibraryContent(
                     FilterChip(
                         selected = isSolar,
                         onClick = { onFilterChange(ObservatoryTargetLibraryFilter.SOLAR) },
-                        label = { Text(stringResource(Res.string.target_library_solar_system)) }
+                        label = { Text(stringResource(Res.string.target_library_solar_system)) },
+                        shape = MaterialTheme.shapes.small
                     )
                 }
                 ObservatoryTargetLibraryFilter.entries.forEach { option ->
@@ -190,7 +192,8 @@ fun ObservatoryTargetLibraryContent(
                                     }
                                 )
                             )
-                        }
+                        },
+                        shape = MaterialTheme.shapes.small
                     )
                 }
             }
@@ -528,12 +531,12 @@ private fun TargetResultCard(
                 }
                 if (!visibilitySummary.isNullOrBlank()) {
                     val pillBg = if (isObstructedNow) {
-                        Color(0x29FFB74D)
+                        ObservatoryTheme.colors.status.active.copy(alpha = 0.16f)
                     } else {
                         MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
                     }
                     val pillInk = if (isObstructedNow) {
-                        Color(0xFFFFB74D)
+                        ObservatoryTheme.colors.status.active
                     } else {
                         MaterialTheme.colorScheme.primary
                     }

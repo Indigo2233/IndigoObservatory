@@ -31,11 +31,15 @@ object PreviewCenterMarker {
         2f / max(displayScale, 0.25f)
 }
 
-fun DrawScope.drawCaptureMarker(imgW: Float, imgH: Float, displayScale: Float) {
+fun DrawScope.drawCaptureMarker(
+    imgW: Float,
+    imgH: Float,
+    displayScale: Float,
+    color: Color = Color(0xE600E5FF)
+) {
     val cx = imgW / 2f
     val cy = imgH / 2f
     val stroke = Stroke(width = PreviewCenterMarker.strokePx(displayScale))
-    val color = Color(0xE600E5FF)
     drawLine(color, Offset(0f, cy), Offset(imgW, cy), stroke.width)
     drawLine(color, Offset(cx, 0f), Offset(cx, imgH), stroke.width)
     drawCircle(
@@ -52,7 +56,8 @@ fun DrawScope.drawCaptureRoi(
     imgW: Float,
     imgH: Float,
     roiStrokeWidthPx: Float,
-    displayScale: Float
+    displayScale: Float,
+    strokeColor: Color = Color(0x996AD8FF)
 ) {
     val roiRect = proposedRoi?.let { proposed ->
         sourceRoi?.let { source ->
@@ -81,7 +86,7 @@ fun DrawScope.drawCaptureRoi(
                 androidx.compose.ui.geometry.Size(imgW - roiRect.right, roiRect.height)
             )
             drawRect(
-                color = Color(0x996AD8FF),
+                color = strokeColor,
                 topLeft = outline.topLeft,
                 size = outline.size,
                 style = Stroke(width = strokeWidth)
@@ -106,7 +111,11 @@ fun RemoteCaptureImage(
     focusWindow: Roi? = null,
     modifier: Modifier = Modifier
 ) {
-    val trackingColor = com.indigo.mobileobservatory.ui.theme.ObservatoryTheme.colors.status.active
+    val redNight = com.indigo.mobileobservatory.ui.theme.ObservatoryTheme.redNight
+    val statusColors = com.indigo.mobileobservatory.ui.theme.ObservatoryTheme.colors.status
+    val trackingColor = statusColors.active
+    val roiColor = if (redNight) statusColors.ready.copy(alpha = 0.70f) else Color(0x996AD8FF)
+    val markerColor = if (redNight) statusColors.danger.copy(alpha = 0.85f) else Color(0xE600E5FF)
     val description = stringResource(Res.string.observatory_capture_preview)
     var zoomScale by remember(reset, image.width, image.height) { mutableFloatStateOf(1f) }
     var offset by remember(reset, image.width, image.height) { mutableStateOf(Offset.Zero) }
@@ -140,11 +149,11 @@ fun RemoteCaptureImage(
                 translate(-imgW / 2f, -imgH / 2f)
             }) {
                 drawImage(image)
-                drawCaptureRoi(roi, source, imgW, imgH, 1.25.dp.toPx(), displayScale)
+                drawCaptureRoi(roi, source, imgW, imgH, 1.25.dp.toPx(), displayScale, roiColor)
                 if (focusWindow != null && focusWindow.width > 0 && focusWindow.height > 0) {
                     val stroke = (2.dp.toPx() / displayScale).coerceAtLeast(0.5f)
                     drawRect(
-                        color = Color(0xFFFFC857),
+                        color = trackingColor,
                         topLeft = Offset(focusWindow.x.toFloat(), focusWindow.y.toFloat()),
                         size = androidx.compose.ui.geometry.Size(
                             focusWindow.width.toFloat(), focusWindow.height.toFloat()
@@ -164,7 +173,7 @@ fun RemoteCaptureImage(
                             Offset(planet.targetX.toFloat() * sx, planet.targetY.toFloat() * sy), style = Stroke(stroke))
                     }
                 }
-                if (showCenterMarker) drawCaptureMarker(imgW, imgH, displayScale)
+                if (showCenterMarker) drawCaptureMarker(imgW, imgH, displayScale, markerColor)
             }
         }
     }

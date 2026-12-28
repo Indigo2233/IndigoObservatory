@@ -359,13 +359,13 @@ fun AuxiliaryPushToScreen(viewModel: CameraViewModel, target: SkyDirection?, tar
         }
     }
     val sampleActions: @Composable () -> Unit = {
-        if (relation == null) OutlinedButton(onClick = { cancelCapture(); onCalibration() }) { Text(stringResource(R.string.wfa_title)) }
+        if (relation == null) OutlinedButton(onClick = { cancelCapture(); onCalibration() }, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.wfa_title)) }
         if (site == null) {
             siteFailure?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            OutlinedButton(onClick = { showSite = true }) { Text(stringResource(R.string.wf_observer_site)) }
+            OutlinedButton(onClick = { showSite = true }, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.wf_observer_site)) }
         }
         if (solving) TextButton(onClick = ::cancelCapture) { Text(stringResource(R.string.wfp_cancel)) }
-        else Button(onClick = { capture(true) }, enabled = canSample) {
+        else Button(onClick = { capture(true) }, enabled = canSample, shape = MaterialTheme.shapes.small) {
             Text(stringResource(R.string.wfa_push_sample))
         }
         if (eyeReply && endpoint == PointingOpticsEndpoint.EYEPIECE && !solving)
@@ -397,7 +397,7 @@ fun AuxiliaryPushToScreen(viewModel: CameraViewModel, target: SkyDirection?, tar
                         kotlin.math.abs(exposureUs / 1_000_000f - seconds) < .01f,
                         { cancelCapture(); viewModel.setGuideExposure(seconds * 1_000_000f, onlyIfIdle = true) },
                         enabled = !solving && !guideInUse && !settingBusy && !auxiliaryBusy,
-                        label = { Text("${seconds}s") }) }
+                        label = { Text("${seconds}s") }, shape = MaterialTheme.shapes.small) }
                 }
                 Row { Checkbox(trackingSky, { cancelCapture(); trackingSky = it }); Text(stringResource(R.string.wfp_tracking), color = textColor) }
                 Text(stringResource(R.string.wfa_push_policy), color = textColor, style = MaterialTheme.typography.bodySmall)

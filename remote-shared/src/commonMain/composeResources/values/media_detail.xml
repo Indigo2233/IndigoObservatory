@@ -36,7 +36,7 @@
     <string name="media_detail_continue">Continue editing</string>
     <string name="media_detail_cancel_save_title">Cancel saving?</string>
     <string name="media_detail_cancel_save_hint">Saving will stop and incomplete output will be removed.</string>
-    <string name="media_detail_lp700_hint">LP700 converts color from a 700 nm infrared long-pass capture. It is optional. Saving bakes this conversion and the selected white balance and curve into the new image.</string>
+    <string name="media_detail_lp700_hint">Color conversion for 700 nm IR long-pass captures. Saving writes the conversion into the new file.</string>
     <string name="media_detail_recipe_save">Save recipe</string>
     <string name="media_detail_recipe_save_leave">Save recipe and leave</string>
     <string name="media_detail_recipe_saved">Recipe saved. Reopening Edit restores the original image and these adjustments.</string>
@@ -58,7 +58,7 @@
     <string name="media_detail_black_point">Black point</string>
     <string name="media_detail_white_point">White point</string>
     <string name="media_detail_gamma">Gamma</string>
-    <string name="media_detail_fits_note">Save a full-resolution copy: JPG uses 8-bit channels; PNG and FIT retain 16-bit channels. Color FIT uses RGB planes.</string>
+    <string name="media_detail_fits_note">Full-resolution copy (JPG 8-bit, PNG and FIT 16-bit).</string>
     <string name="media_detail_open_failed">The file could not be opened.</string>
     <string name="media_detail_fit">Fit</string>
     <string name="media_detail_one_to_one">1:1</string>

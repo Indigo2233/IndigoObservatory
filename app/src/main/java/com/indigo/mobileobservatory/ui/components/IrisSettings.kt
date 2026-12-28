@@ -183,7 +183,7 @@ private fun IrisConnectionForm(
                 focusManager.clearFocus()
                 pickingModel = true
             }, enabled = editable && endpoint.isNotBlank() && key.isNotBlank(),
-                modifier = Modifier.testTag("iris-list-models")) {
+                modifier = Modifier.testTag("iris-list-models"), shape = MaterialTheme.shapes.small) {
                 Text(stringResource(R.string.iris_choose_model))
             }
         }
@@ -209,7 +209,7 @@ private fun IrisConnectionForm(
                         changeEndpoint("https://api.openai.com/v1")
                     protocol = value
                     errorRes = 0
-                }, enabled = editable, label = { Text(value.displayName) }, modifier = Modifier.testTag("iris-protocol-${value.name}"))
+                }, enabled = editable, label = { Text(value.displayName) }, modifier = Modifier.testTag("iris-protocol-${value.name}"), shape = MaterialTheme.shapes.small)
             }
         }
         if (errorRes != 0) Text(stringResource(errorRes), color = MaterialTheme.colorScheme.error)
@@ -234,7 +234,7 @@ private fun IrisConnectionForm(
                     finally { busy = false }
                 }
             }, enabled = editable && key.isNotBlank() && model.isNotBlank() && endpoint.isNotBlank(),
-                modifier = Modifier.testTag("iris-enable")) {
+                modifier = Modifier.testTag("iris-enable"), shape = MaterialTheme.shapes.small) {
                 Text(stringResource(if (busy) R.string.iris_connecting else R.string.iris_enable))
             }
             TextButton(onClick = close) { Text(stringResource(android.R.string.cancel)) }

@@ -66,7 +66,7 @@ fun SharedGuideSettingsDialog(
             Column {
                 Text(stringResource(Res.string.gw_settings_title), style = MaterialTheme.typography.titleLarge,
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp))
-                Divider()
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
                     val sidebar = maxWidth >= 680.dp && LocalDensity.current.fontScale <= 1.3f
                     if (sidebar) {
@@ -77,7 +77,7 @@ fun SharedGuideSettingsDialog(
                                     GuideSettingsCategory(stringResource(label), tab == index, { tab = index }, Modifier.fillMaxWidth())
                                 }
                             }
-                            Divider(Modifier.width(1.dp).fillMaxHeight())
+                            VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                             GuideSettingsContent(guide, actions, tab, canGuideControl, Modifier.weight(1f).fillMaxHeight())
                         }
                     } else {
@@ -92,12 +92,12 @@ fun SharedGuideSettingsDialog(
                         }
                     }
                 }
-                Divider()
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (canGuideControl && guiding) OutlinedButton(onClick = { actions.stopGuiding() }) { Text(stringResource(Res.string.gw_stop_guiding)) }
-                        if (canGuideControl && exposing) OutlinedButton(onClick = { actions.setExposureRunning(false) }) { Text(stringResource(Res.string.gw_stop_exposure)) }
+                        if (canGuideControl && guiding) OutlinedButton(onClick = { actions.stopGuiding() }, shape = MaterialTheme.shapes.small) { Text(stringResource(Res.string.gw_stop_guiding)) }
+                        if (canGuideControl && exposing) OutlinedButton(onClick = { actions.setExposureRunning(false) }, shape = MaterialTheme.shapes.small) { Text(stringResource(Res.string.gw_stop_exposure)) }
                     }
                     TextButton(onClick = onDismiss, modifier = Modifier.testTag("guide-settings-close")) { Text(stringResource(Res.string.close)) }
                 }
@@ -189,7 +189,7 @@ private fun GuideCalibrationSettings(
         GuideNumberSetting(stringResource(Res.string.gw_pulse_label), guide.calibrationPulseMs.toFloat(), pulseSpec, "ms", "pulse",
             { actions.setCalibrationPulseMs(it.toInt()) }, !calibrating)
     }
-    Divider()
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
     GuideToggle(stringResource(Res.string.gw_backlash), details.backlashEnabled, actions::setBacklashEnabled)
     GuideSettingsHelp(stringResource(Res.string.gw_calibration_help))
     details.calibration?.let {
@@ -210,7 +210,7 @@ private fun GuideCalibrationSettings(
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedButton(onClick = { if (calibrating) actions.stopGuiding() else actions.startCalibration() },
-            enabled = canGuideControl && !running) {
+            enabled = canGuideControl && !running, shape = MaterialTheme.shapes.small) {
             Text(stringResource(if (calibrating) Res.string.gw_stop_guiding else Res.string.calibration))
         }
         TextButton(onClick = actions::clearCalibration, enabled = !calibrating && !running) { Text(stringResource(Res.string.clear)) }
@@ -238,7 +238,7 @@ private fun GuideAlgorithmSettings(guide: ObservatoryGuideUi, actions: Observato
     guide.details.filterParameters?.let { parameters ->
         GuideFilterTuning(algorithm, parameters, "ra") { actions.setFilterParameters(false, it) }
     }
-    Divider()
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
     GuideSettingsHeading(stringResource(Res.string.gw_dec_algorithm))
     GuideSettingsChoice(GuideAlgorithm.entries.filter { it != GuideAlgorithm.PREDICTIVE_RA }, decAlgorithm, { names.getValue(it) }, { actions.setDecAlgorithm(it.name) })
     GuideNumberSetting(stringResource(Res.string.gw_dec_aggression), (guide.decAggressiveness * 100).toFloat(), aggressionSpec, "%", "dec",
@@ -247,7 +247,7 @@ private fun GuideAlgorithmSettings(guide: ObservatoryGuideUi, actions: Observato
     guide.details.decFilterParameters?.let { parameters ->
         GuideFilterTuning(decAlgorithm, parameters, "dec") { actions.setFilterParameters(true, it) }
     }
-    Divider()
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
     GuideToggle(stringResource(Res.string.gw_multistar), guide.multiStarEnabled, actions::setMultiStar)
     GuideToggle(stringResource(Res.string.gw_reverse_ra), guide.reverseRa, actions::setReverseRa)
     GuideToggle(stringResource(Res.string.gw_reverse_dec), guide.reverseDec, actions::setReverseDec)
@@ -356,7 +356,7 @@ private fun GuideToggle(label: String, checked: Boolean, change: (Boolean) -> Un
 private fun <T> GuideSettingsChoice(values: List<T>, selected: T, label: (T) -> String, change: (T) -> Unit, enabled: Boolean = true) {
     var open by remember { mutableStateOf(false) }
     Box {
-        OutlinedButton(onClick = { open = true }, enabled = enabled && values.isNotEmpty()) { Text(label(selected)) }
+        OutlinedButton(onClick = { open = true }, enabled = enabled && values.isNotEmpty(), shape = MaterialTheme.shapes.small) { Text(label(selected)) }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             values.forEach { value -> DropdownMenuItem(text = { Text(label(value)) }, onClick = { open = false; change(value) }) }
         }

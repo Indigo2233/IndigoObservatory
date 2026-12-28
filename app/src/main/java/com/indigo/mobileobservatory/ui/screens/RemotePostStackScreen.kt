@@ -212,9 +212,10 @@ fun RemotePostStackScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Button(
                         onClick = { error = null; retryToken += 1 },
-                        modifier = Modifier.testTag("post-stack-download-retry")
+                        modifier = Modifier.testTag("post-stack-download-retry"),
+                        shape = MaterialTheme.shapes.small
                     ) { Text(stringResource(R.string.remote_post_stack_refresh)) }
-                    OutlinedButton(onClick = { useLocalFile = true }) {
+                    OutlinedButton(onClick = { useLocalFile = true }, shape = MaterialTheme.shapes.small) {
                         Text(stringResource(R.string.remote_post_stack_select_local))
                     }
                 }
@@ -238,7 +239,7 @@ fun RemotePostStackScreen(
                 } else {
                     LinearProgressIndicator(Modifier.fillMaxWidth())
                 }
-                OutlinedButton(onClick = { useLocalFile = true }, modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(onClick = { useLocalFile = true }, modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.small) {
                     Text(stringResource(R.string.remote_post_stack_select_local))
                 }
             }

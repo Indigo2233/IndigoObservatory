@@ -16,9 +16,10 @@ import com.indigo.mobileobservatory.guide.GuideAlgorithm
 import com.indigo.mobileobservatory.mount.MountDirection
 import com.indigo.mobileobservatory.planet.PlanetTrackingMode
 import com.indigo.mobileobservatory.sequence.SequencePhase
+import com.indigo.mobileobservatory.sequence.SequenceEditorMode
 import com.indigo.mobileobservatory.sequence.SimpleExposureRow
 import com.indigo.mobileobservatory.sequence.SequenceTemplateKind
-import com.indigo.mobileobservatory.sequence.plannedFrames
+import com.indigo.mobileobservatory.sequence.textField
 import com.indigo.mobileobservatory.stacking.CalibrationType
 import com.indigo.mobileobservatory.stacking.LiveStackPhase
 import com.indigo.mobileobservatory.stacking.SerCfaInterpretation
@@ -177,6 +178,7 @@ internal fun rememberAndroidObservatorySession(
     val sequenceMode by viewModel.sequenceRuntime.mode.collectAsStateWithPageLifecycle()
     val sequenceRun by viewModel.sequenceRunState.collectAsStateWithPageLifecycle()
     val sequenceDraft by viewModel.sequenceRuntime.draft.collectAsStateWithPageLifecycle()
+    val sequenceDocument by viewModel.sequenceRuntime.document.collectAsStateWithPageLifecycle()
     val sequenceGeneration by viewModel.sequenceRuntime.generation.collectAsStateWithPageLifecycle()
     val sequenceRequiresSkip by viewModel.sequenceRequiresSkip.collectAsStateWithPageLifecycle()
     val sequenceLocked by viewModel.sequenceRuntime.locked.collectAsStateWithPageLifecycle()
@@ -359,14 +361,33 @@ internal fun rememberAndroidObservatorySession(
     )
 
     val draftRow = sequenceDraft.rows.firstOrNull()
+    val remoteSequence = remoteClientState.sequence
+    val effectiveSequenceMode = if (remoteClientState.isRemoteActive) {
+        remoteSequence.mode?.lowercase() ?: sequenceMode.name.lowercase()
+    } else {
+        sequenceMode.name.lowercase()
+    }
+    val effectiveSequenceTitle = if (remoteClientState.isRemoteActive) {
+        remoteSequence.title.orEmpty()
+    } else {
+        sequenceDraft.title
+    }
+    val sequencePlanTitle = when {
+        remoteClientState.isRemoteActive ->
+            remoteSequence.planTitle ?: remoteSequence.title.orEmpty()
+        sequenceMode == SequenceEditorMode.Advanced ->
+            sequenceDocument?.textField("Name").orEmpty().take(80)
+        else -> sequenceDraft.title
+    }
     val sequence = ObservatorySequenceUi(
         phase = sequenceRun.phase.name.lowercase(),
         message = sequenceRun.message,
         framesDone = sequenceRun.framesDone,
-        plannedFrames = sequenceDraft.plannedFrames(),
+        plannedFrames = viewModel.sequenceRuntime.plannedFrameCount(),
         locked = sequenceLocked,
         requiresSkip = sequenceRequiresSkip,
-        title = sequenceRun.currentClassName ?: sequenceDraft.title,
+        planTitle = sequencePlanTitle,
+        title = effectiveSequenceTitle,
         raHours = sequenceDraft.raHours,
         decDegrees = sequenceDraft.decDegrees,
         positionAngleDeg = sequenceDraft.positionAngleDeg,
@@ -375,7 +396,7 @@ internal fun rememberAndroidObservatorySession(
         count = draftRow?.count ?: 0,
         rowCount = sequenceDraft.rows.size,
         targetCount = sequenceDraft.targets.size,
-        mode = sequenceMode.name.lowercase(),
+        mode = effectiveSequenceMode,
         revision = sequenceGeneration,
         draft = sequenceDraft,
         slewBefore = sequenceDraft.slewBefore,

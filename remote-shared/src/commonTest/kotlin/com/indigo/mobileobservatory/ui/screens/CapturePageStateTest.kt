@@ -1,6 +1,7 @@
 package com.indigo.mobileobservatory.ui.screens
 
 import com.indigo.mobileobservatory.ui.model.ObservatoryCameraUi
+import com.indigo.mobileobservatory.ui.model.ObservatoryCapabilities
 import com.indigo.mobileobservatory.ui.model.ObservatoryControlUi
 import com.indigo.mobileobservatory.ui.model.ObservatoryMountUi
 import com.indigo.mobileobservatory.ui.model.ObservatoryRecordingUi
@@ -170,5 +171,61 @@ class CapturePageStateTest {
         )
         assertFalse(captureMountPadAvailable(revoked))
         assertFalse(captureMountRateChangeAvailable(revoked))
+    }
+
+    @Test
+    fun captureSequenceStripTracksActiveSequenceAndFormatsProgress() {
+        val base = baseState().copy(capabilities = ObservatoryCapabilities(sequence = true))
+        assertFalse(captureSequenceStripVisible(base))
+        assertTrue(
+            captureSequenceStripVisible(
+                base.copy(sequence = ObservatorySequenceUi(phase = "running"))
+            )
+        )
+        assertTrue(
+            captureSequenceStripVisible(
+                base.copy(sequence = ObservatorySequenceUi(phase = "paused"))
+            )
+        )
+        assertTrue(
+            captureSequenceStripVisible(
+                base.copy(sequence = ObservatorySequenceUi(phase = "starting"))
+            )
+        )
+        assertFalse(
+            captureSequenceStripVisible(
+                base.copy(
+                    capabilities = ObservatoryCapabilities(sequence = false),
+                    sequence = ObservatorySequenceUi(phase = "running")
+                )
+            )
+        )
+        assertEquals(
+            "4/20",
+            captureSequenceProgressLabel(ObservatorySequenceUi(framesDone = 4, plannedFrames = 20))
+        )
+        assertEquals(
+            "4",
+            captureSequenceProgressLabel(ObservatorySequenceUi(framesDone = 4, plannedFrames = null))
+        )
+        assertEquals(
+            "M31-plan",
+            captureSequenceDisplayTitle(
+                ObservatorySequenceUi(mode = "advanced", title = "M42", planTitle = "M31-plan")
+            )
+        )
+        assertEquals(
+            "M42",
+            captureSequenceDisplayTitle(
+                ObservatorySequenceUi(mode = "simple", title = "M42", planTitle = "M31-plan")
+            )
+        )
+        assertTrue(captureSequenceCanPause(true, ObservatorySequenceUi(phase = "running")))
+        assertFalse(captureSequenceCanPause(true, ObservatorySequenceUi(phase = "running", applying = true)))
+        assertFalse(captureSequenceCanPause(false, ObservatorySequenceUi(phase = "running")))
+        assertTrue(captureSequenceCanResume(true, ObservatorySequenceUi(phase = "paused")))
+        assertFalse(captureSequenceCanResume(true, ObservatorySequenceUi(phase = "paused", requiresSkip = true)))
+        assertFalse(captureSequenceCanResume(true, ObservatorySequenceUi(phase = "paused", applying = true)))
+        assertFalse(captureSequenceCanResume(true, ObservatorySequenceUi(phase = "pausing")))
     }
 }

@@ -570,7 +570,7 @@ private fun ColumnScope.SequenceWorkspaceContent(
             Text(stringResource(Res.string.sequence_conflict), color = MaterialTheme.colorScheme.error)
             OutlinedButton(onClick = {
                 if (advancedConflict) actions.reloadAdvanced() else actions.reloadSimple()
-            }) {
+            }, shape = MaterialTheme.shapes.small) {
                 Text(stringResource(Res.string.sequence_reload))
             }
             return@SequenceWorkspaceContent
@@ -642,7 +642,7 @@ private fun ColumnScope.SequenceWorkspaceContent(
             } else if (state.advancedLoading) {
                 LinearProgressIndicator(Modifier.fillMaxWidth())
             } else {
-                OutlinedButton(onClick = actions.requestDocument) {
+                OutlinedButton(onClick = actions.requestDocument, shape = MaterialTheme.shapes.small) {
                     Text(stringResource(Res.string.sequence_tree_retry))
                 }
             }
@@ -679,7 +679,8 @@ private fun ColumnScope.SequenceWorkspaceContent(
                     Button(
                         onClick = { actions.saveSimple() },
                         enabled = canEdit && state.simpleValid && state.simpleSaveEnabled,
-                        modifier = Modifier.fillMaxWidth().testTag("sequence-save")
+                        modifier = Modifier.fillMaxWidth().testTag("sequence-save"),
+                        shape = MaterialTheme.shapes.small
                     ) {
                         Text(stringResource(Res.string.observatory_sequence_save_config))
                     }
@@ -779,7 +780,7 @@ private fun ColumnScope.SequenceWorkspaceContent(
                             if (guard.editableFor(state) && !guard.simpleDirty && !guard.advancedDirty &&
                                 !guard.advancedLocked && guard.revision != null
                             ) actions.loadTemplate(name)
-                        }) { Text(stringResource(Res.string.sequence_load_apply)) }
+                        }, shape = MaterialTheme.shapes.small) { Text(stringResource(Res.string.sequence_load_apply)) }
                     },
                     dismissButton = {
                         TextButton(onClick = { pending = null }) {
@@ -800,7 +801,7 @@ private fun ColumnScope.SequenceWorkspaceContent(
                             if (guard.editableFor(state) && !guard.simpleDirty && !guard.advancedDirty) {
                                 actions.setMode("import")
                             }
-                        }) { Text(stringResource(Res.string.sequence_tree_import)) }
+                        }, shape = MaterialTheme.shapes.small) { Text(stringResource(Res.string.sequence_tree_import)) }
                     },
                     dismissButton = {
                         TextButton(onClick = { pending = null }) {
@@ -835,7 +836,7 @@ private fun ColumnScope.SequenceWorkspaceContent(
                             val guard = item.guard
                             pending = null
                             if (guard.startableFor(state)) actions.start(false, guard)
-                        }) { Text(stringResource(Res.string.sequence_start)) }
+                        }, shape = MaterialTheme.shapes.small) { Text(stringResource(Res.string.sequence_start)) }
                     },
                     dismissButton = {
                         TextButton(onClick = { pending = null }) {
@@ -1113,7 +1114,7 @@ fun SequenceAdvancedEditorHost(
                     }
                     pendingSave = null
                     if (current != null) performSave(current.kind, current.id, current.name)
-                }) { Text(stringResource(Res.string.sequence_save)) }
+                }, shape = MaterialTheme.shapes.small) { Text(stringResource(Res.string.sequence_save)) }
             },
             dismissButton = {
                 TextButton(onClick = { pendingSave = null }) { Text(stringResource(Res.string.cancel)) }
@@ -1189,7 +1190,8 @@ fun SequenceAdvancedEditorHost(
         Button(
             enabled = editable && !tooLarge && !ui.applying,
             modifier = Modifier.fillMaxWidth().testTag("sequence_tree_apply"),
-            onClick = { actions.apply() }
+            onClick = { actions.apply() },
+            shape = MaterialTheme.shapes.small
         ) { Text(stringResource(Res.string.sequence_tree_apply)) }
         TextButton(onClick = { actions.discard() }, enabled = editable) {
             Text(stringResource(Res.string.sequence_reload))
@@ -1204,13 +1206,15 @@ fun SequencePageTabs(page: String, edit: String, status: String, select: (String
             selected = page == "edit",
             onClick = { select("edit") },
             label = { Text(edit) },
-            modifier = Modifier.height(48.dp)
+            modifier = Modifier.height(48.dp),
+            shape = MaterialTheme.shapes.small
         )
         FilterChip(
             selected = page == "status",
             onClick = { select("status") },
             label = { Text(status) },
-            modifier = Modifier.height(48.dp)
+            modifier = Modifier.height(48.dp),
+            shape = MaterialTheme.shapes.small
         )
     }
 }
@@ -1363,6 +1367,17 @@ private fun SequenceMetricChart(
     modifier: Modifier,
     horizonPoints: List<Pair<Int, Double>> = emptyList()
 ) {
+    val redNight = com.indigo.mobileobservatory.ui.theme.ObservatoryTheme.redNight
+    val horizonFillColor = if (redNight) {
+        com.indigo.mobileobservatory.ui.theme.ObservatoryTheme.colors.status.active.copy(alpha = 0.28f)
+    } else {
+        Color(0x55E65100)
+    }
+    val horizonRidgeColor = if (redNight) {
+        com.indigo.mobileobservatory.ui.theme.ObservatoryTheme.colors.status.ready.copy(alpha = 0.85f)
+    } else {
+        Color(0xCCFF9800)
+    }
     Canvas(modifier) {
         if (points.size < 2) return@Canvas
         val allValues = points.map { it.second } + horizonPoints.map { it.second }
@@ -1391,8 +1406,8 @@ private fun SequenceMetricChart(
             fillPath.lineTo(lastX, size.height)
             fillPath.lineTo(firstX, size.height)
             fillPath.close()
-            drawPath(fillPath, Color(0x55E65100))
-            drawPath(ridgePath, Color(0xCCFF9800), style = Stroke(width = 2f))
+            drawPath(fillPath, horizonFillColor)
+            drawPath(ridgePath, horizonRidgeColor, style = Stroke(width = 2f))
         }
         val path = Path()
         points.forEachIndexed { drawn, (index, value) ->

@@ -78,7 +78,8 @@ fun ObservatoryCalibrationBlockerList(
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.error),
                     colors = ButtonDefaults.outlinedButtonColors(
                         contentColor = MaterialTheme.colorScheme.error
-                    )
+                    ),
+                    shape = MaterialTheme.shapes.small
                 ) {
                     Icon(Icons.Default.ErrorOutline, contentDescription = null)
                     Spacer(Modifier.width(6.dp))

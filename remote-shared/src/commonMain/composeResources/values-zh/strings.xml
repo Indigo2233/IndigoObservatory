@@ -703,7 +703,7 @@
     <string name="camera_preview_tools">预览工具</string>
     <string name="lp750_help_button">LP700 说明</string>
     <string name="lp750_help_title">关于 LP700</string>
-    <string name="lp750_help_description">LP700 是用于 700 nm 红外长通滤镜图像的显示转色功能。开启后，应用会在去马赛克或 RGB 解码后应用颜色矩阵和预览白平衡。该功能只改变当前预览，不会修改 FITS 文件、标定数据或科学叠加结果。普通可见光图像应保持关闭。</string>
+    <string name="lp750_help_description">用于 700 nm 红外长通图像的预览转色，只影响当前显示，不改写 FITS 或叠加数据。普通可见光请保持关闭。</string>
     <string name="lp750_preview_mapping">LP700 预览映射</string>
     <string name="plate_solve_current_frame">解析当前帧</string>
     <string name="tab_sequence">序列</string>
@@ -753,7 +753,7 @@
     <string name="ioptron_tcp_connection_hint">艾顿赤道仪：用手机连接赤道仪热点，再选 iOptron。默认地址为 10.10.100.254:8899。</string>
     <string name="synscan_app_address">赤道仪 Wi‑Fi 地址</string>
     <string name="udp_port">UDP 端口</string>
-    <string name="synscan_connection_hint">手机先连 SynScan 热点，选择赤道仪或经纬仪模式，再点连接。默认地址为 192.168.4.1:11880。</string>
+    <string name="synscan_connection_hint">先连 SynScan 热点，选赤道仪或经纬仪模式后连接（默认 192.168.4.1:11880）。</string>
     <string name="synscan_mode_equatorial">赤道仪</string>
     <string name="synscan_mode_altaz">经纬仪</string>
     <string name="scan">扫描</string>

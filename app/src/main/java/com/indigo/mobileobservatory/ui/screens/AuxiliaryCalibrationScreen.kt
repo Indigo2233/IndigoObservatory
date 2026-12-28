@@ -38,24 +38,24 @@ internal fun AuxiliaryCalibrationRecovery(databaseReady: Boolean, auxiliaryMissi
     onMainConnect: () -> Unit, onGuide: () -> Unit) {
     if (!databaseReady) {
         Text(stringResource(R.string.wfa_database_required))
-        OutlinedButton(onClick = onPlateSolve, modifier = Modifier.testTag("auxiliary-install-database")) {
+        OutlinedButton(onClick = onPlateSolve, modifier = Modifier.testTag("auxiliary-install-database"), shape = MaterialTheme.shapes.small) {
             Text(stringResource(R.string.wfa_install_database))
         }
     }
     if (auxiliaryMissing) {
         Text(stringResource(R.string.wfa_no_camera))
-        OutlinedButton(onClick = onAuxiliaryConnect, modifier = Modifier.testTag("auxiliary-reconnect")) {
+        OutlinedButton(onClick = onAuxiliaryConnect, modifier = Modifier.testTag("auxiliary-reconnect"), shape = MaterialTheme.shapes.small) {
             Text(stringResource(R.string.select_guide_camera))
         }
     }
     if (mainMissing) {
         Text(stringResource(R.string.wfa_connect_main))
-        OutlinedButton(onClick = onMainConnect, modifier = Modifier.testTag("auxiliary-connect-main")) {
+        OutlinedButton(onClick = onMainConnect, modifier = Modifier.testTag("auxiliary-connect-main"), shape = MaterialTheme.shapes.small) {
             Text(stringResource(R.string.camera))
         }
     }
     if (guiding) {
         Text(stringResource(R.string.wfa_stop_guiding))
-        OutlinedButton(onClick = onGuide) { Text(stringResource(R.string.wfa_open_guiding)) }
+        OutlinedButton(onClick = onGuide, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.wfa_open_guiding)) }
     }
 }

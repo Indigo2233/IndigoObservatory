@@ -63,7 +63,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Divider
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -448,7 +448,7 @@ fun StarMapCornerControls(
                         PanelCaption(stringResource(Res.string.star_parity_imagery_unavailable))
                     }
                 }
-                Divider(color = MaterialTheme.colorScheme.outlineVariant)
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 PanelAction(Icons.Default.Refresh, stringResource(Res.string.reload_star_map), onReloadStarMap)
             }
             StarMapCornerPanel.NONE -> Unit
@@ -515,7 +515,7 @@ private fun StarMapPanel(
         modifier = Modifier.fillMaxWidth().heightIn(max = maxHeight).consumeStarMapPanelTouches(),
         color = colors.surface.copy(alpha = 0.97f),
         contentColor = colors.onSurface,
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(10.dp),
         border = BorderStroke(1.dp, colors.outlineVariant)
     ) {
         // On very short displays let the title scroll too. The launcher below
@@ -537,7 +537,7 @@ private fun StarMapPanel(
                     Icon(Icons.Default.Close, stringResource(Res.string.close), tint = colors.onSurfaceVariant)
                 }
             }
-            Divider(color = colors.outlineVariant)
+            HorizontalDivider(color = colors.outlineVariant)
             Column(
                 modifier = Modifier.fillMaxWidth().then(if (pinTitle) scroll else Modifier)
                     .padding(start = 14.dp, end = 14.dp, bottom = 14.dp)
@@ -559,7 +559,7 @@ private fun PanelSection(title: String) {
             modifier = Modifier.semantics { heading() }
         )
         Spacer(Modifier.width(10.dp))
-        Divider(color = MaterialTheme.colorScheme.outlineVariant)
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
     }
 }
 
@@ -870,7 +870,8 @@ fun MountStopButton(state: MountMotionState, onStop: () -> Unit) {
         colors = ButtonDefaults.buttonColors(
             containerColor = MaterialTheme.colorScheme.error,
             contentColor = MaterialTheme.colorScheme.onError
-        )
+        ),
+        shape = MaterialTheme.shapes.small
     ) {
         if (state.isStopping) {
             CircularProgressIndicator(

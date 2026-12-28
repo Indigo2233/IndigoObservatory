@@ -752,7 +752,8 @@ private fun ObservatoryStarMapContent(
                             )
                         }
                     },
-                    enabled = canGoto && target.hasPosition
+                    enabled = canGoto && target.hasPosition,
+                    shape = MaterialTheme.shapes.small
                 ) {
                     Text(stringResource(Res.string.execute_goto))
                 }

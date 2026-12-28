@@ -23,12 +23,11 @@ import com.indigo.mobileobservatory.guide.GuideStar
 import com.indigo.mobileobservatory.guide.GuideStarProfile
 import com.indigo.mobileobservatory.remote.shared.resources.*
 import com.indigo.mobileobservatory.ui.components.formatDecimal
+import com.indigo.mobileobservatory.ui.theme.ObservatoryTheme
 import org.jetbrains.compose.resources.stringResource
 import kotlin.math.abs
 import kotlin.math.max
 
-private val raColor = Color(0xFF42A5F5)
-private val decColor = Color(0xFFEF5350)
 private fun number(value: Float, places: Int = 2) = formatDecimal(value.toDouble(), places)
 
 typealias GuideThumbnail = @Composable (GuideStarProfile, Modifier, Boolean, () -> Unit) -> Unit
@@ -74,6 +73,12 @@ fun GuideStarPanel(profile: GuideStarProfile?, primary: GuideStar?, raw: Boolean
 
 @Composable
 private fun GuideStarDetails(profile: GuideStarProfile, primary: GuideStar?, raw: Boolean, onToggleRaw: (Boolean) -> Unit, thumbnail: GuideThumbnail) {
+        val redNight = ObservatoryTheme.redNight
+        val horizontalColor = if (redNight) ObservatoryTheme.colors.status.ready else Color(0xFF42A5F5)
+        val verticalColor = if (redNight) ObservatoryTheme.colors.status.active else Color(0xFFFFD54F)
+        val saturationColor = if (redNight) ObservatoryTheme.colors.status.danger else Color(0xFFEF5350)
+        val guideLineColor = ObservatoryTheme.colors.onImage
+        val plotBg = if (redNight) MaterialTheme.colorScheme.background else Color(0xFF101318)
         Row(verticalAlignment = Alignment.CenterVertically) {
             thumbnail(profile, Modifier.size(64.dp).testTag("guide-star-view-detail"), raw) { onToggleRaw(!raw) }
             Column(Modifier.padding(start = 6.dp)) {
@@ -86,12 +91,12 @@ private fun GuideStarDetails(profile: GuideStarProfile, primary: GuideStar?, raw
             fontSize = 10.sp, modifier = Modifier.testTag("guide-star-view-mode"))
         Text(stringResource(Res.string.gw_flux, number(profile.flux, 0)), fontSize = 11.sp)
         Text(stringResource(if (profile.saturated) Res.string.gw_star_saturated else Res.string.gw_star_not_saturated),
-            color = if (profile.saturated) decColor else MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp,
+            color = if (profile.saturated) saturationColor else MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp,
             modifier = Modifier.testTag("guide-star-saturation"))
         Text(stringResource(Res.string.gw_profile), fontSize = 11.sp)
         val radius = max(profile.horizontalOffsets.maxOfOrNull { abs(it) } ?: 12f,
             profile.verticalOffsets.maxOfOrNull { abs(it) } ?: 12f).coerceAtLeast(1f)
-        Canvas(Modifier.fillMaxWidth().height(110.dp).background(Color(0xFF101318)).clipToBounds().testTag("guide-star-profile")) {
+        Canvas(Modifier.fillMaxWidth().height(110.dp).background(plotBg).clipToBounds().testTag("guide-star-profile")) {
             val maxIntensity = (profile.peak * 1.08f).coerceAtLeast(1f)
             fun x(offset: Float) = (offset + radius) / (2 * radius) * size.width
             fun y(value: Float) = size.height * (1 - value / maxIntensity)
@@ -99,13 +104,13 @@ private fun GuideStarDetails(profile: GuideStarProfile, primary: GuideStar?, raw
                 for (i in 1 until values.size) drawLine(color,
                     Offset(x(offsets[i - 1]), y(values[i - 1])), Offset(x(offsets[i]), y(values[i])), 2f)
             }
-            drawLine(Color.White.copy(alpha = .25f), Offset(x(0f), 0f), Offset(x(0f), size.height), 1f)
-            drawLine(Color.White.copy(alpha = .2f), Offset(0f, y(profile.background)), Offset(size.width, y(profile.background)), 1f)
-            series(profile.horizontalOffsets, profile.horizontalIntensity, raColor)
-            series(profile.verticalOffsets, profile.verticalIntensity, Color(0xFFFFD54F))
+            drawLine(guideLineColor.copy(alpha = .25f), Offset(x(0f), 0f), Offset(x(0f), size.height), 1f)
+            drawLine(guideLineColor.copy(alpha = .2f), Offset(0f, y(profile.background)), Offset(size.width, y(profile.background)), 1f)
+            series(profile.horizontalOffsets, profile.horizontalIntensity, horizontalColor)
+            series(profile.verticalOffsets, profile.verticalIntensity, verticalColor)
             for (offset in listOf(-profile.hfrPx, profile.hfrPx))
-                drawLine(Color.White.copy(alpha = .5f), Offset(x(offset), 0f), Offset(x(offset), size.height), 1f)
-            if (profile.saturationLevel <= maxIntensity) drawLine(decColor,
+                drawLine(guideLineColor.copy(alpha = .5f), Offset(x(offset), 0f), Offset(x(offset), size.height), 1f)
+            if (profile.saturationLevel <= maxIntensity) drawLine(saturationColor,
                 Offset(0f, y(profile.saturationLevel)), Offset(size.width, y(profile.saturationLevel)), 2f)
         }
         Row(Modifier.fillMaxWidth().testTag("guide-profile-axis"), horizontalArrangement = Arrangement.SpaceBetween) {

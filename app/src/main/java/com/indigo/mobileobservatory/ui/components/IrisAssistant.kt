@@ -504,7 +504,7 @@ internal fun IrisAssistantOverlay(
                         IrisPlaybackControl(playback)
                         IconButton(onClick = ::close) { Icon(Icons.Default.Close, stringResource(R.string.iris_close)) }
                     }
-                    Divider()
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     shareDecision?.let { decision ->
                         Text(stringResource(R.string.iris_share_workspace_prompt, config?.model.orEmpty()),
                             style = MaterialTheme.typography.bodyMedium)
@@ -547,7 +547,7 @@ internal fun IrisAssistantOverlay(
                                     for (id in starters) {
                                         val prompt = stringResource(id)
                                         OutlinedButton(onClick = { send(prompt) },
-                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)) {
+                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp), shape = MaterialTheme.shapes.small) {
                                             Text(prompt)
                                         }
                                     }
@@ -792,7 +792,7 @@ private fun IrisCaptureConfirmationCard(
                 TextButton(onClick = { onDecision(false) }, modifier = Modifier.testTag("iris-capture-cancel")) {
                     Text(stringResource(R.string.iris_action_cancel))
                 }
-                Button(onClick = { onDecision(true) }, modifier = Modifier.testTag("iris-capture-confirm")) {
+                Button(onClick = { onDecision(true) }, modifier = Modifier.testTag("iris-capture-confirm"), shape = MaterialTheme.shapes.small) {
                     Text(confirm)
                 }
             }
@@ -815,7 +815,7 @@ internal fun IrisDraftCard(
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (onOpen != null) {
-                    Button(onClick = onOpen, enabled = enabled, modifier = Modifier.testTag("iris-open-sequence")) {
+                    Button(onClick = onOpen, enabled = enabled, modifier = Modifier.testTag("iris-open-sequence"), shape = MaterialTheme.shapes.small) {
                         Text(stringResource(R.string.iris_open_saved_sequence))
                     }
                 }

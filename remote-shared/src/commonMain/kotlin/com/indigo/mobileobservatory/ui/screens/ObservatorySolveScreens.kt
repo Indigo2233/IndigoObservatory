@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -289,7 +290,8 @@ fun ObservatoryPlateSolveScreen(
 fun SolvedFrameAction(open: () -> Unit) {
     Button(
         onClick = open,
-        modifier = Modifier.fillMaxWidth().testTag("plate-solve-view-framing")
+        modifier = Modifier.fillMaxWidth().testTag("plate-solve-view-framing"),
+        shape = MaterialTheme.shapes.small
     ) {
         Icon(Icons.Default.Star, contentDescription = null, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(8.dp))

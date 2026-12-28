@@ -634,9 +634,9 @@ internal fun AppRecordingPicker(vm: CameraViewModel, onDismiss: () -> Unit,
                             fitsOnly -> R.string.stack_cal_fits_sequences
                             deepSkyLights -> R.string.stack_light_sequences
                             else -> R.string.wf_videos
-                        })) })
+                        })) }, shape = MaterialTheme.shapes.small)
                     FilterChip(selected = chooseStills, onClick = { chooseStills = true },
-                        label = { Text(stringResource(R.string.stack_fits_files)) })
+                        label = { Text(stringResource(R.string.stack_fits_files)) }, shape = MaterialTheme.shapes.small)
                 }
                 if (recording || finalizing) Text(stringResource(R.string.stack_recording_excluded), color = MaterialTheme.colorScheme.tertiary)
                 if (shownLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -648,8 +648,8 @@ internal fun AppRecordingPicker(vm: CameraViewModel, onDismiss: () -> Unit,
                     }))
                     if (deepSkyLights) OutlinedButton(onClick = {
                         vm.setCaptureFrameType(null); vm.setRecordFormat("FITS"); onCamera()
-                    }, enabled = !recording && !finalizing) { Text(stringResource(R.string.stack_cal_go_fits_camera)) }
-                    else if (!chooseStills && !fitsOnly) OutlinedButton(onClick = { vm.setRecordFormat("SER"); onCamera() }, enabled = !recording && !finalizing) {
+                    }, enabled = !recording && !finalizing, shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.stack_cal_go_fits_camera)) }
+                    else if (!chooseStills && !fitsOnly) OutlinedButton(onClick = { vm.setRecordFormat("SER"); onCamera() }, enabled = !recording && !finalizing, shape = MaterialTheme.shapes.small) {
                         Text(stringResource(R.string.stack_prepare_ser))
                     }
                 } else LazyColumn(Modifier.fillMaxWidth().heightIn(max = 340.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -665,7 +665,7 @@ internal fun AppRecordingPicker(vm: CameraViewModel, onDismiss: () -> Unit,
                                     }
                                 }
                             } else onSelect(entry.file)
-                        }, modifier = Modifier.fillMaxWidth()) {
+                        }, modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.small) {
                             if (chooseStills) Checkbox(checked = path in selectedPaths, onCheckedChange = null)
                             Column(Modifier.fillMaxWidth()) {
                                 Text(entry.name, style = MaterialTheme.typography.bodyMedium)

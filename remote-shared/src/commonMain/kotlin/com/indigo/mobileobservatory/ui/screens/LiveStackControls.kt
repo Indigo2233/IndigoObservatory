@@ -22,9 +22,10 @@ import org.jetbrains.compose.resources.stringResource
     if (target == StackTarget.PLANETARY) Res.string.stack_target_planetary else Res.string.stack_target_deep_sky)
 
 /** The same subject choice is available in both acquisition and post-processing workflows. */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable fun StackTargetTabs(selected: StackTarget, enabled: Boolean = true, onSelect: (StackTarget) -> Unit) {
     val targets = listOf(StackTarget.PLANETARY, StackTarget.DEEP_SKY)
-    TabRow(selectedTabIndex = targets.indexOf(selected)) {
+    PrimaryTabRow(selectedTabIndex = targets.indexOf(selected)) {
         targets.forEach { target -> Tab(selected = target == selected, enabled = enabled,
             onClick = { onSelect(target) }, text = { Text(stackTargetLabel(target)) },
             modifier = Modifier.testTag("stack-target-${target.name}")) }
@@ -141,8 +142,10 @@ fun LiveStackControls(
                 else -> Unit
             }
             FilterChip(selected = !showStack, onClick = { if (showStack) onToggleDisplay() },
+                shape = MaterialTheme.shapes.small,
                 label = { Text(stringResource(Res.string.stack_single), maxLines = 1, overflow = TextOverflow.Ellipsis) })
             FilterChip(selected = showStack, onClick = { if (!showStack) onToggleDisplay() },
+                shape = MaterialTheme.shapes.small,
                 label = { Text(stringResource(Res.string.stack_accumulated), maxLines = 1, overflow = TextOverflow.Ellipsis) })
             if (phase != LiveStackPhase.EMPTY) OutlinedButton(enabled = enabled, onClick = {
                 if (accepted > 0 || hasResult) confirmReset = true else onReset()

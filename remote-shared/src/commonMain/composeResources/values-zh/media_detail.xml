@@ -36,7 +36,7 @@
     <string name="media_detail_continue">继续编辑</string>
     <string name="media_detail_cancel_save_title">取消保存？</string>
     <string name="media_detail_cancel_save_hint">将停止保存并清理未完成的文件。</string>
-    <string name="media_detail_lp700_hint">LP700 用于 700 nm 红外长通滤镜拍摄图像的转色，可按需开启。保存时会将转色、白平衡和曲线处理写入新图像。</string>
+    <string name="media_detail_lp700_hint">用于 700 nm 红外长通图像转色，保存时写入新文件。</string>
     <string name="media_detail_recipe_save">保存配方</string>
     <string name="media_detail_recipe_save_leave">保存配方并离开</string>
     <string name="media_detail_recipe_saved">配方已保存。重新进入编辑时会恢复原片和这些调整。</string>
@@ -58,7 +58,7 @@
     <string name="media_detail_black_point">黑场</string>
     <string name="media_detail_white_point">白场</string>
     <string name="media_detail_gamma">伽马</string>
-    <string name="media_detail_fits_note">按原始分辨率另存副本：JPG 为每通道 8 位，PNG 和 FIT 保留每通道 16 位；彩色 FIT 使用 RGB 三平面。</string>
+    <string name="media_detail_fits_note">按原分辨率另存副本，JPG 为 8 位，PNG 与 FIT 保留 16 位。</string>
     <string name="media_detail_open_failed">无法打开文件。</string>
     <string name="media_detail_fit">适应画面</string>
     <string name="media_detail_one_to_one">1:1</string>

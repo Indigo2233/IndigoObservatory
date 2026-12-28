@@ -10,7 +10,7 @@
     <string name="stack_clear_offline">Clear offline workspace</string>
     <string name="stack_count">Or frame count</string>
     <string name="stack_decode_hide_settings">Hide decode settings</string>
-    <string name="stack_decode_hint">Common SER and right alignment match new app recordings. For older or external files, select the producer’s byte order and bit alignment; one layout is used for every frame.</string>
+    <string name="stack_decode_hint">Use default layout for app recordings, or pick byte order and alignment for external SER files.</string>
     <string name="stack_decode_settings">Decode settings</string>
     <string name="stack_deep_sky_reference">Reference frame %1$d · %2$d stars · roundness %3$s · preselection registration success %4$s%</string>
     <string name="stack_deep_sky_start">Align and stack deep sky</string>
@@ -27,7 +27,7 @@
     <string name="stack_foreground">Processing stays active while navigating inside the app. Backgrounding pauses live stacking and cancels offline work. Rotation retains the session.</string>
     <string name="stack_full_frame">Full frame</string>
     <string name="stack_fullscreen_open">Open the picture full screen</string>
-    <string name="stack_heap_budget">App heap limit %1$d MiB · stacking ceiling %2$s MiB. Admission also accounts for current heap use and garbage-collection headroom.</string>
+    <string name="stack_heap_budget">Heap limit %1$d MiB · stack budget %2$s MiB</string>
     <string name="stack_hide_details">Hide technical details</string>
     <string name="stack_import_lights">Import light frames from elsewhere</string>
     <string name="stack_import_other">Import from another location</string>
@@ -47,7 +47,7 @@
     <string name="stack_mode_global">Global</string>
     <string name="stack_mode_local">Multiple points</string>
     <string name="stack_modes">Actual registration modes: %1$s</string>
-    <string name="stack_no_recordings">No completed SER/PSER recordings yet. Record a video in SER or PSER on the camera page, then return here. MP4 and still photos cannot be stacked in this workflow.</string>
+    <string name="stack_no_recordings">No completed SER or PSER recordings yet. Record one on the Capture page first.</string>
     <string name="stack_observe_large">Large observing view</string>
     <string name="stack_offline_bin">Processing Bin</string>
     <string name="stack_offline_drag_hint">Drag to select the stacking region. Pixels outside it are excluded.</string>
@@ -73,7 +73,7 @@
     <string name="stack_phase_stacking">Accumulating frames</string>
     <string name="stack_pick_lights">Choose light frames from My captures</string>
     <string name="stack_planetary_steps">1 Choose a recording → 2 Analyze quality → 3 Stack the best frames → 4 Adjust and save. Start with the full frame if unsure about ROI.</string>
-    <string name="stack_precision">Uncalibrated linear data. Display controls do not change the original. Persistent hot pixels need dark calibration/dithering; temporal rejection warms up over 5 valid samples per pixel.</string>
+    <string name="stack_precision">Uncalibrated linear data. Display adjustments keep raw data intact.</string>
     <string name="stack_prepare_ser">Set SER and go to camera</string>
     <string name="stack_quality">Quality distribution · %1$d usable · reference frame %2$d</string>
     <string name="stack_refresh_library">Refresh</string>

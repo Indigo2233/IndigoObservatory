@@ -3,7 +3,7 @@ package com.indigo.mobileobservatory.ui.components
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.material3.ColorScheme
-import androidx.compose.material3.Divider
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalDensity
@@ -142,7 +142,7 @@ private fun IrisMarkdownGrid(table: IrisMarkdownTable) {
             Column(Modifier.fillMaxWidth().testTag("iris-table-grid")) {
                 rows.forEachIndexed { index, row ->
                     val header = index == 0
-                    if (!header) Divider(color = line)
+                    if (!header) HorizontalDivider(color = line)
                     Row(Modifier.fillMaxWidth()
                         .background(if (header) colors.primary.copy(alpha = .12f) else Color.Transparent)
                         .padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -162,7 +162,7 @@ private fun IrisMarkdownGrid(table: IrisMarkdownTable) {
                 val header = rows.first()
                 val records = if (rows.size > 1) rows.drop(1) else rows
                 records.forEachIndexed { index, row ->
-                    if (index > 0) Divider(color = line)
+                    if (index > 0) HorizontalDivider(color = line)
                     Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         row.forEachIndexed { col, cell ->

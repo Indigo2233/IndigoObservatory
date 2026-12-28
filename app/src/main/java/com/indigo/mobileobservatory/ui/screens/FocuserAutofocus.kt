@@ -17,7 +17,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Divider
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -93,17 +93,17 @@ internal fun AutofocusCard(
             }
             if (progress.running) {
                 OutlinedButton(onClick = onStop, enabled = progress.phase != AutofocusPhase.STOPPING,
-                    modifier = Modifier.fillMaxWidth()) {
+                    modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.small) {
                     Text(stringResource(R.string.autofocus_stop))
                 }
             } else {
                 Button(onClick = { onStart(settings) }, enabled = blocked == null && settings.valid,
-                    modifier = Modifier.fillMaxWidth()) {
+                    modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.small) {
                     Text(stringResource(R.string.autofocus_start))
                 }
             }
             if (progress.phase != AutofocusPhase.IDLE) AutofocusResult(progress)
-            Divider(color = colors.outline.copy(alpha = 0.4f))
+            HorizontalDivider(color = colors.outline.copy(alpha = 0.4f))
             val expansionState = stringResource(if (expanded) R.string.autofocus_expanded else R.string.autofocus_collapsed)
             Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
                 .semantics { stateDescription = expansionState }

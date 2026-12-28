@@ -106,7 +106,7 @@ fun PolarExposureControls(
         )
         OutlinedButton(onClick = { focus.clearFocus(); onCapture() },
             enabled = connected && captureEnabled && !busy && valid,
-            modifier = Modifier.heightIn(min = 48.dp).testTag("polar-test-capture")) {
+            modifier = Modifier.heightIn(min = 48.dp).testTag("polar-test-capture"), shape = MaterialTheme.shapes.small) {
             Text(stringResource(Res.string.polar_test_capture))
         }
     }
@@ -141,10 +141,10 @@ fun PolarRefreshSelector(automatic: Boolean, onMode: (Boolean) -> Unit) {
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         FilterChip(selected = automatic, onClick = { onMode(true) },
             label = { Text(stringResource(Res.string.polar_refresh_auto)) },
-            modifier = Modifier.testTag("polar-refresh-auto"))
+            modifier = Modifier.testTag("polar-refresh-auto"), shape = MaterialTheme.shapes.small)
         FilterChip(selected = !automatic, onClick = { onMode(false) },
             label = { Text(stringResource(Res.string.polar_refresh_manual)) },
-            modifier = Modifier.testTag("polar-refresh-manual"))
+            modifier = Modifier.testTag("polar-refresh-manual"), shape = MaterialTheme.shapes.small)
     }
 }
 

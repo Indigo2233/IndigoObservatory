@@ -145,7 +145,7 @@ private fun GeneralSettingsPage(updateViewModel: UpdateViewModel) = SettingsPage
         style = MaterialTheme.typography.bodySmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant
     )
-    Divider()
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
     UpdateSettingsSection(updateViewModel)
 }
 
@@ -223,7 +223,7 @@ private fun DiagnosticsSettingsPage() = SettingsPage {
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
-    Divider()
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
     Text(stringResource(R.string.about), style = MaterialTheme.typography.titleSmall)
     Text(
         stringResource(

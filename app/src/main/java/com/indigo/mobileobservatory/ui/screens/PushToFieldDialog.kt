@@ -48,7 +48,7 @@ internal fun PushToFieldDialog(initialShape: String, initialWidth: String, initi
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         eyepieceFieldPresets.forEach { preset ->
                             FilterChip(selected = widthValue == preset.toDouble(), onClick = { width = preset },
-                                label = { Text("${preset}°") })
+                                label = { Text("${preset}°") }, shape = MaterialTheme.shapes.small)
                         }
                     }
                 }

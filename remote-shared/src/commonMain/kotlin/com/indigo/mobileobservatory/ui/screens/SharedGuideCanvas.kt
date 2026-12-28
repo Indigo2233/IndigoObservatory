@@ -30,16 +30,25 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.indigo.mobileobservatory.guide.*
 import com.indigo.mobileobservatory.remote.shared.resources.*
+import com.indigo.mobileobservatory.ui.theme.ObservatoryTheme
 import org.jetbrains.compose.resources.stringResource
 import kotlin.math.abs
 import kotlin.math.min
 
-private val raColor = Color(0xFF42A5F5)
-private val decColor = Color(0xFFEF5350)
+@Composable
+private fun guideRaColor(): Color =
+    if (ObservatoryTheme.redNight) ObservatoryTheme.colors.status.ready else Color(0xFF42A5F5)
+
+@Composable
+private fun guideDecColor(): Color =
+    if (ObservatoryTheme.redNight) ObservatoryTheme.colors.status.danger else Color(0xFFEF5350)
 
 @Composable
 fun SharedGuidePlots(window: GuidePlotWindow, factor: Float, unit: String, range: Float,
     pulses: Boolean, plotHeight: Dp, onSettings: () -> Unit, onClear: (() -> Unit)?, rmsText: String) {
+    val raColor = guideRaColor()
+    val decColor = guideDecColor()
+    val axisLabelColor = ObservatoryTheme.colors.onImage.copy(alpha = 0.75f)
     Column(Modifier.fillMaxWidth().testTag("guide-plots")) {
         Row(Modifier.fillMaxWidth().padding(start = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Row(Modifier.weight(1f)) {
@@ -54,8 +63,8 @@ fun SharedGuidePlots(window: GuidePlotWindow, factor: Float, unit: String, range
         Row(Modifier.fillMaxWidth().height(plotHeight).padding(horizontal = 4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             Box(Modifier.weight(1f).fillMaxHeight()) {
                 GuideGraph(window, factor, range, pulses, Modifier.fillMaxSize())
-                Text("+${range.toInt()} $unit", color = Color.LightGray, fontSize = 10.sp, modifier = Modifier.align(Alignment.TopEnd))
-                Text("−${range.toInt()} $unit", color = Color.LightGray, fontSize = 10.sp, modifier = Modifier.align(Alignment.BottomEnd))
+                Text("+${range.toInt()} $unit", color = axisLabelColor, fontSize = 10.sp, modifier = Modifier.align(Alignment.TopEnd))
+                Text("−${range.toInt()} $unit", color = axisLabelColor, fontSize = 10.sp, modifier = Modifier.align(Alignment.BottomEnd))
             }
             GuideScatter(window, factor, range, Modifier.size(plotHeight))
         }
@@ -72,7 +81,9 @@ fun GuidePlotSettings(samples: Int, onSamples: (Int) -> Unit, pulses: Boolean, o
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf(50, 100, 200).forEach { count ->
                 FilterChip(selected = samples == count, onClick = { onSamples(count) },
-                    label = { Text(count.toString()) }, modifier = Modifier.testTag("guide-samples-$count"))
+                    label = { Text(count.toString()) },
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.testTag("guide-samples-$count"))
             }
         }
         Text(stringResource(Res.string.gw_plot_range))
@@ -113,6 +124,9 @@ fun SharedGuideImage(frame: GuideImageUi?, references: List<GuideStar>, onSelect
     val currentSelect by rememberUpdatedState(onSelect)
     val currentFrame by rememberUpdatedState(frame)
     val description = stringResource(Res.string.gw_image)
+    val redNight = ObservatoryTheme.redNight
+    val refStarColor = if (redNight) ObservatoryTheme.colors.status.ready else Color(0xFF70DDA0)
+    val lockStarColor = if (redNight) ObservatoryTheme.colors.status.danger else Color(0xFFFFD54F)
     Canvas(modifier.background(Color.Black).clipToBounds().testTag("guide-image")
         .semantics { contentDescription = description }
         .onSizeChanged { canvasSize = it }
@@ -148,10 +162,10 @@ fun SharedGuideImage(frame: GuideImageUi?, references: List<GuideStar>, onSelect
                 // src/guider_multistar.cpp, GuiderMultiStar::OnPaint).
                 val selected = references.ifEmpty { source.stars }
                 selected.filter { viewport.contains(it.x, it.y) }.forEach { star ->
-                    drawCircle(Color(0xFF70DDA0), radius, Offset(star.x, star.y), style = Stroke(stroke))
+                    drawCircle(refStarColor, radius, Offset(star.x, star.y), style = Stroke(stroke))
                 }
                 (references.firstOrNull() ?: source.primary)?.takeIf { viewport.contains(it.x, it.y) }?.let { star ->
-                    val center = Offset(star.x, star.y); val color = Color(0xFFFFD54F)
+                    val center = Offset(star.x, star.y); val color = lockStarColor
                     drawLine(color.copy(alpha = .65f), Offset(0f, star.y), Offset(source.width.toFloat(), star.y), stroke)
                     drawLine(color.copy(alpha = .65f), Offset(star.x, 0f), Offset(star.x, source.height.toFloat()), stroke)
                     drawRect(color, center - Offset(radius * 1.5f, radius * 1.5f), Size(radius * 3, radius * 3), style = Stroke(stroke))
@@ -163,9 +177,13 @@ fun SharedGuideImage(frame: GuideImageUi?, references: List<GuideStar>, onSelect
 
 @Composable
 internal fun GuideGraph(window: GuidePlotWindow, factor: Float, range: Float, pulses: Boolean, modifier: Modifier = Modifier) {
-    Canvas(modifier.background(Color(0xFF101318)).clipToBounds().testTag("guide-graph")) {
+    val raColor = guideRaColor()
+    val decColor = guideDecColor()
+    val plotBg = if (ObservatoryTheme.redNight) MaterialTheme.colorScheme.background else Color(0xFF101318)
+    val gridColor = if (ObservatoryTheme.redNight) ObservatoryTheme.colors.hairline else Color(0x3368717D)
+    Canvas(modifier.background(plotBg).clipToBounds().testTag("guide-graph")) {
         val center = size.height / 2
-        for (i in 1..3) drawLine(Color(0x3368717D), Offset(0f, size.height * i / 4), Offset(size.width, size.height * i / 4), 1f)
+        for (i in 1..3) drawLine(gridColor, Offset(0f, size.height * i / 4), Offset(size.width, size.height * i / 4), 1f)
         val yScale = size.height * .48f / range
         fun y(value: Float) = center - (value * factor).coerceIn(-range, range) * yScale
         window.points.forEachIndexed { i, point ->
@@ -187,11 +205,15 @@ internal fun GuideGraph(window: GuidePlotWindow, factor: Float, range: Float, pu
 
 @Composable
 private fun GuideScatter(window: GuidePlotWindow, factor: Float, range: Float, modifier: Modifier) {
-    Canvas(modifier.background(Color(0xFF101318)).clipToBounds().testTag("guide-scatter")) {
+    val raColor = guideRaColor()
+    val decColor = guideDecColor()
+    val plotBg = if (ObservatoryTheme.redNight) MaterialTheme.colorScheme.background else Color(0xFF101318)
+    val gridColor = if (ObservatoryTheme.redNight) ObservatoryTheme.colors.hairline else Color(0x4468717D)
+    Canvas(modifier.background(plotBg).clipToBounds().testTag("guide-scatter")) {
         val center = Offset(size.width / 2, size.height / 2); val radius = min(size.width, size.height) * .47f
-        listOf(.5f, 1f).forEach { drawCircle(Color(0x4468717D), radius * it, center, style = Stroke(1f)) }
-        drawLine(Color(0x4468717D), Offset(0f, center.y), Offset(size.width, center.y), 1f)
-        drawLine(Color(0x4468717D), Offset(center.x, 0f), Offset(center.x, size.height), 1f)
+        listOf(.5f, 1f).forEach { drawCircle(gridColor, radius * it, center, style = Stroke(1f)) }
+        drawLine(gridColor, Offset(0f, center.y), Offset(size.width, center.y), 1f)
+        drawLine(gridColor, Offset(center.x, 0f), Offset(center.x, size.height), 1f)
         window.points.forEachIndexed { index, point ->
             val dx = point.raErrorPx * factor / range
             val dy = -point.decErrorPx * factor / range

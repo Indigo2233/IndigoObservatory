@@ -78,13 +78,13 @@ internal fun MountManualControlCard(mount: ObservatoryMountUi, actions: Observat
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 MountSlewRate.entries.forEach { rate ->
                     FilterChip(selected = rate.name == mount.slewRate, onClick = { actions.setSlewRate(rate.name) },
-                        enabled = canChange && mount.canManualMove && mount.canSetSlewRate, label = { Text(rate.label) })
+                        enabled = canChange && mount.canManualMove && mount.canSetSlewRate, label = { Text(rate.label) }, shape = MaterialTheme.shapes.small)
                 }
             }
             MountPressButton("N", stringResource(Res.string.move_north), MountDirection.NORTH, hold, actions, mayStart)
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 MountPressButton("W", stringResource(Res.string.move_west), MountDirection.WEST, hold, actions, mayStart)
-                FilledTonalButton(onClick = { hold.end(); actions.stopMountMotion() }, enabled = mount.canStopMotion) {
+                FilledTonalButton(onClick = { hold.end(); actions.stopMountMotion() }, enabled = mount.canStopMotion, shape = MaterialTheme.shapes.small) {
                     Icon(Icons.Default.Stop, contentDescription = stringResource(Res.string.stop_mount))
                 }
                 MountPressButton("E", stringResource(Res.string.move_east), MountDirection.EAST, hold, actions, mayStart)
@@ -111,7 +111,7 @@ internal fun MountManualControlCard(mount: ObservatoryMountUi, actions: Observat
 @Composable
 private fun TrackingRateChip(selected: Boolean, label: String, enabled: Boolean, onClick: () -> Unit) {
     FilterChip(selected = selected, enabled = enabled, onClick = onClick,
-        label = { Text(label, maxLines = 1) }, modifier = Modifier.heightIn(min = 40.dp))
+        label = { Text(label, maxLines = 1) }, modifier = Modifier.heightIn(min = 40.dp), shape = MaterialTheme.shapes.small)
 }
 
 private enum class ZeroAction { GO, RESET }
@@ -122,11 +122,11 @@ private fun MountZeroActions(mount: ObservatoryMountUi, actions: ObservatoryMoun
     val canReset = canChange && mount.canSetHome
     var confirmation by remember(canGo, canReset) { mutableStateOf<ZeroAction?>(null) }
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedButton(onClick = { confirmation = ZeroAction.GO }, enabled = canGo) {
+        OutlinedButton(onClick = { confirmation = ZeroAction.GO }, enabled = canGo, shape = MaterialTheme.shapes.small) {
             Icon(Icons.Default.Home, contentDescription = null)
             Text(stringResource(Res.string.home))
         }
-        OutlinedButton(onClick = { confirmation = ZeroAction.RESET }, enabled = canReset) {
+        OutlinedButton(onClick = { confirmation = ZeroAction.RESET }, enabled = canReset, shape = MaterialTheme.shapes.small) {
             Text(stringResource(Res.string.set_home))
         }
     }

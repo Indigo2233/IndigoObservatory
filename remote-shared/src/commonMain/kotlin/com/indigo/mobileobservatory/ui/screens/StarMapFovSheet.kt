@@ -115,12 +115,14 @@ fun StarMapFovSheet(
                 FilterChip(
                     selected = editingTrain == OpticsTrainId.PRIMARY,
                     onClick = { onEditingTrainChange(OpticsTrainId.PRIMARY) },
-                    label = { Text(stringResource(Res.string.star_map_train_primary), maxLines = 1) }
+                    label = { Text(stringResource(Res.string.star_map_train_primary), maxLines = 1) },
+                    shape = MaterialTheme.shapes.small
                 )
                 FilterChip(
                     selected = editingTrain == OpticsTrainId.SECONDARY,
                     onClick = { onEditingTrainChange(OpticsTrainId.SECONDARY) },
-                    label = { Text(stringResource(Res.string.star_map_train_secondary), maxLines = 1) }
+                    label = { Text(stringResource(Res.string.star_map_train_secondary), maxLines = 1) },
+                    shape = MaterialTheme.shapes.small
                 )
             }
 
@@ -128,12 +130,14 @@ fun StarMapFovSheet(
                 FilterChip(
                     selected = config.mode == FovInstrumentMode.EYEPIECE,
                     onClick = { onConfigChange(config.copy(mode = FovInstrumentMode.EYEPIECE)) },
-                    label = { Text(stringResource(Res.string.fov_mode_eyepiece)) }
+                    label = { Text(stringResource(Res.string.fov_mode_eyepiece)) },
+                    shape = MaterialTheme.shapes.small
                 )
                 FilterChip(
                     selected = config.mode == FovInstrumentMode.SENSOR,
                     onClick = { onConfigChange(config.copy(mode = FovInstrumentMode.SENSOR)) },
-                    label = { Text(stringResource(Res.string.fov_mode_sensor)) }
+                    label = { Text(stringResource(Res.string.fov_mode_sensor)) },
+                    shape = MaterialTheme.shapes.small
                 )
             }
             if (!showTrainSelector || !showEndpointSelector) Text(
@@ -367,7 +371,7 @@ fun StarMapFovSheet(
             val canConfirm = computation?.hasOverlay == true && telescopeDraftValid && endpointDraftValid && !configurationConfirmed
             val confirmLabel = stringResource(if (configurationConfirmed) Res.string.wf_optics_confirmed else Res.string.wf_optics_use_setup)
             if (!showFramingControls) Button(onClick = onConfirmConfiguration, enabled = canConfirm,
-                modifier = Modifier.fillMaxWidth()) { Text(confirmLabel) }
+                modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.small) { Text(confirmLabel) }
             else TextButton(onClick = onConfirmConfiguration, enabled = canConfirm) { Text(confirmLabel) }
 
             if (showOverlaySwitch) Row(
@@ -426,7 +430,8 @@ private fun NamedEquipmentChips(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                    }
+                    },
+                    shape = MaterialTheme.shapes.small
                 )
             }
         }
@@ -626,7 +631,8 @@ private fun MosaicFramingControls(
             FilterChip(
                 selected = config.traversal == value,
                 onClick = { onConfigChange(config.copy(traversal = value)) },
-                label = { Text(stringResource(label)) }
+                label = { Text(stringResource(label)) },
+                shape = MaterialTheme.shapes.small
             )
         }
     }
@@ -644,7 +650,8 @@ private fun MosaicFramingControls(
             FilterChip(
                 selected = config.startCorner == value,
                 onClick = { onConfigChange(config.copy(startCorner = value)) },
-                label = { Text(stringResource(label)) }
+                label = { Text(stringResource(label)) },
+                shape = MaterialTheme.shapes.small
             )
         }
     }

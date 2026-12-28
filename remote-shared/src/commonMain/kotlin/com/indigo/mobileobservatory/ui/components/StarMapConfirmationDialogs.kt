@@ -3,6 +3,7 @@ package com.indigo.mobileobservatory.ui.components
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -36,7 +37,7 @@ fun StarMapGotoConfirmation(
             }
         },
         confirmButton = {
-            Button(onClick = onConfirm) {
+            Button(onClick = onConfirm, shape = MaterialTheme.shapes.small) {
                 Text(stringResource(Res.string.execute_goto))
             }
         },
@@ -66,7 +67,7 @@ fun StarMapSyncConfirmation(
             }
         },
         confirmButton = {
-            Button(onClick = onConfirm) {
+            Button(onClick = onConfirm, shape = MaterialTheme.shapes.small) {
                 Text(stringResource(Res.string.execute_sync))
             }
         },

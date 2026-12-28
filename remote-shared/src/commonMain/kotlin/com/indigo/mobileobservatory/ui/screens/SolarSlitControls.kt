@@ -63,7 +63,8 @@ fun SolarSlitControls(
             Box {
                 OutlinedButton(
                     onClick = { menu = true }, enabled = !busy,
-                    modifier = Modifier.fillMaxWidth().testTag("solar-slit-mode")
+                    modifier = Modifier.fillMaxWidth().testTag("solar-slit-mode"),
+                    shape = MaterialTheme.shapes.small
                 ) {
                     Text(label, Modifier.weight(1f))
                     Icon(Icons.Default.ArrowDropDown, contentDescription = null)

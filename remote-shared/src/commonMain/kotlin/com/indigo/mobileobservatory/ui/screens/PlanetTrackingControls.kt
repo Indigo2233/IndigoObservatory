@@ -109,7 +109,7 @@ fun PlanetTrackingDialog(
                     if (!ui.hasFreshMountTarget) {
                         Text(stringResource(Res.string.planet_track_mount_wait), style = MaterialTheme.typography.bodySmall)
                     }
-                    OutlinedButton(onClick = arm, enabled = ui.hasFreshMountTarget) {
+                    OutlinedButton(onClick = arm, enabled = ui.hasFreshMountTarget, shape = MaterialTheme.shapes.small) {
                         Text(stringResource(Res.string.planet_track_arm))
                     }
                 }
@@ -167,7 +167,7 @@ private fun PlanetTrackingSettings(ui: PlanetPanelState, editable: Boolean,
         listOf(1.0 / 3 to "1/3", .5 to "1/2", 2.0 / 3 to "2/3",
             1.0 to stringResource(Res.string.planet_track_full)).forEach { (fraction, label) ->
             FilterChip(selected = ui.fraction == fraction, enabled = editable,
-                onClick = { select(ui.mode, fraction, ui.detectionIntervalMs) }, label = { Text(label) })
+                onClick = { select(ui.mode, fraction, ui.detectionIntervalMs) }, label = { Text(label) }, shape = MaterialTheme.shapes.small)
         }
     }
     Text(stringResource(Res.string.planet_track_window_hint), style = MaterialTheme.typography.bodySmall)
@@ -180,7 +180,7 @@ private fun PlanetTrackingSettings(ui: PlanetPanelState, editable: Boolean,
             FilterChip(selected = ui.detectionIntervalMs == interval, enabled = editable,
                 modifier = Modifier.testTag("planet-interval-$interval"),
                 onClick = { select(ui.mode, ui.fraction, interval) },
-                label = { Text(interval.toString()) })
+                label = { Text(interval.toString()) }, shape = MaterialTheme.shapes.small)
         }
     }
     Text(stringResource(Res.string.planet_track_interval_hint), style = MaterialTheme.typography.bodySmall)

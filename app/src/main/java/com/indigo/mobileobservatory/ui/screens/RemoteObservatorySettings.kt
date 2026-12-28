@@ -301,7 +301,8 @@ internal fun RemoteObservatorySettingsPage(viewModel: CameraViewModel) {
                     },
                     enabled = clientState.phase == RemoteClientPhase.STOPPED ||
                         clientState.phase == RemoteClientPhase.ERROR,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = MaterialTheme.shapes.small
                 ) {
                     Text(stringResource(R.string.remote_scan_shared_qr))
                 }
@@ -333,14 +334,16 @@ internal fun RemoteObservatorySettingsPage(viewModel: CameraViewModel) {
                     Button(
                         onClick = { viewModel.openSharedRemote(controlLink) },
                         enabled = controlLink.isNotBlank(),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = MaterialTheme.shapes.small
                     ) {
                         Text(stringResource(R.string.remote_open_shared_workspace))
                     }
                 } else {
                     OutlinedButton(
                         onClick = viewModel.remoteClient::disconnect,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = MaterialTheme.shapes.small
                     ) {
                         Text(stringResource(R.string.remote_disconnect))
                     }
@@ -354,11 +357,12 @@ internal fun RemoteObservatorySettingsPage(viewModel: CameraViewModel) {
             RemoteHostPhase.STOPPED, RemoteHostPhase.ERROR -> {
                 Button(
                     onClick = { startRemote(useHotspot = false) },
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = MaterialTheme.shapes.small
                 ) {
                     Text(stringResource(R.string.remote_start_lan))
                 }
-                OutlinedButton(onClick = ::startHotspot, modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(onClick = ::startHotspot, modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.small) {
                     Text(stringResource(R.string.remote_start_hotspot))
                 }
             }
@@ -366,7 +370,8 @@ internal fun RemoteObservatorySettingsPage(viewModel: CameraViewModel) {
                 OutlinedButton(
                     onClick = viewModel.remoteObservatory::stop,
                     enabled = state.phase != RemoteHostPhase.STOPPING,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = MaterialTheme.shapes.small
                 ) {
                     Text(stringResource(R.string.remote_stop))
                 }
@@ -463,7 +468,8 @@ internal fun RemoteObservatorySettingsPage(viewModel: CameraViewModel) {
                     OutlinedButton(
                         onClick = { confirmRevokeControl = true },
                         enabled = revokeAvailable,
-                        modifier = Modifier.fillMaxWidth().testTag("remote-revoke-control")
+                        modifier = Modifier.fillMaxWidth().testTag("remote-revoke-control"),
+                        shape = MaterialTheme.shapes.small
                     ) {
                         Text(revokeControlLabel)
                     }
@@ -510,12 +516,13 @@ internal fun RemoteObservatorySettingsPage(viewModel: CameraViewModel) {
                             }.onFailure {
                                 AppSettingsNavigator.openApplicationDetails(context)
                             }
-                        }, modifier = Modifier.fillMaxWidth()) {
+                        }, modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.small) {
                             Text(stringResource(R.string.remote_allow_background))
                         }
                         OutlinedButton(
                             onClick = { AppSettingsNavigator.openApplicationDetails(context) },
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = MaterialTheme.shapes.small
                         ) {
                             Text(stringResource(R.string.remote_open_app_settings))
                         }

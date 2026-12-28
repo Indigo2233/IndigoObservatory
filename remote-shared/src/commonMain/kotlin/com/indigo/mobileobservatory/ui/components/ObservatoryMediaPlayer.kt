@@ -129,12 +129,12 @@ fun ObservatoryMediaPlayer(
                 }
                 error != null -> Text(
                     text = error,
-                    color = Color(0xFFFF8A80),
+                    color = MaterialTheme.colorScheme.error,
                     fontSize = 13.sp,
                     modifier = Modifier.padding(12.dp)
                 )
                 loading -> CircularProgressIndicator(
-                    color = Color.White,
+                    color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.size(30.dp)
                 )
                 placeholder != null -> placeholder?.invoke()

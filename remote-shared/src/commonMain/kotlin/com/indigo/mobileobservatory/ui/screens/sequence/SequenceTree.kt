@@ -152,6 +152,23 @@ private val nestColors = listOf(
     Color(0xFFEF6C00)
 )
 
+private val redNightNestColors = listOf(
+    Color(0xFFC63F35),
+    Color(0xFF9E2B24),
+    Color(0xFFE05A4F),
+    Color(0xFF7D221C)
+)
+
+@Composable
+private fun sequenceNestColor(depth: Int): Color {
+    val palette = if (com.indigo.mobileobservatory.ui.theme.ObservatoryTheme.redNight) {
+        redNightNestColors
+    } else {
+        nestColors
+    }
+    return palette[depth % palette.size]
+}
+
 @Composable
 internal fun SequenceArea(
     title: String,
@@ -313,11 +330,12 @@ private fun NodeList(
 private fun NestedSet(node: NinaNode, depth: Int, actions: SequenceTreeActions) {
     val id = node.id
     val expanded = actions.isExpanded(node)
+    val accentColor = sequenceNestColor(depth)
     Column(
         Modifier
             .fillMaxWidth()
             .drawBehind {
-                drawRect(nestColors[depth % nestColors.size], size = Size(4.dp.toPx(), size.height))
+                drawRect(accentColor, size = Size(4.dp.toPx(), size.height))
             }
             .padding(start = 12.dp, top = 2.dp, bottom = 2.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -362,11 +380,12 @@ private fun TargetBlock(target: NinaNode, depth: Int, actions: SequenceTreeActio
         if (dec != null) append(formatDecDegrees(dec))
         if (ra != null && dec != null) append("  ·  J2000")
     }
+    val accentColor = sequenceNestColor(depth)
     Column(
         Modifier
             .fillMaxWidth()
             .drawBehind {
-                drawRect(nestColors[depth % nestColors.size], size = Size(4.dp.toPx(), size.height))
+                drawRect(accentColor, size = Size(4.dp.toPx(), size.height))
             }
             .padding(start = 12.dp, top = 2.dp, bottom = 2.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -951,6 +970,17 @@ internal fun SequenceSparkline(
     modifier: Modifier,
     horizonSamples: List<Double> = emptyList()
 ) {
+    val redNight = com.indigo.mobileobservatory.ui.theme.ObservatoryTheme.redNight
+    val horizonFillColor = if (redNight) {
+        com.indigo.mobileobservatory.ui.theme.ObservatoryTheme.colors.status.active.copy(alpha = 0.28f)
+    } else {
+        Color(0xFF1B3454).copy(alpha = 0.44f)
+    }
+    val horizonRidgeColor = if (redNight) {
+        com.indigo.mobileobservatory.ui.theme.ObservatoryTheme.colors.status.ready.copy(alpha = 0.85f)
+    } else {
+        Color(0xFF67D2FF).copy(alpha = 0.90f)
+    }
     Canvas(modifier) {
         if (values.size < 2) return@Canvas
         val hasHorizon = horizonSamples.size == values.size
@@ -986,8 +1016,8 @@ internal fun SequenceSparkline(
             }
             fillPath.lineTo(size.width, size.height)
             fillPath.close()
-            drawPath(fillPath, Color(0xFF1B3454).copy(alpha = 0.44f))
-            drawPath(ridgePath, Color(0xFF67D2FF).copy(alpha = 0.90f), style = Stroke(width = 2f))
+            drawPath(fillPath, horizonFillColor)
+            drawPath(ridgePath, horizonRidgeColor, style = Stroke(width = 2f))
         }
 
         val path = Path()

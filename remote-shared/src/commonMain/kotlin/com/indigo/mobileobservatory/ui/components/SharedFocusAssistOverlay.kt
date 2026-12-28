@@ -233,7 +233,8 @@ private fun FocusSelectionBar(
                 onClick = onApply,
                 enabled = canApply,
                 modifier = Modifier.testTag("focus-apply"),
-                contentPadding = PaddingValues(horizontal = 8.dp)
+                contentPadding = PaddingValues(horizontal = 8.dp),
+                shape = MaterialTheme.shapes.small
             ) {
                 Text(stringResource(Res.string.capture_focus_apply))
             }

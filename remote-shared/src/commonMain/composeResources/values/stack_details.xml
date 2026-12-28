@@ -53,7 +53,7 @@
     <string name="stack_cal_fits_wrong_type">This group contains a different frame type. Select only %1$s frames.</string>
     <string name="stack_cal_flat">FLAT · Flat frames</string>
     <string name="stack_cal_flat_prepare">Keep the filter, camera angle and focus unchanged. Use a uniformly lit flat panel or evenly lit white cover.</string>
-    <string name="stack_cal_flat_settings">Turn auto exposure off. Keep gain, offset, ROI and bin; adjust exposure to place the histogram around 30–60%, without clipping. Select BIAS first if available.</string>
+    <string name="stack_cal_flat_settings">Disable auto exposure, keep gain/offset/ROI/bin unchanged, and place the histogram at 30–60%.</string>
     <string name="stack_cal_frames">frames</string>
     <string name="stack_cal_from_recording">Build from My recordings</string>
     <string name="stack_cal_go_camera">Set SER and open camera</string>

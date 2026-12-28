@@ -241,7 +241,8 @@ fun SolarReconstructionHost(
                     Button(
                         onClick = { if (ui.busy) actions.cancel() else actions.reconstruct() },
                         enabled = if (ui.busy) ui.canControl else canReconstruct,
-                        modifier = Modifier.fillMaxWidth().testTag("solar-reconstruct-action")
+                        modifier = Modifier.fillMaxWidth().testTag("solar-reconstruct-action"),
+                        shape = MaterialTheme.shapes.small
                     ) {
                         Icon(if (ui.busy) Icons.Default.Stop else Icons.Default.Image, contentDescription = null)
                         Spacer(Modifier.width(8.dp))
@@ -284,7 +285,7 @@ fun SolarReconstructionHost(
             properties = DialogProperties(usePlatformDefaultWidth = false)
         ) {
             Surface(
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.fillMaxWidth(.94f).height(560.dp)
             ) {
                 Column(Modifier.fillMaxWidth()) {

@@ -77,12 +77,12 @@ fun SharedBackgroundEditor(bitmap: ImageBitmap?, initial: BackgroundParameters,
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(draft.enabled && draft.mode == BackgroundMode.AUTO,
                         onClick = { draft = draft.copy(enabled = true, mode = BackgroundMode.AUTO); drawingMask = false; clearCandidate() },
-                        label = { Text(stringResource(Res.string.stack_bg_auto)) })
+                        label = { Text(stringResource(Res.string.stack_bg_auto)) }, shape = MaterialTheme.shapes.small)
                     FilterChip(draft.enabled && draft.mode == BackgroundMode.MANUAL,
                         onClick = { draft = draft.copy(enabled = true, mode = BackgroundMode.MANUAL); drawingMask = false },
-                        label = { Text(stringResource(Res.string.stack_bg_manual)) })
+                        label = { Text(stringResource(Res.string.stack_bg_manual)) }, shape = MaterialTheme.shapes.small)
                     FilterChip(!draft.enabled, onClick = { draft = draft.copy(enabled = false); drawingMask = false; clearCandidate() },
-                        label = { Text(stringResource(Res.string.stack_bg_off)) })
+                        label = { Text(stringResource(Res.string.stack_bg_off)) }, shape = MaterialTheme.shapes.small)
                 }
                 val controls: @Composable () -> Unit = {
                     if (draft.enabled) {
@@ -109,7 +109,7 @@ fun SharedBackgroundEditor(bitmap: ImageBitmap?, initial: BackgroundParameters,
                                 StackSlider(false, Res.string.stack_dbe_radius, draft.sampleRadius, .005.. .1) { draft = draft.copy(sampleRadius = it) }
                             else StackSlider(false, Res.string.stack_bg_grid, draft.gridSize.toDouble(), 6.0..24.0) { draft = draft.copy(gridSize = it.roundToInt()) }
                             Text(stringResource(Res.string.stack_masks, draft.targetMasks.size))
-                            OutlinedButton(onClick = { drawingMask = true; clearCandidate() }, enabled = preview != null && draft.targetMasks.size < 128) { Text(stringResource(Res.string.stack_draw_mask)) }
+                            OutlinedButton(onClick = { drawingMask = true; clearCandidate() }, enabled = preview != null && draft.targetMasks.size < 128, shape = MaterialTheme.shapes.small) { Text(stringResource(Res.string.stack_draw_mask)) }
                             TextButton(onClick = { draft = draft.copy(targetMasks = emptyList()) }, enabled = draft.targetMasks.isNotEmpty()) { Text(stringResource(Res.string.stack_clear_masks)) }
                         }
                     }
@@ -161,7 +161,7 @@ fun SharedBackgroundEditor(bitmap: ImageBitmap?, initial: BackgroundParameters,
                 }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     TextButton(onClick = onDismiss) { Text(stringResource(Res.string.cancel)) }
-                    Button(onClick = { onApply(draft) }, enabled = candidate == null && (!draft.enabled || draft.mode != BackgroundMode.MANUAL || draft.samplePoints.size >= 12)) {
+                    Button(onClick = { onApply(draft) }, enabled = candidate == null && (!draft.enabled || draft.mode != BackgroundMode.MANUAL || draft.samplePoints.size >= 12), shape = MaterialTheme.shapes.small) {
                         Text(stringResource(Res.string.stack_bg_apply))
                     }
                 }
@@ -212,7 +212,7 @@ private fun SampleLoupe(bitmap: ImageBitmap, point: BackgroundSamplePoint, radiu
             }
             Row {
                 TextButton(onClick = onCancel, contentPadding = PaddingValues(horizontal = 6.dp)) { Text(stringResource(Res.string.cancel)) }
-                Button(onClick = onAdd, enabled = canAdd, contentPadding = PaddingValues(horizontal = 8.dp)) { Text(stringResource(Res.string.stack_dbe_add)) }
+                Button(onClick = onAdd, enabled = canAdd, contentPadding = PaddingValues(horizontal = 8.dp), shape = MaterialTheme.shapes.small) { Text(stringResource(Res.string.stack_dbe_add)) }
             }
         }
     }

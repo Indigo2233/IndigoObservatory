@@ -296,7 +296,8 @@ fun StarMapPage(
                                 actions.onHudInteraction()
                                 actions.onOpenPushTo?.invoke()
                             },
-                            modifier = Modifier.testTag("sky-open-push-to")
+                            modifier = Modifier.testTag("sky-open-push-to"),
+                            shape = MaterialTheme.shapes.small
                         ) {
                             Icon(Icons.Default.MyLocation, null, Modifier.size(16.dp))
                             Text(
@@ -399,7 +400,7 @@ fun StarMapPage(
                             OutlinedButton(onClick = {
                                 actions.onHudInteraction()
                                 actions.onReloadMap()
-                            }) {
+                            }, shape = MaterialTheme.shapes.small) {
                                 Text(stringResource(Res.string.reload_star_map))
                             }
                             if (actions.onUseTargetLibrary != null) {
@@ -689,13 +690,15 @@ private fun StarMapSensorAngleControls(
             enabled = state.angularControlsEnabled,
             onClick = { actions.onSensorAngleAdjust(-1.0) },
             contentPadding = PaddingValues(horizontal = 8.dp),
-            modifier = Modifier.defaultMinSize(minWidth = 0.dp)
+            modifier = Modifier.defaultMinSize(minWidth = 0.dp),
+            shape = MaterialTheme.shapes.small
         ) { Text("−1°") }
         OutlinedButton(
             enabled = state.angularControlsEnabled,
             onClick = { actions.onSensorAngleAdjust(1.0) },
             contentPadding = PaddingValues(horizontal = 8.dp),
-            modifier = Modifier.defaultMinSize(minWidth = 0.dp)
+            modifier = Modifier.defaultMinSize(minWidth = 0.dp),
+            shape = MaterialTheme.shapes.small
         ) { Text("+1°") }
     }
     Row(
@@ -764,7 +767,8 @@ private fun StarMapSensorAngleControls(
                 onClick = {
                     actions.onRotatorReversedChange(!state.calibrationReversed)
                 },
-                label = { Text(stringResource(Res.string.fov_rotator_reverse_mapping)) }
+                label = { Text(stringResource(Res.string.fov_rotator_reverse_mapping)) },
+                shape = MaterialTheme.shapes.small
             )
             TextButton(
                 enabled = state.angularControlsEnabled && state.canCalibrateRotator,
@@ -777,7 +781,8 @@ private fun StarMapSensorAngleControls(
         OutlinedButton(
             enabled = state.angularControlsEnabled && state.canMoveRotator && targetAngle != null,
             onClick = actions.onMoveRotatorToComposition,
-            modifier = Modifier.fillMaxWidth().testTag("star-map-rotate-composition")
+            modifier = Modifier.fillMaxWidth().testTag("star-map-rotate-composition"),
+            shape = MaterialTheme.shapes.small
         ) {
             Text(stringResource(Res.string.fov_rotate_to_composition))
         }
@@ -787,7 +792,8 @@ private fun StarMapSensorAngleControls(
         OutlinedButton(
             onClick = addMosaic,
             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-            modifier = Modifier.fillMaxWidth().testTag("star-map-add-mosaic")
+            modifier = Modifier.fillMaxWidth().testTag("star-map-add-mosaic"),
+            shape = MaterialTheme.shapes.small
         ) {
             Text(
                 stringResource(Res.string.sequence_add_from_star_map),

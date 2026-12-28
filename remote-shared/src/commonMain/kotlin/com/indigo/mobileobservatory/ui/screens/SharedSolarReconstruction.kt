@@ -173,7 +173,8 @@ fun SharedReconstructionSettingsCard(
                             }
                         },
                         label = { Text(stringResource(Res.string.solar_scan_banding_off)) },
-                        enabled = enabled
+                        enabled = enabled,
+                        shape = MaterialTheme.shapes.small
                     )
                     FilterChip(
                         selected = settings.scanCorrection.bandingAxis == SolarBandingAxis.AUTO,
@@ -187,7 +188,8 @@ fun SharedReconstructionSettingsCard(
                             }
                         },
                         label = { Text(stringResource(Res.string.solar_scan_banding_auto)) },
-                        enabled = enabled
+                        enabled = enabled,
+                        shape = MaterialTheme.shapes.small
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -203,7 +205,8 @@ fun SharedReconstructionSettingsCard(
                             }
                         },
                         label = { Text(stringResource(Res.string.solar_scan_banding_vertical)) },
-                        enabled = enabled
+                        enabled = enabled,
+                        shape = MaterialTheme.shapes.small
                     )
                     FilterChip(
                         selected = settings.scanCorrection.bandingAxis == SolarBandingAxis.HORIZONTAL,
@@ -217,7 +220,8 @@ fun SharedReconstructionSettingsCard(
                             }
                         },
                         label = { Text(stringResource(Res.string.solar_scan_banding_horizontal)) },
-                        enabled = enabled
+                        enabled = enabled,
+                        shape = MaterialTheme.shapes.small
                     )
                 }
                 if (settings.scanCorrection.bandingAxis != SolarBandingAxis.OFF) {

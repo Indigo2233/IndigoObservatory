@@ -110,7 +110,8 @@ fun SharedPolarWorkflowPage(
                             Button(
                                 onClick = banner.onStop,
                                 enabled = banner.stopEnabled,
-                                modifier = Modifier.testTag("polar-stop")
+                                modifier = Modifier.testTag("polar-stop"),
+                                shape = MaterialTheme.shapes.small
                             ) {
                                 Text(stringResource(Res.string.polar_workflow_stop))
                             }
@@ -125,7 +126,8 @@ fun SharedPolarWorkflowPage(
                             Button(
                                 onClick = retry.onRetrySolve,
                                 enabled = retry.actionsEnabled,
-                                modifier = Modifier.testTag("polar-retry-current")
+                                modifier = Modifier.testTag("polar-retry-current"),
+                                shape = MaterialTheme.shapes.small
                             ) {
                                 Text(stringResource(Res.string.polar_retry_solve))
                             }
@@ -133,7 +135,8 @@ fun SharedPolarWorkflowPage(
                                 OutlinedButton(
                                     onClick = retry.onRecapture,
                                     enabled = retry.actionsEnabled,
-                                    modifier = Modifier.testTag("polar-recapture-current")
+                                    modifier = Modifier.testTag("polar-recapture-current"),
+                                    shape = MaterialTheme.shapes.small
                                 ) {
                                     Text(stringResource(Res.string.polar_recapture_sample))
                                 }
@@ -188,7 +191,7 @@ fun SharedPolarWorkflowPage(
                     state.error?.let { error ->
                         Text(error.message, color = MaterialTheme.colorScheme.error)
                         if (error.openSettings) {
-                            OutlinedButton(onClick = error.onOpenSettings) {
+                            OutlinedButton(onClick = error.onOpenSettings, shape = MaterialTheme.shapes.small) {
                                 Text(stringResource(Res.string.open_app_settings))
                             }
                         }
@@ -205,7 +208,8 @@ fun SharedPolarWorkflowPage(
                                 Button(
                                     onClick = next.onClick,
                                     enabled = next.enabled,
-                                    modifier = Modifier.testTag("polar-next-point")
+                                    modifier = Modifier.testTag("polar-next-point"),
+                                    shape = MaterialTheme.shapes.small
                                 ) {
                                     Text(stringResource(Res.string.polar_next_point))
                                 }
@@ -215,7 +219,8 @@ fun SharedPolarWorkflowPage(
                                     OutlinedButton(
                                         onClick = stop.onClick,
                                         enabled = stop.enabled,
-                                        modifier = Modifier.testTag("polar-stop")
+                                        modifier = Modifier.testTag("polar-stop"),
+                                        shape = MaterialTheme.shapes.small
                                     ) {
                                         Text(stringResource(sharedPolarStopLabel(stop.label)))
                                     }
@@ -390,7 +395,8 @@ private fun SharedPolarPrimaryActionButton(action: PolarPrimaryActionUi, modifie
             if (action.requiresConfirmation) confirm = true else action.onClick()
         },
         enabled = action.enabled,
-        modifier = modifier
+        modifier = modifier,
+        shape = MaterialTheme.shapes.small
     ) {
         Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(6.dp))
@@ -406,7 +412,8 @@ private fun SharedPolarPrimaryActionButton(action: PolarPrimaryActionUi, modifie
                         confirm = false
                         action.onClick()
                     },
-                    enabled = action.enabled
+                    enabled = action.enabled,
+                    shape = MaterialTheme.shapes.small
                 ) {
                     Text(stringResource(Res.string.polar_start_auto))
                 }
@@ -547,7 +554,7 @@ private fun SharedPolarParameters(parameters: PolarParametersUi) {
             TextButton(onClick = parameters.axis.onMoveMount, enabled = parameters.axis.canMoveMount) {
                 Text(stringResource(Res.string.move_ra))
             }
-            OutlinedButton(onClick = parameters.axis.onStopMount, enabled = parameters.axis.mountBusy) {
+            OutlinedButton(onClick = parameters.axis.onStopMount, enabled = parameters.axis.mountBusy, shape = MaterialTheme.shapes.small) {
                 Text(stringResource(Res.string.stop))
             }
         }
@@ -645,7 +652,8 @@ private fun SharedPolarSamples(
             Button(
                 onClick = samples.onCalculate,
                 enabled = samples.calculateEnabled,
-                modifier = Modifier.testTag("polar-calculate")
+                modifier = Modifier.testTag("polar-calculate"),
+                shape = MaterialTheme.shapes.small
             ) {
                 Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
@@ -693,14 +701,16 @@ fun SharedPolarSampleCard(
                 OutlinedButton(
                     onClick = sample.onViewImage,
                     enabled = sample.available,
-                    modifier = Modifier.testTag("polar-view-${sample.index}")
+                    modifier = Modifier.testTag("polar-view-${sample.index}"),
+                    shape = MaterialTheme.shapes.small
                 ) {
                     Text(stringResource(Res.string.polar_view_sample))
                 }
                 Button(
                     onClick = sample.onSolve,
                     enabled = sample.available && sample.actionsEnabled && !sample.solving,
-                    modifier = Modifier.testTag("polar-retry-${sample.index}")
+                    modifier = Modifier.testTag("polar-retry-${sample.index}"),
+                    shape = MaterialTheme.shapes.small
                 ) {
                     Text(stringResource(Res.string.solve))
                 }
@@ -710,7 +720,8 @@ fun SharedPolarSampleCard(
                     OutlinedButton(
                         onClick = sample.onRecapture,
                         enabled = sample.actionsEnabled,
-                        modifier = Modifier.testTag("polar-recapture-${sample.index}")
+                        modifier = Modifier.testTag("polar-recapture-${sample.index}"),
+                        shape = MaterialTheme.shapes.small
                     ) {
                         Text(stringResource(Res.string.polar_recapture_sample))
                     }

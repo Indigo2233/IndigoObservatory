@@ -165,7 +165,8 @@ fun ObserverSiteDialog(
                 Button(
                     enabled = platform.supportsPhoneLocation && !phoneBusy && !mountBusy,
                     onClick = { locatePhone() },
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = MaterialTheme.shapes.small
                 ) {
                     Text(
                         stringResource(
@@ -259,7 +260,8 @@ fun ObserverSiteDialog(
                                 writeMountSiteAction?.invoke(site)
                                 status = mountSent
                             },
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = MaterialTheme.shapes.small
                         ) {
                             Text(stringResource(Res.string.mount_write_site))
                         }

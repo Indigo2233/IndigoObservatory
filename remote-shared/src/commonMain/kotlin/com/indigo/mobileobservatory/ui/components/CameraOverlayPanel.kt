@@ -19,6 +19,7 @@ import androidx.compose.ui.unit.sp
 import com.indigo.mobileobservatory.camera.Roi
 import org.jetbrains.compose.resources.stringResource
 import com.indigo.mobileobservatory.remote.shared.resources.*
+import com.indigo.mobileobservatory.ui.theme.ObservatoryTheme
 
 @Composable
 fun CameraOverlayPanel(
@@ -29,9 +30,11 @@ fun CameraOverlayPanel(
     modifier: Modifier = Modifier,
     compact: Boolean = false
 ) {
+    val onImage = ObservatoryTheme.colors.onImage
+    val roiAccent = ObservatoryTheme.colors.status.active
     Surface(
         modifier = modifier.width(120.dp),
-        color = Color(0x80000000),
+        color = ObservatoryTheme.colors.scrim,
         shape = RoundedCornerShape(6.dp)
     ) {
         Column(
@@ -39,7 +42,7 @@ fun CameraOverlayPanel(
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             val histogramLabel = stringResource(Res.string.panel_histogram)
-            if (!compact) Text(histogramLabel, color = Color(0xCCFFFFFF), fontSize = 8.sp)
+            if (!compact) Text(histogramLabel, color = onImage.copy(alpha = 0.85f), fontSize = 8.sp)
 
             histogram(
                 Modifier.fillMaxWidth()
@@ -48,7 +51,7 @@ fun CameraOverlayPanel(
             )
 
             val regionLabel = stringResource(Res.string.panel_section_roi)
-            if (!compact) Text(regionLabel, color = Color(0xCCFFFFFF), fontSize = 8.sp)
+            if (!compact) Text(regionLabel, color = onImage.copy(alpha = 0.85f), fontSize = 8.sp)
 
             Canvas(
                 modifier = Modifier
@@ -71,19 +74,19 @@ fun CameraOverlayPanel(
                 val ox = (size.width - mapW) / 2f
                 val oy = (size.height - mapH) / 2f
 
-                drawRect(Color(0x44FFFFFF), Offset(ox, oy), Size(mapW, mapH), style = Stroke(1f))
+                drawRect(onImage.copy(alpha = 0.30f), Offset(ox, oy), Size(mapW, mapH), style = Stroke(1f))
 
                 val rx = ox + roi.x.toFloat() / sensorWidth * mapW
                 val ry = oy + roi.y.toFloat() / sensorHeight * mapH
                 val rw = roi.width.toFloat() / sensorWidth * mapW
                 val rh = roi.height.toFloat() / sensorHeight * mapH
-                drawRect(Color(0x66FFD700), Offset(rx, ry), Size(rw, rh), style = Fill)
-                drawRect(Color(0xCCFFD700), Offset(rx, ry), Size(rw, rh), style = Stroke(1f))
+                drawRect(roiAccent.copy(alpha = 0.40f), Offset(rx, ry), Size(rw, rh), style = Fill)
+                drawRect(roiAccent.copy(alpha = 0.85f), Offset(rx, ry), Size(rw, rh), style = Stroke(1f))
             }
 
             Text(
                 "${roi.width}×${roi.height} @(${roi.x},${roi.y})",
-                color = Color(0xCCFFFFFF),
+                color = onImage.copy(alpha = 0.85f),
                 fontSize = 8.sp, lineHeight = 10.sp, maxLines = 2
             )
         }

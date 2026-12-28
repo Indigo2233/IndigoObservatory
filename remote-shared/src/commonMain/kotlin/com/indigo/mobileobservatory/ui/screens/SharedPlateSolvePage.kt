@@ -295,7 +295,8 @@ internal fun SharedPlateSolveSourceCard(source: PlateSolveSourceUi) {
                                 )
                             )
                         },
-                        modifier = Modifier.testTag("plate-source-current-frame")
+                        modifier = Modifier.testTag("plate-source-current-frame"),
+                        shape = MaterialTheme.shapes.small
                     )
                 }
                 FilterChip(
@@ -307,7 +308,8 @@ internal fun SharedPlateSolveSourceCard(source: PlateSolveSourceUi) {
                         Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
                     },
                     label = { Text(stringResource(Res.string.plate_image_library)) },
-                    modifier = Modifier.testTag("plate-choose-library")
+                    modifier = Modifier.testTag("plate-choose-library"),
+                    shape = MaterialTheme.shapes.small
                 )
                 if (source.supportsDeviceFile) {
                     FilterChip(
@@ -319,7 +321,8 @@ internal fun SharedPlateSolveSourceCard(source: PlateSolveSourceUi) {
                             Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                         },
                         label = { Text(stringResource(Res.string.plate_image_device)) },
-                        modifier = Modifier.testTag("plate-choose-device")
+                        modifier = Modifier.testTag("plate-choose-device"),
+                        shape = MaterialTheme.shapes.small
                     )
                 }
             }

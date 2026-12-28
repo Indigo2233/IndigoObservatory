@@ -664,7 +664,7 @@ private fun SequenceNodeEditorDialog(
             onDismissRequest = { confirmDiscard = false },
             title = { Text(if (chinese) "放弃修改？" else "Discard changes?") },
             confirmButton = {
-                Button(onClick = onDismiss) {
+                Button(onClick = onDismiss, shape = MaterialTheme.shapes.small) {
                     Text(if (chinese) "放弃" else "Discard")
                 }
             },
@@ -817,7 +817,8 @@ private fun EditorBar(
                         name = draftName
                         if (id != null) runtime.editSequence { setSequenceField(it, id, "Name", draftName) }
                         editingTitle = false
-                    }
+                    },
+                    shape = MaterialTheme.shapes.small
                 ) { Text(stringResource(Res.string.sequence_tree_apply)) }
             },
             dismissButton = {

@@ -703,7 +703,7 @@
     <string name="camera_preview_tools">Preview tools</string>
     <string name="lp750_help_button">About LP700</string>
     <string name="lp750_help_title">About LP700</string>
-    <string name="lp750_help_description">LP700 is a display color conversion for images captured through a 700 nm infrared long-pass filter. When enabled, the app applies a color matrix and preview white balance after demosaicing or RGB decoding. It changes only the current preview; the FITS file, calibration data, and scientific stack remain unchanged. Leave it off for ordinary visible-light images.</string>
+    <string name="lp750_help_description">Preview color conversion for 700 nm IR long-pass images. Only affects display without altering FITS or stack data. Keep off for visible light.</string>
     <string name="lp750_preview_mapping">LP700 preview mapping</string>
     <string name="plate_solve_current_frame">Solve current frame</string>
     <string name="tab_sequence">Sequence</string>
@@ -753,7 +753,7 @@
     <string name="ioptron_tcp_connection_hint">For iOptron, connect the phone to the mount hotspot and select iOptron. Default address: 10.10.100.254:8899.</string>
     <string name="synscan_app_address">Mount Wi-Fi address</string>
     <string name="udp_port">UDP port</string>
-    <string name="synscan_connection_hint">Connect the phone to the SynScan hotspot. Choose the mount mode before connecting. Default address: 192.168.4.1:11880.</string>
+    <string name="synscan_connection_hint">Join the SynScan hotspot, pick mount mode, then connect (default 192.168.4.1:11880).</string>
     <string name="synscan_mode_equatorial">Equatorial</string>
     <string name="synscan_mode_altaz">Alt-azimuth</string>
     <string name="scan">Scan</string>

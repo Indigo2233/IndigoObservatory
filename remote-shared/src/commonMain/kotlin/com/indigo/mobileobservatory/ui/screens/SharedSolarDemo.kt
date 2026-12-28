@@ -26,9 +26,10 @@ enum class SolarTab {
     HISTORY
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SharedSolarTabs(tab: SolarTab, visibleTabs: List<SolarTab>, locked: Boolean, selectTab: (SolarTab) -> Unit) {
-    TabRow(selectedTabIndex = visibleTabs.indexOf(tab).coerceAtLeast(0)) {
+    PrimaryTabRow(selectedTabIndex = visibleTabs.indexOf(tab).coerceAtLeast(0)) {
         visibleTabs.forEach { item ->
             Tab(
                 selected = tab == item,

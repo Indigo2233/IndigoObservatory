@@ -789,7 +789,8 @@ fun ObservatoryEquipmentSettingsPage(
                                             }
                                         },
                                         label = { Text(label) },
-                                        enabled = !saving
+                                        enabled = !saving,
+                                        shape = MaterialTheme.shapes.small
                                     )
                                 }
                             }
@@ -842,7 +843,8 @@ fun ObservatoryEquipmentSettingsPage(
                 Button(
                     onClick = save,
                     enabled = canSave && active.dirty,
-                    modifier = Modifier.fillMaxWidth().testTag("device-settings-save")
+                    modifier = Modifier.fillMaxWidth().testTag("device-settings-save"),
+                    shape = MaterialTheme.shapes.small
                 ) {
                     Text(
                         stringResource(

@@ -1166,7 +1166,8 @@ fun ArHorizonScannerScreen(
                                     selectedLabelColor = palette.selectedContent,
                                     selectedLeadingIconColor = palette.selectedContent
                                 ),
-                                modifier = Modifier.testTag("ar-horizon-finger-trace")
+                                modifier = Modifier.testTag("ar-horizon-finger-trace"),
+                                shape = MaterialTheme.shapes.small
                             )
 
                             if (phase == ArScannerPhase.SCANNING && sectorSnapshot.sampleCount > 0 && !inGhostZone) {
@@ -1174,7 +1175,8 @@ fun ArHorizonScannerScreen(
                                     onClick = {
                                         triggerFinalize(scan.frames?.sweep?.bestMatchedLoopDeg())
                                     },
-                                    modifier = Modifier.weight(1f)
+                                    modifier = Modifier.weight(1f),
+                                    shape = MaterialTheme.shapes.small
                                 ) {
                                     Text(
                                         text = stringResource(R.string.horizon_finish_scan),
@@ -1192,7 +1194,8 @@ fun ArHorizonScannerScreen(
                                 enabled = canScan,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .testTag("ar-horizon-start-scan")
+                                    .testTag("ar-horizon-start-scan"),
+                                shape = MaterialTheme.shapes.small
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.CameraAlt,
@@ -1220,7 +1223,8 @@ fun ArHorizonScannerScreen(
                                 ),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .testTag("ar-horizon-close-loop")
+                                    .testTag("ar-horizon-close-loop"),
+                                shape = MaterialTheme.shapes.small
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Check,
@@ -1297,7 +1301,8 @@ private fun CameraPermissionGate(
                         onClick = onRequestPermission,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .testTag("ar-horizon-grant-camera")
+                            .testTag("ar-horizon-grant-camera"),
+                        shape = MaterialTheme.shapes.small
                     ) {
                         Text(stringResource(R.string.horizon_grant_camera))
                     }
@@ -1767,7 +1772,8 @@ private fun ScannerReviewSheet(
                 OutlinedButton(
                     onClick = onRescan,
                     enabled = !saving,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.weight(1f),
+                    shape = MaterialTheme.shapes.small
                 ) {
                     Icon(
                         imageVector = Icons.Default.Refresh,
@@ -1782,7 +1788,8 @@ private fun ScannerReviewSheet(
                     enabled = !saving && points.isNotEmpty(),
                     modifier = Modifier
                         .weight(1.4f)
-                        .testTag("ar-horizon-save-activate")
+                        .testTag("ar-horizon-save-activate"),
+                    shape = MaterialTheme.shapes.small
                 ) {
                     if (saving) {
                         CircularProgressIndicator(

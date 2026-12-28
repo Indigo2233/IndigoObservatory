@@ -54,7 +54,7 @@ internal fun GuideDisplayOptions(prefs: GuideDisplayPreferences) {
         Text(stringResource(R.string.sse_guide_axes), style = MaterialTheme.typography.titleSmall)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             for (axis in ManualGuideAxes.entries) FilterChip(prefs.axes == axis, { prefs.selectAxes(axis) },
-                label = { Text(stringResource(if (axis == ManualGuideAxes.ALT_AZ) R.string.sse_guide_dob else R.string.sse_guide_eq)) })
+                label = { Text(stringResource(if (axis == ManualGuideAxes.ALT_AZ) R.string.sse_guide_dob else R.string.sse_guide_eq)) }, shape = MaterialTheme.shapes.small)
         }
         if (prefs.axes == ManualGuideAxes.EQUATORIAL) Text(stringResource(R.string.sse_eq_mount_hint),
             style = MaterialTheme.typography.bodySmall, color = pushSecondaryText)

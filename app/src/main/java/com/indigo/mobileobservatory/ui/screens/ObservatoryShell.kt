@@ -406,7 +406,9 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
                         } },
                         onDevice = { key -> if (key == "guide") open(ObservatoryDestination.GUIDE) else quickDevice = key })
                 }
-                ObservatorySequenceSummary(viewModel, navigation.current, open)
+                if (navigation.workspace != ObservatoryWorkspace.CAPTURE || navigation.current != null) {
+                    ObservatorySequenceSummary(viewModel, navigation.current, open)
+                }
                 SolarScanSummary(viewModel, solarScanViewModel, navigation.current, open)
                 if (navigation.workspace != ObservatoryWorkspace.CAPTURE || navigation.current != null) {
                     VirtualObservationBar(viewModel)

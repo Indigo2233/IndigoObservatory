@@ -22,7 +22,7 @@ fun DemosaicSelector(selected: DemosaicAlgorithm, enabled: Boolean,
     LaunchedEffect(enabled) { if (!enabled) expanded = false }
     Box {
         OutlinedButton(onClick = { expanded = true }, enabled = enabled,
-            modifier = Modifier.fillMaxWidth().testTag("stack-debayer-selector")) {
+            modifier = Modifier.fillMaxWidth().testTag("stack-debayer-selector"), shape = MaterialTheme.shapes.small) {
             val label = if (selected == DemosaicAlgorithm.BILINEAR) stringResource(Res.string.stack_debayer_bilinear) else selected.name
             Text(stringResource(Res.string.stack_debayer_summary, label), Modifier.weight(1f))
             Icon(Icons.Default.ArrowDropDown, contentDescription = null)

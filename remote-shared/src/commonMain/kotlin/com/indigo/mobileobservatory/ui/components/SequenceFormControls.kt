@@ -82,7 +82,7 @@ internal fun SequenceEditorDialog(
                     .widthIn(max = 560.dp)
                     .fillMaxWidth()
                     .heightIn(max = 720.dp),
-                shape = RoundedCornerShape(20.dp),
+                shape = RoundedCornerShape(10.dp),
                 tonalElevation = 8.dp,
                 shadowElevation = 10.dp
             ) {
@@ -135,7 +135,7 @@ internal fun SequenceEditorDialog(
                     ) {
                         Spacer(Modifier.weight(1f))
                         TextButton(onClick = onDismissRequest) { Text(dismissText) }
-                        Button(onClick = onConfirm, enabled = confirmEnabled) { Text(confirmText) }
+                        Button(onClick = onConfirm, enabled = confirmEnabled, shape = MaterialTheme.shapes.small) { Text(confirmText) }
                     }
                 }
             }
@@ -327,7 +327,8 @@ internal fun SequenceToggleChip(
                 overflow = TextOverflow.Ellipsis
             )
         },
-        modifier = if (testTag != null) modifier.testTag(testTag) else modifier
+        modifier = if (testTag != null) modifier.testTag(testTag) else modifier,
+        shape = MaterialTheme.shapes.small
     )
 }
 
@@ -482,7 +483,7 @@ internal fun SequenceFormCard(
 ) {
     Surface(
         modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
+        shape = RoundedCornerShape(8.dp),
         color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f))
     ) {

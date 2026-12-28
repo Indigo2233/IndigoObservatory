@@ -105,7 +105,7 @@ private fun RemoteMediaEditorUnsupported(
                 color = Color(0xFFFF8A80),
                 style = MaterialTheme.typography.bodyMedium
             )
-            OutlinedButton(onClick = onBack) {
+            OutlinedButton(onClick = onBack, shape = MaterialTheme.shapes.small) {
                 Text(stringResource(R.string.back))
             }
         }
@@ -250,10 +250,10 @@ private fun RemoteMediaEditorDownload(
                     Button(onClick = {
                         error = null
                         attempt++
-                    }) {
+                    }, shape = MaterialTheme.shapes.small) {
                         Text(stringResource(R.string.retry))
                     }
-                    OutlinedButton(onClick = { releaseAndClose(notify = true) }) {
+                    OutlinedButton(onClick = { releaseAndClose(notify = true) }, shape = MaterialTheme.shapes.small) {
                         Text(stringResource(R.string.back))
                     }
                 }
@@ -279,7 +279,7 @@ private fun RemoteMediaEditorDownload(
                 } else {
                     LinearProgressIndicator(Modifier.fillMaxWidth())
                 }
-                OutlinedButton(onClick = { releaseAndClose(notify = true) }) {
+                OutlinedButton(onClick = { releaseAndClose(notify = true) }, shape = MaterialTheme.shapes.small) {
                     Text(stringResource(R.string.cancel))
                 }
             }

@@ -25,7 +25,7 @@ fun SharedSerCfaSelector(selected: String, enabled: Boolean,
     }
     Box {
         OutlinedButton(onClick = { expanded = true }, enabled = enabled,
-            modifier = Modifier.fillMaxWidth().testTag("stack-cfa-selector")) {
+            modifier = Modifier.fillMaxWidth().testTag("stack-cfa-selector"), shape = MaterialTheme.shapes.small) {
             Text(stringResource(Res.string.stack_cfa_summary, display(selected)), Modifier.weight(1f))
             Icon(Icons.Default.ArrowDropDown, contentDescription = null)
         }

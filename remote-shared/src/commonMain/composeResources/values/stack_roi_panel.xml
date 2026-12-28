@@ -8,7 +8,7 @@
     <string name="stack_roi_changed">Settings changed. Review the range and try again.</string>
     <string name="stack_roi_current">Input %1$d×%2$d → stack %3$d×%4$d</string>
     <string name="stack_roi_estimated_max">Suggested app heap: %1$d MiB</string>
-    <string name="stack_roi_explanation">Set Bin or crop the region to fit the app heap and available system memory. The app reserves heap space for garbage collection and system memory for other apps. The binned image supports up to 16.78 MP and each incoming raw frame up to 96 MiB.</string>
+    <string name="stack_roi_explanation">Higher bin or smaller ROI lowers memory use (max 16.78 MP, 96 MiB per raw frame).</string>
     <string name="stack_roi_failed">Could not apply the capture range. Check the camera connection and try again.</string>
     <string name="stack_roi_fits">Current dimensions fit the budget</string>
     <string name="stack_roi_frame_hint">Solid: current ROI · Dashed: suggested maximum. Tap to move.</string>

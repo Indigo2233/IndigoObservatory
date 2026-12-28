@@ -130,7 +130,7 @@ fun GuidePreviewFrame(width: Int?, height: Int?, status: String, modifier: Modif
         if (width != null && height != null) {
             IconButton(onClick = { extraTurns = (extraTurns + 1) % 4 },
                 modifier = Modifier.align(Alignment.BottomEnd).padding(4.dp)
-                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .84f), CircleShape)
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = .84f), MaterialTheme.shapes.small)
                     .testTag("guide-rotate-preview").semantics { stateDescription = "${turns * 90}°" }) {
                 Icon(Icons.Default.RotateRight, stringResource(Res.string.gw_rotate_preview),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant)

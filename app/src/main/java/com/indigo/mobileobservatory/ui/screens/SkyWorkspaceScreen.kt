@@ -306,7 +306,7 @@ internal fun SkyWorkspaceScreen(viewModel: CameraViewModel, selectedTarget: Star
                 if (canGoto || hasProgress) {
                     FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (canGoto) {
-                            OutlinedButton(onClick = { pendingGoto = selectedTarget }, enabled = !mountBusy) {
+                            OutlinedButton(onClick = { pendingGoto = selectedTarget }, enabled = !mountBusy, shape = MaterialTheme.shapes.small) {
                                 Text(stringResource(R.string.goto_label))
                             }
                         }
@@ -346,7 +346,8 @@ internal fun SkyWorkspaceScreen(viewModel: CameraViewModel, selectedTarget: Star
                             viewModel.addSequenceSkyTarget(importName, importRa, importDec)
                             pendingSequenceImport = null
                         },
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = MaterialTheme.shapes.small
                     ) {
                         Text(stringResource(R.string.sequence_add_target))
                     }
@@ -356,7 +357,8 @@ internal fun SkyWorkspaceScreen(viewModel: CameraViewModel, selectedTarget: Star
                                 viewModel.replaceSequenceSkyTarget(targetId, importName, importRa, importDec)
                                 pendingSequenceImport = null
                             },
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = MaterialTheme.shapes.small
                         ) {
                             Text(targetLabel)
                         }
@@ -475,7 +477,7 @@ private fun NativeSkyToolbar(
                     Icon(Icons.Default.MyLocation, stringResource(R.string.sse_find_with_scope))
                 }
             } else {
-                Button(onClick = onPush, modifier = action, contentPadding = PaddingValues(horizontal = 14.dp)) {
+                Button(onClick = onPush, modifier = action, contentPadding = PaddingValues(horizontal = 14.dp), shape = MaterialTheme.shapes.small) {
                     Icon(Icons.Default.MyLocation, null, Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(stringResource(R.string.push_to_title), maxLines = 1)
@@ -528,7 +530,7 @@ private fun NativeSkyToolbar(
                         )
                     }
                     if (onReload != null) {
-                        Divider()
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.reload_star_map)) },
                             leadingIcon = { Icon(Icons.Default.Refresh, null) },

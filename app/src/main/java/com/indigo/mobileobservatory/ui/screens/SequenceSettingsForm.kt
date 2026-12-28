@@ -124,7 +124,7 @@ internal fun SettingsDraftEditor(
                             Text(field.label, style = MaterialTheme.typography.titleSmall)
                             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 field.choices.forEach { (key, label) -> FilterChip(selected = value == key,
-                                    onClick = { model.edit(field.key, key) }, label = { Text(label) }, enabled = !saving) }
+                                    onClick = { model.edit(field.key, key) }, label = { Text(label) }, enabled = !saving, shape = MaterialTheme.shapes.small) }
                             }
                         }
                         else -> OutlinedTextField(value = value, onValueChange = { model.edit(field.key, it) },
@@ -140,7 +140,7 @@ internal fun SettingsDraftEditor(
                 if (error != null) Text(if (error == "device_changed") stringResource(R.string.wf_edit_device_changed) else error.orEmpty(), color = MaterialTheme.colorScheme.error)
                 if (saved) Text(stringResource(R.string.wf_edit_saved), color = MaterialTheme.colorScheme.primary)
                 Button(onClick = save, enabled = sameDevice && invalid.isEmpty() && !saving && active.dirty,
-                    modifier = Modifier.fillMaxWidth().testTag("device-settings-save")) {
+                    modifier = Modifier.fillMaxWidth().testTag("device-settings-save"), shape = MaterialTheme.shapes.small) {
                     Text(stringResource(if (saving) R.string.wf_edit_saving else R.string.device_settings_apply))
                 }
                 extraControls(sameDevice && !saving)

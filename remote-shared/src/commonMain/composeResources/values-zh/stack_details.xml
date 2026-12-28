@@ -53,7 +53,7 @@
     <string name="stack_cal_fits_wrong_type">这组文件中混入了其他类型。请只选择%1$s。</string>
     <string name="stack_cal_flat">FLAT · 平场</string>
     <string name="stack_cal_flat_prepare">保持滤镜、相机角度与对焦不变，用平场板或均匀照明的白布覆盖镜口。</string>
-    <string name="stack_cal_flat_settings">关闭自动曝光，保持增益、偏置、ROI 和合并不变。调曝光使直方图位于约 30–60%，避免过曝。有 BIAS 时建议先选好它。</string>
+    <string name="stack_cal_flat_settings">关闭自动曝光，保持增益、偏置、ROI 和合并一致，直方图调至 30–60%。</string>
     <string name="stack_cal_frames">帧</string>
     <string name="stack_cal_from_recording">从我的录像制作</string>
     <string name="stack_cal_go_camera">设为 SER 并去拍摄</string>

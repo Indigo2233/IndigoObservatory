@@ -460,7 +460,7 @@ fun ObservatoryMediaDetailScreen(
                         modifier = Modifier.weight(1f).fillMaxHeight().testTag("media-detail-preview-pane"),
                         color = Color.Black,
                         contentColor = ObservatoryTheme.colors.onImage,
-                        shape = RoundedCornerShape(12.dp)
+                        shape = RoundedCornerShape(8.dp)
                     ) {
                         previewContent(Modifier.fillMaxSize())
                     }
@@ -506,7 +506,7 @@ fun ObservatoryMediaDetailScreen(
                         },
                         color = Color.Black,
                         contentColor = ObservatoryTheme.colors.onImage,
-                        shape = RoundedCornerShape(12.dp)
+                        shape = RoundedCornerShape(8.dp)
                     ) {
                         Column(
                             modifier = if (bounded && ui.readAllowed) {
@@ -956,7 +956,8 @@ private fun MediaDetailLp700Control(
                 actions.onChangeSettings(ui.edit.settings.copy(lp700 = !ui.edit.settings.lp700))
             },
             label = { Text("LP700", fontSize = 11.sp) },
-            modifier = Modifier.padding(horizontal = 2.dp)
+            modifier = Modifier.padding(horizontal = 2.dp),
+            shape = MaterialTheme.shapes.small
         )
         IconButton(onClick = onLp750Help) {
             Icon(
@@ -1036,7 +1037,7 @@ private fun MediaDetailDeleteButton(
             Icon(
                 Icons.Default.Delete,
                 stringResource(Res.string.observatory_media_move_trash),
-                tint = Color(0xFFFF6B6B)
+                tint = MaterialTheme.colorScheme.error
             )
         }
     }
@@ -1251,7 +1252,7 @@ private fun MediaDetailLandscapePanel(
         modifier = Modifier.width(panelWidth).fillMaxHeight().testTag("media-detail-control-panel"),
         color = MaterialTheme.colorScheme.surfaceVariant,
         contentColor = ObservatoryTheme.colors.onImage,
-        shape = RoundedCornerShape(12.dp)
+        shape = RoundedCornerShape(8.dp)
     ) {
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
             MediaDetailToolbar(
@@ -1455,7 +1456,7 @@ private fun MediaDetailPreview(
             onStep = {},
             modifier = previewModifier,
             placeholder = {
-                Button(onClick = actions::onExternalPlay) {
+                Button(onClick = actions::onExternalPlay, shape = MaterialTheme.shapes.small) {
                     Text(stringResource(Res.string.media_parity_play))
                 }
             },
@@ -1554,19 +1555,22 @@ private fun MediaDetailEditPanel(
                 onClick = { actions.onExport(MediaImageExportFormat.JPG) },
                 enabled = !edit.exporting && edit.inlineAvailable,
                 contentPadding = exportPadding,
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f),
+                shape = MaterialTheme.shapes.small
             ) { Text(stringResource(Res.string.media_detail_save_jpg)) }
             OutlinedButton(
                 onClick = { actions.onExport(MediaImageExportFormat.PNG) },
                 enabled = !edit.exporting && edit.inlineAvailable,
                 contentPadding = exportPadding,
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f),
+                shape = MaterialTheme.shapes.small
             ) { Text(stringResource(Res.string.media_detail_save_png)) }
             Button(
                 onClick = { actions.onExport(MediaImageExportFormat.FIT) },
                 enabled = !edit.exporting && edit.inlineAvailable,
                 contentPadding = exportPadding,
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f),
+                shape = MaterialTheme.shapes.small
             ) { Text(stringResource(Res.string.media_detail_save_fit)) }
         }
         if (edit.exporting || edit.preparing) {
@@ -1607,7 +1611,8 @@ private fun MediaDetailEditPanel(
                 )
                 OutlinedButton(
                     onClick = onViewLinearSource,
-                    enabled = !edit.exporting
+                    enabled = !edit.exporting,
+                    shape = MaterialTheme.shapes.small
                 ) { Text(stringResource(Res.string.media_detail_linear_source)) }
             }
             Row(
@@ -1640,7 +1645,8 @@ private fun MediaDetailEditPanel(
                                 actions.onChangeSettings(edit.settings.copy(lp700 = !edit.settings.lp700))
                             },
                             enabled = !edit.exporting && edit.inlineAvailable,
-                            label = { Text("LP700") }
+                            label = { Text("LP700") },
+                            shape = MaterialTheme.shapes.small
                         )
                         TextButton(
                             enabled = !edit.exporting && edit.inlineAvailable,
@@ -1665,7 +1671,8 @@ private fun MediaDetailEditPanel(
                                 actions.onChangeSettings(edit.settings.copy(lp700 = !edit.settings.lp700))
                             },
                             enabled = !edit.exporting && edit.inlineAvailable,
-                            label = { Text("LP700") }
+                            label = { Text("LP700") },
+                            shape = MaterialTheme.shapes.small
                         )
                         TextButton(
                             enabled = !edit.exporting && edit.inlineAvailable,

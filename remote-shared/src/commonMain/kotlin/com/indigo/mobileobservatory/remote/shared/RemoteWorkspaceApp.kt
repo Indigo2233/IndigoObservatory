@@ -238,8 +238,9 @@ private fun RemoteWorkspaceContent(
                         val sequence = session.sequence
                         val sequenceRunning = sequence.phase.equals("running", true) ||
                             sequence.phase.equals("paused", true)
+                        val onCaptureRoot = stack.workspace == ObservatoryWorkspace.CAPTURE && stack.current == null
                         if (session.canControl && session.capabilities.sequence &&
-                            stack.current != ObservatoryDestination.SEQUENCE && sequenceRunning
+                            stack.current != ObservatoryDestination.SEQUENCE && !onCaptureRoot && sequenceRunning
                         ) {
                             val paused = sequence.phase.equals("paused", true)
                             SequenceProgressStrip(
@@ -248,9 +249,9 @@ private fun RemoteWorkspaceContent(
                                 },
                                 detail = sequenceFrameProgress(sequence.framesDone, sequence.plannedFrames),
                                 paused = paused,
-                                canResume = !sequence.requiresSkip,
+                                canResume = !sequence.requiresSkip && !sequence.applying,
                                 onOpen = navigation::openSequence,
-                                onPause = actions.tasks::pauseSequence,
+                                onPause = { if (!sequence.applying) actions.tasks.pauseSequence() },
                                 onResume = actions.tasks::resumeSequence,
                                 onStop = actions.tasks::stopSequence
                             )

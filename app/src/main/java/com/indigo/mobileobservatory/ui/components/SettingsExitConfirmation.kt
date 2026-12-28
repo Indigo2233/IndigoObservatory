@@ -1,6 +1,7 @@
 package com.indigo.mobileobservatory.ui.components
 
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -59,7 +60,7 @@ fun SettingsExitConfirmation(state: SettingsExitState) {
             title = { Text(stringResource(R.string.wf_edit_unsaved_title)) },
             text = { Column {
                 Text(stringResource(R.string.wf_edit_unsaved_message))
-                state.safetyAction?.let { (label, stop) -> Button(onClick = stop) { Text(label) } }
+                state.safetyAction?.let { (label, stop) -> Button(onClick = stop, shape = MaterialTheme.shapes.small) { Text(label) } }
             } },
             confirmButton = {
                 TextButton(onClick = { state.awaitingSave = true; state.save() }, enabled = state.canSave && !state.saving) {

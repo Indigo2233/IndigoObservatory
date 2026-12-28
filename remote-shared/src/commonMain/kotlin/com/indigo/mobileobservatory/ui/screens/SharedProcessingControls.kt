@@ -25,15 +25,15 @@ fun SharedProcessingControls(
     commitOnRelease: Boolean = false
 ) {
     var advanced by rememberSaveable { mutableStateOf(false) }
-    Divider()
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
     Text(stringResource(Res.string.stack_compare), style = MaterialTheme.typography.titleMedium)
     FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         ProcessingPreset.values().forEach { preset -> FilterChip(selected = p.preset == preset,
             onClick = { onPreset(preset) }, label = { Text(stringResource(when (preset) {
                 ProcessingPreset.RAW -> Res.string.stack_raw; ProcessingPreset.NATURAL -> Res.string.stack_natural; ProcessingPreset.INTENSE -> Res.string.stack_intense
-            })) }) }
+            })) }, shape = MaterialTheme.shapes.small) }
     }
-    OutlinedButton(onClick = onAutoStretch, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+    OutlinedButton(onClick = onAutoStretch, enabled = !busy, modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.small) {
         Text(stringResource(Res.string.stack_auto_stretch))
     }
     Text(stringResource(Res.string.stack_auto_stretch_hint), style = MaterialTheme.typography.bodySmall)
@@ -41,7 +41,7 @@ fun SharedProcessingControls(
         StackSlider(commitOnRelease, Res.string.stack_brightness, p.brightness, .05..8.0) { update(p.copy(brightness = it)) }
     if (p.preset != ProcessingPreset.RAW && p.whiteBalanceEnabled)
         SwitchLine(Res.string.stack_auto_wb, p.autoWhiteBalance) { update(p.copy(autoWhiteBalance = it)) }
-    if (p.preset != ProcessingPreset.RAW) OutlinedButton(onClick = onBackground, modifier = Modifier.fillMaxWidth()) {
+    if (p.preset != ProcessingPreset.RAW) OutlinedButton(onClick = onBackground, modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.small) {
         Text(stringResource(Res.string.stack_bg_entry, backgroundModeLabel(p.background)))
     }
     Text(stringResource(Res.string.stack_processing_reset_note), style = MaterialTheme.typography.bodySmall)
@@ -67,7 +67,7 @@ fun SharedProcessingControls(
         SwitchLine(Res.string.stack_saturation_enabled, p.saturationEnabled) { update(p.copy(saturationEnabled = it)) }
         if (p.saturationEnabled) StackSlider(commitOnRelease, Res.string.stack_saturation, p.saturation, 0.0..2.0) { update(p.copy(saturation = it)) }
     }
-    OutlinedButton(onClick = onReset, modifier = Modifier.fillMaxWidth()) { Text(stringResource(Res.string.stack_reset_recipe)) }
+    OutlinedButton(onClick = onReset, modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.small) { Text(stringResource(Res.string.stack_reset_recipe)) }
 }
 
 @Composable

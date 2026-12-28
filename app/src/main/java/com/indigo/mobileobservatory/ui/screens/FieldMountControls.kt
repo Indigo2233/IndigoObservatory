@@ -69,7 +69,7 @@ internal fun FieldMountControls(viewModel: CameraViewModel, target: StarMapTarge
                 Text(stringResource(R.string.field_mount_equipment_busy), style = MaterialTheme.typography.bodySmall)
             } else {
                 if (canCheck) OutlinedButton(onClick = { pending = FieldMountConfirmation(FieldMountAction.CHECK_POINTING, reference) }, enabled = ready,
-                    modifier = Modifier.testTag("field-mount-check")) { Text(stringResource(R.string.field_mount_verify)) }
+                    modifier = Modifier.testTag("field-mount-check"), shape = MaterialTheme.shapes.small) { Text(stringResource(R.string.field_mount_verify)) }
                 TextButton(onClick = { pending = FieldMountConfirmation(FieldMountAction.OFFSET_CENTER, reference) }, enabled = ready,
                     modifier = Modifier.testTag("field-mount-center")) { Text(stringResource(R.string.field_mount_center)) }
             }
@@ -121,7 +121,7 @@ internal fun FieldMountControls(viewModel: CameraViewModel, target: StarMapTarge
             viewModel.startPrecisionGoto(name = target.name, raHours = now.raHours, decDeg = now.decDeg, frame = "JNOW",
                 fieldRequest = FieldMountRequest(action, revision, initialized,
                     movingTarget = target.solarBody?.let { FieldMountMovingTarget(it, requireNotNull(site)) }), fieldReference = shown)
-        }) { Text(stringResource(label)) } },
+        }, shape = MaterialTheme.shapes.small) { Text(stringResource(label)) } },
         dismissButton = { TextButton(onClick = { pending = null }) { Text(stringResource(R.string.cancel)) } })
 }
 

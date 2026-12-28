@@ -516,6 +516,7 @@ data class RemoteSequenceTelemetry(
     val locked: Boolean = false,
     val requiresSkip: Boolean = false,
     val title: String? = null,
+    val planTitle: String? = null,
     val raHours: Double? = null,
     val decDegrees: Double? = null,
     val exposureSeconds: Double? = null,

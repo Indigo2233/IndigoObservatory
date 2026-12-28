@@ -41,14 +41,14 @@ internal fun MountConnectionSettings(
         listOf("TCP" to "TCP", "USB_SERIAL" to "USB", "BLUETOOTH" to stringResource(Res.string.bluetooth),
             "SYNSCAN_WIFI" to "SynScan Wi‑Fi").forEach { (type, label) ->
             FilterChip(selected = setup.transport == type, label = { Text(label) },
-                onClick = { actions.setMountTransport(type) }, enabled = enabled && draft == null)
+                onClick = { actions.setMountTransport(type) }, enabled = enabled && draft == null, shape = MaterialTheme.shapes.small)
         }
     }
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         listOf("AUTO" to stringResource(Res.string.protocol_auto), "LX200_ONSTEP" to "LX200 / OnStep",
             "IOPTRON" to "iOptron", "SKYWATCHER" to "Sky-Watcher").forEach { (type, label) ->
             FilterChip(selected = setup.protocol == type, label = { Text(label) },
-                onClick = { actions.setMountProtocol(type) }, enabled = enabled)
+                onClick = { actions.setMountProtocol(type) }, enabled = enabled, shape = MaterialTheme.shapes.small)
         }
     }
     when (setup.transport) {
@@ -74,16 +74,16 @@ internal fun MountConnectionSettings(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(selected = setup.skyWatcherMode == "EQUATORIAL", enabled = enabled,
                     onClick = { actions.setSkyWatcherMode("EQUATORIAL") },
-                    label = { Text(stringResource(Res.string.synscan_mode_equatorial)) })
+                    label = { Text(stringResource(Res.string.synscan_mode_equatorial)) }, shape = MaterialTheme.shapes.small)
                 FilterChip(selected = setup.skyWatcherMode == "ALTAZ", enabled = enabled,
                     onClick = { actions.setSkyWatcherMode("ALTAZ") },
-                    label = { Text(stringResource(Res.string.synscan_mode_altaz)) })
+                    label = { Text(stringResource(Res.string.synscan_mode_altaz)) }, shape = MaterialTheme.shapes.small)
             }
         }
         "USB_SERIAL" -> {
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                FilledTonalButton(onClick = actions::scanMount, enabled = enabled && setup.canScan) {
+                FilledTonalButton(onClick = actions::scanMount, enabled = enabled && setup.canScan, shape = MaterialTheme.shapes.small) {
                     Icon(Icons.Default.Refresh, contentDescription = null)
                     Text(stringResource(Res.string.scan))
                 }
@@ -98,18 +98,18 @@ internal fun MountConnectionSettings(
                 color = MaterialTheme.colorScheme.outline)
             setup.usbDevices.forEach { device ->
                 FilterChip(selected = setup.usbDeviceId == device.deviceId, enabled = enabled,
-                    onClick = { actions.setMountUsbDevice(device.deviceId) }, label = { Text(device.label) })
+                    onClick = { actions.setMountUsbDevice(device.deviceId) }, label = { Text(device.label) }, shape = MaterialTheme.shapes.small)
             }
         }
         "BLUETOOTH" -> {
-            FilledTonalButton(onClick = actions::scanMountBluetooth, enabled = enabled && setup.canScan) {
+            FilledTonalButton(onClick = actions::scanMountBluetooth, enabled = enabled && setup.canScan, shape = MaterialTheme.shapes.small) {
                 Icon(Icons.Default.Refresh, contentDescription = null)
                 Text(stringResource(Res.string.paired_devices))
             }
             if (setup.bluetoothPermissionDenied) {
                 Text(stringResource(if (setup.bluetoothNeedsSettings) Res.string.nearby_devices_permission_denied_forever
                     else Res.string.nearby_devices_permission_required), color = MaterialTheme.colorScheme.error)
-                if (setup.bluetoothNeedsSettings) OutlinedButton(onClick = actions::openMountPermissionSettings) {
+                if (setup.bluetoothNeedsSettings) OutlinedButton(onClick = actions::openMountPermissionSettings, shape = MaterialTheme.shapes.small) {
                     Text(stringResource(Res.string.open_app_settings))
                 }
             }
@@ -117,7 +117,7 @@ internal fun MountConnectionSettings(
                 color = MaterialTheme.colorScheme.outline)
             setup.bluetoothDevices.forEach { device ->
                 FilterChip(selected = setup.bluetoothAddress == device.address, enabled = enabled,
-                    onClick = { actions.setMountBluetoothDevice(device.address) }, label = { Text(device.label) })
+                    onClick = { actions.setMountBluetoothDevice(device.address) }, label = { Text(device.label) }, shape = MaterialTheme.shapes.small)
             }
         }
     }
@@ -125,7 +125,7 @@ internal fun MountConnectionSettings(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilledTonalButton(onClick = { actions.editMountEndpoint(draft) }, enabled = enabled &&
                 draft.host?.isBlank() != true && (draft.port == null || (draft.port.toIntOrNull() ?: 0) in 1..65535) &&
-                (draft.baudRate == null || (draft.baudRate.toIntOrNull() ?: 0) > 0)) {
+                (draft.baudRate == null || (draft.baudRate.toIntOrNull() ?: 0) > 0), shape = MaterialTheme.shapes.small) {
                 Text(stringResource(Res.string.observatory_apply))
             }
             TextButton(onClick = onDiscard, enabled = enabled) { Text(stringResource(Res.string.cancel)) }

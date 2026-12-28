@@ -95,7 +95,7 @@ internal fun AppImagePicker(
                     else -> LazyColumn(Modifier.fillMaxWidth().heightIn(max = 340.dp).testTag("plate-image-list"), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(matches, key = { it.file.absolutePath }) { entry ->
                             OutlinedButton(onClick = { selected(entry.file) },
-                                modifier = Modifier.fillMaxWidth()) {
+                                modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.small) {
                                 Column(Modifier.fillMaxWidth()) {
                                     Text(entry.name, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
                                     Text("${entry.format} · ${DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(entry.file.lastModified()))}",

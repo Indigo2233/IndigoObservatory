@@ -372,7 +372,8 @@ fun SimpleEditor(
                             if (currentTarget.enabled) Res.string.sequence_enabled else Res.string.sequence_disabled
                         )
                     )
-                }
+                },
+                shape = MaterialTheme.shapes.small
             )
         }
     }
@@ -442,7 +443,8 @@ fun SimpleEditor(
                                 )
                             }
                             editingMultiTargetIndex = null
-                        }
+                        },
+                        shape = MaterialTheme.shapes.small
                     ) { Text(stringResource(Res.string.sequence_save)) }
                 },
                 dismissButton = {
@@ -780,7 +782,8 @@ private fun SimpleTargetDialog(
                     )
                 },
                 enabled = enabled && edited.targets.isEmpty(),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth(),
+                shape = MaterialTheme.shapes.small
             ) {
                 Text(stringResource(Res.string.sequence_from_star_map, skyTarget.name))
             }

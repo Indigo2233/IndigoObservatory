@@ -85,7 +85,7 @@ fun SharedCalibrationPanel(
                     )
                     if (state.locked) {
                         Text(stringResource(Res.string.stack_cal_locked), style = MaterialTheme.typography.bodySmall)
-                        if (onReset != null) OutlinedButton(onClick = { resetConfirmation = true }, enabled = !state.busy && !taskBusy) {
+                        if (onReset != null) OutlinedButton(onClick = { resetConfirmation = true }, enabled = !state.busy && !taskBusy, shape = MaterialTheme.shapes.small) {
                             Text(stringResource(Res.string.stack_cal_reset))
                         }
                     }
@@ -99,7 +99,7 @@ fun SharedCalibrationPanel(
                                     if (fitsChoices && state.initialized && !state.locked && !state.busy) selectionMenu = category.name
                                     else { onType(category); guideStep = -1; clearMessage() }
                                 },
-                                    modifier = Modifier.weight(1f)) {
+                                    modifier = Modifier.weight(1f), shape = MaterialTheme.shapes.small) {
                                     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                         Text(calibrationTypeLabel(category), style = MaterialTheme.typography.titleSmall)
                                         val label = when {
@@ -175,7 +175,7 @@ fun SharedCalibrationPanel(
                             OutlinedButton(onClick = {
                                 onCamera(type)
                             },
-                                enabled = !recording && !state.locked && !state.busy, modifier = Modifier.fillMaxWidth()) {
+                                enabled = !recording && !state.locked && !state.busy, modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.small) {
                                 Text(stringResource(if (fitsChoices) Res.string.stack_cal_go_fits_camera else Res.string.stack_cal_go_camera))
                             }
                             TextButton(onClick = {
@@ -187,17 +187,17 @@ fun SharedCalibrationPanel(
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (guideStep > 0) TextButton(onClick = { guideStep-- }) { Text(stringResource(Res.string.stack_cal_previous)) }
-                            if (guideStep < 2) Button(onClick = { guideStep++ }) { Text(stringResource(Res.string.stack_cal_next)) }
+                            if (guideStep < 2) Button(onClick = { guideStep++ }, shape = MaterialTheme.shapes.small) { Text(stringResource(Res.string.stack_cal_next)) }
                         }
                     } else {
-                        OutlinedButton(onClick = { guideStep = 0 }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(Res.string.stack_cal_guide)) }
+                        OutlinedButton(onClick = { guideStep = 0 }, modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.small) { Text(stringResource(Res.string.stack_cal_guide)) }
                         TextButton(onClick = { chooseStored(type, null); if (fitsChoices) onType(null) }, enabled = !state.locked && !state.busy) {
                             Text(stringResource(Res.string.stack_cal_use_none))
                         }
                         state.masters.filter { it.type == type }.forEach { master ->
                             val selected = state.selectedIds[type] == master.id
                             OutlinedButton(onClick = { chooseStored(type, master.id); if (fitsChoices) onType(null) },
-                                enabled = !state.locked && !state.busy, modifier = Modifier.fillMaxWidth()) {
+                                enabled = !state.locked && !state.busy, modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.small) {
                                 Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text(if (selected) stringResource(Res.string.stack_cal_selected, master.name) else master.name)
                                     Text("${master.width} × ${master.height} · ${master.layout} · ${master.frameCount} " + stringResource(Res.string.stack_cal_frames), style = MaterialTheme.typography.bodySmall)
@@ -211,7 +211,7 @@ fun SharedCalibrationPanel(
                         Text(stringResource(Res.string.stack_cfa_master), style = MaterialTheme.typography.labelMedium)
                         SharedSerCfaSelector(masterCfa, enabled = !state.locked && !state.busy, onSelect = onCfa)
                         Button(onClick = onBrowse, enabled = !state.locked && !state.busy,
-                            modifier = Modifier.fillMaxWidth().testTag("calibration-create-from-recording")) {
+                            modifier = Modifier.fillMaxWidth().testTag("calibration-create-from-recording"), shape = MaterialTheme.shapes.small) {
                             Text(stringResource(Res.string.stack_cal_from_recording))
                         }
                         if (onImport != null) TextButton(onClick = onImport, enabled = !state.locked && !state.busy) { Text(stringResource(Res.string.stack_cal_import_ser)) }
@@ -219,7 +219,7 @@ fun SharedCalibrationPanel(
                 }
                 if (type == null && fitsChoices && pendingChoices.isNotEmpty()) {
                     Button(onClick = onApplyFits,
-                        enabled = !state.busy && !state.locked, modifier = Modifier.fillMaxWidth()) {
+                        enabled = !state.busy && !state.locked, modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.small) {
                         Text(stringResource(Res.string.stack_cal_apply_fits))
                     }
                 }

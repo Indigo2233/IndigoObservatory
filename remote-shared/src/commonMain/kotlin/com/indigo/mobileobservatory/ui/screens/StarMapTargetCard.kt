@@ -95,14 +95,16 @@ fun StarMapTargetCard(
                 if (pushToTonal) {
                     FilledTonalButton(
                         onClick = onPushTo,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = MaterialTheme.shapes.small
                     ) {
                         Text(stringResource(Res.string.push_to_title))
                     }
                 } else {
                     Button(
                         onClick = onPushTo,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = MaterialTheme.shapes.small
                     ) {
                         Text(stringResource(Res.string.push_to_title))
                     }
@@ -120,7 +122,8 @@ fun StarMapTargetCard(
                             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
                             modifier = Modifier
                                 .weight(1f)
-                                .defaultMinSize(minWidth = 0.dp)
+                                .defaultMinSize(minWidth = 0.dp),
+                            shape = MaterialTheme.shapes.small
                         ) {
                             Text(
                                 stringResource(Res.string.goto_label),
@@ -137,7 +140,8 @@ fun StarMapTargetCard(
                             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
                             modifier = Modifier
                                 .weight(1f)
-                                .defaultMinSize(minWidth = 0.dp)
+                                .defaultMinSize(minWidth = 0.dp),
+                            shape = MaterialTheme.shapes.small
                         ) {
                             Text(
                                 stringResource(Res.string.sync_label),
@@ -153,7 +157,8 @@ fun StarMapTargetCard(
                         enabled = canGoto,
                         onClick = onPrecisionGoto,
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = MaterialTheme.shapes.small
                     ) {
                         Text(
                             stringResource(Res.string.precision_goto_label),
@@ -168,7 +173,8 @@ fun StarMapTargetCard(
                 FilledTonalButton(
                     onClick = onUseCapture,
                     enabled = useCaptureEnabled,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = MaterialTheme.shapes.small
                 ) {
                     Text(stringResource(Res.string.observatory_sky_use_capture))
                 }

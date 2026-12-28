@@ -278,7 +278,8 @@ private fun DeepSkyObjectFields(
         OutlinedButton(
             onClick = { actions.onApplySkyTarget(id) },
             enabled = actions.enabled,
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier.fillMaxWidth(),
+            shape = MaterialTheme.shapes.small
         ) {
             Text(stringResource(Res.string.sequence_from_star_map, sky.name))
         }
@@ -286,7 +287,8 @@ private fun DeepSkyObjectFields(
     OutlinedButton(
         onClick = { actions.onApplyPointing(id) },
         enabled = actions.enabled && actions.pointingRaHours != null && actions.pointingDecDeg != null,
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.small
     ) {
         Text(stringResource(Res.string.sequence_from_pointing))
     }
