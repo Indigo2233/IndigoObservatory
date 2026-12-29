@@ -125,12 +125,12 @@ fun observatoryDeviceStatuses(snapshot: ObservatoryDeviceStatusSnapshot): List<D
             },
             code = cameraCode,
             icon = Icons.Default.CameraAlt,
-            secondaryValue = if (snapshot.cameraConnected && snapshot.coolerSupported) {
-                snapshot.sensorTempC?.let { "${formatDecimal(it, 1)}°C" }
+            secondaryValue = if (snapshot.cameraConnected) {
+                snapshot.sensorTempC?.takeIf { it.isFinite() }?.let { "${formatDecimal(it, 1)}°C" }
             } else {
                 null
             },
-            secondaryActive = snapshot.coolerOn
+            secondaryActive = snapshot.coolerSupported && snapshot.coolerOn
         ),
         DeviceStatus(
             key = "mount",
