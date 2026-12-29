@@ -867,7 +867,7 @@ android {
         manifestPlaceholders["observatoryAppLabel"] = "@string/app_name"
         minSdk = 26
         targetSdk = 34
-        versionCode = 92
+        versionCode = 93
         versionName = "1.2.5"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("boolean", "STELLARIUM_ENABLED", stellariumNonCommercial.toString())
