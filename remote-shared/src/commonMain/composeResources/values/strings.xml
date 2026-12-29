@@ -358,6 +358,14 @@
     <string name="observatory_sequence_center_before">Center before start</string>
     <string name="observatory_sequence_guide_before">Start guiding before capture</string>
     <string name="observatory_sequence_autofocus_before">Autofocus before start</string>
+    <string name="autofocus_title">Autofocus</string>
+    <string name="autofocus_start">Start autofocus</string>
+    <string name="autofocus_stop">Stop autofocus</string>
+    <string name="autofocus_exposure_s">Exposure (s)</string>
+    <string name="autofocus_step_size">Step size</string>
+    <string name="autofocus_offset_steps">Offset steps</string>
+    <string name="autofocus_frames_per_pos">Frames / pos</string>
+    <string name="autofocus_need_camera">Connect main camera to run autofocus.</string>
     <string name="observatory_sequence_save_config">Save sequence</string>
     <string name="observatory_sequence_templates">Templates</string>
     <string name="observatory_sequence_templates_none">No saved templates</string>

@@ -52,6 +52,11 @@ import com.indigo.mobileobservatory.ui.model.ObservatoryMediaUi
 import com.indigo.mobileobservatory.ui.model.ObservatoryNavigationActions
 import com.indigo.mobileobservatory.ui.model.ObservatoryPlateSolveUi
 import com.indigo.mobileobservatory.ui.model.ObservatoryPolarSolveUi
+import com.indigo.mobileobservatory.accessories.focuser.AutofocusSettings
+import com.indigo.mobileobservatory.ui.model.ObservatoryAutofocusFitUi
+import com.indigo.mobileobservatory.ui.model.ObservatoryAutofocusMeasurementUi
+import com.indigo.mobileobservatory.ui.model.ObservatoryAutofocusProgressUi
+import com.indigo.mobileobservatory.ui.model.ObservatoryAutofocusSampleUi
 import com.indigo.mobileobservatory.ui.model.ObservatoryPowerBoxUi
 import com.indigo.mobileobservatory.ui.model.ObservatoryRecordingUi
 import com.indigo.mobileobservatory.ui.model.ObservatoryRole
@@ -178,6 +183,7 @@ internal fun rememberAndroidObservatorySession(
     val sequenceMode by viewModel.sequenceRuntime.mode.collectAsStateWithPageLifecycle()
     val sequenceRun by viewModel.sequenceRunState.collectAsStateWithPageLifecycle()
     val sequenceDraft by viewModel.sequenceRuntime.draft.collectAsStateWithPageLifecycle()
+    val autofocusProgress by viewModel.autofocusProgress.collectAsStateWithPageLifecycle()
     val sequenceDocument by viewModel.sequenceRuntime.document.collectAsStateWithPageLifecycle()
     val sequenceGeneration by viewModel.sequenceRuntime.generation.collectAsStateWithPageLifecycle()
     val sequenceRequiresSkip by viewModel.sequenceRequiresSkip.collectAsStateWithPageLifecycle()
@@ -405,7 +411,39 @@ internal fun rememberAndroidObservatorySession(
         autofocusBefore = sequenceDraft.autofocusBefore,
         templates = viewModel.sequenceRuntime.templateNames(),
         setTemplates = viewModel.sequenceRuntime.setTemplateNames(),
-        savedTargets = viewModel.sequenceRuntime.savedTargetNames()
+        savedTargets = viewModel.sequenceRuntime.savedTargetNames(),
+        autofocusProgress = ObservatoryAutofocusProgressUi(
+            phase = autofocusProgress.phase.name,
+            samples = autofocusProgress.samples.map {
+                ObservatoryAutofocusSampleUi(
+                    position = it.position,
+                    hfr = it.measurement.hfr,
+                    uncertainty = it.measurement.uncertainty,
+                    stars = it.measurement.stars
+                )
+            },
+            baseline = autofocusProgress.baseline?.let {
+                ObservatoryAutofocusMeasurementUi(hfr = it.hfr, uncertainty = it.uncertainty, stars = it.stars)
+            },
+            fit = autofocusProgress.fit?.let {
+                ObservatoryAutofocusFitUi(
+                    center = it.center,
+                    scale = it.scale,
+                    a = it.a,
+                    b = it.b,
+                    c = it.c
+                )
+            },
+            target = autofocusProgress.target,
+            validation = autofocusProgress.validation?.let {
+                ObservatoryAutofocusMeasurementUi(hfr = it.hfr, uncertainty = it.uncertainty, stars = it.stars)
+            },
+            sampledPositions = autofocusProgress.sampledPositions,
+            plannedPositions = autofocusProgress.plannedPositions,
+            positionRestored = autofocusProgress.positionRestored,
+            issue = autofocusProgress.issue?.name,
+            detail = autofocusProgress.detail
+        )
     )
 
     val stack = ObservatoryStackUi(
@@ -788,6 +826,20 @@ internal fun rememberAndroidObservatorySession(
             override fun moveFocuserRelative(steps: Int) = viewModel.eafMoveRelative(steps)
             override fun moveFocuserAbsolute(position: Int) = viewModel.eafMoveTo(position)
             override fun stopFocuser() = viewModel.eafHalt()
+            override fun startAutofocus(
+                exposureSeconds: Double,
+                stepSize: Int,
+                offsetSteps: Int,
+                framesPerPosition: Int
+            ) = viewModel.startStandaloneAutofocus(
+                AutofocusSettings(
+                    exposureSeconds = exposureSeconds,
+                    stepSize = stepSize,
+                    offsetSteps = offsetSteps,
+                    framesPerPosition = framesPerPosition
+                )
+            )
+            override fun stopAutofocus() = viewModel.stopStandaloneAutofocus()
             override fun openCover() = viewModel.openCover()
             override fun closeCover() = viewModel.closeCover()
             override fun haltCover() = viewModel.haltCover()

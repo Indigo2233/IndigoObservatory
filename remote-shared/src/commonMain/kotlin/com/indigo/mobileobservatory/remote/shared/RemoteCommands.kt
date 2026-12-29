@@ -120,6 +120,23 @@ object RemoteCommands {
         put("type", "focuser.stop")
     }
 
+    fun startAutofocus(
+        exposureSeconds: Double,
+        stepSize: Int,
+        offsetSteps: Int,
+        framesPerPosition: Int
+    ): JsonObject = buildJsonObject {
+        put("type", "focuser.autofocus.start")
+        put("exposureSeconds", exposureSeconds)
+        put("stepSize", stepSize)
+        put("offsetSteps", offsetSteps)
+        put("framesPerPosition", framesPerPosition)
+    }
+
+    fun stopAutofocus(): JsonObject = buildJsonObject {
+        put("type", "focuser.autofocus.stop")
+    }
+
     fun mountGoto(name: String, raHours: Double, decDegrees: Double, frame: String = "J2000"): JsonObject =
         buildJsonObject {
             put("type", "mount.goto")

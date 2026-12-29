@@ -265,6 +265,13 @@ interface ObservatoryEquipmentActions {
     fun moveFocuserRelative(steps: Int) {}
     fun moveFocuserAbsolute(position: Int) {}
     fun stopFocuser() {}
+    fun startAutofocus(
+        exposureSeconds: Double = 2.0,
+        stepSize: Int = 40,
+        offsetSteps: Int = 4,
+        framesPerPosition: Int = 1
+    ) {}
+    fun stopAutofocus() {}
     fun openCover() {}
     fun closeCover() {}
     fun haltCover() {}

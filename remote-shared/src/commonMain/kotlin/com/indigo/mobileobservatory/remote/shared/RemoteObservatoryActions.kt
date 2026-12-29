@@ -1135,6 +1135,26 @@ fun remoteObservatoryActions(
         override fun stopFocuser() {
             controller.sendCommand(RemoteCommands.stopFocuser())
         }
+
+        override fun startAutofocus(
+            exposureSeconds: Double,
+            stepSize: Int,
+            offsetSteps: Int,
+            framesPerPosition: Int
+        ) {
+            controller.sendCommand(
+                RemoteCommands.startAutofocus(
+                    exposureSeconds = exposureSeconds,
+                    stepSize = stepSize,
+                    offsetSteps = offsetSteps,
+                    framesPerPosition = framesPerPosition
+                )
+            )
+        }
+
+        override fun stopAutofocus() {
+            controller.sendCommand(RemoteCommands.stopAutofocus())
+        }
         override fun openCover() {
             controller.sendCommand(RemoteCommands.openCover())
         }

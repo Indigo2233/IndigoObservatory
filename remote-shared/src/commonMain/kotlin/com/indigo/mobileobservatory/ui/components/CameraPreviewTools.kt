@@ -95,6 +95,7 @@ fun CameraPreviewTools(
     onSolveCurrentFrame: () -> Unit,
     onChooseTarget: () -> Unit,
     onCfaSettings: () -> Unit = {},
+    onAutofocus: (() -> Unit)? = null,
     portrait: Boolean = false,
     showSequence: Boolean = false,
     onOpenSequence: () -> Unit = {},
@@ -243,10 +244,6 @@ fun CameraPreviewTools(
                         text = { Text(stringResource(Res.string.planet_track_title)) },
                         onClick = { menu = null; onPlanetTracking() }
                     )
-                    if (availability.cfa) DropdownMenuItem(
-                        text = { Text(stringResource(Res.string.camera_cfa_title)) },
-                        onClick = { menu = null; onCfaSettings() }
-                    )
                     if (availability.overlay) DropdownMenuItem(
                         text = { Text(stringResource(Res.string.toggle_overlay)) },
                         onClick = onToggleOverlay,
@@ -269,6 +266,13 @@ fun CameraPreviewTools(
                         },
                         trailingIcon = {
                             Switch(checked = focusAssistEnabled, onCheckedChange = null)
+                        }
+                    )
+                    if (onAutofocus != null) DropdownMenuItem(
+                        text = { Text(stringResource(Res.string.autofocus_title)) },
+                        onClick = { menu = null; onAutofocus() },
+                        leadingIcon = {
+                            Icon(Icons.Default.CenterFocusWeak, contentDescription = null)
                         }
                     )
                     if (availability.centerMarker) DropdownMenuItem(
@@ -309,10 +313,6 @@ fun CameraPreviewTools(
                             enabled = lp750Available
                         )
                     }
-                    if (showSequence) DropdownMenuItem(
-                        text = { Text(stringResource(Res.string.tab_sequence)) },
-                        onClick = { menu = null; onOpenSequence() }
-                    )
                 }
             }
         }

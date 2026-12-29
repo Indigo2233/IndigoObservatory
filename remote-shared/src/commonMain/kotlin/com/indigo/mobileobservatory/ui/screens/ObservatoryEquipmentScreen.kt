@@ -33,6 +33,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.indigo.mobileobservatory.remote.shared.resources.*
+import com.indigo.mobileobservatory.ui.components.CameraCfaDialog
 import com.indigo.mobileobservatory.ui.components.CameraEnvironmentCard
 import com.indigo.mobileobservatory.ui.components.NoticeTone
 import com.indigo.mobileobservatory.ui.components.ObservatoryActionButton
@@ -381,6 +382,7 @@ private fun MainCameraEquipment(
     device: ObservatoryEquipmentDevice?
 ) {
     val camera = state.camera
+    var showCfaDialog by rememberSaveable { mutableStateOf(false) }
     DeviceConnectionCard(device, state, actions)
     ObservatoryCard(
         title = stringResource(Res.string.observatory_device_main_camera),
@@ -439,10 +441,36 @@ private fun MainCameraEquipment(
                 enabled = canControl
             )
         }
+        if (camera.connected) {
+            ObservatoryItemLine(
+                stringResource(Res.string.panel_camera_cfa_title),
+                camera.cfa.ifBlank { "AUTO" }
+            )
+            ObservatoryActionButton(
+                text = stringResource(Res.string.panel_camera_cfa_title),
+                onClick = { showCfaDialog = true },
+                enabled = canControl,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
         ObservatoryActionButton(
             text = stringResource(Res.string.observatory_equipment_open_capture),
             onClick = actions.navigation::openCapture,
             modifier = Modifier.fillMaxWidth()
+        )
+    }
+    if (showCfaDialog && state.canControl && camera.connected) {
+        CameraCfaDialog(
+            selection = camera.cfa,
+            rawAvailable = !camera.pixelFormat.startsWith("RGB", ignoreCase = true),
+            requiresStackReset = state.stack.active || state.stack.accepted > 0,
+            applying = false,
+            issue = { null },
+            onApply = { mode, reset ->
+                if (mode != camera.cfa) actions.capture.setCameraCfa(mode, reset)
+                showCfaDialog = false
+            },
+            onDismiss = { showCfaDialog = false }
         )
     }
 }
@@ -738,6 +766,113 @@ private fun FocuserEquipment(
                 modifier = Modifier.weight(1f)
             )
         }
+    }
+    ObservatoryCard(
+        title = stringResource(Res.string.autofocus_title)
+    ) {
+        SharedAutofocusPanel(state = state, actions = actions)
+    }
+}
+
+@Composable
+internal fun SharedAutofocusPanel(
+    state: ObservatorySessionUi,
+    actions: ObservatoryActions
+) {
+    val focuser = state.equipment.focuser
+    val camera = state.camera
+    val progress = state.sequence.autofocusProgress
+    val running = progress?.running == true
+    var exposureText by rememberSaveable { mutableStateOf("2.0") }
+    var stepText by rememberSaveable { mutableStateOf("40") }
+    var offsetText by rememberSaveable { mutableStateOf("4") }
+    var framesText by rememberSaveable { mutableStateOf("1") }
+    val exposure = exposureText.trim().replace(',', '.').toDoubleOrNull()?.takeIf { it in 0.001..120.0 }
+    val stepSize = stepText.trim().toIntOrNull()?.takeIf { it in 1..100_000 }
+    val offsetSteps = offsetText.trim().toIntOrNull()?.takeIf { it in 2..8 }
+    val framesPerPos = framesText.trim().toIntOrNull()?.takeIf { it in 1..5 }
+    val paramsValid = exposure != null && stepSize != null && offsetSteps != null && framesPerPos != null
+    val canStart = state.canControl && focuser.connected && camera.connected && !focuser.moving && !running && paramsValid
+
+    if (!camera.connected) {
+        Text(
+            text = stringResource(Res.string.autofocus_need_camera),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+    if (progress != null && !progress.phase.equals("IDLE", ignoreCase = true)) {
+        val statusDetail = buildString {
+            append(progress.phase)
+            if (progress.plannedPositions > 0) {
+                append(" · ${progress.sampledPositions}/${progress.plannedPositions}")
+            }
+            progress.target?.let { target ->
+                append(" · pos=$target")
+            }
+            progress.validation?.let { v ->
+                append(" · HFR=${formatDecimal(v.hfr, 2)}")
+            }
+            progress.detail?.takeIf { it.isNotBlank() }?.let { append(" · $it") }
+        }
+        ObservatoryNotice(
+            title = stringResource(Res.string.autofocus_title),
+            body = statusDetail,
+            tone = if (progress.failed) NoticeTone.ERROR else NoticeTone.INFO
+        )
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+        ObservatoryNumberField(
+            label = stringResource(Res.string.autofocus_exposure_s),
+            value = exposureText,
+            onValueChange = { exposureText = it },
+            enabled = !running,
+            modifier = Modifier.weight(1f)
+        )
+        ObservatoryNumberField(
+            label = stringResource(Res.string.autofocus_step_size),
+            value = stepText,
+            onValueChange = { stepText = it.filter(Char::isDigit) },
+            enabled = !running,
+            modifier = Modifier.weight(1f)
+        )
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+        ObservatoryNumberField(
+            label = stringResource(Res.string.autofocus_offset_steps),
+            value = offsetText,
+            onValueChange = { offsetText = it.filter(Char::isDigit) },
+            enabled = !running,
+            modifier = Modifier.weight(1f)
+        )
+        ObservatoryNumberField(
+            label = stringResource(Res.string.autofocus_frames_per_pos),
+            value = framesText,
+            onValueChange = { framesText = it.filter(Char::isDigit) },
+            enabled = !running,
+            modifier = Modifier.weight(1f)
+        )
+    }
+    if (running) {
+        ObservatoryActionButton(
+            text = stringResource(Res.string.autofocus_stop),
+            onClick = actions.equipment::stopAutofocus,
+            enabled = state.canControl,
+            tone = ObservatoryButtonTone.DANGER,
+            modifier = Modifier.fillMaxWidth()
+        )
+    } else {
+        ObservatoryActionButton(
+            text = stringResource(Res.string.autofocus_start),
+            onClick = {
+                if (exposure != null && stepSize != null && offsetSteps != null && framesPerPos != null) {
+                    actions.equipment.startAutofocus(exposure, stepSize, offsetSteps, framesPerPos)
+                }
+            },
+            enabled = canStart,
+            tone = ObservatoryButtonTone.PRIMARY,
+            modifier = Modifier.fillMaxWidth()
+        )
     }
 }
 

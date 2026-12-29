@@ -358,6 +358,14 @@
     <string name="observatory_sequence_center_before">启动前居中</string>
     <string name="observatory_sequence_guide_before">启动前导星</string>
     <string name="observatory_sequence_autofocus_before">启动前自动对焦</string>
+    <string name="autofocus_title">自动对焦</string>
+    <string name="autofocus_start">开始自动对焦</string>
+    <string name="autofocus_stop">停止自动对焦</string>
+    <string name="autofocus_exposure_s">曝光（秒）</string>
+    <string name="autofocus_step_size">步长</string>
+    <string name="autofocus_offset_steps">偏移步数</string>
+    <string name="autofocus_frames_per_pos">每点帧数</string>
+    <string name="autofocus_need_camera">连接主相机后可执行自动对焦。</string>
     <string name="observatory_sequence_save_config">保存序列</string>
     <string name="observatory_sequence_templates">模板</string>
     <string name="observatory_sequence_templates_none">没有已保存的模板</string>

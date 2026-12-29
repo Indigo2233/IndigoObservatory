@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Usb
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -208,6 +209,7 @@ fun ObservatoryCapturePage(
     var showFocusHistogram by rememberSaveable { mutableStateOf(false) }
     var showCenterMarker by rememberSaveable { mutableStateOf(false) }
     var showCfa by rememberSaveable { mutableStateOf(false) }
+    var showAutofocus by rememberSaveable { mutableStateOf(false) }
     var showTargetPicker by rememberSaveable { mutableStateOf(false) }
     var planetDialog by rememberSaveable { mutableStateOf(false) }
     var fitTrigger by rememberSaveable { mutableIntStateOf(0) }
@@ -1001,6 +1003,9 @@ fun ObservatoryCapturePage(
                         onCfaSettings = {
                             platform.onOpenCfaSettings?.invoke() ?: run { showCfa = true }
                         },
+                        onAutofocus = if (state.equipment.focuser.connected && state.canControl) {
+                            ({ showAutofocus = true })
+                        } else null,
                         portrait = portrait,
                         showSequence = state.capabilities.sequence,
                         onOpenSequence = actions.navigation::openSequence,
@@ -1237,6 +1242,23 @@ fun ObservatoryCapturePage(
                 showCfa = false
             },
             onDismiss = { showCfa = false }
+        )
+    }
+
+    if (showAutofocus) {
+        AlertDialog(
+            onDismissRequest = { showAutofocus = false },
+            title = { Text(stringResource(Res.string.autofocus_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SharedAutofocusPanel(state = state, actions = actions)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showAutofocus = false }) {
+                    Text(stringResource(Res.string.close))
+                }
+            }
         )
     }
 

@@ -170,16 +170,6 @@ fun ObservatoryToolsScreen(
                     onClick = onOpenGuide
                 )
             )
-            add(
-                ToolEntry(
-                    key = "player",
-                    title = stringResource(Res.string.observatory_tool_media),
-                    detail = playerStatus,
-                    icon = Icons.Default.Movie,
-                    enabled = "player" !in unavailableKeys,
-                    onClick = onOpenPlayer
-                )
-            )
             if (showSequenceEntry) {
                 add(
                     ToolEntry(
