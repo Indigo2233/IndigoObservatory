@@ -34,7 +34,8 @@ internal data class FocusFit(
     val b: Double,
     val c: Double,
     val model: FocusCurveModel = FocusCurveModel.HYPERBOLIC,
-    val rSquared: Double = 1.0
+    val rSquared: Double = 1.0,
+    val rejectedPositions: List<Int> = emptyList()
 ) {
     val bestPosition: Double
         get() = when (model) {
@@ -113,6 +114,14 @@ internal fun fitFocusCurve(samples: List<FocusSample>): FocusFit? {
     }
     if (!bestPosition.isFinite() || !minHfr.isFinite() || !scaleB.isFinite() ||
         minHfr <= 0.0 || scaleB <= 0.0) return null
+    val rejectedArray = response.optJSONArray("rejectedPositions")
+    val rejectedPositions = if (rejectedArray != null) {
+        (0 until rejectedArray.length()).mapNotNull { idx ->
+            rejectedArray.optInt(idx, Int.MIN_VALUE).takeIf { it != Int.MIN_VALUE }
+        }
+    } else {
+        emptyList()
+    }
     return FocusFit(
         center = bestPosition,
         scale = scaleB,
@@ -120,7 +129,8 @@ internal fun fitFocusCurve(samples: List<FocusSample>): FocusFit? {
         b = 0.0,
         c = minHfr,
         model = model,
-        rSquared = rSquared
+        rSquared = rSquared,
+        rejectedPositions = rejectedPositions
     )
 }
 
@@ -174,16 +184,26 @@ internal suspend fun runAutofocusSweep(
     for ((index, position) in positions.withIndex()) sample(position, approachInward = index == 0)
     var nextInward = positions.last().toLong() - settings.stepSize
     var nextOutward = positions.first().toLong() + settings.stepSize
-    for (extension in 1..4) {
-        if (fitFocusCurve(samples) != null) break
+    val targetWingPoints = minOf(settings.offsetSteps, 3)
+    val maxExtensions = maxOf(4, settings.offsetSteps)
+    for (extension in 1..maxExtensions) {
         val best = samples.minByOrNull { it.measurement.hfr } ?: break
         val left = samples.filter { it.position < best.position }.sortedBy { it.position }
         val right = samples.filter { it.position > best.position }.sortedByDescending { it.position }
         val required = best.measurement.hfr + requiredHfrRise(best.measurement.hfr)
+        val leftRise = (left.firstOrNull()?.measurement?.hfr ?: best.measurement.hfr) - best.measurement.hfr
+        val rightRise = (right.firstOrNull()?.measurement?.hfr ?: best.measurement.hfr) - best.measurement.hfr
+        val leftNeedsMore = left.size < targetWingPoints ||
+            (left.firstOrNull()?.measurement?.hfr ?: 0.0) < required ||
+            (left.size < settings.offsetSteps && rightRise > 0.5 && leftRise < rightRise * 0.65)
+        val rightNeedsMore = right.size < targetWingPoints ||
+            (right.firstOrNull()?.measurement?.hfr ?: 0.0) < required ||
+            (right.size < settings.offsetSteps && leftRise > 0.5 && rightRise < leftRise * 0.65)
+        if (fitFocusCurve(samples) != null && !leftNeedsMore && !rightNeedsMore) break
         val next = when {
-            (left.size < 2 || left.first().measurement.hfr < required) && nextInward >= limits.first ->
+            leftNeedsMore && nextInward >= limits.first ->
                 nextInward.also { nextInward -= settings.stepSize }
-            (right.size < 2 || right.first().measurement.hfr < required) && nextOutward <= limits.last ->
+            rightNeedsMore && nextOutward <= limits.last ->
                 nextOutward.also { nextOutward += settings.stepSize }
             else -> break
         }
@@ -199,7 +219,9 @@ internal suspend fun runAutofocusSweep(
     approach(target)
     val result = measure() ?: throw AutofocusFailure(AutofocusIssue.VALIDATION)
     publish(progress.copy(validation = result))
-    if (result.hfr > baseline.hfr * 1.15 || result.hfr > samples.minOf { it.measurement.hfr } * 1.25) {
+    val rejected = fit.rejectedPositions.toSet()
+    val inliers = samples.filter { it.position !in rejected }.ifEmpty { samples }
+    if (result.hfr > baseline.hfr * 1.15 || result.hfr > inliers.minOf { it.measurement.hfr } * 1.25) {
         throw AutofocusFailure(AutofocusIssue.VALIDATION)
     }
     return progress.copy(phase = AutofocusPhase.COMPLETE, validation = result)

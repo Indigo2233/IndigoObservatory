@@ -1002,7 +1002,8 @@ internal fun remoteAutofocusProgress(remote: RemoteClientState): AutofocusProgre
                 } else {
                     FocusCurveModel.QUADRATIC
                 },
-                rSquared = it.rSquared
+                rSquared = it.rSquared,
+                rejectedPositions = it.rejectedPositions
             )
         },
         target = progress.target,

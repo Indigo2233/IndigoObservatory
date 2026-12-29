@@ -431,7 +431,10 @@ internal fun rememberAndroidObservatorySession(
                     scale = it.scale,
                     a = it.a,
                     b = it.b,
-                    c = it.c
+                    c = it.c,
+                    model = it.model.name.lowercase(),
+                    rSquared = it.rSquared,
+                    rejectedPositions = it.rejectedPositions
                 )
             },
             target = autofocusProgress.target,

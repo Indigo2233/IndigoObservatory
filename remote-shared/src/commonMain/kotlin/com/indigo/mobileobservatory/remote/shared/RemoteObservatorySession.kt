@@ -351,7 +351,10 @@ private fun RemoteAutofocusInfo.toObservatoryAutofocusUi(): ObservatoryAutofocus
                 scale = value.scale,
                 a = value.a,
                 b = value.b,
-                c = value.c
+                c = value.c,
+                model = value.model,
+                rSquared = value.rSquared,
+                rejectedPositions = value.rejectedPositions
             )
         },
         target = target,

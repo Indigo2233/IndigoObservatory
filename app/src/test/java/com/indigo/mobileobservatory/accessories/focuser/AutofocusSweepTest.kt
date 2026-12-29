@@ -79,6 +79,28 @@ class AutofocusSweepTest {
     }
 
     @Test
+    fun verificationIgnoresRejectedLowOutlierSample() = runTest {
+        var position = 1000
+        val result = runAutofocusSweep(
+            position,
+            0..2000,
+            AutofocusSettings(stepSize = 50, offsetSteps = 4),
+            move = { position = it },
+            measureFrame = {
+                if (position == 1150) {
+                    FocusMeasurement(0.6, 0.1, 8)
+                } else {
+                    reading(position, 1000)
+                }
+            },
+            publish = {}
+        )
+        assertEquals(AutofocusPhase.COMPLETE, result.phase)
+        assertTrue(result.fit!!.rejectedPositions.contains(1150))
+        assertEquals(1000.0, result.target!!.toDouble(), 3.0)
+    }
+
+    @Test
     fun nativeScaleMultiStarHfrRejectsClippedStarsAndHotPixels() {
         val size = 192
         fun frame(sigma: Double, withStars: Boolean): CameraCfaLayout.Snapshot {

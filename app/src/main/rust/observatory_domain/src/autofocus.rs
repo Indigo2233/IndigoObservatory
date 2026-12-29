@@ -9,6 +9,9 @@ const MIN_R_SQUARED: f64 = 0.70;
 const MIN_PREDICTED_RATIO: f64 = 0.70;
 const MIN_RISE_ABS: f64 = 0.12;
 const MIN_RISE_REL: f64 = 0.08;
+const OUTLIER_MAD_SIGMA: f64 = 3.0;
+const OUTLIER_MIN_ABS_HFR: f64 = 0.35;
+const MAX_OUTLIER_REJECTIONS: usize = 2;
 
 #[derive(Clone, Copy, Debug)]
 struct FocusPoint {
@@ -33,6 +36,12 @@ pub(crate) struct HyperbolicFit {
     pub slope: f64,
     pub left_count: usize,
     pub right_count: usize,
+}
+
+#[derive(Clone, Debug)]
+struct OutlierAwareFit {
+    fit: HyperbolicFit,
+    rejected_positions: Vec<i64>,
 }
 
 impl HyperbolicFit {
@@ -286,6 +295,152 @@ fn refine_hyperbola_lm(
     (u0.is_finite() && a > 0.0 && b > 0.0 && sse.is_finite()).then_some((u0, a, b, sse))
 }
 
+fn median_f64(values: &[f64]) -> f64 {
+    if values.is_empty() {
+        return 0.0;
+    }
+    let mut sorted = values.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    let mid = sorted.len() / 2;
+    if sorted.len().is_multiple_of(2) {
+        (sorted[mid - 1] + sorted[mid]) * 0.5
+    } else {
+        sorted[mid]
+    }
+}
+
+fn fit_unvalidated(raw: &[FocusPoint]) -> Option<(f64, f64, f64)> {
+    if raw.len() < MIN_SAMPLES {
+        return None;
+    }
+    let low = raw.first()?.position;
+    let high = raw.last()?.position;
+    let half_span = (high - low) / 2.0;
+    if !half_span.is_finite() || half_span <= 0.0 {
+        return None;
+    }
+    let mid = (low + high) / 2.0;
+    let normalized: Vec<NormalizedPoint> = raw
+        .iter()
+        .map(|p| NormalizedPoint {
+            u: (p.position - mid) / half_span,
+            y: p.hfr,
+            w: p.weight,
+        })
+        .collect();
+
+    let mut seeds = Vec::with_capacity(3);
+    if let Some(seed) = trendline_seed(&normalized) {
+        seeds.push(seed);
+    }
+    if let Some(seed) = quadratic_seed(&normalized) {
+        seeds.push(seed);
+    }
+    seeds.push(fallback_seed(&normalized));
+
+    let mut best: Option<(f64, f64, f64, f64)> = None;
+    for seed in seeds {
+        if let Some(candidate) = refine_hyperbola_lm(&normalized, seed)
+            && best.is_none_or(|current| candidate.3 < current.3)
+        {
+            best = Some(candidate);
+        }
+    }
+    let (mut u0, mut a, mut b, _) = best?;
+    // One Huber-reweighted pass prevents a single gross outlier from pulling the initial seed.
+    let residuals: Vec<f64> = normalized
+        .iter()
+        .map(|p| (eval_hyperbola(p.u, u0, a, b) - p.y).abs())
+        .collect();
+    let mad = (1.4826 * median_f64(&residuals)).max(0.15);
+    let reweighted: Vec<NormalizedPoint> = normalized
+        .iter()
+        .zip(residuals.iter())
+        .map(|(p, &res)| {
+            let huber = if res <= mad { 1.0 } else { mad / res };
+            NormalizedPoint {
+                u: p.u,
+                y: p.y,
+                w: p.w * huber,
+            }
+        })
+        .collect();
+    if let Some((ru0, ra, rb, _)) = refine_hyperbola_lm(&reweighted, (u0, a, b)) {
+        u0 = ru0;
+        a = ra;
+        b = rb;
+    }
+    let best_position = mid + half_span * u0;
+    let scale_b = half_span * b;
+    (best_position.is_finite() && a.is_finite() && scale_b.is_finite() && a > 0.0 && scale_b > 0.0)
+        .then_some((best_position, a, scale_b))
+}
+
+fn fit_points_with_outlier_rejection(raw: &[FocusPoint]) -> Result<OutlierAwareFit, &'static str> {
+    if raw.len() < MIN_SAMPLES {
+        return Err("too_few_samples");
+    }
+    let mut active = raw.to_vec();
+    let mut rejected_positions: Vec<i64> = Vec::new();
+    let mut best_valid: Option<(HyperbolicFit, Vec<i64>)> =
+        fit_points(&active).ok().map(|fit| (fit, Vec::new()));
+    let max_drops = active
+        .len()
+        .saturating_sub(MIN_SAMPLES)
+        .min(MAX_OUTLIER_REJECTIONS);
+
+    for _ in 0..max_drops {
+        let Some((best_pos, min_hfr, scale_b)) = fit_unvalidated(&active) else {
+            break;
+        };
+        let probe = HyperbolicFit {
+            best_position: best_pos,
+            min_hfr,
+            scale_b,
+            r_squared: 0.0,
+            slope: min_hfr / scale_b,
+            left_count: 0,
+            right_count: 0,
+        };
+        let residuals: Vec<f64> = active
+            .iter()
+            .map(|p| (probe.value_at(p.position) - p.hfr).abs())
+            .collect();
+        let scale = (1.4826 * median_f64(&residuals)).max(0.12);
+        let threshold = (OUTLIER_MAD_SIGMA * scale).max(OUTLIER_MIN_ABS_HFR);
+        let Some((worst_idx, &worst_res)) = residuals
+            .iter()
+            .enumerate()
+            .max_by(|(_, a), (_, b)| a.total_cmp(b))
+        else {
+            break;
+        };
+        let currently_valid = fit_points(&active).is_ok();
+        if worst_res <= threshold && (currently_valid || worst_res <= OUTLIER_MIN_ABS_HFR) {
+            break;
+        }
+        let removed = active.remove(worst_idx);
+        rejected_positions.push(removed.position.round() as i64);
+        if let Ok(fit) = fit_points(&active) {
+            best_valid = Some((fit, rejected_positions.clone()));
+        }
+    }
+
+    if let Some((fit, mut rejected)) = best_valid {
+        rejected.sort_unstable();
+        return Ok(OutlierAwareFit {
+            fit,
+            rejected_positions: rejected,
+        });
+    }
+    let fit = fit_points(&active)?;
+    rejected_positions.sort_unstable();
+    Ok(OutlierAwareFit {
+        fit,
+        rejected_positions,
+    })
+}
+
 fn fit_points(raw: &[FocusPoint]) -> Result<HyperbolicFit, &'static str> {
     if raw.len() < MIN_SAMPLES {
         return Err("too_few_samples");
@@ -419,17 +574,18 @@ pub(crate) fn fit_curve(input: &Value) -> Result<Value, String> {
     }
 
     let points: Vec<FocusPoint> = dedup.into_values().collect();
-    match fit_points(&points) {
-        Ok(fit) => Ok(json!({
+    match fit_points_with_outlier_rejection(&points) {
+        Ok(outcome) => Ok(json!({
             "valid": true,
             "model": "hyperbolic",
-            "bestPosition": fit.best_position,
-            "minHfr": fit.min_hfr,
-            "scaleB": fit.scale_b,
-            "rSquared": fit.r_squared,
-            "slope": fit.slope,
-            "leftCount": fit.left_count,
-            "rightCount": fit.right_count
+            "bestPosition": outcome.fit.best_position,
+            "minHfr": outcome.fit.min_hfr,
+            "scaleB": outcome.fit.scale_b,
+            "rSquared": outcome.fit.r_squared,
+            "slope": outcome.fit.slope,
+            "leftCount": outcome.fit.left_count,
+            "rightCount": outcome.fit.right_count,
+            "rejectedPositions": outcome.rejected_positions
         })),
         Err(reason) => Ok(json!({
             "valid": false,
@@ -549,5 +705,94 @@ mod tests {
                 "expected rejection for {series:?}, got {out}"
             );
         }
+    }
+
+    #[test]
+    fn rejects_gross_sweep_outlier_hocus_focus_style() {
+        let true_best = 20000.0;
+        let a = 2.0;
+        let b = 120.0;
+        let mut samples = Vec::new();
+        for offset in -4..=4 {
+            let pos = true_best + (offset as f64) * 50.0;
+            let mut hfr = (a / b) * (pos - true_best).hypot(b);
+            if offset == 2 {
+                hfr += 4.2;
+            }
+            samples.push(sample(pos as i64, hfr, 0.10));
+        }
+        let out = fit_curve(&json!({ "samples": samples })).expect("fit_curve");
+        assert_eq!(out["valid"], Value::Bool(true));
+        let best = out["bestPosition"].as_f64().unwrap();
+        let r2 = out["rSquared"].as_f64().unwrap();
+        let rejected: Vec<i64> = out["rejectedPositions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_i64().unwrap())
+            .collect();
+        assert_eq!(rejected, vec![20100]);
+        assert!((best - true_best).abs() < 1.0, "best={best}");
+        assert!(r2 > 0.999, "r2={r2}");
+    }
+
+    #[test]
+    fn rejects_two_hocus_focus_outliers_in_one_sweep() {
+        let true_best = 20000.0;
+        let a = 2.0;
+        let b = 120.0;
+        let mut samples = Vec::new();
+        for offset in -5..=5 {
+            let pos = true_best + (offset as f64) * 40.0;
+            let mut hfr = (a / b) * (pos - true_best).hypot(b);
+            if offset == -3 {
+                hfr += 5.5;
+            } else if offset == 2 {
+                hfr += 6.0;
+            }
+            samples.push(sample(pos as i64, hfr, 0.10));
+        }
+        let out = fit_curve(&json!({ "samples": samples })).expect("fit_curve");
+        assert_eq!(out["valid"], Value::Bool(true));
+        let best = out["bestPosition"].as_f64().unwrap();
+        let r2 = out["rSquared"].as_f64().unwrap();
+        let rejected: Vec<i64> = out["rejectedPositions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_i64().unwrap())
+            .collect();
+        assert_eq!(rejected, vec![19880, 20080]);
+        assert!((best - true_best).abs() < 2.0, "best={best}");
+        assert!(r2 > 0.999, "r2={r2}");
+    }
+
+    #[test]
+    fn rejects_two_symmetric_outliers_in_default_nine_point_sweep() {
+        let true_best = 20000.0;
+        let a = 2.0;
+        let b = 120.0;
+        let mut samples = Vec::new();
+        for offset in -4..=4 {
+            let pos = true_best + (offset as f64) * 50.0;
+            let mut hfr = (a / b) * (pos - true_best).hypot(b);
+            if offset == -2 || offset == 2 {
+                hfr += 4.2;
+            }
+            samples.push(sample(pos as i64, hfr, 0.10));
+        }
+        let out = fit_curve(&json!({ "samples": samples })).expect("fit_curve");
+        assert_eq!(out["valid"], Value::Bool(true));
+        let best = out["bestPosition"].as_f64().unwrap();
+        let r2 = out["rSquared"].as_f64().unwrap();
+        let rejected: Vec<i64> = out["rejectedPositions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_i64().unwrap())
+            .collect();
+        assert_eq!(rejected, vec![19900, 20100]);
+        assert!((best - true_best).abs() < 2.0, "best={best}");
+        assert!(r2 > 0.999, "r2={r2}");
     }
 }

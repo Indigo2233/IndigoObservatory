@@ -210,6 +210,10 @@ fun ObservatoryCapturePage(
     var showCenterMarker by rememberSaveable { mutableStateOf(false) }
     var showCfa by rememberSaveable { mutableStateOf(false) }
     var showAutofocus by rememberSaveable { mutableStateOf(false) }
+    val afRunning = state.sequence.autofocusProgress?.running == true
+    LaunchedEffect(afRunning) {
+        if (afRunning) showAutofocus = true
+    }
     var showTargetPicker by rememberSaveable { mutableStateOf(false) }
     var planetDialog by rememberSaveable { mutableStateOf(false) }
     var fitTrigger by rememberSaveable { mutableIntStateOf(0) }
@@ -1250,7 +1254,10 @@ fun ObservatoryCapturePage(
             onDismissRequest = { showAutofocus = false },
             title = { Text(stringResource(Res.string.autofocus_title)) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     SharedAutofocusPanel(state = state, actions = actions)
                 }
             },

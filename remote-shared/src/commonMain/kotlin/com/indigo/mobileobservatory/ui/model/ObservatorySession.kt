@@ -352,7 +352,10 @@ data class ObservatoryAutofocusFitUi(
     val scale: Double = 0.0,
     val a: Double = 0.0,
     val b: Double = 0.0,
-    val c: Double = 0.0
+    val c: Double = 0.0,
+    val model: String = "hyperbolic",
+    val rSquared: Double? = null,
+    val rejectedPositions: List<Int> = emptyList()
 )
 
 /**

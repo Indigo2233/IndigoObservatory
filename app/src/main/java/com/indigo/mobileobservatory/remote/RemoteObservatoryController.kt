@@ -854,6 +854,7 @@ class RemoteObservatoryController internal constructor(
                     .put("c", fit.c)
                     .put("model", fit.model.name.lowercase())
                     .put("rSquared", fit.rSquared)
+                    .put("rejectedPositions", JSONArray(fit.rejectedPositions))
             } ?: JSONObject.NULL)
             .put("target", autofocusProgress.target ?: JSONObject.NULL)
             .put("validation", autofocusProgress.validation?.let { measurement ->

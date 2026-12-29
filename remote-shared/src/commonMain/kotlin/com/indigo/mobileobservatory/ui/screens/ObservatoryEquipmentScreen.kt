@@ -2,12 +2,14 @@
 
 package com.indigo.mobileobservatory.ui.screens
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -29,6 +31,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -56,6 +63,7 @@ import com.indigo.mobileobservatory.ui.model.ObservatoryFilterWheelUi
 import com.indigo.mobileobservatory.ui.model.ObservatorySessionUi
 import com.indigo.mobileobservatory.ui.model.toMountMotionState
 import org.jetbrains.compose.resources.stringResource
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 @Composable
@@ -534,7 +542,11 @@ private fun CameraCoolingEquipment(
             stringResource(Res.string.observatory_equipment_cooler_power),
             "${formatDecimal(camera.coolingPowerPct, 0)}%"
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.Bottom,
+            modifier = Modifier.fillMaxWidth()
+        ) {
             ObservatoryNumberField(
                 label = stringResource(Res.string.observatory_equipment_cooler_target),
                 value = targetText,
@@ -546,7 +558,7 @@ private fun CameraCoolingEquipment(
                 text = stringResource(Res.string.observatory_equipment_cooler_apply),
                 onClick = { targetTenths?.let(actions.capture::setTargetTemperature) },
                 enabled = enabled && targetTenths != null,
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f).height(56.dp)
             )
         }
         ObservatoryActionButton(
@@ -733,7 +745,11 @@ private fun FocuserEquipment(
                 modifier = Modifier.weight(1f)
             )
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.Bottom,
+            modifier = Modifier.fillMaxWidth()
+        ) {
             ObservatoryNumberField(
                 label = stringResource(Res.string.observatory_equipment_focuser_move_to),
                 value = targetText,
@@ -746,7 +762,7 @@ private fun FocuserEquipment(
                 onClick = { targetPosition?.let(actions.equipment::moveFocuserAbsolute) },
                 enabled = enabled && targetPosition != null,
                 tone = ObservatoryButtonTone.PRIMARY,
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f).height(56.dp)
             )
         }
     }
@@ -793,6 +809,12 @@ internal fun SharedAutofocusPanel(
             progress.target?.let { target ->
                 append(" · pos=$target")
             }
+            progress.fit?.rSquared?.let { r2 ->
+                append(" · R²=${formatDecimal(r2, 3)}")
+            }
+            progress.fit?.rejectedPositions?.takeIf { it.isNotEmpty() }?.let { rejected ->
+                append(" · -${rejected.size} outlier")
+            }
             progress.validation?.let { v ->
                 append(" · HFR=${formatDecimal(v.hfr, 2)}")
             }
@@ -803,6 +825,9 @@ internal fun SharedAutofocusPanel(
             body = statusDetail,
             tone = if (progress.failed) NoticeTone.ERROR else NoticeTone.INFO
         )
+        if (progress.samples.isNotEmpty()) {
+            AutofocusCurveChart(progress = progress)
+        }
     }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
         ObservatoryNumberField(
@@ -960,7 +985,11 @@ private fun RotatorEquipment(
                 enabled = enabled
             )
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.Bottom,
+            modifier = Modifier.fillMaxWidth()
+        ) {
             ObservatoryNumberField(
                 label = stringResource(Res.string.observatory_equipment_rotator_target),
                 value = angleText,
@@ -973,7 +1002,7 @@ private fun RotatorEquipment(
                 onClick = { angle?.let(actions.equipment::moveRotatorTo) },
                 enabled = enabled && angle != null,
                 tone = ObservatoryButtonTone.PRIMARY,
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.weight(1f).height(56.dp)
             )
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
@@ -1010,6 +1039,152 @@ private fun RotatorEquipment(
                 enabled = state.canControl,
                 modifier = Modifier.weight(1f)
             )
+        }
+    }
+}
+
+@Composable
+private fun AutofocusCurveChart(
+    progress: com.indigo.mobileobservatory.ui.model.ObservatoryAutofocusProgressUi
+) {
+    val samples = progress.samples
+    if (samples.isEmpty()) return
+    val fit = progress.fit
+    val rejected = fit?.rejectedPositions?.toSet().orEmpty()
+    val minPos = samples.minOf { it.position }.toDouble()
+    val maxPos = samples.maxOf { it.position }.toDouble()
+    val posSpan = (maxPos - minPos).coerceAtLeast(1.0)
+    val fitMinHfr = fit?.let {
+        val y = if (it.model.equals("quadratic", ignoreCase = true)) {
+            if (it.a > 0.0) it.c - (it.b * it.b) / (4.0 * it.a) else it.c
+        } else {
+            it.a
+        }
+        if (y.isFinite() && y > 0.0) y else null
+    } ?: Double.POSITIVE_INFINITY
+    val minHfr = (samples.minOf { (it.hfr - it.uncertainty).coerceAtLeast(0.0) }
+        .coerceAtMost(fitMinHfr) * 0.90).coerceAtLeast(0.0)
+    val maxHfr = (samples.maxOf { it.hfr + it.uncertainty } * 1.10).coerceAtLeast(minHfr + 0.5)
+    val hfrSpan = (maxHfr - minHfr).coerceAtLeast(0.5)
+
+    val bgColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+    val gridColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+    val curveColor = MaterialTheme.colorScheme.primary
+    val pointColor = Color(0xFF38BDF8)
+    val outlierColor = Color(0xFFF59E0B)
+    val bestColor = Color(0xFF4ADE80)
+
+    Surface(
+        color = bgColor,
+        shape = RoundedCornerShape(8.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(176.dp)
+            ) {
+                val padLeft = 10.dp.toPx()
+                val padRight = 10.dp.toPx()
+                val padTop = 10.dp.toPx()
+                val padBottom = 10.dp.toPx()
+                val plotW = (size.width - padLeft - padRight).coerceAtLeast(1f)
+                val plotH = (size.height - padTop - padBottom).coerceAtLeast(1f)
+
+                fun xOf(pos: Double): Float =
+                    padLeft + (((pos - minPos) / posSpan).toFloat().coerceIn(0f, 1f) * plotW)
+                fun yOf(hfr: Double): Float =
+                    padTop + ((1.0 - ((hfr - minHfr) / hfrSpan)).toFloat().coerceIn(0f, 1f) * plotH)
+
+                // Subtle horizontal & vertical grid lines
+                for (i in 0..3) {
+                    val gy = padTop + plotH * i / 3f
+                    drawLine(gridColor, Offset(padLeft, gy), Offset(padLeft + plotW, gy), strokeWidth = 1f)
+                }
+                for (i in 0..4) {
+                    val gx = padLeft + plotW * i / 4f
+                    drawLine(gridColor, Offset(gx, padTop), Offset(gx, padTop + plotH), strokeWidth = 1f)
+                }
+
+                // Fitted hyperbolic (or quadratic) curve
+                if (fit != null && fit.scale > 0.0 && fit.a > 0.0) {
+                    val path = Path()
+                    val steps = 72
+                    for (s in 0..steps) {
+                        val pos = minPos + posSpan * s / steps.toDouble()
+                        val hfr = if (fit.model.equals("quadratic", ignoreCase = true)) {
+                            val u = (pos - fit.center) / fit.scale
+                            (fit.a * u + fit.b) * u + fit.c
+                        } else {
+                            (fit.a / fit.scale) * hypot(pos - fit.center, fit.scale)
+                        }
+                        val px = xOf(pos)
+                        val py = yOf(hfr)
+                        if (s == 0) path.moveTo(px, py) else path.lineTo(px, py)
+                    }
+                    drawPath(path, color = curveColor, style = Stroke(width = 2.5.dp.toPx()))
+                }
+
+                // Vertical dashed line at best focus position
+                val bestPos = progress.target?.toDouble() ?: fit?.center
+                if (bestPos != null && bestPos in minPos..maxPos) {
+                    val bx = xOf(bestPos)
+                    drawLine(
+                        color = bestColor,
+                        start = Offset(bx, padTop),
+                        end = Offset(bx, padTop + plotH),
+                        strokeWidth = 1.5.dp.toPx(),
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f)
+                    )
+                }
+
+                // Sample points with uncertainty error bars; rejected outliers rendered as X
+                val r = 4.dp.toPx()
+                samples.forEach { sample ->
+                    val cx = xOf(sample.position.toDouble())
+                    val cy = yOf(sample.hfr)
+                    val isOutlier = sample.position in rejected
+                    val color = if (isOutlier) outlierColor else pointColor
+                    val yTop = yOf(sample.hfr + sample.uncertainty)
+                    val yBot = yOf((sample.hfr - sample.uncertainty).coerceAtLeast(0.0))
+                    drawLine(color.copy(alpha = 0.65f), Offset(cx, yTop), Offset(cx, yBot), strokeWidth = 1.5f)
+                    if (isOutlier) {
+                        drawLine(color, Offset(cx - r, cy - r), Offset(cx + r, cy + r), strokeWidth = 2.dp.toPx())
+                        drawLine(color, Offset(cx - r, cy + r), Offset(cx + r, cy - r), strokeWidth = 2.dp.toPx())
+                    } else {
+                        drawCircle(color = color, radius = r, center = Offset(cx, cy))
+                    }
+                }
+
+                // Validation point (final verified focus measurement)
+                val valMeas = progress.validation
+                if (valMeas != null && bestPos != null && bestPos in minPos..maxPos) {
+                    drawCircle(
+                        color = bestColor,
+                        radius = 5.dp.toPx(),
+                        center = Offset(xOf(bestPos), yOf(valMeas.hfr))
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "${minPos.roundToInt()} – ${maxPos.roundToInt()}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = "HFR ${formatDecimal(minHfr, 2)}–${formatDecimal(maxHfr, 2)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
     }
 }

@@ -347,7 +347,8 @@ data class RemoteAutofocusFitTelemetry(
     val b: Double,
     val c: Double,
     val model: String = "quadratic",
-    val rSquared: Double = 1.0
+    val rSquared: Double = 1.0,
+    val rejectedPositions: List<Int> = emptyList()
 )
 
 data class RemoteAutofocusTelemetry(

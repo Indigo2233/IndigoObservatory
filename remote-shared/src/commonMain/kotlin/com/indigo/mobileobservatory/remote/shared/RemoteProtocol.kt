@@ -565,7 +565,12 @@ private fun parseAutofocusFit(obj: JsonObject?): RemoteAutofocusFitInfo? {
     val a = obj.dbl("a")?.takeIf(Double::isFinite) ?: return null
     val b = obj.dbl("b")?.takeIf(Double::isFinite) ?: return null
     val c = obj.dbl("c")?.takeIf(Double::isFinite) ?: return null
-    return RemoteAutofocusFitInfo(center, scale, a, b, c)
+    val model = obj.nonEmptyString("model")?.lowercase() ?: "hyperbolic"
+    val rSquared = obj.dbl("rSquared")?.takeIf(Double::isFinite)
+    val rejected = obj.arr("rejectedPositions")?.mapNotNull { elem ->
+        (elem as? kotlinx.serialization.json.JsonPrimitive)?.content?.toIntOrNull()
+    }.orEmpty()
+    return RemoteAutofocusFitInfo(center, scale, a, b, c, model, rSquared, rejected)
 }
 
 private fun parseAutofocus(obj: JsonObject?): RemoteAutofocusInfo? {

@@ -261,7 +261,7 @@ class VirtualCamera(val observatory: VirtualObservatory, private val sky: ByteAr
                 }
             }
             if (snapshot.defocusSteps > 0.5) {
-                applyDefocusBlur(data, w, h, snapshot.defocusSteps / 55.0)
+                applyDefocusBlur(data, w, h, snapshot.defocusSteps / 30.0)
             }
             return data
         }
@@ -302,14 +302,14 @@ class VirtualCamera(val observatory: VirtualObservatory, private val sky: ByteAr
         }
         val defocusSteps = snapshot.defocusSteps
         if (defocusSteps > 0.5) {
-            applyDefocusBlur(data, w, h, defocusSteps / 55.0)
+            applyDefocusBlur(data, w, h, defocusSteps / 30.0)
         }
         return data
     }
 
     private fun applyDefocusBlur(data: ByteArray, w: Int, h: Int, sigma: Double) {
         if (sigma < 0.05) return
-        val radius = ceil(2.5 * sigma).toInt().coerceIn(1, 18)
+        val radius = ceil(2.5 * sigma).toInt().coerceIn(1, 24)
         val kernel = FloatArray(radius * 2 + 1)
         val invTwoSigma2 = 1.0 / (2.0 * sigma * sigma)
         var sum = 0.0

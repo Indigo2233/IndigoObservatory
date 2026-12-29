@@ -3140,7 +3140,10 @@ private fun parseAutofocus(obj: JSONObject?): RemoteAutofocusTelemetry {
                 b = fit.optDouble("b", 0.0),
                 c = fit.optDouble("c", 0.0),
                 model = fit.optString("model", "quadratic").ifBlank { "quadratic" },
-                rSquared = fit.optDouble("rSquared", 1.0)
+                rSquared = fit.optDouble("rSquared", 1.0),
+                rejectedPositions = fit.optJSONArray("rejectedPositions")?.let { arr ->
+                    List(arr.length()) { index -> arr.optInt(index) }
+                } ?: emptyList()
             )
         },
         target = obj.optIntOrNull("target"),
