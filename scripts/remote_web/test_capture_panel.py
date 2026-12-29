@@ -61,6 +61,23 @@ class CameraState(MockHostState):
         return state
 
 
+def _claim_control(page):
+    page.wait_for_target(LABELS_CLAIM, timeout=30)
+    deadline = time.monotonic() + 25.0
+    while True:
+        item = (
+            page.find_actionable_target(LABELS_CLAIM, exact=True)
+            or page.wait_for_actionable_target(LABELS_CLAIM, timeout=5.0, exact=True)
+        )
+        page.click(item.x, item.y)
+        try:
+            page.wait_for_target(LABELS_RELEASE, timeout=5.0)
+            return
+        except TimeoutError:
+            if time.monotonic() >= deadline:
+                raise
+
+
 def exercise(page, host, artifacts):
     def click(*labels):
         # Prefer a fresh DOM rect over the AX tree, whose retired nodes can keep
@@ -104,9 +121,7 @@ def exercise(page, host, artifacts):
         return canvas.toDataURL('image/jpeg').split(',')[1];
     })()"""))
     page.navigate(host.control_url)
-    page.wait_for_target(LABELS_CLAIM, timeout=30)
-    click(*LABELS_CLAIM)
-    page.wait_for_target(LABELS_RELEASE)
+    _claim_control(page)
     click("拍摄", "Capture")
 
     # Each label must appear on the shared page, not just in the host's JSON.
@@ -329,9 +344,7 @@ def exercise_portrait_panel(page, host, artifacts):
         return page.wait_for_target(labels, timeout=6, exact=True)
 
     page.navigate(host.control_url)
-    page.wait_for_target(LABELS_CLAIM, timeout=30)
-    click(*LABELS_CLAIM)
-    page.wait_for_target(LABELS_RELEASE)
+    _claim_control(page)
     click("拍摄", "Capture")
     settings_btn = click("拍摄设置", "Capture settings")
     time.sleep(.3)

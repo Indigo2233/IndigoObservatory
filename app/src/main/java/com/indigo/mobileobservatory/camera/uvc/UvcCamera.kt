@@ -64,6 +64,7 @@ class UvcCamera internal constructor(
         private set
     @Volatile override var supportedNativeReadoutModes = emptyList<CameraNativeReadoutMode>()
         private set
+    @Volatile private var maxMonoExposureUs = 30_000_000f
     override val currentNativeReadoutModeId get() = verified.value?.modeId.orEmpty()
 
     private val scope = CoroutineScope(io)
@@ -203,6 +204,7 @@ class UvcCamera internal constructor(
         retire()
         cameraInfo = null
         supportedNativeReadoutModes = emptyList()
+        maxMonoExposureUs = 30_000_000f
         verified.value = null
     }
 
@@ -215,6 +217,21 @@ class UvcCamera internal constructor(
         ) ?: return null
         if (plan.size != 4 || plan[3] !in 1..30_000_000 || plan[1] !in 1..120 || plan[2] !in 0..1) return null
         return UvcExposurePlan(requestedUs, plan[0], plan[1].toInt(), plan[2] == 1L, plan[3])
+    }
+
+    private fun UvcReadback.maxPlannedExposureUs(): Float {
+        val fallback = (exposure.max?.toFloat() ?: exposure.current?.toFloat() ?: 0f).coerceAtMost(30_000_000f)
+        val minUs = exposure.min ?: return fallback
+        if (!manual || !exposure.canSet || exposure.max == null) return fallback
+        if (plan(modeId, 30_000_000L) != null) return 30_000_000f
+        if (plan(modeId, minUs) == null) return fallback
+        var low = minUs
+        var high = 30_000_000L
+        while (low < high) {
+            val mid = low + (high - low + 1) / 2
+            if (plan(modeId, mid) != null) low = mid else high = mid - 1
+        }
+        return low.toFloat()
     }
 
     private fun UvcReadback.request(plan: UvcExposurePlan?, mode: String = modeId): UvcRequest {
@@ -295,7 +312,7 @@ class UvcCamera internal constructor(
         (actual.exposurePlan?.takeIf { it.isStacked }?.requestedUs ?: actual.exposure.current)?.toFloat()
     } ?: 0f
     override val hwExposureMaxUs get() = verified.value?.takeIf { it.pixelFormat == PixelFormat.RGB24 }
-        ?.let { (it.exposure.max?.toFloat() ?: currentExposureUs).coerceAtMost(5_000_000f) } ?: 30_000_000f
+        ?.let { (it.exposure.max?.toFloat() ?: currentExposureUs).coerceAtMost(5_000_000f) } ?: maxMonoExposureUs
     override val currentGain get() = gainRange.current
     override val gainCapability: GainCapability
         get() {
@@ -354,6 +371,7 @@ class UvcCamera internal constructor(
         private val modes = linkedMapOf<String, String>()
         private val jpeg = UvcJpegDecoder()
         private lateinit var snapshot: UvcReadback
+        private var plannedMaxExposureUs = 30_000_000f
         private lateinit var info: CameraInfo
         private lateinit var source: String
         var received = false
@@ -410,12 +428,14 @@ class UvcCamera internal constructor(
             request.exposurePlan?.let { plan ->
                 check(snapshot.plan(modeId, plan.requestedUs) == plan) { "USB exposure plan changed" }
             }
+            plannedMaxExposureUs = snapshot.maxPlannedExposureUs()
         }
 
         // Called only while holding the camera monitor, after the first image decoded.
         fun publish() {
             cameraInfo = info
             supportedNativeReadoutModes = modes.map { CameraNativeReadoutMode(it.key, it.value) }
+            maxMonoExposureUs = plannedMaxExposureUs
             lastCaptureError = null
             verified.value = snapshot
             ready.countDown()

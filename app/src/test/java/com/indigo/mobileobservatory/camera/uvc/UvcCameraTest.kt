@@ -435,4 +435,41 @@ class UvcCameraTest {
         group.accept(byteArrayOf(1, 0), 0, single = true)
         group.accept(byteArrayOf(2, 0), 60_000_000_000L, single = true)
     }
+
+    @Test fun monoExposureRangeMatchesPlannerCeiling() = runBlocking {
+        val shortExposureStream = UvcStream { request, _, reader ->
+            val id = request.modeId.ifEmpty { mono }
+            reader.mode(mono, "MONO8 2x1 / 33.3333 ms (VS 1)")
+            reader.configured(
+                id, 4,
+                longArrayOf(request.exposureUs ?: 20_000L, 100, 50_000, 100, 2000, 1),
+                longArrayOf(request.gain?.toLong() ?: 10L, 0, 40, 2, -1, 1),
+                manual = true, auto = true
+            )
+            var index = 1L
+            while (!reader.cancelled()) {
+                reader.send(byteArrayOf(1, 2), "MONO8", 1, index++)
+                delay(2)
+            }
+            "Stopped"
+        }
+        val limited = UvcCamera(
+            "ShortCamera", "usb-short", shortExposureStream, { errors += it },
+            nowNs = ticks::get, burstApi = converter,
+            exposurePlanner = { us, _, max, _, _, _ ->
+                val frames = (us + max - 1) / max
+                when {
+                    us !in 100..30_000_000 || frames > 120 -> null
+                    us <= max -> longArrayOf(us, 1, 0, us)
+                    else -> longArrayOf(max, frames, 1, frames * max)
+                }
+            }
+        )
+        limited.open()
+        assertEquals(6_000_000f, limited.hwExposureMaxUs, 0f)
+        assertEquals(6_000_000f, limited.exposureRange.max, 0f)
+        limited.setExposureTime(limited.exposureRange.max)
+        assertEquals(6_000_000f, limited.currentExposureUs, 0f)
+        limited.close()
+    }
 }

@@ -100,23 +100,31 @@ internal class UvcUsbPermission(private val onForeground: () -> Unit = {}) {
         usbAllowed: () -> Boolean,
         requestUsb: suspend () -> Unit
     ): UvcGrant = withTimeout(60_000L) {
-        resumed.first { it }
         if (!attached()) return@withTimeout UvcGrant.DETACHED
         if (!cameraAllowed()) {
-            val request = Prompt()
-            prompt.value = request
-            try {
-                if (!request.answer.await()) return@withTimeout UvcGrant.CAMERA_DENIED
-            } finally {
-                prompt.compareAndSet(request, null)
-            }
             resumed.first { it }
+            if (!attached()) return@withTimeout UvcGrant.DETACHED
+            if (!cameraAllowed()) {
+                val request = Prompt()
+                prompt.value = request
+                try {
+                    if (!request.answer.await()) return@withTimeout UvcGrant.CAMERA_DENIED
+                } finally {
+                    prompt.compareAndSet(request, null)
+                }
+                resumed.first { it }
+            }
         }
         if (!attached()) return@withTimeout UvcGrant.DETACHED
         if (!cameraAllowed()) return@withTimeout UvcGrant.CAMERA_DENIED
         if (!usbAllowed()) {
-            requestUsb()
             resumed.first { it }
+            if (!attached()) return@withTimeout UvcGrant.DETACHED
+            if (!cameraAllowed()) return@withTimeout UvcGrant.CAMERA_DENIED
+            if (!usbAllowed()) {
+                requestUsb()
+                resumed.first { it }
+            }
         }
         when {
             !attached() -> UvcGrant.DETACHED

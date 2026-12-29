@@ -111,4 +111,12 @@ class UvcUsbPermissionTest {
         assertEquals(60_000L, currentTime)
         assertEquals(UvcGrant.GRANTED, connect { usb = true })
     }
+
+    @Test fun alreadyGrantedPermissionsProceedWithoutForegroundResume() = runTest {
+        gate.resumed.value = false
+        runtime = true
+        usb = true
+        assertEquals(UvcGrant.GRANTED, connect())
+        assertEquals(0L, currentTime)
+    }
 }
