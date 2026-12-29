@@ -40,6 +40,7 @@ import com.indigo.mobileobservatory.astrometry.ImagePlateSolver
 import com.indigo.mobileobservatory.astrometry.retrySolveCapture
 import com.indigo.mobileobservatory.astrometry.canRetryCapture
 import com.indigo.mobileobservatory.astrometry.solveWithFallback
+import com.indigo.mobileobservatory.simulation.VirtualObservatorySession
 import com.indigo.mobileobservatory.astro.ObserverSite
 import com.indigo.mobileobservatory.astro.OpticsEquipment
 import com.indigo.mobileobservatory.astro.RefractionParameters
@@ -307,7 +308,12 @@ fun PolarAlignmentScreen(
             },
             solve = { file, fov ->
                 val hint = latestMountCoordinates.value.takeIf { configuration.useMountHint }
-                solveEngine.solveWithFallback(file, fov, hint, configuration.searchRadiusDeg, configuration.blindFallback)
+                val activeSolver: ImagePlateSolver = when {
+                    solver == null -> runner
+                    solver is VirtualObservatorySession && !solver.ownsCaptureFile(file) -> runner
+                    else -> solver
+                }
+                activeSolver.solveWithFallback(file, fov, hint, configuration.searchRadiusDeg, configuration.blindFallback)
             },
             noFrame = noCameraFrame, missingOptics = context.getString(R.string.plate_solve_need_optics),
             exposureTime = ::exposureTimeOf)

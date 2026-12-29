@@ -11,10 +11,17 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.ui.Modifier
 import com.indigo.mobileobservatory.remote.shared.downloadSequenceJsonFile
 import com.indigo.mobileobservatory.remote.shared.remoteSequenceFilePicker
 import com.indigo.mobileobservatory.remote.shared.resources.Res
+import com.indigo.mobileobservatory.remote.shared.resources.cancel
+import com.indigo.mobileobservatory.remote.shared.resources.sequence_save
+import com.indigo.mobileobservatory.remote.shared.resources.sequence_save_overwrite_note
+import com.indigo.mobileobservatory.remote.shared.resources.sequence_tree_overwrite
 import com.indigo.mobileobservatory.remote.shared.resources.sequence_file_error
 import com.indigo.mobileobservatory.remote.shared.resources.sequence_file_exported
 import com.indigo.mobileobservatory.remote.shared.resources.sequence_file_imported
@@ -41,6 +48,7 @@ import com.indigo.mobileobservatory.ui.model.ObservatorySessionUi
 import com.indigo.mobileobservatory.ui.model.ObservatorySequenceUi
 import com.indigo.mobileobservatory.ui.model.ObservatoryTargetUi
 import com.indigo.mobileobservatory.ui.model.sequenceAllowsEditing
+import com.indigo.mobileobservatory.ui.components.ObservatoryPrimaryButton
 import org.jetbrains.compose.resources.stringResource
 
 internal fun sequenceSkyTargetForUi(state: ObservatorySessionUi): SequenceSkyTarget? {
@@ -110,6 +118,9 @@ fun ObservatorySequenceScreen(
     val revision = sequence.revision
     var fileMessage by remember(state.baseUrl, state.mount.sessionId, state.control.role) {
         mutableStateOf<String?>(null)
+    }
+    var pendingImport by remember(state.baseUrl, state.mount.sessionId, state.control.role, state.mount.controlEpoch) {
+        mutableStateOf<PendingSequenceImport?>(null)
     }
     val importedText = stringResource(Res.string.sequence_file_imported, "%1\$s")
     val exportedText = stringResource(Res.string.sequence_file_exported)
@@ -618,13 +629,18 @@ fun ObservatorySequenceScreen(
                         val stem = sequenceFileStem(rawName)
                         val currentLive = liveState.value
                         val currentRev = currentLive.sequence.revision ?: return@launch
-                        actions.tasks.importSequenceFile(stem, picked.json, currentRev) { newRev, savedName ->
-                            if (newRev != null && savedName != null) {
-                                pending = null
-                                tree = null
-                                fileMessage = importedText.replace("%1\$s", savedName)
-                            } else {
-                                fileMessage = fileErrorText.replace("%1\$s", "Upload failed")
+                        val willOverwrite = currentLive.sequence.templates.any { it.equals(stem, ignoreCase = true) }
+                        if (willOverwrite) {
+                            pendingImport = PendingSequenceImport(stem, picked.json)
+                        } else {
+                            actions.tasks.importSequenceFile(stem, picked.json, currentRev) { newRev, savedName ->
+                                if (newRev != null && savedName != null) {
+                                    pending = null
+                                    tree = null
+                                    fileMessage = importedText.replace("%1\$s", savedName)
+                                } else {
+                                    fileMessage = fileErrorText.replace("%1\$s", "Upload failed")
+                                }
                             }
                         }
                     }
@@ -714,7 +730,47 @@ fun ObservatorySequenceScreen(
         actions = workspaceActions,
         modifier = modifier.fillMaxWidth()
     )
+
+    pendingImport?.let { queued ->
+        AlertDialog(
+            onDismissRequest = { pendingImport = null },
+            title = { Text(stringResource(Res.string.sequence_tree_overwrite, queued.stem)) },
+            text = { Text(stringResource(Res.string.sequence_save_overwrite_note)) },
+            confirmButton = {
+                ObservatoryPrimaryButton(onClick = {
+                    pendingImport = null
+                    val currentLive = liveState.value
+                    val currentRev = currentLive.sequence.revision
+                    if (pending != null || tree?.dirty == true) {
+                        fileMessage = unsavedText
+                        return@ObservatoryPrimaryButton
+                    }
+                    if (currentLive.canControl && currentLive.capabilities.sequence && currentRev != null &&
+                        !currentLive.sequence.active && !currentLive.sequence.locked && !currentLive.sequence.applying
+                    ) {
+                        actions.tasks.importSequenceFile(queued.stem, queued.json, currentRev) { newRev, savedName ->
+                            if (newRev != null && savedName != null) {
+                                pending = null
+                                tree = null
+                                fileMessage = importedText.replace("%1\$s", savedName)
+                            } else {
+                                fileMessage = fileErrorText.replace("%1\$s", "Upload failed")
+                            }
+                        }
+                    }
+                }) { Text(stringResource(Res.string.sequence_save)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingImport = null }) { Text(stringResource(Res.string.cancel)) }
+            }
+        )
+    }
 }
+
+private data class PendingSequenceImport(
+    val stem: String,
+    val json: String
+)
 
 private data class RemoteSequenceAltitudeKey(
     val canControl: Boolean,

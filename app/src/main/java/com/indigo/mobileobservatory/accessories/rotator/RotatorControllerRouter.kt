@@ -72,6 +72,7 @@ class RotatorControllerRouter(
 
     fun useEcaa() = use(ecaa)
     fun useWanderer() = use(wanderer)
+    fun useVirtual(controller: RotatorController) = use(controller)
 
     override fun moveTo(angleDegrees: Double) = active.value?.moveTo(angleDegrees) ?: Unit
     override fun moveRelative(deltaDegrees: Double) = active.value?.moveRelative(deltaDegrees) ?: Unit

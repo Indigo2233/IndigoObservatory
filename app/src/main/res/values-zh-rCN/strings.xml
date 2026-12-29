@@ -957,6 +957,8 @@
     <string name="sequence_export_file">导出 JSON</string>
     <string name="sequence_share_file">分享 JSON</string>
     <string name="sequence_file_imported">已导入 %1$s</string>
+    <string name="sequence_tree_overwrite">覆盖主机序列库中的“%1$s”？</string>
+    <string name="sequence_save_overwrite_note">同名项将被覆盖。</string>
     <string name="sequence_file_exported">序列已导出</string>
     <string name="sequence_file_shared">已打开分享面板</string>
     <string name="sequence_interrupted">上次序列已中断。已保存的图像和拍摄计划可供查看。请核对剩余曝光，再开始新的拍摄。</string>

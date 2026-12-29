@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -127,34 +128,55 @@ fun SequenceScreen(
     val shareTitle = stringResource(R.string.sequence_share_file)
     var fileMessage by remember { mutableStateOf<String?>(null) }
     var pendingExportJson by remember { mutableStateOf<String?>(null) }
+    var pendingImportOverwrite by remember { mutableStateOf<PendingAndroidSequenceImport?>(null) }
     var checkingRecovery by remember(runtime) { mutableStateOf(true) }
     var editorRequest by remember { mutableIntStateOf(0) }
+
+    fun runImport(name: String?, json: String) {
+        scope.launch {
+            val result = runCatching {
+                val savedName = suspendCancellableCoroutine<Result<String>> { continuation ->
+                    try {
+                        runtime.importJson(name, json) { importResult ->
+                            if (continuation.isActive) continuation.resume(importResult)
+                        }
+                    } catch (failure: Throwable) {
+                        if (continuation.isActive) continuation.resume(Result.failure(failure))
+                    }
+                }.getOrThrow()
+                editorRequest++
+                savedName.ifBlank { name ?: runtime.suggestedFileName() }
+            }
+            fileMessage = result.fold(
+                onSuccess = { fileImportedText.format(it) },
+                onFailure = { fileErrorText.format(it.message.orEmpty()) }
+            )
+        }
+    }
 
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
         if (!runtime.running() && !runtime.locked.value) {
             scope.launch {
-                val result = runCatching {
+                val prepared = runCatching {
                     val name = withContext(Dispatchers.IO) { sequenceDisplayName(context, uri) ?: uri.lastPathSegment }
                     val json = withContext(Dispatchers.IO) {
                         context.contentResolver.openInputStream(uri)?.use { input ->
                             input.bufferedReader(Charsets.UTF_8).use { it.readText() }
                         } ?: error("open")
                     }
-                    val savedName = suspendCancellableCoroutine<Result<String>> { continuation ->
-                        try {
-                            runtime.importJson(name, json) { importResult ->
-                                if (continuation.isActive) continuation.resume(importResult)
-                            }
-                        } catch (failure: Throwable) {
-                            if (continuation.isActive) continuation.resume(Result.failure(failure))
-                        }
-                    }.getOrThrow()
-                    editorRequest++
-                    savedName.ifBlank { name ?: runtime.suggestedFileName() }
+                    val stem = runtime.resolveImportTemplateStem(name, json)
+                    Triple(name, stem, json)
                 }
-                fileMessage = result.fold(
-                    onSuccess = { fileImportedText.format(it) },
+                prepared.fold(
+                    onSuccess = { (name, stem, json) ->
+                        val existing = templateCatalog?.templates ?: runtime.templateNames()
+                        if (existing.any { it.equals(stem, ignoreCase = true) }) {
+                            pendingImportOverwrite = PendingAndroidSequenceImport(name, stem, json)
+                        } else {
+                            runImport(name, json)
+                        }
+                    },
                     onFailure = { fileErrorText.format(it.message.orEmpty()) }
                 )
             }
@@ -545,7 +567,34 @@ fun SequenceScreen(
             notificationOption = { SequenceNotificationOption() }
         )
     }
+
+    pendingImportOverwrite?.let { queued ->
+        AlertDialog(
+            onDismissRequest = { pendingImportOverwrite = null },
+            title = { Text(stringResource(R.string.sequence_tree_overwrite, queued.stem)) },
+            text = { Text(stringResource(R.string.sequence_save_overwrite_note)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingImportOverwrite = null
+                    if (!runtime.running() && !runtime.locked.value) {
+                        runImport(queued.name, queued.json)
+                    }
+                }) { Text(stringResource(R.string.sequence_save)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingImportOverwrite = null }) {
+                    Text(stringResource(android.R.string.cancel))
+                }
+            }
+        )
+    }
 }
+
+private data class PendingAndroidSequenceImport(
+    val name: String?,
+    val stem: String,
+    val json: String
+)
 
 private fun sequenceDisplayName(context: Context, uri: Uri): String? =
     context.contentResolver.query(

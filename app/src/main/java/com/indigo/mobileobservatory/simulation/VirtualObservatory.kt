@@ -6,7 +6,17 @@ import com.indigo.mobileobservatory.polar.PolarVector3
 import java.time.Instant
 import kotlin.math.*
 
-data class VirtualSkySnapshot(val center: EquatorialCoordinates, val at: Instant, val x: Double, val y: Double)
+data class VirtualSkySnapshot(
+    val center: EquatorialCoordinates,
+    val at: Instant,
+    val x: Double,
+    val y: Double,
+    val rotatorAngleDeg: Double = 0.0,
+    val coverOpen: Boolean = true,
+    val flatBrightness: Int = 0,
+    val defocusSteps: Double = 0.0,
+    val starsVisible: Boolean = true
+)
 
 /** Shared, explicit simulation state. Motion commands affect both cameras and synthetic solutions. */
 class VirtualObservatory(private val clock: () -> Long = System::currentTimeMillis) {
@@ -25,6 +35,26 @@ class VirtualObservatory(private val clock: () -> Long = System::currentTimeMill
     @Volatile var decBacklashMs = 1800
     @Volatile var driftPxPerSecond = .005
     @Volatile var manualDegreesPerSecond = 3.0
+    /** Configurable initial pointing offset applied on slew until calibrated by sync. */
+    @Volatile var slewErrorRaArcsec = 0.0
+    @Volatile var slewErrorDecArcsec = 0.0
+    /** Optical best focus reference for filter slot 0 (L). */
+    @Volatile var bestFocusPosition = 20_000
+    /** Mechanical backlash steps consumed when reversing focuser direction. */
+    @Volatile var focuserBacklashSteps = 20
+    /** Mechanical backlash direction: 0 = inward reversal absorbs backlash, 1 = outward reversal absorbs backlash. */
+    @Volatile var focuserBacklashDirection = 0
+    /** Per-slot focus offsets (steps) relative to slot 0 (L, R, G, B, Ha, OIII). */
+    @Volatile var filterFocusOffsets = intArrayOf(0, 18, 8, -12, 35, 25)
+    /** Mechanical rotator angle in degrees [0, 360), mirrored in camera rendering and plate solve WCS. */
+    @Volatile var rotatorAngleDeg = 0.0
+    /** Flat/dust cover state; closing blocks starlight and causes plate solving to fail. */
+    @Volatile var coverOpen = true
+    /** Flat panel brightness [0, 255]; illuminates uniform flat field when the cover is closed. */
+    @Volatile var flatBrightness = 0
+    private var focuserCommandedPosition = bestFocusPosition
+    private var focuserOpticalPosition = bestFocusPosition
+    private var filterSlotIndex = 0
     private var last = clock()
     private var axis = PolarVector3.fromTopocentric(TopocentricCoordinates(
         site.latitudeDeg + DEFAULT_ALTITUDE_ERROR_DEG, DEFAULT_AZIMUTH_ERROR_DEG))
@@ -77,7 +107,17 @@ class VirtualObservatory(private val clock: () -> Long = System::currentTimeMill
         val center = CoordinateTransform.topocentricToJ2000(field.toTopocentric(), at, site, null)
         val dx = normalizeSigned180(center.raDeg - origin.raDeg) * cos(Math.toRadians(origin.decDeg)) * 3600 / SCALE_ARCSEC
         val dy = -(center.decDeg - origin.decDeg) * 3600 / SCALE_ARCSEC
-        return VirtualSkySnapshot(center, at, dx, dy)
+        return VirtualSkySnapshot(
+            center = center,
+            at = at,
+            x = dx,
+            y = dy,
+            rotatorAngleDeg = rotatorAngleDeg,
+            coverOpen = coverOpen,
+            flatBrightness = flatBrightness,
+            defocusSteps = effectiveDefocusSteps(),
+            starsVisible = starsVisible
+        )
     }
 
     @Synchronized fun coordinates(): MountCoordinates { advance(); return MountCoordinates(mountRa / 15.0, mountDec) }
@@ -93,11 +133,67 @@ class VirtualObservatory(private val clock: () -> Long = System::currentTimeMill
     @Synchronized fun tracking(enabled: Boolean) { advance(); tracking = enabled }
     @Synchronized fun slew(target: MountCoordinates) {
         stop()
-        val j2000 = EquatorialEpoch.jnowToJ2000(EquatorialCoordinates(target.raDeg, target.decDeg), Instant.ofEpochMilli(last))
-        field = PolarVector3.fromTopocentric(CoordinateTransform.j2000ToTopocentric(j2000, Instant.ofEpochMilli(last), site, null))
+        val at = Instant.ofEpochMilli(last)
+        val cosDec = max(0.15, cos(Math.toRadians(target.decDeg)))
+        val actualRaDeg = normalize360(target.raDeg + (slewErrorRaArcsec / 3600.0) / cosDec)
+        val actualDecDeg = (target.decDeg + slewErrorDecArcsec / 3600.0).coerceIn(-89.9, 89.9)
+        val j2000 = EquatorialEpoch.jnowToJ2000(EquatorialCoordinates(actualRaDeg, actualDecDeg), at)
+        field = PolarVector3.fromTopocentric(CoordinateTransform.j2000ToTopocentric(j2000, at, site, null))
         mountRa = target.raDeg; mountDec = target.decDeg
     }
-    @Synchronized fun sync(target: MountCoordinates) { advance(); mountRa = target.raDeg; mountDec = target.decDeg }
+    @Synchronized fun sync(target: MountCoordinates) {
+        advance()
+        val at = Instant.ofEpochMilli(last)
+        val actualJ2000 = CoordinateTransform.topocentricToJ2000(field.toTopocentric(), at, site, null)
+        val (actualJnowRaHours, actualJnowDecDeg) = EquatorialEpoch.j2000DegToJnowHours(
+            actualJ2000.raDeg, actualJ2000.decDeg, at
+        )
+        val cosDec = max(0.15, cos(Math.toRadians(actualJnowDecDeg)))
+        slewErrorRaArcsec = normalizeSigned180(actualJnowRaHours * 15.0 - target.raDeg) * cosDec * 3600.0
+        slewErrorDecArcsec = (actualJnowDecDeg - target.decDeg) * 3600.0
+        mountRa = target.raDeg
+        mountDec = target.decDeg
+    }
+    @Synchronized fun focuserPosition(): Int = focuserCommandedPosition
+    @Synchronized fun focuserOpticalPosition(): Int = focuserOpticalPosition
+    @Synchronized fun filterSlot(): Int = filterSlotIndex
+    @Synchronized fun setFilterSlot(slot: Int) {
+        filterSlotIndex = slot.coerceAtLeast(0)
+    }
+    @Synchronized fun setFocuserPositionDirect(position: Int) {
+        focuserCommandedPosition = position
+        focuserOpticalPosition = position
+    }
+    /** Redefines the encoder coordinate to 0 without moving the physical optical train. */
+    @Synchronized fun zeroFocuserEncoder() {
+        val shift = focuserCommandedPosition
+        bestFocusPosition -= shift
+        focuserOpticalPosition -= shift
+        focuserCommandedPosition = 0
+    }
+    @Synchronized fun moveFocuserStepTo(targetPosition: Int) {
+        val backlash = focuserBacklashSteps.coerceAtLeast(0)
+        focuserCommandedPosition = targetPosition
+        if (focuserBacklashDirection == 0) {
+            if (targetPosition > focuserOpticalPosition) {
+                focuserOpticalPosition = targetPosition
+            } else if (targetPosition < focuserOpticalPosition - backlash) {
+                focuserOpticalPosition = targetPosition + backlash
+            }
+        } else {
+            if (targetPosition < focuserOpticalPosition) {
+                focuserOpticalPosition = targetPosition
+            } else if (targetPosition > focuserOpticalPosition + backlash) {
+                focuserOpticalPosition = targetPosition - backlash
+            }
+        }
+    }
+    @Synchronized fun effectiveBestFocus(): Int {
+        val offset = filterFocusOffsets.getOrElse(filterSlotIndex) { 0 }
+        return bestFocusPosition + offset
+    }
+    @Synchronized fun effectiveDefocusSteps(): Double =
+        abs(focuserOpticalPosition - effectiveBestFocus()).toDouble()
     @Synchronized fun adjustPole(eastDeg: Double, upDeg: Double) {
         advance()
         val zenith = PolarVector3(0.0, 0.0, 1.0)
@@ -123,7 +219,10 @@ class VirtualObservatory(private val clock: () -> Long = System::currentTimeMill
         return normalizeSigned180(p.azimuthDeg) to (p.altitudeDeg - site.latitudeDeg)
     }
     @Synchronized fun consumeSolveFailure(): Boolean {
-        if (!starsVisible) return true
+        if (!starsVisible || !coverOpen) return true
+        return consumeInjectedSolveFailure()
+    }
+    @Synchronized fun consumeInjectedSolveFailure(): Boolean {
         if (failedSolvesRemaining <= 0) return false
         failedSolvesRemaining--; return true
     }

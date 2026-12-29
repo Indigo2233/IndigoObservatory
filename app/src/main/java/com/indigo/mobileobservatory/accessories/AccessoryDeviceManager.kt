@@ -26,6 +26,8 @@ import com.indigo.mobileobservatory.accessories.focuser.ZwoEafFocuserController
 import com.indigo.mobileobservatory.accessories.oasis.OasisUsbIds
 import com.indigo.mobileobservatory.accessories.zwo.ZwoEafUsbIds
 import com.indigo.mobileobservatory.accessories.power.GeminiPowerBoxController
+import com.indigo.mobileobservatory.accessories.power.PowerBoxController
+import com.indigo.mobileobservatory.accessories.power.PowerBoxControllerRouter
 import com.indigo.mobileobservatory.accessories.rotator.EcaaSerialRotatorAdapter
 import com.indigo.mobileobservatory.accessories.rotator.RotatorAdapterKind
 import com.indigo.mobileobservatory.accessories.rotator.RotatorControllerRouter
@@ -71,6 +73,11 @@ class AccessoryDeviceManager(context: Context) {
             "com.indigo.mobileobservatory.ACCESSORY_POWER_BOX_PERMISSION"
         private const val ACTION_SERIAL_AUTO_PERMISSION =
             "com.indigo.mobileobservatory.ACCESSORY_SERIAL_AUTO_PERMISSION"
+        const val VIRTUAL_FOCUSER_DEVICE_ID = -1001
+        const val VIRTUAL_FILTER_WHEEL_DEVICE_ID = -1002
+        const val VIRTUAL_ROTATOR_DEVICE_ID = -1003
+        const val VIRTUAL_COVER_DEVICE_ID = -1004
+        const val VIRTUAL_POWER_BOX_DEVICE_ID = -1005
     }
 
     private val appContext = context.applicationContext
@@ -118,7 +125,11 @@ class AccessoryDeviceManager(context: Context) {
         ecaa = ecaaRotator,
         wanderer = wandererRotator
     )
-    val powerBoxController = GeminiPowerBoxController()
+    private val geminiPowerBox = GeminiPowerBoxController()
+    val powerBoxController = PowerBoxControllerRouter(
+        scope = scope,
+        gemini = geminiPowerBox
+    )
     private val _activeFilterWheelDeviceId = MutableStateFlow<Int?>(null)
     val activeFilterWheelDeviceId: StateFlow<Int?> = _activeFilterWheelDeviceId.asStateFlow()
     private val _activeFocuserDeviceId = MutableStateFlow<Int?>(null)
@@ -694,6 +705,40 @@ class AccessoryDeviceManager(context: Context) {
         _activePowerBoxDeviceId.value = null
     }
 
+    fun hasConnectedPhysicalAccessory(): Boolean =
+        (_activeFocuserDeviceId.value != null && _activeFocuserDeviceId.value != VIRTUAL_FOCUSER_DEVICE_ID) ||
+            (_activeFilterWheelDeviceId.value != null && _activeFilterWheelDeviceId.value != VIRTUAL_FILTER_WHEEL_DEVICE_ID) ||
+            (_activeRotatorDeviceId.value != null && _activeRotatorDeviceId.value != VIRTUAL_ROTATOR_DEVICE_ID) ||
+            (_activeCoverDeviceId.value != null && _activeCoverDeviceId.value != VIRTUAL_COVER_DEVICE_ID) ||
+            (_activePowerBoxDeviceId.value != null && _activePowerBoxDeviceId.value != VIRTUAL_POWER_BOX_DEVICE_ID)
+
+    fun connectVirtualAccessories(
+        focuser: com.indigo.mobileobservatory.accessories.focuser.FocuserController,
+        filterWheel: com.indigo.mobileobservatory.accessories.filterwheel.FilterWheelController,
+        rotator: com.indigo.mobileobservatory.accessories.rotator.RotatorController,
+        cover: com.indigo.mobileobservatory.accessories.cover.CoverCalibratorController,
+        powerBox: PowerBoxController
+    ) {
+        focuserController.useVirtual(focuser)
+        _activeFocuserDeviceId.value = VIRTUAL_FOCUSER_DEVICE_ID
+        filterWheelController.useVirtual(filterWheel)
+        _activeFilterWheelDeviceId.value = VIRTUAL_FILTER_WHEEL_DEVICE_ID
+        rotatorController.useVirtual(rotator)
+        _activeRotatorDeviceId.value = VIRTUAL_ROTATOR_DEVICE_ID
+        coverController.useVirtual(cover)
+        _activeCoverDeviceId.value = VIRTUAL_COVER_DEVICE_ID
+        powerBoxController.useVirtual(powerBox)
+        _activePowerBoxDeviceId.value = VIRTUAL_POWER_BOX_DEVICE_ID
+    }
+
+    fun disconnectVirtualAccessories() {
+        if (_activeFocuserDeviceId.value == VIRTUAL_FOCUSER_DEVICE_ID) disconnectFocuser()
+        if (_activeFilterWheelDeviceId.value == VIRTUAL_FILTER_WHEEL_DEVICE_ID) disconnectFilterWheel()
+        if (_activeRotatorDeviceId.value == VIRTUAL_ROTATOR_DEVICE_ID) disconnectRotator()
+        if (_activeCoverDeviceId.value == VIRTUAL_COVER_DEVICE_ID) disconnectCover()
+        if (_activePowerBoxDeviceId.value == VIRTUAL_POWER_BOX_DEVICE_ID) disconnectPowerBox()
+    }
+
     fun unregister() {
         if (registered) {
             runCatching { appContext.unregisterReceiver(usbReceiver) }
@@ -1123,11 +1168,12 @@ class AccessoryDeviceManager(context: Context) {
             try {
                 awaitProbeIdle()
                 powerBoxController.close()
-                if (powerBoxController.open(appContext, device)) {
+                if (geminiPowerBox.open(appContext, device)) {
+                    powerBoxController.useGemini()
                     _activePowerBoxDeviceId.value = device.deviceId
                     updateDeviceRoles(device.deviceId, setOf(SerialAccessoryRole.GEMINI_POWER))
                 } else {
-                    _scanError.value = powerBoxController.lastError.value
+                    _scanError.value = geminiPowerBox.lastError.value
                         ?: "Gemini power box identification failed"
                 }
             } finally {

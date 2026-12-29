@@ -58,6 +58,7 @@ import com.indigo.mobileobservatory.mount.SkyWatcherEquatorialMath
 import com.indigo.mobileobservatory.sequence.AutofocusRun
 import com.indigo.mobileobservatory.sequence.DeviceUnavailable
 import com.indigo.mobileobservatory.sequence.SequenceFeature
+import com.indigo.mobileobservatory.sequence.SequenceHardware
 import com.indigo.mobileobservatory.sequence.SequenceEditorMode
 import com.indigo.mobileobservatory.sequence.SequenceMosaicPlan
 import com.indigo.mobileobservatory.sequence.SequenceEphemeris
@@ -378,7 +379,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             try {
                 requireVirtualObservationStart(token)
                 check(cameraManager.activeCamera == null && guideCameraManager.activeCamera == null &&
-                    !mountModule.isConnected && !mountBusy.value) { app.getString(R.string.virtual_disconnect_first) }
+                    !mountModule.isConnected && !mountBusy.value &&
+                    !accessoryManager.hasConnectedPhysicalAccessory()) { app.getString(R.string.virtual_disconnect_first) }
                 session = withContext(Dispatchers.IO) { com.indigo.mobileobservatory.simulation.VirtualObservatorySession(app) }
                 requireVirtualObservationStart(token)
                 check(cameraManager.openVirtualCamera(session.primary)) { app.getString(R.string.virtual_disconnect_first) }
@@ -386,6 +388,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 check(guideCameraManager.openVirtualCamera(session.guide)) { app.getString(R.string.virtual_disconnect_first) }
                 requireVirtualObservationStart(token)
                 mountModule.connectVirtual(session.mount)
+                requireVirtualObservationStart(token)
+                accessoryManager.connectVirtualAccessories(
+                    focuser = session.focuser,
+                    filterWheel = session.filterWheel,
+                    rotator = session.rotator,
+                    cover = session.cover,
+                    powerBox = session.powerBox
+                )
                 requireVirtualObservationStart(token)
                 _virtualObservation.value = session
                 _virtualObservationMessage.value = ""
@@ -430,6 +440,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (cameraManager.activeCamera === session.primary) disconnectCamera()
         if (guideCameraManager.activeCamera === session.guide) disconnectGuideCamera()
         mountModule.disconnectMount()
+        accessoryManager.disconnectVirtualAccessories()
         session.close()
     }
 
@@ -444,6 +455,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (cameraManager.activeCamera === created.primary) disconnectCamera()
         if (guideCameraManager.activeCamera === created.guide) disconnectGuideCamera()
         if (mountModule.virtualObservatory === created.model) mountModule.disconnectMount()
+        accessoryManager.disconnectVirtualAccessories()
         created.close()
     }
 
@@ -494,9 +506,16 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
     private val noVirtualSequenceStatus = MutableStateFlow<VirtualSequenceStatus?>(null)
     val virtualSequenceStatus: StateFlow<VirtualSequenceStatus?> =
-        virtualSequenceHardware?.status ?: noVirtualSequenceStatus.asStateFlow()
-    val virtualSequenceHardwareSnapshot: SequenceHardwareSnapshot? =
-        if (BuildConfig.EMULATOR_TEST) VirtualSequenceHardware.SNAPSHOT else null
+        if (virtualSequenceHardware == null) noVirtualSequenceStatus.asStateFlow()
+        else combine(virtualSequenceHardware.status, _virtualObservation) { status, session ->
+            if (session != null) null else status
+        }.stateIn(viewModelScope, SharingStarted.Eagerly, virtualSequenceHardware.status.value)
+    val virtualSequenceHardwareSnapshot: SequenceHardwareSnapshot?
+        get() = if (BuildConfig.EMULATOR_TEST && _virtualObservation.value == null) {
+            VirtualSequenceHardware.SNAPSHOT
+        } else {
+            null
+        }
     private val d50Manager = D50Manager(application)
 
     private val _previewBitmap = MutableStateFlow<Bitmap?>(null)
@@ -1500,50 +1519,110 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
     val sequenceRuntime: SequenceRuntime by lazy {
         val files = getApplication<Application>()
+        val realHardware = CameraSequenceHardware(this)
+        val realWorld = object : SequenceWorld {
+            override fun altitudeDeg(target: Pair<Double, Double>?): Double? = sequenceTargetAltitude(target)
+            override fun azimuthDeg(target: Pair<Double, Double>?): Double? = sequenceTargetTopocentric(target)?.azimuthDeg
+            override fun horizonAltitudeDeg(azimuthDeg: Double): Double? =
+                horizonRepository.activeProfile.value?.points?.takeIf { it.isNotEmpty() }?.let {
+                    com.indigo.mobileobservatory.horizon.HorizonDomainBridge.horizonAltitudeAt(it, azimuthDeg)
+                }
+            override fun altitudeRising(target: Pair<Double, Double>?): Boolean? {
+                val now = Instant.now()
+                val altitude = sequenceTargetAltitude(target, now) ?: return null
+                return (sequenceTargetAltitude(target, now.plusSeconds(60)) ?: return null) > altitude
+            }
+            override fun minutesToMeridian(target: Pair<Double, Double>?): Double? = sequenceMinutesToMeridian(target)
+            override fun temperatureC(): Double? = connectedCameraTemperatureC()
+            override fun lastHfr(): Double? = sequenceRuntime.frames.value.lastOrNull()?.hfr
+            override fun filterName(): String? = currentFilterName()
+            override fun observerLatitudeDeg(): Double? = mountSite.value?.latitudeDeg
+            override fun observerLongitudeDeg(): Double? = mountSite.value?.longitudeDeg
+            override fun sunAltitudeDeg(): Double? {
+                val site = mountSite.value ?: return null
+                return SequenceEphemeris.sunAltitudeDeg(
+                    Instant.now(),
+                    ObserverSite(site.latitudeDeg, site.longitudeDeg)
+                )
+            }
+            override fun moonAltitudeDeg(): Double? {
+                val site = mountSite.value ?: return null
+                return SequenceEphemeris.moonAltitudeDeg(
+                    Instant.now(),
+                    ObserverSite(site.latitudeDeg, site.longitudeDeg)
+                )
+            }
+            override fun moonIlluminationPct(): Double = SequenceEphemeris.moonIlluminationPct(Instant.now())
+        }
+        val effectiveHardware: SequenceHardware = virtualSequenceHardware?.let { fallback ->
+            object : SequenceHardware {
+                private fun current(): SequenceHardware = if (_virtualObservation.value != null) realHardware else fallback
+                override suspend fun awaitExposureReady() = current().awaitExposureReady()
+                override suspend fun takeExposure(seconds: Double, gain: Int, offset: Int, destDir: File, binning: Int, imageType: String): SessionFrame =
+                    current().takeExposure(seconds, gain, offset, destDir, binning, imageType)
+                override suspend fun switchFilter(name: String, fallbackPosition: Int?) = current().switchFilter(name, fallbackPosition)
+                override suspend fun switchFilter(name: String) = current().switchFilter(name)
+                override suspend fun cool(targetC: Double, durationMinutes: Double) = current().cool(targetC, durationMinutes)
+                override suspend fun warm(durationMinutes: Double) = current().warm(durationMinutes)
+                override suspend fun slew(raHours: Double, decDeg: Double) = current().slew(raHours, decDeg)
+                override suspend fun center(raHours: Double, decDeg: Double) = current().center(raHours, decDeg)
+                override suspend fun plateSolve(): Pair<Double, Double> = current().plateSolve()
+                override suspend fun syncMount(raHours: Double, decDeg: Double) = current().syncMount(raHours, decDeg)
+                override suspend fun guide(enabled: Boolean, forceCalibration: Boolean) = current().guide(enabled, forceCalibration)
+                override suspend fun dither(radiusPx: Double) = current().dither(radiusPx)
+                override suspend fun tracking(mode: Int) = current().tracking(mode)
+                override suspend fun goHome() = current().goHome()
+                override suspend fun cover(open: Boolean) = current().cover(open)
+                override suspend fun dewHeater(on: Boolean) = current().dewHeater(on)
+                override suspend fun usbLimit(value: Int) = current().usbLimit(value)
+                override suspend fun flatLight(on: Boolean) = current().flatLight(on)
+                override suspend fun flatBrightness(value: Int) = current().flatBrightness(value)
+                override suspend fun moveFocuser(position: Int) = current().moveFocuser(position)
+                override suspend fun rotateTo(angleDeg: Double) = current().rotateTo(angleDeg)
+                override fun isRotatorConnected(): Boolean = current().isRotatorConnected()
+                override suspend fun autofocus(destDir: File): AutofocusRun = current().autofocus(destDir)
+                override suspend fun waitUntil(epochMillis: Long) = current().waitUntil(epochMillis)
+                override fun guidingLocked(): Boolean = current().guidingLocked()
+                override fun raHours(): Double? = current().raHours()
+                override fun decDeg(): Double? = current().decDeg()
+                override fun focuserPosition(): Int = current().focuserPosition()
+            }
+        } ?: realHardware
+        val effectiveWorld: SequenceWorld = virtualSequenceHardware?.let { fallback ->
+            object : SequenceWorld {
+                private fun current(): SequenceWorld = if (_virtualObservation.value != null) realWorld else fallback
+                override fun nowMillis(): Long = current().nowMillis()
+                override fun altitudeDeg(): Double? = current().altitudeDeg()
+                override fun altitudeDeg(target: Pair<Double, Double>?): Double? = current().altitudeDeg(target)
+                override fun azimuthDeg(): Double? = current().azimuthDeg()
+                override fun azimuthDeg(target: Pair<Double, Double>?): Double? = current().azimuthDeg(target)
+                override fun horizonAltitudeDeg(azimuthDeg: Double): Double? = current().horizonAltitudeDeg(azimuthDeg)
+                override fun altitudeRising(): Boolean? = current().altitudeRising()
+                override fun altitudeRising(target: Pair<Double, Double>?): Boolean? = current().altitudeRising(target)
+                override fun minutesToMeridian(): Double? = current().minutesToMeridian()
+                override fun minutesToMeridian(target: Pair<Double, Double>?): Double? = current().minutesToMeridian(target)
+                override fun temperatureC(): Double? = current().temperatureC()
+                override fun lastHfr(): Double? = current().lastHfr()
+                override fun filterName(): String? = current().filterName()
+                override fun sunAltitudeDeg(): Double? = current().sunAltitudeDeg()
+                override fun moonAltitudeDeg(): Double? = current().moonAltitudeDeg()
+                override fun moonIlluminationPct(): Double? = current().moonIlluminationPct()
+                override fun observerLatitudeDeg(): Double? = current().observerLatitudeDeg()
+                override fun observerLongitudeDeg(): Double? = current().observerLongitudeDeg()
+            }
+        } ?: realWorld
         val runtime = SequenceRuntime(
             templatesDir = com.indigo.mobileobservatory.sequence.SavedSequences.directory(files.filesDir),
             sessionsDir = File(files.getExternalFilesDir("captures"), "Sequences"),
             scope = viewModelScope,
-            hardware = virtualSequenceHardware ?: CameraSequenceHardware(this),
+            hardware = effectiveHardware,
             runLifetime = { work ->
-                if (SequenceFeature.ENABLED && virtualSequenceHardware == null && sequenceRuntime.runRequiresEquipment()) {
+                val useRealLifetime = virtualSequenceHardware == null || _virtualObservation.value != null
+                if (SequenceFeature.ENABLED && useRealLifetime && sequenceRuntime.runRequiresEquipment()) {
                     SequenceCaptureService.protect(files, sequenceRuntime.state, sequenceRuntime::stop, work)
                 } else work()
             },
-            world = virtualSequenceHardware ?: object : SequenceWorld {
-                override fun altitudeDeg(target: Pair<Double, Double>?): Double? = sequenceTargetAltitude(target)
-                override fun azimuthDeg(target: Pair<Double, Double>?): Double? = sequenceTargetTopocentric(target)?.azimuthDeg
-                override fun horizonAltitudeDeg(azimuthDeg: Double): Double? =
-                    horizonRepository.activeProfile.value?.points?.takeIf { it.isNotEmpty() }?.let {
-                        com.indigo.mobileobservatory.horizon.HorizonDomainBridge.horizonAltitudeAt(it, azimuthDeg)
-                    }
-                override fun altitudeRising(target: Pair<Double, Double>?): Boolean? {
-                    val now = Instant.now()
-                    val altitude = sequenceTargetAltitude(target, now) ?: return null
-                    return (sequenceTargetAltitude(target, now.plusSeconds(60)) ?: return null) > altitude
-                }
-                override fun minutesToMeridian(target: Pair<Double, Double>?): Double? = sequenceMinutesToMeridian(target)
-                override fun temperatureC(): Double? = connectedCameraTemperatureC()
-                override fun lastHfr(): Double? = sequenceRuntime.frames.value.lastOrNull()?.hfr
-                override fun filterName(): String? = currentFilterName()
-                override fun observerLatitudeDeg(): Double? = mountSite.value?.latitudeDeg
-                override fun observerLongitudeDeg(): Double? = mountSite.value?.longitudeDeg
-                override fun sunAltitudeDeg(): Double? {
-                    val site = mountSite.value ?: return null
-                    return SequenceEphemeris.sunAltitudeDeg(
-                        Instant.now(),
-                        ObserverSite(site.latitudeDeg, site.longitudeDeg)
-                    )
-                }
-                override fun moonAltitudeDeg(): Double? {
-                    val site = mountSite.value ?: return null
-                    return SequenceEphemeris.moonAltitudeDeg(
-                        Instant.now(),
-                        ObserverSite(site.latitudeDeg, site.longitudeDeg)
-                    )
-                }
-                override fun moonIlluminationPct(): Double = SequenceEphemeris.moonIlluminationPct(Instant.now())
-            }
+            world = effectiveWorld
         )
         val remoteSession = RemoteSequenceSessionImpl(remoteClient, viewModelScope)
         viewModelScope.launch {
@@ -2583,7 +2662,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 PlateSolveResult(false, app.getString(R.string.plate_solve_need_optics))
             } else {
                 val hint = if (request.useMountHint) mountCoordinates.value else null
-                astapRunner.solveWithFallback(
+                val solver: com.indigo.mobileobservatory.astrometry.ImagePlateSolver =
+                    _virtualObservation.value ?: astapRunner
+                solver.solveWithFallback(
                     file,
                     fov,
                     hint,
@@ -2677,7 +2758,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             )
         }
         val hint = if (useMountHint) mountCoordinates.value else null
-        val solved = astapRunner.solveWithFallback(
+        val solver: com.indigo.mobileobservatory.astrometry.ImagePlateSolver =
+            _virtualObservation.value?.takeIf { it.ownsCaptureFile(file) } ?: astapRunner
+        val solved = solver.solveWithFallback(
             file,
             fov,
             hint,
@@ -7919,7 +8002,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     ): SessionFrame = withContext(Dispatchers.IO) {
         if (!License.canRecord) throw DeviceUnavailable("trial")
         val cam = cameraManager.activeCamera ?: throw DeviceUnavailable("camera")
-        if (!cam.recordsLiveViewAsScience || cam.currentPixelFormat == PixelFormat.RGB24) {
+        val isVirtualCamera = cam is com.indigo.mobileobservatory.simulation.VirtualCamera
+        if ((!cam.recordsLiveViewAsScience && !isVirtualCamera) || cam.currentPixelFormat == PixelFormat.RGB24) {
             throw DeviceUnavailable(app.getString(R.string.dslr_live_view_not_science))
         }
         val exposureUs = (exposureSeconds * 1_000_000.0).toFloat()
@@ -7977,7 +8061,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         gain = actualGain, gainKind = cam.gainCapability.kind, gainLabel = cam.gainCapability.label,
                         gainUnit = cam.gainCapability.unit, gainDbEquivalent = cam.gainDbEquivalent(actualGain),
                         cameraName = info?.name, filterName = filterName, configuredFormat = frame.pixelFormat,
-                        pixelSizeUm = info?.pixelSizeUm, binning = bin, imageType = normalizedImageType,
+                        pixelSizeUm = info?.pixelSizeUm, binning = bin,
+                        imageType = if (isVirtualCamera) "SIMULATION" else normalizedImageType,
                         focalLengthMm = prefs.getFloat("plate_focal_length_mm", 0f).takeIf { it > 0f },
                         exposureStartedAt = captured.exposureStartedAt)
                 }
@@ -8085,7 +8170,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         requireAutofocusDevice(eafConnected.value && deviceId != null && !eafMoving.value) {
             app.getString(R.string.autofocus_focuser_busy)
         }
-        requireAutofocusDevice(cam.isOpen.value && cam.recordsLiveViewAsScience && !cam.currentPixelFormat.isRgb) {
+        requireAutofocusDevice(
+            cam.isOpen.value &&
+                (cam.recordsLiveViewAsScience || cam is com.indigo.mobileobservatory.simulation.VirtualCamera) &&
+                !cam.currentPixelFormat.isRgb
+        ) {
             app.getString(R.string.autofocus_raw_required)
         }
         val scope = currentCoroutineContext()

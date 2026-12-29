@@ -1016,6 +1016,7 @@ private fun ObservatoryContent(
                     onBack = onBack
                 )
             } else {
+                val virtual by vm.virtualObservation.collectAsStateWithHostLifecycle()
                 PlateSolveScreen(
                     initialFile = page?.argument?.let(::File),
                     autoSolve = isCurrentFrame,
@@ -1026,6 +1027,7 @@ private fun ObservatoryContent(
                     onCaptureCurrentFrame = { focal ->
                         vm.captureTempFitsForPlateSolve(focalLengthMm = focal)
                     },
+                    solver = virtual,
                     onSolved = vm::recordPlateSolveResult,
                     recordingsDir = vm.getRecordingsDir(),
                     capturesDir = vm.getCapturesDir(),

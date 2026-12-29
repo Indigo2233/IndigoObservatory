@@ -28,6 +28,7 @@ import com.indigo.mobileobservatory.astrometry.PlateSolveOptics
 import com.indigo.mobileobservatory.astrometry.PlateSolveResult
 import com.indigo.mobileobservatory.astrometry.PlateSolveRouting
 import com.indigo.mobileobservatory.astrometry.SolvedFrameFraming
+import com.indigo.mobileobservatory.simulation.VirtualObservatorySession
 import com.indigo.mobileobservatory.astrometry.SolvedFramingSource
 import com.indigo.mobileobservatory.astrometry.solveWithFallback
 import com.indigo.mobileobservatory.astro.OpticsEquipment
@@ -315,7 +316,12 @@ fun PlateSolveScreen(
                     ) == PlateSolveEngine.ASTAP
                 ) {
                     val hint = if (useMountHint) mountCoordinates else null
-                    val solved = solveEngine.solveWithFallback(file, fov, hint, radius, blind)
+                    val activeSolver: ImagePlateSolver = when {
+                        solver == null -> runner
+                        solver is VirtualObservatorySession && !solver.ownsCaptureFile(file) -> runner
+                        else -> solver
+                    }
+                    val solved = activeSolver.solveWithFallback(file, fov, hint, radius, blind)
                     solved.copy(
                         measuredFocalLengthMm = PlateSolveOptics.impliedFocalLengthMm(
                             scalePixel,
@@ -351,7 +357,12 @@ fun PlateSolveScreen(
         }
     }
 
-    val solverReady = solver?.ready ?: d50Status.installed
+    val useInjectedSolver = solver != null && (
+        solver !is VirtualObservatorySession ||
+            isCurrentFrame ||
+            selectedFile?.let { solver.ownsCaptureFile(it) } == true
+        )
+    val solverReady = if (useInjectedSolver) solver!!.ready else d50Status.installed
     val hasFileReady = selectedFile != null && loadedHints?.first == selectedFile
     val hasSource = if (isCurrentFrame) (canCaptureCurrentFrame || hasFileReady) else hasFileReady
     val canSolve = plateSolveRunEnabled(

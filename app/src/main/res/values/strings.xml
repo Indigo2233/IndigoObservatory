@@ -957,6 +957,8 @@
     <string name="sequence_export_file">Export JSON</string>
     <string name="sequence_share_file">Share JSON</string>
     <string name="sequence_file_imported">Imported %1$s</string>
+    <string name="sequence_tree_overwrite">Replace “%1$s” in the host library?</string>
+    <string name="sequence_save_overwrite_note">Existing item will be overwritten.</string>
     <string name="sequence_file_exported">Sequence exported</string>
     <string name="sequence_file_shared">Share sheet opened</string>
     <string name="sequence_interrupted">The previous sequence was interrupted. Saved frames and the plan are available. Edit the remaining exposures before starting a new run.</string>

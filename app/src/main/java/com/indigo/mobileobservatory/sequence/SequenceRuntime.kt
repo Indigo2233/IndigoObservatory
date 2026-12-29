@@ -386,14 +386,7 @@ class SequenceRuntime(
         check(!running()) { "Sequence is running" }
         val root = parseNinaSequence(json)
         require(root.className == "SequenceRootContainer") { "Expected a NINA sequence root" }
-        val stem = sequenceFileStem(
-            name
-                ?.substringAfterLast('/')
-                ?.substringBeforeLast('.', missingDelimiterValue = name)
-                ?.takeIf { it.isNotBlank() }
-                ?: root.textField("Name")
-                ?: "sequence"
-        )
+        val stem = resolveImportTemplateStem(name, root)
         val serialized = root.toJson()
         remote()?.let { session ->
             session.importSequence(stem, serialized) { result ->
@@ -411,6 +404,22 @@ class SequenceRuntime(
         _generation.value = _generation.value + 1
         onCompleted?.invoke(Result.success(stem))
     }
+
+    fun resolveImportTemplateStem(name: String?, json: String): String {
+        val root = parseNinaSequence(json)
+        require(root.className == "SequenceRootContainer") { "Expected a NINA sequence root" }
+        return resolveImportTemplateStem(name, root)
+    }
+
+    private fun resolveImportTemplateStem(name: String?, root: NinaNode): String = sequenceFileStem(
+        name
+            ?.substringAfterLast('/')
+            ?.substringAfterLast('\\')
+            ?.substringBeforeLast('.', missingDelimiterValue = name)
+            ?.takeIf { it.isNotBlank() }
+            ?: root.textField("Name")
+            ?: "sequence"
+    )
 
     fun deleteSequenceTemplate(name: String, onResult: (Result<Unit>) -> Unit = {}) {
         remote()?.let { session ->

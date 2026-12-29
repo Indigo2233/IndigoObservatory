@@ -79,6 +79,7 @@ class FilterWheelControllerRouter(
 
     fun useToupTek() = use(toupTek)
     fun useOasis() = use(oasis)
+    fun useVirtual(controller: FilterWheelController) = use(controller)
 
     override fun open(context: Context, usbDevice: UsbDevice): Boolean = false
     override fun close() {

@@ -71,6 +71,13 @@ class CoverCalibratorControllerRouter(
         }
     }
 
+    fun useVirtual(controller: CoverCalibratorController) {
+        if (active.value !== controller) {
+            active.value?.close()
+            active.value = controller
+        }
+    }
+
     override fun openCover() = active.value?.openCover() ?: Unit
     override fun closeCover() = active.value?.closeCover() ?: Unit
     override fun halt() = active.value?.halt() ?: Unit

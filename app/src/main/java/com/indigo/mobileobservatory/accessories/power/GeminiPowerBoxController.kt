@@ -23,7 +23,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-class GeminiPowerBoxController {
+class GeminiPowerBoxController : PowerBoxController {
     companion object {
         private const val TAG = "GeminiPowerBox"
         private const val COMMAND_TIMEOUT_MS = 3000
@@ -59,13 +59,13 @@ class GeminiPowerBoxController {
         private set
 
     private val _isConnected = MutableStateFlow(false)
-    val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
+    override val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
     private val _capabilities = MutableStateFlow<GeminiPowerCapabilities?>(null)
-    val capabilities: StateFlow<GeminiPowerCapabilities?> = _capabilities.asStateFlow()
+    override val capabilities: StateFlow<GeminiPowerCapabilities?> = _capabilities.asStateFlow()
     private val _telemetry = MutableStateFlow<GeminiPowerTelemetry?>(null)
-    val telemetry: StateFlow<GeminiPowerTelemetry?> = _telemetry.asStateFlow()
+    override val telemetry: StateFlow<GeminiPowerTelemetry?> = _telemetry.asStateFlow()
     private val _lastError = MutableStateFlow<String?>(null)
-    val lastError: StateFlow<String?> = _lastError.asStateFlow()
+    override val lastError: StateFlow<String?> = _lastError.asStateFlow()
 
     suspend fun open(context: Context, device: UsbDevice): Boolean = withContext(Dispatchers.IO) {
         close()
@@ -138,12 +138,12 @@ class GeminiPowerBoxController {
         }
     }
 
-    fun setDcOutput(index: Int, enabled: Boolean) {
+    override fun setDcOutput(index: Int, enabled: Boolean) {
         val capability = _capabilities.value?.dcOutputs?.getOrNull(index) ?: return
         launchCommand(GeminiPowerProtocol.outputCommand(capability, enabled))
     }
 
-    fun setUsbOutput(index: Int, enabled: Boolean) {
+    override fun setUsbOutput(index: Int, enabled: Boolean) {
         val discovered = _capabilities.value ?: return
         val capability = discovered.usbOutputs.getOrNull(index) ?: return
         synchronized(usbStateLock) {
@@ -163,13 +163,13 @@ class GeminiPowerBoxController {
         )
     }
 
-    fun setUsbMasterEnabled(enabled: Boolean) {
+    override fun setUsbMasterEnabled(enabled: Boolean) {
         val capability = _capabilities.value?.usbMasterOutput ?: return
         _telemetry.value = _telemetry.value?.copy(usbMasterEnabled = enabled)
         launchCommand(GeminiPowerProtocol.outputCommand(capability, enabled))
     }
 
-    fun setDewEnabled(index: Int, enabled: Boolean) {
+    override fun setDewEnabled(index: Int, enabled: Boolean) {
         val capability = _capabilities.value?.dewHeaters?.getOrNull(index) ?: return
         if (!capability.supportsEnabledSwitch) return
         _telemetry.value = _telemetry.value?.let { current ->
@@ -183,7 +183,7 @@ class GeminiPowerBoxController {
         launchCommand(GeminiPowerProtocol.dewEnabledCommand(capability, enabled))
     }
 
-    fun setDewMode(index: Int, mode: DewHeaterMode) {
+    override fun setDewMode(index: Int, mode: DewHeaterMode) {
         val capability = _capabilities.value?.dewHeaters?.getOrNull(index) ?: return
         if (mode !in capability.supportedModes) return
         synchronized(dewModeLock) {
@@ -200,7 +200,7 @@ class GeminiPowerBoxController {
         launchCommand(GeminiPowerProtocol.dewModeCommand(capability, mode))
     }
 
-    fun setDewPower(index: Int, value: Int) {
+    override fun setDewPower(index: Int, value: Int) {
         val capability = _capabilities.value?.dewHeaters?.getOrNull(index) ?: return
         val boundedValue = value.coerceIn(0, capability.manualOutputMaximum)
         _telemetry.value = _telemetry.value?.let { current ->
@@ -215,7 +215,7 @@ class GeminiPowerBoxController {
     }
 
     @Synchronized
-    fun close() {
+    override fun close() {
         if (_isConnected.value) {
             FileLogger.i(TAG, "Disconnected ${identity.orEmpty()} fw${firmware ?: 0}")
         }
@@ -242,7 +242,7 @@ class GeminiPowerBoxController {
         _telemetry.value = null
     }
 
-    fun destroy() {
+    override fun destroy() {
         close()
         scope.cancel()
     }

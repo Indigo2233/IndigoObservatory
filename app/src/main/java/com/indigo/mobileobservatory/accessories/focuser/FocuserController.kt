@@ -130,6 +130,13 @@ class FocuserControllerRouter(
         }
     }
 
+    fun useVirtual(controller: FocuserController) {
+        if (active.value !== controller) {
+            active.value?.close()
+            active.value = controller
+        }
+    }
+
     override fun moveTo(position: Int) {
         val controller = active.value
         if (controller == null) FileLogger.w("Focuser", "Absolute move dropped because no controller is active target=$position")
