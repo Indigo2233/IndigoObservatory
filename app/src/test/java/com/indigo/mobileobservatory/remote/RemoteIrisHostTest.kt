@@ -504,11 +504,16 @@ class RemoteIrisHostTest {
         val viewer = viewerCookie("viewer-live-0001")
         val cookie = "$liveSession; $viewer"
         val firstGate = CompletableDeferred<String?>()
-        answerProvider = { firstGate.await() }
+        val firstEntered = CompletableDeferred<Unit>()
+        answerProvider = {
+            firstEntered.complete(Unit)
+            firstGate.await()
+        }
         monotonic = 200_000L
         val accepted = ask("/api/v1/live/iris/ask", cookie, "req-00000030", "直播能看到什么？")
         assertEquals(accepted.body, 202, accepted.code)
         val jobId = JSONObject(accepted.body).getString("jobId")
+        runBlocking { withTimeout(5_000L) { firstEntered.await() } }
         assertTrue(live.pause())
         val pausedPoll = poll("/api/v1/live/iris/result", cookie, jobId)
         assertEquals(409, pausedPoll.code)
