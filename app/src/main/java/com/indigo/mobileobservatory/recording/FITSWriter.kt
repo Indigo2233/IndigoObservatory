@@ -4,8 +4,6 @@ import com.indigo.mobileobservatory.camera.FrameData
 import com.indigo.mobileobservatory.camera.GainControlKind
 import com.indigo.mobileobservatory.camera.PixelFormat
 import java.io.File
-import java.io.FileOutputStream
-import java.io.OutputStream
 import java.time.Instant
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
@@ -13,9 +11,7 @@ import java.time.format.DateTimeFormatter
 class FITSWriter {
 
     companion object {
-        private const val HEADER_BLOCK = 2880
         private const val CARD_LEN = 80
-        private const val DATA_CHUNK_BYTES = 64 * 1024
     }
 
     fun write(
@@ -35,7 +31,7 @@ class FITSWriter {
         binning: Int = 1,
         exposureStartedAt: Instant? = null,
         imageType: String? = null
-    ) {
+    ): Long {
         val effectiveFormat = configuredFormat ?: frame.pixelFormat
         if (effectiveFormat.isRgb || frame.pixelFormat.isRgb) {
             error("RGB frames cannot be written as single-channel FITS")
@@ -110,48 +106,27 @@ class FITSWriter {
         cards.add(fitsCard("SOFTWARE", "'MobileObservatory'", "capture software"))
         cards.add(fitsEndCard())
 
-        FileOutputStream(file).use { fos ->
-            val headerBytes = buildHeader(cards)
-            fos.write(headerBytes)
-
-            writeDataBlock(fos, frame, is16, effectiveFormat.nativeBits)
+        val pixels = frame.width.toLong() * frame.height.toLong()
+        require(frame.width > 0 && frame.height > 0 && pixels <= Int.MAX_VALUE) { "Invalid FITS dimensions" }
+        val pixelCount = pixels.toInt()
+        val frameBpp = frame.pixelFormat.bytesPerPixel
+        if (is16 && frameBpp >= 2) {
+            require(pixels * 2 <= frame.data.size) { "Truncated FITS frame" }
         }
+        val headerBytes = buildHeader(cards)
+        return ImagingCodecNative.fitsWriteFile(
+            path = file.absolutePath,
+            header = headerBytes,
+            source = frame.data,
+            pixelCount = pixelCount,
+            frameBytesPerPixel = frameBpp,
+            is16Bit = is16,
+            targetBits = effectiveFormat.nativeBits
+        )
     }
 
     private fun buildHeader(cards: List<String>): ByteArray {
         return ImagingCodecNative.fitsHeader(cards.toTypedArray())
-    }
-
-    private fun writeDataBlock(output: OutputStream, frame: FrameData, is16: Boolean, targetBits: Int) {
-        val pixels = frame.width.toLong() * frame.height.toLong()
-        require(frame.width > 0 && frame.height > 0 && pixels <= Int.MAX_VALUE) { "Invalid FITS dimensions" }
-        val pixelCount = pixels.toInt()
-        val rawSize = pixels * (if (is16) 2 else 1)
-        val buffer = ByteArray(DATA_CHUNK_BYTES)
-        if (is16) {
-            val frameBpp = frame.pixelFormat.bytesPerPixel
-            if (frameBpp >= 2) require(pixels * 2 <= frame.data.size) { "Truncated FITS frame" }
-            var index = 0
-            while (index < pixelCount) {
-                val count = minOf(buffer.size / 2, pixelCount - index)
-                val samples = ImagingCodecNative.fitsSamples(
-                    frame.data, index, count, frameBpp, targetBits
-                )
-                output.write(samples, 0, count * 2)
-                index += count
-            }
-        } else {
-            val available = minOf(pixelCount, frame.data.size)
-            output.write(frame.data, 0, available)
-            var missing = pixelCount - available
-            while (missing > 0) {
-                val count = minOf(missing, buffer.size)
-                output.write(buffer, 0, count)
-                missing -= count
-            }
-        }
-        val padding = ((HEADER_BLOCK - rawSize % HEADER_BLOCK) % HEADER_BLOCK).toInt()
-        if (padding > 0) output.write(ByteArray(padding))
     }
 
     private fun fitsCard(keyword: String, value: String, comment: String): String {

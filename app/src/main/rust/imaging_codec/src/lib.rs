@@ -21,6 +21,7 @@ use jni::objects::{
     JString, ReleaseMode,
 };
 use jni::sys::{jboolean, jint, jlong, jsize};
+use std::io::Write;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 const PACKED_SER_CANCELLED: &str = "packed SER decode cancelled";
@@ -166,6 +167,95 @@ fn decode_packed_region(
         output[index * 2..index * 2 + 2].copy_from_slice(&value.to_le_bytes());
     }
     Ok(output)
+}
+
+const FITS_BLOCK_BYTES: usize = 2880;
+const FITS_WRITE_CHUNK_PIXELS: usize = 524_288;
+
+#[cfg(test)]
+fn fits_write_bytes<W: std::io::Write>(
+    writer: &mut W,
+    header: &[u8],
+    src: &[u8],
+    pixel_count: usize,
+    frame_bytes_per_pixel: usize,
+    is_16_bit: bool,
+    target_bits: usize,
+) -> Result<u64, String> {
+    if frame_bytes_per_pixel == 0 || frame_bytes_per_pixel > 2 {
+        return Err("invalid FITS source bytes per pixel".into());
+    }
+    writer
+        .write_all(header)
+        .map_err(|error| format!("FITS header write failed: {error}"))?;
+    let raw_size = pixel_count
+        .checked_mul(if is_16_bit { 2 } else { 1 })
+        .ok_or_else(|| "FITS frame byte size overflow".to_string())?;
+    if is_16_bit {
+        if frame_bytes_per_pixel >= 2 && raw_size > src.len() {
+            return Err("Truncated FITS frame".into());
+        }
+        let shift = target_bits.saturating_sub(8);
+        let mut out = vec![0_u8; FITS_WRITE_CHUNK_PIXELS.min(pixel_count).max(1) * 2];
+        let mut offset = 0;
+        while offset < pixel_count {
+            let count = (pixel_count - offset).min(FITS_WRITE_CHUNK_PIXELS);
+            let out_slice = &mut out[..count * 2];
+            if frame_bytes_per_pixel == 2 {
+                let src_slice = &src[offset * 2..(offset + count) * 2];
+                for (pair, dst) in src_slice.chunks_exact(2).zip(out_slice.chunks_exact_mut(2)) {
+                    dst[0] = pair[1] ^ 0x80;
+                    dst[1] = pair[0];
+                }
+            } else {
+                let available = src.len().saturating_sub(offset).min(count);
+                for i in 0..available {
+                    let unsigned = (src[offset + i] as u16) << shift;
+                    let signed = unsigned.wrapping_sub(32768);
+                    let bytes = signed.to_be_bytes();
+                    out_slice[i * 2] = bytes[0];
+                    out_slice[i * 2 + 1] = bytes[1];
+                }
+                for i in available..count {
+                    out_slice[i * 2] = 0x80;
+                    out_slice[i * 2 + 1] = 0x00;
+                }
+            }
+            writer
+                .write_all(out_slice)
+                .map_err(|error| format!("FITS pixel write failed: {error}"))?;
+            offset += count;
+        }
+    } else {
+        let available = pixel_count.min(src.len());
+        if available > 0 {
+            writer
+                .write_all(&src[..available])
+                .map_err(|error| format!("FITS pixel write failed: {error}"))?;
+        }
+        let mut missing = pixel_count - available;
+        if missing > 0 {
+            let zeros = [0_u8; 65536];
+            while missing > 0 {
+                let count = missing.min(zeros.len());
+                writer
+                    .write_all(&zeros[..count])
+                    .map_err(|error| format!("FITS zero-pad write failed: {error}"))?;
+                missing -= count;
+            }
+        }
+    }
+    let padding = (FITS_BLOCK_BYTES - (raw_size % FITS_BLOCK_BYTES)) % FITS_BLOCK_BYTES;
+    if padding > 0 {
+        let pad = [0_u8; FITS_BLOCK_BYTES];
+        writer
+            .write_all(&pad[..padding])
+            .map_err(|error| format!("FITS block padding write failed: {error}"))?;
+    }
+    writer
+        .flush()
+        .map_err(|error| format!("FITS flush failed: {error}"))?;
+    Ok((header.len() + raw_size + padding) as u64)
 }
 
 fn fits_samples(
@@ -704,6 +794,141 @@ pub extern "system" fn Java_com_indigo_mobileobservatory_recording_ImagingCodecN
     }))
     .unwrap_or_else(|_| Err("FITS header encoder panicked".into()));
     return_bytes(&mut env, result)
+}
+
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub extern "system" fn Java_com_indigo_mobileobservatory_recording_ImagingCodecNative_fitsWriteFile(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    path: JString<'_>,
+    header: JByteArray<'_>,
+    source: JByteArray<'_>,
+    pixel_count: jint,
+    frame_bytes_per_pixel: jint,
+    is_16_bit: jboolean,
+    target_bits: jint,
+) -> jlong {
+    let result = catch_unwind(AssertUnwindSafe(|| -> Result<u64, String> {
+        let path_str: String = env
+            .get_string(&path)
+            .map_err(|error| error.to_string())?
+            .into();
+        let header_bytes = env
+            .convert_byte_array(&header)
+            .map_err(|error| error.to_string())?;
+        let pixel_count =
+            usize::try_from(pixel_count).map_err(|_| "invalid FITS pixel count".to_string())?;
+        let bytes_per_pixel = usize::try_from(frame_bytes_per_pixel)
+            .map_err(|_| "invalid FITS source layout".to_string())?;
+        let target_bits =
+            usize::try_from(target_bits).map_err(|_| "invalid FITS target depth".to_string())?;
+        let is_16 = is_16_bit != 0;
+        let source_len = usize::try_from(
+            env.get_array_length(&source)
+                .map_err(|error| error.to_string())?,
+        )
+        .map_err(|_| "invalid FITS source length".to_string())?;
+        let raw_size = pixel_count
+            .checked_mul(if is_16 { 2 } else { 1 })
+            .ok_or_else(|| "FITS frame byte size overflow".to_string())?;
+        if is_16 && bytes_per_pixel >= 2 && raw_size > source_len {
+            return Err("Truncated FITS frame".into());
+        }
+        let file = std::fs::File::create(&path_str)
+            .map_err(|error| format!("Cannot create FITS file {path_str}: {error}"))?;
+        let mut writer = std::io::BufWriter::with_capacity(1024 * 1024, file);
+        writer
+            .write_all(&header_bytes)
+            .map_err(|error| format!("FITS header write failed: {error}"))?;
+        let chunk_pixels = FITS_WRITE_CHUNK_PIXELS.min(pixel_count).max(1);
+        let mut src_i8 = vec![0_i8; chunk_pixels * bytes_per_pixel];
+        if is_16 {
+            let shift = target_bits.saturating_sub(8);
+            let mut out = vec![0_u8; chunk_pixels * 2];
+            let mut offset = 0;
+            while offset < pixel_count {
+                let count = (pixel_count - offset).min(chunk_pixels);
+                let byte_offset = offset * bytes_per_pixel;
+                let req_bytes = count * bytes_per_pixel;
+                let avail_bytes = source_len.saturating_sub(byte_offset).min(req_bytes);
+                if avail_bytes > 0 {
+                    env.get_byte_array_region(
+                        &source,
+                        byte_offset as jsize,
+                        &mut src_i8[..avail_bytes],
+                    )
+                    .map_err(|error| error.to_string())?;
+                }
+                let out_slice = &mut out[..count * 2];
+                if bytes_per_pixel == 2 {
+                    for (pair, dst) in src_i8[..req_bytes]
+                        .chunks_exact(2)
+                        .zip(out_slice.chunks_exact_mut(2))
+                    {
+                        dst[0] = (pair[1] as u8) ^ 0x80;
+                        dst[1] = pair[0] as u8;
+                    }
+                } else {
+                    for (idx, &raw) in src_i8[..avail_bytes].iter().enumerate() {
+                        let unsigned = (raw as u8 as u16) << shift;
+                        let signed = unsigned.wrapping_sub(32768);
+                        let bytes = signed.to_be_bytes();
+                        out_slice[idx * 2] = bytes[0];
+                        out_slice[idx * 2 + 1] = bytes[1];
+                    }
+                    for idx in avail_bytes..count {
+                        out_slice[idx * 2] = 0x80;
+                        out_slice[idx * 2 + 1] = 0x00;
+                    }
+                }
+                writer
+                    .write_all(out_slice)
+                    .map_err(|error| format!("FITS pixel write failed: {error}"))?;
+                offset += count;
+            }
+        } else {
+            let mut out = vec![0_u8; chunk_pixels];
+            let mut offset = 0;
+            while offset < pixel_count {
+                let count = (pixel_count - offset).min(chunk_pixels);
+                let avail = source_len.saturating_sub(offset).min(count);
+                if avail > 0 {
+                    env.get_byte_array_region(&source, offset as jsize, &mut src_i8[..avail])
+                        .map_err(|error| error.to_string())?;
+                    for (src_b, dst_b) in src_i8[..avail].iter().zip(out[..avail].iter_mut()) {
+                        *dst_b = *src_b as u8;
+                    }
+                }
+                if avail < count {
+                    out[avail..count].fill(0);
+                }
+                writer
+                    .write_all(&out[..count])
+                    .map_err(|error| format!("FITS pixel write failed: {error}"))?;
+                offset += count;
+            }
+        }
+        let padding = (FITS_BLOCK_BYTES - (raw_size % FITS_BLOCK_BYTES)) % FITS_BLOCK_BYTES;
+        if padding > 0 {
+            let pad = [0_u8; FITS_BLOCK_BYTES];
+            writer
+                .write_all(&pad[..padding])
+                .map_err(|error| format!("FITS block padding write failed: {error}"))?;
+        }
+        writer
+            .flush()
+            .map_err(|error| format!("FITS flush failed: {error}"))?;
+        Ok((header_bytes.len() + raw_size + padding) as u64)
+    }))
+    .unwrap_or_else(|_| Err("FITS file write panicked".into()));
+    match result {
+        Ok(written) => written as jlong,
+        Err(message) => {
+            let _ = env.throw_new("java/lang/IllegalStateException", message);
+            -1
+        }
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -2453,6 +2678,26 @@ mod tests {
         assert_eq!(&ser[42..45], b"???".as_slice());
         assert_eq!(&ser[82..84], b"??".as_slice());
         assert_eq!(&ser[122..124], b"??".as_slice());
+    }
+
+    #[test]
+    fn fits_write_bytes_matches_fits_samples_and_2880_padding() {
+        let header = fits_header(&["SIMPLE  =                    T".into(), "END".into()]);
+        let source = [0x00_u8, 0x00, 0xff, 0xff, 0x34, 0x12];
+        let mut out = Vec::new();
+        let written = fits_write_bytes(&mut out, &header, &source, 3, 2, true, 16).expect("write");
+        assert_eq!(written as usize, out.len());
+        assert_eq!(out.len(), 2880 * 2);
+        let expected_samples = fits_samples(&source, 0, 3, 2, 16).expect("samples");
+        assert_eq!(&out[2880..2886], expected_samples.as_slice());
+        assert!(out[2886..].iter().all(|&b| b == 0));
+
+        let mut out8 = Vec::new();
+        let written8 =
+            fits_write_bytes(&mut out8, &header, &[10_u8, 20, 30], 5, 1, false, 8).expect("write8");
+        assert_eq!(written8 as usize, out8.len());
+        assert_eq!(out8.len(), 2880 * 2);
+        assert_eq!(&out8[2880..2885], &[10, 20, 30, 0, 0]);
     }
 
     #[test]

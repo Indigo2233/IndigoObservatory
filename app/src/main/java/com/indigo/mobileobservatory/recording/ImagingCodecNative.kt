@@ -32,6 +32,16 @@ internal object ImagingCodecNative {
 
     external fun fitsHeader(cards: Array<String>): ByteArray
 
+    external fun fitsWriteFile(
+        path: String,
+        header: ByteArray,
+        source: ByteArray,
+        pixelCount: Int,
+        frameBytesPerPixel: Int,
+        is16Bit: Boolean,
+        targetBits: Int
+    ): Long
+
     external fun bayerDemosaic8(
         source: IntArray,
         output: IntArray,

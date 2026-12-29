@@ -49,7 +49,7 @@ class FitsSequenceWriter(
         if (!isOpen) return
         val index = currentFrameCount + 1
         val file = File(sessionDir, "frame_%06d.fits".format(index))
-        fitsWriter.write(
+        val written = fitsWriter.write(
             file = file,
             frame = frame,
             exposureSeconds = exposureSeconds,
@@ -68,7 +68,7 @@ class FitsSequenceWriter(
             exposureStartedAt = readoutUtc?.minusMillis((exposureSeconds.toDouble() * 1000).toLong())
         )
         currentFrameCount = index
-        totalBytesWritten += file.length()
+        totalBytesWritten += written
     }
 
     fun close() {
