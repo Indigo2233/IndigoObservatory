@@ -28,6 +28,7 @@ import com.indigo.mobileobservatory.camera.toupcam.FilterWheelController
 import com.indigo.mobileobservatory.camera.toupcam.ToupTekDevices
 import com.indigo.mobileobservatory.camera.toupcam.ToupcamCamera
 import com.indigo.mobileobservatory.camera.toupcam.ToupcamJni
+import com.indigo.mobileobservatory.camera.uvc.UvcConnectionManager
 import com.indigo.mobileobservatory.camera.zwo.ZwoAsiCamera
 import com.indigo.mobileobservatory.camera.zwo.ZwoUsbDevices
 import com.indigo.mobileobservatory.util.FileLogger
@@ -40,7 +41,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.atomic.AtomicInteger
 
-enum class CameraBrand { DAHENG, TOUPCAM, QHY, ZWO, PLAYERONE, NIKON, CANON, SONY }
+enum class CameraBrand { DAHENG, TOUPCAM, QHY, ZWO, PLAYERONE, NIKON, CANON, SONY, UVC }
 
 enum class AccessoryType { FILTER_WHEEL, FOCUSER, EFUCOSER_FOCUSER, SERIAL_DEVICE }
 
@@ -99,7 +100,6 @@ internal object CameraDeviceListIndexer {
 
     fun resolveForOpen(devices: List<DeviceEntry>, requestedIndex: Int): DeviceEntry? =
         devices.firstOrNull { it.index == requestedIndex }
-            ?: if (requestedIndex == 0) devices.firstOrNull() else null
 }
 
 class DahengCameraManager(
@@ -139,13 +139,35 @@ class DahengCameraManager(
     private val _accessoryDevices = MutableStateFlow<List<AccessoryDeviceEntry>>(emptyList())
     val accessoryDevices: StateFlow<List<AccessoryDeviceEntry>> = _accessoryDevices.asStateFlow()
 
-    var activeCamera: Camera? = null
+    @Volatile var activeCamera: Camera? = null
         private set
 
     /** USB device this session has opened, or is in the process of opening. */
-    var claimedUsbDevice: UsbDevice? = null
+    @Volatile var claimedUsbDevice: UsbDevice? = null
         private set
-    private var reservedUsbDevice: UsbDevice? = null
+    @Volatile private var reservedUsbDevice: UsbDevice? = null
+
+    private val uvc = UvcConnectionManager(
+        context, sessionName, this,
+        canReserve = { activeCamera == null && reservedUsbDevice == null },
+        onConnecting = { device ->
+            reserveUsbDevice(device)
+            _connectionState.value = ConnectionState.Connecting
+        },
+        onConnected = { device, camera, info ->
+            activeCamera = camera
+            claimUsbDevice(device)
+            _connectionState.value = ConnectionState.Connected(info)
+            trace("UVC connected: ${info.name}")
+        },
+        onClosed = { error ->
+            activeCamera = null
+            releaseUsbHold()
+            _connectionState.value = if (error == null) ConnectionState.Disconnected else ConnectionState.Error(error)
+            trace("UVC closed: ${error ?: "disconnected"}")
+        }
+    )
+    internal val uvcPermission get() = uvc.permission
 
     fun holdsUsbDevice(device: UsbDevice?): Boolean {
         if (device == null) return false
@@ -189,7 +211,7 @@ class DahengCameraManager(
 
     private var pendingToupcamDevice: UsbDevice? = null
     @Volatile private var toupcamUsbConnection: UsbDeviceConnection? = null
-    private var pendingAutoOpen = false
+    @Volatile private var pendingAutoOpen = false
     private val mainHandler = Handler(Looper.getMainLooper())
     private val toupcamPermissionGeneration = AtomicInteger(0)
 
@@ -218,11 +240,13 @@ class DahengCameraManager(
                     if (ToupTekDevices.isVendor(usbDevice.vendorId) || usbDevice.vendorId == QHY_VENDOR_ID ||
                         ZwoUsbDevices.isCameraCandidate(usbDevice.vendorId, usbDevice.productId) ||
                         usbDevice.vendorId == PLAYERONE_VENDOR_ID ||
-                        DslrUsb.brandForVendor(usbDevice.vendorId) == CameraBrand.NIKON)
+                        DslrUsb.brandForVendor(usbDevice.vendorId) == CameraBrand.NIKON ||
+                        uvc.recognizes(usbDevice))
                         enumerateDevices()
                 }
                 UsbManager.ACTION_USB_DEVICE_DETACHED -> {
                     val usbDevice = intent.getParcelableExtra<UsbDevice>("device") ?: return
+                    if (uvc.detach(usbDevice, ::dropListedDevice)) return
                     if (ToupTekDevices.isVendor(usbDevice.vendorId) || usbDevice.vendorId == QHY_VENDOR_ID ||
                         ZwoUsbDevices.isCameraCandidate(usbDevice.vendorId, usbDevice.productId) ||
                         usbDevice.vendorId == PLAYERONE_VENDOR_ID ||
@@ -305,8 +329,9 @@ class DahengCameraManager(
                     }
                 }
                 actionUsbPermission -> {
-                    toupcamPermissionGeneration.incrementAndGet()
                     val usbDevice = intent.getParcelableExtra<UsbDevice>(UsbManager.EXTRA_DEVICE)
+                    if (uvc.hasSession || (usbDevice != null && !holdsUsbDevice(usbDevice))) return
+                    toupcamPermissionGeneration.incrementAndGet()
                     val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
                     if (granted && usbDevice != null) {
                         trace("USB permission granted for ${usbDevice.deviceName}")
@@ -360,6 +385,7 @@ class DahengCameraManager(
                 }
                 actionUsbPermissionZwo -> {
                     val usbDevice = intent.getParcelableExtra<UsbDevice>(UsbManager.EXTRA_DEVICE)
+                    if (uvc.hasSession || (usbDevice != null && !holdsUsbDevice(usbDevice))) return
                     val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
                     if (granted && usbDevice != null) {
                         Log.i(TAG, "USB permission granted for ZWO ${usbDevice.deviceName}")
@@ -372,6 +398,7 @@ class DahengCameraManager(
                 }
                 actionUsbPermissionDslr -> {
                     val usbDevice = intent.getParcelableExtra<UsbDevice>(UsbManager.EXTRA_DEVICE)
+                    if (uvc.hasSession || (usbDevice != null && !holdsUsbDevice(usbDevice))) return
                     val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
                     if (granted && usbDevice != null) {
                         Log.i(TAG, "USB permission granted for DSLR ${usbDevice.deviceName}")
@@ -409,6 +436,7 @@ class DahengCameraManager(
     fun unregister() {
         registeredManagers.remove(this)
         closeCamera()
+        uvc.shutdown()
         filterWheelController.destroy()
         eafController.destroy()
         try { context.unregisterReceiver(usbReceiver) } catch (_: Exception) {}
@@ -416,6 +444,7 @@ class DahengCameraManager(
 
     fun enumerateDevices() {
         val allDevices = mutableListOf<DeviceEntry>()
+        val vendorAccessories = mutableSetOf<String>()
 
         // Enumerate ToupTek devices via USB (cameras and filter wheels)
         try {
@@ -438,6 +467,8 @@ class DahengCameraManager(
                     }
                     val isfw = try { ToupcamJni.isFilterWheel(vid, pid) } catch (_: Exception) { false }
                     val iseaf = try { ToupcamJni.isAutoFocuser(vid, pid) } catch (_: Exception) { false }
+                    if (isfw || iseaf) vendorAccessories += usbDev.deviceName
+                    if (uvc.isGenericBridge(usbDev, modelName, isfw || iseaf)) continue
                     val flag = try { ToupcamJni.getModelFlag(vid, pid) } catch (_: Exception) { 0L }
 
                     Log.i(TAG, "ToupTek device: model=$modelName isfw=$isfw iseaf=$iseaf flag=0x${flag.toString(16)}")
@@ -575,7 +606,8 @@ class DahengCameraManager(
             }
         }
 
-        if (allDevices.isNotEmpty()) {
+        uvc.appendDevices(allDevices, vendorAccessories)
+        if (allDevices.isNotEmpty() || _devices.value.any { it.brand == CameraBrand.UVC }) {
             _devices.value = allDevices
         }
 
@@ -708,11 +740,13 @@ class DahengCameraManager(
         if (devs.isEmpty()) return false
         pendingAutoOpen = false
         val entry = CameraDeviceListIndexer.resolveForOpen(devs, deviceIndex) ?: return false
+        if (entry.brand != CameraBrand.UVC) uvc.close()
         return when (entry.brand) {
             CameraBrand.DAHENG -> {
                 val sdkIndex = entry.sdkIndex ?: return openDahengCameraBySn(entry.serialNumber)
                 openDahengCamera(sdkIndex, entry.serialNumber)
             }
+            CameraBrand.UVC -> uvc.open(entry)
             CameraBrand.TOUPCAM -> {
                 val usbDev = entry.usbDevice ?: return false
                 requestToupcamPermission(usbDev)
@@ -747,11 +781,15 @@ class DahengCameraManager(
     fun openCameraBySn(sn: String): Boolean {
         val entry = _devices.value.firstOrNull { it.serialNumber == sn }
         if (entry == null) {
-            _connectionState.value = ConnectionState.Error("Device $sn not found")
+            if (activeCamera != null || reservedUsbDevice != null) return false
+            _connectionState.value = ConnectionState.Error(uvc.missingDeviceMessage(sn) ?: "Device $sn not found")
             return false
         }
+        pendingAutoOpen = false
+        if (entry.brand != CameraBrand.UVC) uvc.close()
         return when (entry.brand) {
             CameraBrand.DAHENG -> openDahengCameraBySn(sn)
+            CameraBrand.UVC -> uvc.open(entry)
             CameraBrand.TOUPCAM -> {
                 val usbDev = entry.usbDevice ?: return false
                 requestToupcamPermission(usbDev)
@@ -957,6 +995,7 @@ class DahengCameraManager(
     }
 
     private fun showToupcamPermissionDialog(usbDevice: UsbDevice) {
+        if (!holdsUsbDevice(usbDevice) || uvc.hasSession) return
         val generation = toupcamPermissionGeneration.incrementAndGet()
         val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
@@ -1557,6 +1596,9 @@ class DahengCameraManager(
     }
 
     fun closeCamera() {
+        pendingAutoOpen = false
+        if (uvc.close()) return
+        toupcamPermissionGeneration.incrementAndGet()
         qhyFirmwareDevice = null
         activeCamera?.close()
         activeCamera = null

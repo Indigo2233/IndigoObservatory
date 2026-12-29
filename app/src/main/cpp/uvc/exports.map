@@ -1,0 +1,12 @@
+{
+    global:
+        Java_com_indigo_mobileobservatory_camera_uvc_UvcNative_run;
+        Java_com_indigo_mobileobservatory_camera_uvc_UvcNative_brightness;
+        Java_com_indigo_mobileobservatory_camera_uvc_UvcNative_exposurePlan;
+        Java_com_indigo_mobileobservatory_camera_uvc_UvcNative_burstAdd;
+        Java_com_indigo_mobileobservatory_camera_uvc_UvcNative_burstFinish;
+        Java_com_indigo_mobileobservatory_camera_uvc_UvcNative_linearFrame;
+        Java_com_indigo_mobileobservatory_camera_uvc_UvcNative_luma;
+        Java_com_indigo_mobileobservatory_camera_uvc_UvcNative_preview;
+    local: *;
+};

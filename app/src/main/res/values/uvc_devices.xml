@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="uvc_device">USB camera</string>
+    <string name="uvc_device_label" translatable="false">UVC · %1$s · %2$s</string>
+    <string name="uvc_device_choice" translatable="false">%1$s #%2$d</string>
+    <string name="uvc_detached">USB camera disconnected. Scan again.</string>
+    <string name="uvc_camera_permission">Allow camera access for this app, then reconnect.</string>
+    <string name="uvc_usb_permission">Allow access to the USB camera, then reconnect.</string>
+    <string name="uvc_timeout">USB camera timed out. Reconnect to try again.</string>
+    <string name="uvc_failed">USB camera stopped. %1$s</string>
+</resources>

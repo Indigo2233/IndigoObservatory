@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="uvc_device">USB 相机</string>
+    <string name="uvc_detached">USB 相机已断开，请重新扫描。</string>
+    <string name="uvc_camera_permission">请允许本应用使用相机，然后重新连接。</string>
+    <string name="uvc_usb_permission">请允许访问 USB 相机，然后重新连接。</string>
+    <string name="uvc_timeout">USB 相机连接超时，请重新连接。</string>
+    <string name="uvc_failed">USB 相机已停止。%1$s</string>
+</resources>

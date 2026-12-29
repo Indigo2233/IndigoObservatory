@@ -15,6 +15,7 @@ import android.os.SystemClock
 import com.indigo.mobileobservatory.pointing.PointingMountCapabilities
 import com.indigo.mobileobservatory.solar.SOLAR_MAX_TRIAL_MS
 import android.util.Log
+import com.indigo.mobileobservatory.camera.uvc.isUvc
 import com.indigo.mobileobservatory.util.FileLogger
 import com.hoho.android.usbserial.driver.UsbSerialPort
 import com.hoho.android.usbserial.driver.UsbSerialProber
@@ -323,7 +324,7 @@ class Lx200MountController(private val elapsedRealtime: () -> Long = { SystemClo
         val usbManager = context.getSystemService(Context.USB_SERVICE) as UsbManager
         val driver = UsbSerialProber.getDefaultProber()
             .findAllDrivers(usbManager)
-            .firstOrNull { deviceId == null || it.device.deviceId == deviceId }
+            .firstOrNull { (deviceId == null || it.device.deviceId == deviceId) && !it.device.isUvc() }
             ?: error("No USB serial mount found.")
         if (!usbManager.hasPermission(driver.device)) {
             error("USB permission required for ${driver.device.deviceName}.")
@@ -1780,6 +1781,7 @@ class Lx200MountController(private val elapsedRealtime: () -> Long = { SystemClo
             val usbManager = context.getSystemService(Context.USB_SERVICE) as UsbManager
             val serialDevices = UsbSerialProber.getDefaultProber()
                 .findAllDrivers(usbManager)
+                .filterNot { it.device.isUvc() }
                 .map { driver ->
                     val device = driver.device
                     val product = device.productName?.trim().orEmpty().take(32)

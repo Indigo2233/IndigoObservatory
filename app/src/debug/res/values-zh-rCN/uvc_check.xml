@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="uvc_check">UVC 检测</string>
+    <string name="uvc_connect">请连接 USB 相机后刷新。</string>
+    <string name="uvc_select">选择相机</string>
+    <string name="uvc_refresh">刷新</string>
+    <string name="uvc_start">开始检测</string>
+    <string name="uvc_stop">停止</string>
+    <string name="uvc_stopping">正在停止…</string>
+    <string name="uvc_permission">等待授权…</string>
+    <string name="uvc_waiting">等待首帧…</string>
+    <string name="uvc_receiving">正在接收图像</string>
+    <string name="uvc_first_frame">首帧图像</string>
+    <string name="uvc_decode_failed">无法显示首帧图像。</string>
+    <string name="uvc_log">检测日志</string>
+    <string name="uvc_copy">复制日志</string>
+    <string name="uvc_copied">已复制日志</string>
+    <string name="uvc_mode">视频模式</string>
+    <string name="uvc_mode_auto">自动选择</string>
+    <string name="uvc_mode_unavailable">此模式不可用，请重新选择。</string>
+    <string name="uvc_ae">曝光模式</string>
+    <string name="uvc_keep">保持原值</string>
+    <string name="uvc_manual">手动</string>
+    <string name="uvc_auto">自动</string>
+    <string name="uvc_exposure">曝光时间（微秒）</string>
+    <string name="uvc_long_exposure">长曝光实验</string>
+    <string name="uvc_off">关闭</string>
+    <string name="uvc_half_second">0.5 秒</string>
+    <string name="uvc_one_second">1 秒</string>
+    <string name="uvc_trial_hint">实际曝光时间可能更短，请对比保存的图像。增益可留空。</string>
+    <string name="uvc_gain">相机增益</string>
+    <string name="uvc_optional">留空的项目不会写入。重新开始检测以应用设置。</string>
+    <string name="uvc_invalid">请输入整数。曝光时间须大于零，增益不能为负。</string>
+    <string name="uvc_readback">相机回读</string>
+    <string name="uvc_save">保存图像和设置</string>
+    <string name="uvc_saved">已保存图像和设置</string>
+    <string name="uvc_save_failed">无法保存图像和设置。</string>
+</resources>

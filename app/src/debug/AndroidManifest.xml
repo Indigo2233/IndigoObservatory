@@ -1,6 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application>
+        <!-- Manual diagnostic only. No USB attach filter or automatic capture. -->
+        <activity
+            android:name=".camera.uvc.UvcDiagnosticActivity"
+            android:label="@string/uvc_check"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:taskAffinity="${applicationId}.uvcCheck"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden">
+            <intent-filter android:priority="-1">
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
         <activity
             android:name=".ui.WorkflowTestActivity"
             android:exported="false"

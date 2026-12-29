@@ -35,6 +35,7 @@ import com.indigo.mobileobservatory.camera.AccessoryType
 import com.indigo.mobileobservatory.camera.toupcam.EAFController
 import com.indigo.mobileobservatory.camera.toupcam.ToupTekDevices
 import com.indigo.mobileobservatory.camera.toupcam.ToupcamJni
+import com.indigo.mobileobservatory.camera.uvc.isUvc
 import com.indigo.mobileobservatory.util.FileLogger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -366,7 +367,7 @@ class AccessoryDeviceManager(context: Context) {
             }
             UsbSerialProber.getDefaultProber().findAllDrivers(usbManager).forEach { driver ->
                 val device = driver.device
-                if (device.deviceId in excluded ||
+                if (device.deviceId in excluded || device.isUvc() ||
                     ToupTekDevices.isVendor(device.vendorId) ||
                     ZwoEafUsbIds.isEaf(device.vendorId, device.productId) ||
                     device.vendorId == OasisUsbIds.vendorId ||

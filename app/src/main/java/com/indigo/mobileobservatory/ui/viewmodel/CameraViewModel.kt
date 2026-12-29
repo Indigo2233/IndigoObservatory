@@ -3129,6 +3129,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         is com.indigo.mobileobservatory.camera.qhyccd.QhyCamera -> CameraBrand.QHY
         is com.indigo.mobileobservatory.camera.zwo.ZwoAsiCamera -> CameraBrand.ZWO
         is PlayerOneCamera -> CameraBrand.PLAYERONE
+        is com.indigo.mobileobservatory.camera.uvc.UvcCamera -> CameraBrand.UVC
         else -> null
     }
 
