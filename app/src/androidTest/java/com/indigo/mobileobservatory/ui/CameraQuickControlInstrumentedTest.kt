@@ -104,7 +104,7 @@ class CameraQuickControlInstrumentedTest {
     }
 
     private fun openCameraStatus() {
-        compose.onNodeWithContentDescription("${app.getString(R.string.camera)} status")
+        compose.onNodeWithContentDescription("${app.getString(R.string.push_to_lens_main)} status")
             .performScrollTo().performClick()
     }
 

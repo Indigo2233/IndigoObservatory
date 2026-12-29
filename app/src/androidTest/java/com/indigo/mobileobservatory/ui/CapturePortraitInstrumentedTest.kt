@@ -538,9 +538,11 @@ class CapturePortraitInstrumentedTest {
 
     @Test fun formatAndLimitMenusReturnToCaptureWithSystemBack() {
         startDemo()
+        val photoFormat = vm.captureFormat.value.name
+        val videoFormat = vm.recordFormat.value.name
         listOf(
-            Triple(R.string.capture_photo_label, vm.captureFormat.value.name, "JPG"),
-            Triple(R.string.capture_video_label, vm.recordFormat.value.name, "PSER")
+            Triple(R.string.capture_photo_label, photoFormat, if (photoFormat == "FITS") "JPG" else "FITS"),
+            Triple(R.string.capture_video_label, videoFormat, if (videoFormat == "PSER") "SER" else "PSER")
         ).forEach { (label, format, option) ->
             compose.onNode(hasText(app.getString(label)) and hasText(format)).performClick()
             compose.onNodeWithText(option).assertIsDisplayed()

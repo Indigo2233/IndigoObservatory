@@ -531,7 +531,6 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
                         val openDraft = if (SequenceFeature.ENABLED) irisSequenceOpener(viewModel.sequenceRuntime,
                             stillEnabled = { irisStore.enabled.value },
                             onOpen = { performOpen(ObservatoryDestination.SEQUENCE, null, null) }) else null
-                        AndroidCameraCfaDialogHost(viewModel)
                         IrisAssistantOverlay(tools = tools,
                             screen = workspaceLabel,
                             stateContext = {
@@ -617,6 +616,7 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
         DeviceQuickControlSheet(viewModel, key, onDismiss = { quickDevice = null },
             onOpenCamera = { quickDevice = null; visitCamera() })
     }
+    AndroidCameraCfaDialogHost(viewModel)
     }
 }
 
