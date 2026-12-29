@@ -28,6 +28,9 @@ if(ANDROID_ABI STREQUAL "arm64-v8a")
         ${CMAKE_SOURCE_DIR}/../jniLibs/${ANDROID_ABI}/libc++_shared.so
         log
     )
+
+    # --- UVC ---
+    add_subdirectory(uvc)
 endif()
 
 # USB fd helper used by ZWO (and optionally other USB open paths).

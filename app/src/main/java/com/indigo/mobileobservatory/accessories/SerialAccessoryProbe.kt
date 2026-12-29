@@ -6,6 +6,7 @@ import android.hardware.usb.UsbManager
 import android.util.Log
 import com.hoho.android.usbserial.driver.UsbSerialPort
 import com.hoho.android.usbserial.driver.UsbSerialProber
+import com.indigo.mobileobservatory.camera.uvc.isUvc
 import com.indigo.mobileobservatory.accessories.rotator.WandererRotatorProtocol
 import kotlinx.coroutines.delay
 
@@ -40,7 +41,7 @@ object SerialAccessoryProbe {
 
     suspend fun probe(context: Context, device: UsbDevice): Set<SerialAccessoryRole> {
         val usbManager = context.getSystemService(Context.USB_SERVICE) as UsbManager
-        if (!usbManager.hasPermission(device)) return emptySet()
+        if (device.isUvc() || !usbManager.hasPermission(device)) return emptySet()
         val driver = UsbSerialProber.getDefaultProber()
             .findAllDrivers(usbManager)
             .firstOrNull { it.device.deviceId == device.deviceId }

@@ -82,6 +82,9 @@ class MainActivity : ComponentActivity() {
             MobileObservatoryTheme(redNightMode = redNightMode) {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     val viewModel: CameraViewModel = viewModel()
+                    LaunchedEffect(viewModel) {
+                        viewModel.cameraManager.uvcPermission.bind(this@MainActivity)
+                    }
                     val remoteState by viewModel.remoteObservatory.state.collectAsState()
                     DisposableEffect(remoteState.phase) {
                         if (remoteState.phase == RemoteHostPhase.STARTING ||
