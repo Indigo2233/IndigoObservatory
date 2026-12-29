@@ -702,12 +702,6 @@ private fun mapEquipment(snapshot: RemoteSnapshot, state: RemoteUiState): Observ
             detail = mount.motionLabel.ifBlank { mount.state }
         ),
         ObservatoryEquipmentDevice(
-            key = "cooler",
-            label = "",
-            connected = camera.connected && camera.coolingSupported,
-            detail = camera.sensorTemperatureC?.let { "${formatFixed(it, 1)} °C" } ?: camera.state
-        ),
-        ObservatoryEquipmentDevice(
             key = "filter_wheel",
             label = "",
             connected = accessoriesInfo.filterWheel.connected,

@@ -221,29 +221,6 @@ internal fun CaptureWorkspaceScreen(
         tempHistory = tempHistory,
         roiBudgetControls = { StackRoiControls(viewModel, showTitle = false) },
         focus = focus.host,
-        cfaDialog = { _ ->
-            if (showCameraCfa && captureForeground) {
-                CameraCfaDialog(
-                    selection = cameraCfa,
-                    rawAvailable = !cfaPixelFormat.isRgb,
-                    requiresStackReset = cfaLiveStackState.phase !in setOf(
-                        LiveStackPhase.EMPTY, LiveStackPhase.CLOSED
-                    ),
-                    applying = cameraCfaApplying,
-                    issue = { value ->
-                        if (cfaCalibrationState.busy) cfaCalibrationMessage
-                        else viewModel.cameraCfaChangeMessage(value)
-                    },
-                    onApply = { value, reset, gpu ->
-                        if (viewModel.applyCameraCfa(value, reset)) viewModel.setVulkanPreview(gpu)
-                    },
-                    onDismiss = viewModel::dismissCameraCfaSettings,
-                    supportsVulkan = viewModel.supportsVulkanPreview && !remoteActive,
-                    vulkanEnabled = vulkanPreviewEnabled,
-                    vulkanStatus = vulkanPreviewStatus
-                )
-            }
-        },
         onOpenCfaSettings = viewModel::showCameraCfaSettings,
         onChooseTarget = onTargets,
         onSolveCurrentFrame = ::requestCurrentFrameSolve,

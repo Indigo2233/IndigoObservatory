@@ -263,7 +263,7 @@ class RemoteProtocolTest {
         assertEquals(200f, ui.guide.gainCapability?.max)
         assertEquals("running", ui.sequence.phase)
         assertEquals("M42", ui.stack.target)
-        assertEquals(9, ui.equipment.devices.size)
+        assertEquals(8, ui.equipment.devices.size)
         assertTrue(ui.equipment.filterWheel.connected)
         assertEquals(2, ui.equipment.powerBox.dcOutputs.size)
         assertEquals(ObservatoryMediaCategory.PHOTOS, ui.media.category)

@@ -408,7 +408,7 @@ class CapturePortraitInstrumentedTest {
             assertComplete(exposure, "500ms")
             assertComplete(compose.onNodeWithText("100%", useUnmergedTree = true), "100%")
             assertTrue(exposure.getUnclippedBoundsInRoot().bottom <= panel.bottom)
-            listOf("JPG", "MP4").forEach { format ->
+            listOf(vm.captureFormat.value.name, vm.recordFormat.value.name).forEach { format ->
                 assertComplete(compose.onNode(hasText(format) and hasAnyAncestor(hasTestTag("landscape-capture-dock")),
                     useUnmergedTree = true), format)
             }
@@ -538,11 +538,14 @@ class CapturePortraitInstrumentedTest {
 
     @Test fun formatAndLimitMenusReturnToCaptureWithSystemBack() {
         startDemo()
-        listOf(R.string.capture_photo_label to "JPG", R.string.capture_video_label to vm.recordFormat.value.name).forEach { (label, format) ->
+        listOf(
+            Triple(R.string.capture_photo_label, vm.captureFormat.value.name, "JPG"),
+            Triple(R.string.capture_video_label, vm.recordFormat.value.name, "PSER")
+        ).forEach { (label, format, option) ->
             compose.onNode(hasText(app.getString(label)) and hasText(format)).performClick()
-            compose.onNodeWithText("FITS").assertIsDisplayed()
+            compose.onNodeWithText(option).assertIsDisplayed()
             systemBack()
-            compose.waitUntil(3_000) { compose.onAllNodesWithText("FITS").fetchSemanticsNodes().isEmpty() }
+            compose.waitUntil(3_000) { compose.onAllNodesWithText(option).fetchSemanticsNodes().isEmpty() }
             compose.onNodeWithTag("workspace-CAPTURE").assertIsSelected()
         }
         compose.onNodeWithText(app.getString(R.string.limit_label)).performClick()

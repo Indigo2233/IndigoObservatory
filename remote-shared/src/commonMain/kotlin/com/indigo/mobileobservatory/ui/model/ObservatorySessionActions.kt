@@ -37,6 +37,7 @@ interface ObservatoryCaptureActions : ObservatoryCapturePreviewActions {
     fun setAutoExposureMode(mode: String) {}
     fun setAwbMode(mode: String) {}
     fun setCameraCfa(mode: String, resetLiveStack: Boolean) {}
+    fun openCfaSettings(): Boolean = false
     fun setCooler(on: Boolean) {}
     fun setTargetTemperature(tenths: Int) {}
     fun startCoolDown(targetTenths: Int, minutes: Int) {}

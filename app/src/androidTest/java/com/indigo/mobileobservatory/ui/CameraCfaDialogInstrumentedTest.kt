@@ -29,21 +29,17 @@ class CameraCfaDialogInstrumentedTest {
         compose.setContent {
             var open by rememberSaveable { mutableStateOf(false) }
             MaterialTheme {
-                CameraPreviewTools(connected=true, showPanel=false, showOverlayPanel=false,
-                    focusAssistEnabled=false, showCenterMarker=false, lp750Enabled=false,
-                    lp750Available=true, selectedTarget=null, currentFrameSolveBusy=false, onFitToView={},
-                    onTogglePanel={}, onToggleOverlay={}, onToggleFocusAssist={}, onToggleCenterMarker={},
-                    onToggleLp750={}, onSolveCurrentFrame={}, onChooseTarget={}, onCfaSettings={ open=true })
+                androidx.compose.material3.Button(onClick = { open = true }) {
+                    androidx.compose.material3.Text(context.getString(R.string.camera_cfa_title))
+                }
                 if (open) CameraCfaDialog(SerCfaInterpretation.AUTO, true, false, false, { null },
                     onApply={ value, _, _ -> applied=value; open=false }, onDismiss={ open=false })
             }
         }
-        compose.onNodeWithContentDescription(context.getString(R.string.camera_preview_tools)).performClick()
         compose.onNodeWithText(context.getString(R.string.camera_cfa_title)).performClick()
         compose.onNodeWithTag("camera-cfa-BGGR").performScrollTo().performClick()
         compose.onNodeWithTag("camera-cfa-cancel").performClick()
         assertNull(applied)
-        compose.onNodeWithContentDescription(context.getString(R.string.camera_preview_tools)).performClick()
         compose.onNodeWithText(context.getString(R.string.camera_cfa_title)).performClick()
         compose.onNodeWithTag("camera-cfa-radio-AUTO", useUnmergedTree=true).assertIsSelected()
     }

@@ -440,7 +440,9 @@ private fun MainCameraEquipment(
             )
             ObservatoryActionButton(
                 text = stringResource(Res.string.panel_camera_cfa_title),
-                onClick = { showCfaDialog = true },
+                onClick = {
+                    if (!actions.capture.openCfaSettings()) showCfaDialog = true
+                },
                 enabled = canControl,
                 modifier = Modifier.fillMaxWidth()
             )

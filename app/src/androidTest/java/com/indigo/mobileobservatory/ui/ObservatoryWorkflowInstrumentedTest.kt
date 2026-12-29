@@ -743,8 +743,7 @@ class ObservatoryWorkflowInstrumentedTest {
         compose.onNodeWithTag("tool-polar").performScrollTo().performClick()
         compose.onNodeWithText(app.getString(R.string.three_point_polar_alignment)).assertIsDisplayed()
         systemBack()
-        compose.onNodeWithTag("tool-player").performScrollTo().performClick()
-        systemBack()
+        compose.onNodeWithTag("tool-player").assertDoesNotExist()
         workspace("TOOLS").assertIsSelected()
         compose.onNodeWithTag("tool-guide").performScrollTo().assertIsDisplayed()
         if (!com.indigo.mobileobservatory.sequence.SequenceFeature.ENABLED) {

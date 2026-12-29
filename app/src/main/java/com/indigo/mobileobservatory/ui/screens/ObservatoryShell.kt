@@ -531,6 +531,7 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
                         val openDraft = if (SequenceFeature.ENABLED) irisSequenceOpener(viewModel.sequenceRuntime,
                             stillEnabled = { irisStore.enabled.value },
                             onOpen = { performOpen(ObservatoryDestination.SEQUENCE, null, null) }) else null
+                        AndroidCameraCfaDialogHost(viewModel)
                         IrisAssistantOverlay(tools = tools,
                             screen = workspaceLabel,
                             stateContext = {
@@ -617,6 +618,41 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
             onOpenCamera = { quickDevice = null; visitCamera() })
     }
     }
+}
+
+@Composable
+private fun AndroidCameraCfaDialogHost(viewModel: CameraViewModel) {
+    val showCameraCfa by viewModel.showCameraCfaDialog.collectAsStateWithPageLifecycle()
+    if (!showCameraCfa) return
+    val cameraCfa by viewModel.cameraCfa.collectAsStateWithPageLifecycle()
+    val cfaPixelFormat by viewModel.pixelFormat.collectAsStateWithPageLifecycle()
+    val cfaLiveStackState by viewModel.stacking.live.state.collectAsStateWithPageLifecycle()
+    val cfaCalibrationState by viewModel.stacking.calibration.state.collectAsStateWithPageLifecycle()
+    val cameraCfaApplying by viewModel.cameraCfaApplying.collectAsStateWithPageLifecycle()
+    val vulkanPreviewEnabled by viewModel.vulkanPreviewEnabled.collectAsStateWithPageLifecycle()
+    val vulkanPreviewStatus by viewModel.vulkanPreviewStatus.collectAsStateWithPageLifecycle()
+    val remoteState by viewModel.remoteClient.state.collectAsStateWithPageLifecycle()
+    val cfaCalibrationMessage = stringResource(R.string.camera_cfa_busy_calibration)
+    com.indigo.mobileobservatory.ui.components.CameraCfaDialog(
+        selection = cameraCfa,
+        rawAvailable = !cfaPixelFormat.isRgb,
+        requiresStackReset = cfaLiveStackState.phase !in setOf(
+            com.indigo.mobileobservatory.stacking.LiveStackPhase.EMPTY,
+            com.indigo.mobileobservatory.stacking.LiveStackPhase.CLOSED
+        ),
+        applying = cameraCfaApplying,
+        issue = { value ->
+            if (cfaCalibrationState.busy) cfaCalibrationMessage
+            else viewModel.cameraCfaChangeMessage(value)
+        },
+        onApply = { value, reset, gpu ->
+            if (viewModel.applyCameraCfa(value, reset)) viewModel.setVulkanPreview(gpu)
+        },
+        onDismiss = viewModel::dismissCameraCfaSettings,
+        supportsVulkan = viewModel.supportsVulkanPreview && !remoteState.isRemoteActive,
+        vulkanEnabled = vulkanPreviewEnabled,
+        vulkanStatus = vulkanPreviewStatus
+    )
 }
 
 /** The assistant only loads a saved plan into the native editor. Start remains a native action. */

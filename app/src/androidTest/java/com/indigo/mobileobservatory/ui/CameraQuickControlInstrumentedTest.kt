@@ -95,8 +95,7 @@ class CameraQuickControlInstrumentedTest {
     }
 
     @Test fun connectedCoolerStatusUsesTheSameSafeCameraControlAndReturnPath() {
-        compose.onNodeWithContentDescription("${app.getString(R.string.cooler)} status")
-            .performScrollTo().performClick()
+        openCameraStatus()
         compose.onNodeWithText("AE676C(USB2.0)").assertIsDisplayed()
         compose.onNodeWithText(app.getString(R.string.wf_device_sensor_temperature, 20.9, 32.0)).assertIsDisplayed()
         compose.onNodeWithContentDescription(app.getString(R.string.close)).performClick()

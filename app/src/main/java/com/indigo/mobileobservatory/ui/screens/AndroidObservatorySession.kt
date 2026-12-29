@@ -495,12 +495,6 @@ internal fun rememberAndroidObservatorySession(
                 detail = mount.motionLabel
             ),
             ObservatoryEquipmentDevice(
-                key = "cooler",
-                label = "",
-                connected = cameraConnected && coolingInfo?.hasTec == true,
-                detail = camera.sensorTempC?.let { "${"%.1f".format(it)} °C" }
-            ),
-            ObservatoryEquipmentDevice(
                 key = "filter_wheel",
                 label = "",
                 connected = filterWheelConnected,
@@ -964,6 +958,10 @@ internal fun rememberAndroidCaptureActions(
                 runCatching { SerCfaInterpretation.valueOf(mode) }.getOrNull()?.let {
                     viewModel.applyCameraCfa(it, resetLiveStack)
                 }
+            }
+            override fun openCfaSettings(): Boolean {
+                viewModel.showCameraCfaSettings()
+                return true
             }
             override fun setCooler(on: Boolean) = viewModel.setCoolerOn(on)
             override fun setTargetTemperature(tenths: Int) = viewModel.setTargetTemperature(tenths)
