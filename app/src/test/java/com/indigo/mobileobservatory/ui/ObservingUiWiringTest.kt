@@ -675,8 +675,12 @@ class ObservingUiWiringTest {
         val sharedSequence = read(
             "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/SequenceWorkspace.kt"
         )
+        val toolsScreen = read(
+            "../remote-shared/src/commonMain/kotlin/com/indigo/mobileobservatory/ui/screens/ObservatoryToolsScreen.kt"
+        )
         assertTrue(shell.contains("ObservatoryDestination.SEQUENCE"))
-        assertTrue(tools.contains("Res.string.tab_sequence"))
+        assertTrue(toolsScreen.contains("Res.string.observatory_tool_sequence"))
+        assertTrue(!tools.contains("Res.string.tab_sequence"))
         assertTrue(shell.contains("SequenceScreen("))
         assertTrue(shell.contains("SequenceProgressStrip("))
         assertTrue(

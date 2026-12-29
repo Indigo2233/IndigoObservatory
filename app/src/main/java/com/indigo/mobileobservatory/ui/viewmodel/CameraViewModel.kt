@@ -1350,7 +1350,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private val _stackRoiApplyState = MutableStateFlow(StackRoiApplyState())
     val stackRoiApplyState = _stackRoiApplyState.asStateFlow()
 
-    private val _captureFormat = MutableStateFlow(CaptureFormat.JPG)
+    private val _captureFormat = MutableStateFlow(CaptureFormat.FITS)
     val captureFormat: StateFlow<CaptureFormat> =
         remoteMirror.override(_captureFormat.asStateFlow()) { remote ->
             if (remote.capture.captureFormat.equals("FITS", ignoreCase = true)) CaptureFormat.FITS
@@ -1358,7 +1358,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
     private val dslrStillBusy = java.util.concurrent.atomic.AtomicBoolean(false)
 
-    private val _recordFormat = MutableStateFlow(RecordFormat.MP4)
+    private val _recordFormat = MutableStateFlow(RecordFormat.SER)
     val recordFormat: StateFlow<RecordFormat> =
         remoteMirror.override(_recordFormat.asStateFlow()) { remoteRecordFormat(it) }
 
@@ -1374,6 +1374,18 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     val showDevicePicker: StateFlow<Boolean> = _showDevicePicker.asStateFlow()
 
     private val prefs = application.getSharedPreferences("mobile_observatory", Context.MODE_PRIVATE)
+    init {
+        _captureFormat.value = when (prefs.getString("capture_format", CaptureFormat.FITS.name)) {
+            CaptureFormat.JPG.name -> CaptureFormat.JPG
+            else -> CaptureFormat.FITS
+        }
+        _recordFormat.value = when (prefs.getString("record_format", RecordFormat.SER.name)) {
+            RecordFormat.PSER.name -> RecordFormat.PSER
+            RecordFormat.MP4.name -> RecordFormat.MP4
+            RecordFormat.FITS.name -> RecordFormat.FITS
+            else -> RecordFormat.SER
+        }
+    }
     val supportsVulkanPreview = application.packageManager.hasSystemFeature(
         android.content.pm.PackageManager.FEATURE_VULKAN_HARDWARE_VERSION, 0x00400000)
     private val _vulkanPreviewEnabled = MutableStateFlow(supportsVulkanPreview && prefs.getBoolean("vulkan_bayer_preview", false))
@@ -1854,10 +1866,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             ))
             return
         }
-        _captureFormat.value = when (_captureFormat.value) {
+        val next = when (_captureFormat.value) {
             CaptureFormat.FITS -> CaptureFormat.JPG
             CaptureFormat.JPG -> CaptureFormat.FITS
         }
+        _captureFormat.value = next
+        prefs.edit().putString("capture_format", next.name).apply()
     }
 
     fun setCaptureFormat(label: String) {
@@ -1867,10 +1881,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             ))
             return
         }
-        _captureFormat.value = when (label) {
+        val next = when (label) {
             "FITS" -> CaptureFormat.FITS
             else -> CaptureFormat.JPG
         }
+        _captureFormat.value = next
+        prefs.edit().putString("capture_format", next.name).apply()
     }
 
     fun setRecordFormat(label: String) {
@@ -1904,8 +1920,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (cam is QhyCamera && cam.supportsSingleExposure &&
             (previous == RecordFormat.FITS) != (format == RecordFormat.FITS) &&
             stacking.live.state.value.phase != LiveStackPhase.RUNNING) {
-            changeCaptureSettings(cam) { _recordFormat.value = format }
-        } else _recordFormat.value = format
+            changeCaptureSettings(cam) {
+                _recordFormat.value = format
+                prefs.edit().putString("record_format", format.name).apply()
+            }
+        } else {
+            _recordFormat.value = format
+            prefs.edit().putString("record_format", format.name).apply()
+        }
         }
     }
 
