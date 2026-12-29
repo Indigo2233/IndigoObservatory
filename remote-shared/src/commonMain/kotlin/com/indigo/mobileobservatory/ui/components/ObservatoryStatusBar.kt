@@ -61,6 +61,8 @@ data class DeviceStatus(
     val value: String? = null,
     val code: DeviceStatusCode = DeviceStatusCode.OFF,
     val icon: ImageVector? = null,
+    val secondaryValue: String? = null,
+    val secondaryActive: Boolean = false,
 )
 
 @Composable
@@ -201,6 +203,18 @@ private fun StatusPill(
                     text = status.value,
                     style = if (hasDigit) ObservatoryType.readoutSmall else MaterialTheme.typography.labelMedium,
                     color = if (active) accent else colors.readout
+                )
+            }
+            if (!status.secondaryValue.isNullOrEmpty()) {
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = status.secondaryValue,
+                    style = ObservatoryType.readoutSmall,
+                    color = if (status.secondaryActive) {
+                        ObservatoryTheme.colors.status.ready
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    }
                 )
             }
         }

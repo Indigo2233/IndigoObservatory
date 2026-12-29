@@ -1,7 +1,6 @@
 package com.indigo.mobileobservatory.ui.components
 
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AcUnit
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CenterFocusWeak
 import androidx.compose.material.icons.filled.Explore
@@ -125,7 +124,13 @@ fun observatoryDeviceStatuses(snapshot: ObservatoryDeviceStatusSnapshot): List<D
                 else -> null
             },
             code = cameraCode,
-            icon = Icons.Default.CameraAlt
+            icon = Icons.Default.CameraAlt,
+            secondaryValue = if (snapshot.cameraConnected && snapshot.coolerSupported) {
+                snapshot.sensorTempC?.let { "${formatDecimal(it, 1)}°C" }
+            } else {
+                null
+            },
+            secondaryActive = snapshot.coolerOn
         ),
         DeviceStatus(
             key = "mount",
@@ -150,19 +155,6 @@ fun observatoryDeviceStatuses(snapshot: ObservatoryDeviceStatusSnapshot): List<D
             },
             code = guideCode,
             icon = Icons.Default.CenterFocusWeak
-        ),
-        DeviceStatus(
-            key = "cooler",
-            label = stringResource(Res.string.observatory_device_cooler),
-            value = snapshot.sensorTempC?.takeIf { snapshot.coolerOn || snapshot.cameraConnected }?.let {
-                "${formatDecimal(it, 1)} °C"
-            },
-            code = when {
-                !snapshot.cameraConnected || !snapshot.coolerSupported -> DeviceStatusCode.OFF
-                snapshot.coolerOn -> DeviceStatusCode.ACTIVE
-                else -> DeviceStatusCode.READY
-            },
-            icon = Icons.Default.AcUnit
         ),
         DeviceStatus(
             key = "filter",

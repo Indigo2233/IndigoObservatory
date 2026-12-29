@@ -321,19 +321,15 @@ internal fun DeviceConnectionCard(
     onScan: (() -> Unit)? = null
 ) {
     val connected = device?.connected == true
+    val statusText = stringResource(
+        if (connected) Res.string.observatory_equipment_device_connected
+        else Res.string.observatory_equipment_device_disconnected
+    )
+    val detailText = device?.detail?.takeIf(String::isNotBlank)
     ObservatoryCard(
-        title = stringResource(Res.string.observatory_equipment_device_info),
-        subtitle = device?.detail
+        title = if (connected && detailText != null) detailText else statusText,
+        subtitle = if (connected && detailText != null) statusText else null
     ) {
-        ObservatoryItemLine(
-            stringResource(Res.string.observatory_equipment_device_info),
-            stringResource(
-                if (connected) Res.string.observatory_equipment_device_connected
-                else Res.string.observatory_equipment_device_disconnected
-            ),
-            valueColor = if (connected) MaterialTheme.colorScheme.primary
-            else MaterialTheme.colorScheme.onSurfaceVariant
-        )
         if (!connected) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 ObservatoryActionButton(
@@ -384,11 +380,7 @@ private fun MainCameraEquipment(
     val camera = state.camera
     var showCfaDialog by rememberSaveable { mutableStateOf(false) }
     DeviceConnectionCard(device, state, actions)
-    ObservatoryCard(
-        title = stringResource(Res.string.observatory_device_main_camera),
-        subtitle = camera.name ?: camera.state
-    ) {
-        ObservatoryItemLine(stringResource(Res.string.observatory_equipment_device_info), camera.state)
+    ObservatoryCard {
         camera.sensorName?.let {
             ObservatoryItemLine(stringResource(Res.string.observatory_solve_sensor_custom), it)
         }
@@ -488,11 +480,7 @@ private fun GuideCameraEquipment(
         actions = actions,
         onScan = actions.guide::scanGuideCamera
     )
-    ObservatoryCard(
-        title = stringResource(Res.string.observatory_device_guide_camera),
-        subtitle = if (guide.connected) guide.status.ifBlank { stringResource(Res.string.observatory_equipment_device_connected) }
-        else stringResource(Res.string.observatory_equipment_device_disconnected)
-    ) {
+    ObservatoryCard {
         ObservatoryItemLine(
             stringResource(Res.string.observatory_capture_guide_rms),
             "${formatDecimal(guide.totalRmsPx, 2)} px"
@@ -521,10 +509,7 @@ private fun CameraCoolingEquipment(
     }
     val targetTenths = targetText.toDoubleOrNull()?.let { (it * 10.0).roundToInt() }
     val enabled = state.canControl && camera.connected && camera.coolingSupported
-    ObservatoryCard(
-        title = stringResource(Res.string.observatory_device_cooler),
-        subtitle = camera.sensorTempC?.let { "${formatDecimal(it, 1)} °C" }
-    ) {
+    ObservatoryCard {
         if (!camera.coolingSupported) {
             Text(
                 stringResource(Res.string.observatory_capture_cooling_unavailable),
@@ -594,10 +579,7 @@ private fun FilterWheelEquipment(
     }
     DeviceConnectionCard(device, state, actions)
     if (!wheel.connected) return
-    ObservatoryCard(
-        title = stringResource(Res.string.observatory_device_filter_wheel),
-        subtitle = wheel.name
-    ) {
+    ObservatoryCard {
         val count = maxOf(wheel.slotCount, wheel.slotNames.size)
         if (count > 0) {
             ObservatorySectionHeader(stringResource(Res.string.observatory_equipment_filter_slots))
@@ -710,7 +692,6 @@ private fun FocuserEquipment(
     val targetPosition = targetText.toIntOrNull()?.takeIf { it in focuser.minPosition..focuser.maxPosition }
     val enabled = state.canControl && !focuser.moving
     ObservatoryCard(
-        title = stringResource(Res.string.observatory_device_focuser),
         subtitle = focuser.temperatureC?.let { "${formatDecimal(it, 1)} °C" }
     ) {
         ObservatoryItemLine(
@@ -888,10 +869,7 @@ private fun CoverEquipment(
     var brightnessText by remember(cover.brightness) { mutableStateOf(cover.brightness.toString()) }
     val brightness = brightnessText.toIntOrNull()?.takeIf { it in 0..100_000 }
     val enabled = state.canControl
-    ObservatoryCard(
-        title = stringResource(Res.string.observatory_device_cover),
-        subtitle = cover.deviceInfo
-    ) {
+    ObservatoryCard {
         ObservatoryItemLine(stringResource(Res.string.observatory_equipment_cover_state), cover.coverState)
         ObservatoryItemLine(
             stringResource(Res.string.observatory_equipment_calibrator_state),
@@ -961,10 +939,7 @@ private fun RotatorEquipment(
     }
     val angle = angleText.toDoubleOrNull()?.takeIf { it in -360.0..360.0 }
     val enabled = state.canControl && !rotator.moving
-    ObservatoryCard(
-        title = stringResource(Res.string.observatory_device_rotator),
-        subtitle = rotator.deviceInfo
-    ) {
+    ObservatoryCard {
         ObservatoryItemLine(
             stringResource(Res.string.observatory_equipment_rotator_angle),
             "${formatDecimal(rotator.angleDegrees, 2)}°"
@@ -1047,10 +1022,7 @@ private fun PowerBoxEquipment(
     DeviceConnectionCard(device, state, actions)
     if (!power.connected) return
     val enabled = state.canControl
-    ObservatoryCard(
-        title = stringResource(Res.string.observatory_device_power_box),
-        subtitle = power.identity
-    ) {
+    ObservatoryCard {
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
             ObservatoryMetric(
                 label = stringResource(Res.string.observatory_equipment_power_voltage),
