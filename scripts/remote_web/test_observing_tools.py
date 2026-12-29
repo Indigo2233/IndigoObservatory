@@ -160,7 +160,7 @@ def solve(host, page, work, command):
     # result card's view-framing button is full-width in the fixed
     # 1640 × 1200 landscape viewport.
     view = page.find_target(("Open in star map", "在星图中查看", "转到星图"))
-    page.click(view.x, view.y) if view else page.click(850, 1032)
+    page.click(view.x, view.y) if view else page.click(850, 1004)
     calls = wait_until(lambda: page.evaluate(
         "window.skyCalls.some(c => c[0] === 'setCurrentRectFovOverlay') && window.skyCalls"),
         timeout=35, description="Stellarium solved frame")

@@ -710,7 +710,6 @@ fun SharedStackWorkflowScreen(
                         stringResource(Res.string.stack_limits, (memoryBudget / 1024L / 1024L).toInt()),
                         style = MaterialTheme.typography.bodySmall
                     )
-                    Text(stringResource(Res.string.stack_foreground), style = MaterialTheme.typography.bodySmall)
                     Text(stringResource(Res.string.stack_precision), style = MaterialTheme.typography.bodySmall)
                 }
                 bottomSlot?.invoke()
@@ -749,7 +748,6 @@ private fun StackExportedCard(files: List<String>, actions: StackPageActions) {
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(stringResource(Res.string.stack_saved_easy), style = MaterialTheme.typography.titleSmall)
-            Text(stringResource(Res.string.stack_saved_library), style = MaterialTheme.typography.bodySmall)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 val png = files.firstOrNull { it.endsWith(".png", true) }
                 if (png != null) {
@@ -952,10 +950,6 @@ private fun LiveStackSection(
                         color = MaterialTheme.colorScheme.tertiary
                     )
                 }
-                Text(
-                    stringResource(Res.string.stack_export_hint),
-                    style = MaterialTheme.typography.bodySmall
-                )
             }
             if (live.taskMessage.isNotEmpty()) {
                 Text(stackMessage(live.taskMessage), color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1195,10 +1189,6 @@ private fun OfflineStackSection(
                         layoutLabel,
                         source.headerColorId
                     ),
-                    style = MaterialTheme.typography.bodySmall
-                )
-                Text(
-                    stringResource(Res.string.stack_decode_hint),
                     style = MaterialTheme.typography.bodySmall
                 )
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

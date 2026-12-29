@@ -91,13 +91,15 @@ object StarMapFovOverlay {
         computation: FovComputation?
     ): String {
         if (computation == null || !computation.hasOverlay) return ""
-        return when (computation.mode) {
-            FovInstrumentMode.EYEPIECE ->
-                "$trainLabel $roleWord ${"%.2f".format(Locale.US, computation.circleDeg!!)}°"
+        val shape = when (computation.mode) {
+            FovInstrumentMode.EYEPIECE -> "${"%.2f".format(Locale.US, computation.circleDeg!!)}°"
             FovInstrumentMode.SENSOR ->
-                "$trainLabel $roleWord ${"%.2f".format(Locale.US, computation.rectWidthDeg!!)}°×" +
+                "${"%.2f".format(Locale.US, computation.rectWidthDeg!!)}°×" +
                     "${"%.2f".format(Locale.US, computation.rectHeightDeg!!)}°"
         }
+        return listOf(trainLabel.trim(), roleWord.trim(), shape)
+            .filter { it.isNotEmpty() }
+            .joinToString(" ")
     }
 
     private fun setter(

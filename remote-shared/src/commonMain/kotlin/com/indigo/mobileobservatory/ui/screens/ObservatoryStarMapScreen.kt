@@ -633,7 +633,7 @@ private fun ObservatoryStarMapContent(
                 ObservatoryOverlayAnchor(it.raHours, it.decDegrees, it.frame)
             },
             currentLabel = "$starMapCurrentLabel · $trainName".trim(),
-            targetLabel = "$starMapTargetLabel · $trainName".trim(),
+            targetLabel = trainName.trim(),
             positionAngleDeg = positionAngleText.toDoubleOrNull() ?: 0.0,
             mosaic = mosaicConfig,
             zoomTarget = fovDialogVisible

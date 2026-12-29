@@ -258,13 +258,6 @@ private fun androidx.compose.foundation.layout.ColumnScope.SharedPlateSolveConte
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SharedPlateSolveSourceCard(source: PlateSolveSourceUi) {
-    if (source.hostBacked) {
-        Text(
-            stringResource(Res.string.remote_plate_solve_host_note),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-    }
     Surface(shape = MaterialTheme.shapes.medium, tonalElevation = 1.dp) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(12.dp),

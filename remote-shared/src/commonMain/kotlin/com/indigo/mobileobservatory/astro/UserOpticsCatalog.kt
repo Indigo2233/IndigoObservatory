@@ -251,6 +251,7 @@ object UserOpticsCatalog {
                 eyepieces.firstOrNull { it.id == config.eyepieceId }?.name
             FovInstrumentMode.SENSOR ->
                 sensors.firstOrNull { it.id == config.sensorId }?.name
+                    ?.replace(Regex("""\s+\d+\s*[×xX]\s*\d+\s*$"""), "")
         }?.trim().orEmpty()
         return when {
             scope.isNotEmpty() && terminal.isNotEmpty() -> "$scope + $terminal"

@@ -842,8 +842,7 @@ fun StarMapScreen(
             FovPointingReason.ROLL_UNKNOWN -> R.string.wf_fov_roll_unknown
             else -> R.string.wf_fov_planning
         })
-    val fovTargetWord = stringResource(R.string.star_map_fov_target)
-    val fovTargetRole = if (selectedTarget == null) stringResource(R.string.wf_fov_planning) else fovTargetWord
+    val fovTargetRole = if (selectedTarget == null) stringResource(R.string.wf_fov_planning) else ""
     val mosaicOverlaySummary = stringResource(
         R.string.fov_mosaic_overlay_summary,
         mosaicConfig.rows,

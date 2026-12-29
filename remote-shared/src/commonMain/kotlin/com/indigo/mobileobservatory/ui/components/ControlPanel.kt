@@ -496,11 +496,6 @@ fun ControlPanel(
                                 .coerceIn(0, 100),
                             modifier = Modifier.fillMaxWidth()
                         )
-                        Text(
-                            stringResource(Res.string.panel_usb_bandwidth_hint),
-                            fontSize = 9.sp,
-                            color = MaterialTheme.colorScheme.outline
-                        )
                     }
                 }
 

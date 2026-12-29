@@ -37,7 +37,6 @@ fun SharedProcessingControls(
     ObservatorySecondaryButton(onClick = onAutoStretch, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
         Text(stringResource(Res.string.stack_auto_stretch))
     }
-    Text(stringResource(Res.string.stack_auto_stretch_hint), style = MaterialTheme.typography.bodySmall)
     if (p.preset != ProcessingPreset.RAW && p.stretchEnabled)
         StackSlider(commitOnRelease, Res.string.stack_brightness, p.brightness, .05..8.0) { update(p.copy(brightness = it)) }
     if (p.preset != ProcessingPreset.RAW && p.whiteBalanceEnabled)

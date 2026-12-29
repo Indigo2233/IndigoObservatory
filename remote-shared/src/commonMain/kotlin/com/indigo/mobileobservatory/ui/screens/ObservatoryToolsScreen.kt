@@ -121,7 +121,7 @@ fun ObservatoryToolsScreen(
                 ToolEntry(
                     key = "solar_scan",
                     title = stringResource(Res.string.observatory_tool_solar_scan),
-                    detail = stringResource(Res.string.observatory_tool_solar_scan_hint),
+                    detail = null,
                     icon = Icons.Default.WbSunny,
                     enabled = "solar_scan" !in unavailableKeys,
                     onClick = onOpenSolarScan
@@ -132,7 +132,7 @@ fun ObservatoryToolsScreen(
                     ToolEntry(
                         key = "horizon_profile",
                         title = stringResource(Res.string.observatory_tool_horizon_profile),
-                        detail = horizonStatus ?: stringResource(Res.string.observatory_tool_horizon_profile_hint),
+                        detail = horizonStatus,
                         icon = Icons.Outlined.Landscape,
                         enabled = "horizon_profile" !in unavailableKeys,
                         onClick = open
@@ -143,8 +143,7 @@ fun ObservatoryToolsScreen(
                 ToolEntry(
                     key = "plate_solve",
                     title = stringResource(Res.string.observatory_tool_plate_solve),
-                    detail = plateSolveStatus
-                        ?: stringResource(Res.string.observatory_tool_plate_solve_hint),
+                    detail = plateSolveStatus,
                     icon = Icons.Default.Search,
                     enabled = "plate_solve" !in unavailableKeys,
                     onClick = onOpenPlateSolve

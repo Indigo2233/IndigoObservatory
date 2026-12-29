@@ -659,14 +659,6 @@ private fun StarMapSensorAngleControls(
         stringResource(Res.string.sequence_sensor_angle),
         style = MaterialTheme.typography.labelMedium
     )
-    Text(
-        stringResource(
-            if (state.previewActive) Res.string.sequence_sensor_angle_preview_active
-            else Res.string.sequence_sensor_angle_preview_hint
-        ),
-        style = MaterialTheme.typography.bodySmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant
-    )
     if (state.hostUnavailable) {
         Text(
             stringResource(Res.string.star_map_sensor_angle_unavailable),
@@ -674,30 +666,33 @@ private fun StarMapSensorAngleControls(
             color = MaterialTheme.colorScheme.error
         )
     }
+    OutlinedTextField(
+        value = state.text,
+        onValueChange = actions.onSensorAngleChange,
+        suffix = { Text("°") },
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 52.dp)
+            .testTag("star-map-sensor-angle")
+    )
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        OutlinedTextField(
-            value = state.text,
-            onValueChange = actions.onSensorAngleChange,
-            suffix = { Text("°") },
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-            modifier = Modifier.weight(1f).testTag("star-map-sensor-angle")
-        )
         ObservatorySecondaryButton(
             enabled = state.angularControlsEnabled,
             onClick = { actions.onSensorAngleAdjust(-1.0) },
             contentPadding = PaddingValues(horizontal = 8.dp),
-            modifier = Modifier.defaultMinSize(minWidth = 0.dp)
+            modifier = Modifier.weight(1f).defaultMinSize(minWidth = 0.dp)
         ) { Text("−1°") }
         ObservatorySecondaryButton(
             enabled = state.angularControlsEnabled,
             onClick = { actions.onSensorAngleAdjust(1.0) },
             contentPadding = PaddingValues(horizontal = 8.dp),
-            modifier = Modifier.defaultMinSize(minWidth = 0.dp)
+            modifier = Modifier.weight(1f).defaultMinSize(minWidth = 0.dp)
         ) { Text("+1°") }
     }
     Row(

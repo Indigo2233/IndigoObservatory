@@ -103,7 +103,7 @@ fun SharedBackgroundEditor(bitmap: ImageBitmap?, initial: BackgroundParameters,
                                     Text(stringResource(Res.string.stack_dbe_clear))
                                 }
                             }
-                        } else Text(stringResource(Res.string.stack_gc_hint), style = MaterialTheme.typography.bodySmall)
+                        }
                         StackSlider(false, Res.string.stack_bg_strength, draft.strength, 0.0..1.0) { draft = draft.copy(strength = it) }
                         TextButton(onClick = { advanced = !advanced }) { Text(stringResource(if (advanced) Res.string.stack_hide_advanced else Res.string.stack_show_advanced)) }
                         if (advanced) {
