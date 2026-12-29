@@ -104,7 +104,10 @@ class CameraQuickControlInstrumentedTest {
     }
 
     private fun openCameraStatus() {
-        compose.onNodeWithContentDescription("${app.getString(R.string.push_to_lens_main)} status")
+        compose.onNode(
+            androidx.compose.ui.test.hasContentDescription("Main camera status") or
+                androidx.compose.ui.test.hasContentDescription("主相机 status")
+        )
             .performScrollTo().performClick()
     }
 

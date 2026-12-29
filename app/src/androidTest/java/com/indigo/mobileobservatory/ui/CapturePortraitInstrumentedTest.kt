@@ -544,10 +544,11 @@ class CapturePortraitInstrumentedTest {
             Triple(R.string.capture_photo_label, photoFormat, if (photoFormat == "FITS") "JPG" else "FITS"),
             Triple(R.string.capture_video_label, videoFormat, if (videoFormat == "PSER") "SER" else "PSER")
         ).forEach { (label, format, option) ->
+            val popupOption = hasText(option) and hasAnyAncestor(androidx.compose.ui.test.isPopup())
             compose.onNode(hasText(app.getString(label)) and hasText(format)).performClick()
-            compose.onNodeWithText(option).assertIsDisplayed()
+            compose.onNode(popupOption).assertIsDisplayed()
             systemBack()
-            compose.waitUntil(3_000) { compose.onAllNodesWithText(option).fetchSemanticsNodes().isEmpty() }
+            compose.waitUntil(3_000) { compose.onAllNodes(popupOption).fetchSemanticsNodes().isEmpty() }
             compose.onNodeWithTag("workspace-CAPTURE").assertIsSelected()
         }
         compose.onNodeWithText(app.getString(R.string.limit_label)).performClick()
