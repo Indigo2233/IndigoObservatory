@@ -2,6 +2,7 @@ package com.indigo.mobileobservatory.ui
 
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.view.KeyEvent
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -21,6 +22,11 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.isDisplayed
+import androidx.compose.ui.test.isFocused
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -29,11 +35,14 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.indigo.mobileobservatory.R
+import com.indigo.mobileobservatory.sequence.SequenceCenterPath
+import com.indigo.mobileobservatory.sequence.SequenceCenterPolicy
 import com.indigo.mobileobservatory.sequence.SessionFrame
 import com.indigo.mobileobservatory.sequence.SimpleExposureRow
 import com.indigo.mobileobservatory.sequence.SimpleSequenceDraft
@@ -85,15 +94,48 @@ class SequencePortraitUsabilityTest {
                 }
             }
         }
-        compose.onNodeWithText(app.getString(R.string.sequence_count)).assertIsDisplayed()
+        compose.onNodeWithText("10 × 30 s", substring = true).assertIsDisplayed()
         compose.onAllNodesWithText(app.getString(R.string.gain)).assertCountEquals(0)
-        compose.onNodeWithText(app.getString(R.string.seq_exposure_options, 1)).performScrollTo().performClick()
-        compose.onNodeWithText(app.getString(R.string.gain)).performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText(app.getString(R.string.seq_exposure_options, 1)).performScrollTo().performClick()
+        val settings = compose.onNodeWithText(app.getString(R.string.seq_exposure_options, 1))
+        settings.performScrollTo().performClick()
+        compose.onNodeWithTag("simple_exposure_dialog").assertIsDisplayed()
+        compose.onNode(hasText(app.getString(R.string.gain)) and hasSetTextAction())
+            .performScrollTo().assertIsDisplayed()
+        compose.onNode(hasText(app.getString(R.string.sequence_count)) and hasSetTextAction())
+            .performScrollTo().assertIsDisplayed().performTextReplacement("12")
+        compose.onNode(hasText("Apply") or hasText("应用")).performClick()
+        compose.runOnIdle { assertEquals(12, plan.value.rows.single().count) }
+        compose.onNodeWithText("12 × 30 s", substring = true).performScrollTo().assertIsDisplayed()
+        settings.performScrollTo().performClick()
+        dismissEditorWithBack("simple_exposure_dialog")
         compose.onNodeWithText(app.getString(R.string.sequence_end_home)).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText(app.getString(R.string.seq_finish)).performClick()
         compose.onNodeWithText(app.getString(R.string.sequence_end_warm)).performScrollTo().performClick()
         compose.runOnIdle { assertTrue(plan.value.endWarm && plan.value.endGoHome) }
+    }
+
+    @Test
+    fun simpleCenterOnlyRequiresExplicitGuideHandoff() {
+        val app = InstrumentationRegistry.getInstrumentation().targetContext
+        val plan = mutableStateOf(SimpleSequenceDraft("M31", 0.71, 41.27, rows = emptyList(), slewBefore = true))
+        compose.setContent {
+            MaterialTheme {
+                Column(Modifier.size(360.dp, 560.dp).verticalScroll(rememberScrollState())) {
+                    SimpleEditor(plan.value, enabled = true, rotatorConnected = false) { plan.value = it }
+                }
+            }
+        }
+        compose.onNodeWithText(app.getString(R.string.seq_before)).performScrollTo().performClick()
+        compose.onNodeWithTag("sequence_toggle_center").performScrollTo().performClick()
+        compose.onNodeWithTag("sequence_center_source").performScrollTo().assertIsDisplayed().performClick()
+        val policy = SequenceCenterPolicy(SequenceCenterPath.AUX_ONLY)
+        compose.onNode(hasText(policy.sourceLabel(false)) or hasText(policy.sourceLabel(true))).performClick()
+        compose.runOnIdle {
+            assertEquals(policy, plan.value.centerPolicy)
+            assertTrue(plan.value.centerBefore && !plan.value.slewBefore)
+        }
+        compose.onNodeWithTag("sequence_center_handoff").performScrollTo().assertIsDisplayed().performClick()
+        compose.runOnIdle { assertEquals(policy.copy(allowGuideHandoff = true), plan.value.centerPolicy) }
     }
 
     @Test
@@ -197,10 +239,17 @@ class SequencePortraitUsabilityTest {
             compose.onAllNodesWithTag("sequence_add_category_Workflow")
                 .fetchSemanticsNodes().isNotEmpty()
         }
-        compose.onNodeWithTag("sequence_add_category_Workflow")
-            .performScrollTo()
-            .assertIsDisplayed()
-            .performClick()
+        // Let the bottom sheet finish expanding before scrolling its inner category list.
+        compose.waitForIdle()
+        val workflow = compose.onNodeWithTag("sequence_add_category_Workflow")
+        workflow.performScrollTo().assertIsDisplayed()
+        compose.waitForIdle()
+        workflow.performClick()
+        // The sheet may still be resizing after exchanging the list for a category.
+        // Wait for the button itself without scrolling it into view or retrying the tap.
+        val categoriesBack = compose.onNodeWithTag("sequence_categories_back")
+        compose.waitUntil(5_000) { categoriesBack.isDisplayed() }
+        categoriesBack.assertIsDisplayed()
         compose.waitUntil(timeoutMillis = 5_000) {
             compose.onAllNodesWithTag("sequence_catalog_MessageBox")
                 .fetchSemanticsNodes().isNotEmpty()
@@ -362,16 +411,50 @@ class SequencePortraitUsabilityTest {
     }
 
     @Test
-    fun tappingAnOpenInstructionAgainCollapsesItsFields() {
+    fun backClosesInstructionEditorAndTheSameStepCanBeReopened() {
         val exposureId = showTakeExposureEditor("toggle")
         val row = compose.onNodeWithTag("sequence_node_$exposureId")
         row.performScrollTo().assertIsDisplayed().performClick()
-        compose.onNodeWithTag("sequence_field_${exposureId}_ExposureTime").fetchSemanticsNode()
-        row.performClick()
-        assertTrue(
-            compose.onAllNodesWithTag("sequence_field_${exposureId}_ExposureTime")
-                .fetchSemanticsNodes().isEmpty()
-        )
+        val field = "sequence_field_${exposureId}_ExposureTime"
+        compose.onNodeWithTag(field).performScrollTo().assertIsDisplayed()
+        dismissEditorWithBack("sequence_node_editor")
+        compose.onAllNodesWithTag(field).assertCountEquals(0)
+        row.performScrollTo().assertIsDisplayed().performClick()
+        compose.onNodeWithTag(field).performScrollTo().assertIsDisplayed()
+        dismissEditorWithBack("sequence_node_editor")
+    }
+
+    @Test
+    fun closingInstructionWithItsButtonCollapsesFieldsAndAllowsReopening() {
+        val id = showTakeExposureEditor("close-button")
+        val row = compose.onNodeWithTag("sequence_node_$id")
+        val field = "sequence_field_${id}_ExposureTime"
+        row.performScrollTo().performClick()
+        compose.onNodeWithTag(field).performScrollTo().assertIsDisplayed()
+        // The editor is modal. The original list row is covered until Close or Back.
+        compose.onNode((hasText("Close") or hasText("关闭")) and
+            hasAnyAncestor(hasTestTag("sequence_node_editor"))).performClick()
+        compose.onAllNodesWithTag(field).assertCountEquals(0)
+        row.performScrollTo().assertIsDisplayed().performClick()
+        compose.onNodeWithTag(field).performScrollTo().assertIsDisplayed()
+    }
+
+    private fun dismissEditorWithBack(tag: String) {
+        compose.onNodeWithTag(tag).assertIsDisplayed()
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        compose.waitForIdle()
+        instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+        compose.waitForIdle()
+        // A focused numeric editor on API 26 can consume Back in the input method.
+        // Only send the dialog Back when that field still owns focus in the same dialog.
+        if (compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() &&
+            compose.onAllNodes(hasSetTextAction() and isFocused(), useUnmergedTree = true)
+                .fetchSemanticsNodes().isNotEmpty()) {
+            instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+        }
+        compose.waitUntil(timeoutMillis = 5_000) {
+            compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isEmpty()
+        }
     }
 
     @Test

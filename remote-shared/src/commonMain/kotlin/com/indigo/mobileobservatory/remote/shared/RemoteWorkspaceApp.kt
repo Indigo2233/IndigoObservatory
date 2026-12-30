@@ -12,6 +12,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.FilterChip
+import com.indigo.mobileobservatory.ui.screens.HostAuxiliaryPushTo
+import com.indigo.mobileobservatory.ui.screens.HostCenterProgress
+import com.indigo.mobileobservatory.ui.screens.rememberCenterDetails
+import com.indigo.mobileobservatory.ui.screens.AuxiliaryGuideActions
+import com.indigo.mobileobservatory.ui.screens.rememberHostCentering
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -345,6 +351,7 @@ private fun RemoteWorkspaceContent(
                                             onSelect = { target ->
                                                 if (session.canControl) actions.mount.selectTarget(target)
                                                 navigation.closePage()
+                                                if (session.canControl) navigation.selectPushTarget(target)
                                             },
                                             onAddToSequence = actions.tasks::addToSequence,
                                             onDismiss = onBack
@@ -411,13 +418,68 @@ private fun RemoteWorkspaceContent(
 
                                     @Composable
                                     override fun pushTo(route: ObservatoryResolvedRoute, onBack: () -> Unit) {
-                                        if (route.page?.destination == ObservatoryDestination.PUSH_TO_AUXILIARY) {
+                                        val explicit = route.page?.destination == ObservatoryDestination.PUSH_TO_AUXILIARY
+                                        val source = session.mount.auxiliary.takeIf { session.capabilities.plateSolve }
+                                        var useGuide by rememberSaveable(route.page?.id) {
+                                            mutableStateOf(explicit || (source != null && !session.camera.connected))
+                                        }
+                                        val options: @Composable () -> Unit = {
+                                            if (source != null) {
+                                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                    FilterChip(!useGuide, { useGuide = false },
+                                                        label = { Text(stringResource(Res.string.aux_center_main)) })
+                                                    FilterChip(useGuide, { useGuide = true },
+                                                        label = { Text(stringResource(Res.string.aux_center_guide)) })
+                                                }
+                                            } else if (session.canControl && state.snapshot?.supports(AUXILIARY_POINTING) == false) {
+                                                Text(stringResource(Res.string.aux_legacy_host))
+                                            }
+                                        }
+                                        if (source != null && useGuide) {
+                                            val target = navigation.pushTarget ?: session.targets.selected
+                                            val mount = session.mount
+                                            val details = rememberCenterDetails(
+                                                Triple(mount.sessionId, mount.controlEpoch, session.canControl),
+                                                mount.precisionGotoPhase, mount.precisionGotoActive,
+                                                mount.auxiliaryProgress?.id, includeMain = false
+                                            )
+                                            val entry = rememberHostCentering(session, actions, target, null,
+                                                allowMain = false, onStart = details.open)
+                                            if (details.visible) HostCenterProgress(session, actions, details.close)
+                                            HostAuxiliaryPushTo(
+                                                scope = ObservatoryPushToScope(state.connectedAtMs, authority ?: 0L,
+                                                    route.page?.id, target.toString()),
+                                                projection = source, target = target, plate = session.plateSolve,
+                                                trackingEnabled = mount.trackingEnabled, canControl = session.canControl,
+                                                onBack = onBack, onChangeTarget = navigation::openTargetLibrary,
+                                                onGuide = navigation::openGuide, settingsContent = options,
+                                                exposureUs = session.guide.exposureUs,
+                                                dispatch = { tracking, complete ->
+                                                    val current = controller.state.value
+                                                    val live = current.snapshot?.let { mapMount(it, current) }
+                                                    if (target != null && live?.auxiliary == source) {
+                                                        controller.sendForResult(RemoteCommands.pushAuxiliary(source.revision,
+                                                            target.raHours, target.decDegrees, target.frame,
+                                                            target.solarBody, tracking), onFailure = { complete(null) }
+                                                        ) { complete(it?.long("sequence")) }
+                                                    } else complete(null)
+                                                }
+                                            ) { solving ->
+                                                if (entry != null) {
+                                                    AuxiliaryGuideActions(entry, null, mount.precisionGotoActive,
+                                                        enabled = !solving && (mount.canChangeMotion ||
+                                                            entry.auxiliary?.issue?.isMountIssue == true),
+                                                        onDetails = details.open.takeIf { details.available })
+                                                }
+                                            }
+                                        } else if (explicit && useGuide) {
                                             ObservatoryUnsupportedPushToScreen(
                                                 title = stringResource(Res.string.push_to_title),
                                                 onBack = onBack
                                             )
                                         } else {
                                             RemoteMainCameraPushToScreen(
+                                                sourceOptions = options,
                                                 controller = controller,
                                                 navigation = navigation,
                                                 session = session,
@@ -450,14 +512,17 @@ private fun RemoteWorkspaceContent(
 
                                     @Composable
                                     override fun solvedFraming(route: ObservatoryResolvedRoute, onBack: () -> Unit) {
-                                        val framingTitle = if (navigation.exposure?.offlineImage == true) {
-                                            Res.string.solved_framing_offline_frame
-                                        } else {
-                                            Res.string.solved_framing_frame
+                                        val frame = navigation.exposure
+                                        val framingTitle = when {
+                                            frame?.auxiliary == true -> listOfNotNull(
+                                                stringResource(Res.string.guide_camera), frame.sourceLabel
+                                            ).joinToString(" · ")
+                                            frame?.offlineImage == true -> stringResource(Res.string.solved_framing_offline_frame)
+                                            else -> stringResource(Res.string.solved_framing_frame)
                                         }
                                         Column(Modifier.fillMaxSize()) {
                                             ObservatorySubpageHeader(
-                                                title = stringResource(framingTitle),
+                                                title = framingTitle,
                                                 onBack = onBack
                                             )
                                             ObservatoryStarMapScreen(
@@ -637,6 +702,7 @@ private fun RemoteWorkspaceContent(
 
 @Composable
 private fun RemoteMainCameraPushToScreen(
+    sourceOptions: @Composable () -> Unit,
     controller: RemoteWorkspaceController,
     navigation: RemoteWorkspaceNavigation,
     session: ObservatorySessionUi,
@@ -644,7 +710,7 @@ private fun RemoteMainCameraPushToScreen(
     route: ObservatoryResolvedRoute,
     onBack: () -> Unit
 ) {
-    val target = session.targets.selected
+    val target = navigation.pushTarget ?: session.targets.selected
     val plate = session.plateSolve
     val targetKey = target?.let { "${it.id}|${it.name}|${it.raHours}|${it.decDegrees}" }.orEmpty()
     val connectionEpoch = controller.state.collectRemote {
@@ -700,6 +766,7 @@ private fun RemoteMainCameraPushToScreen(
         if (compareHint != null) add(ObservatoryPushToNotice(compareHint))
     }
     val settingsContent: @Composable () -> Unit = {
+        sourceOptions()
         ObservatoryPushToTargetCard(target = target, onClick = null)
         ObservatorySolveOptionsCard(
             focalText = focalText,

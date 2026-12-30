@@ -876,7 +876,9 @@ internal fun SimpleSequenceDraft.validForUpload(filterWheelConnected: Boolean = 
         positionAngleDeg in -360.0..360.0 && (coolToC == null || coolToC in -273.15..1000.0) &&
         (ditherEvery == null || ditherEvery in 1..1_000_000) && ditherPixels in 0.0..1000.0 &&
         (altitudeEndDeg == null || altitudeEndDeg in -90.0..90.0) &&
-        targets.size <= 500 && rows.size in 1..64 &&
+        targets.size <= 500 && rows.size <= 64 &&
+        (rows.isNotEmpty() || centerBefore) &&
+        !(centerBefore && rotateBefore && centerPolicy.auxiliary) &&
         rows.all { it.validForUpload(filterWheelConnected) } &&
         targets.all { target ->
             target.name.isNotBlank() && target.name.length <= 80 &&

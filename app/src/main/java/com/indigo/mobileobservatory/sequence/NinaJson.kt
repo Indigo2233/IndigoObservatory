@@ -32,6 +32,9 @@ private fun parseFloating(value: Double): NinaValue.Num =
     NinaValue.Num(value, integral = value % 1.0 == 0.0 && !value.isNaN() && !value.isInfinite())
 
 private fun parseObject(obj: JSONObject): NinaValue {
+    require(!obj.has(SequenceCenterPolicy.FIELD) || (!obj.has("\$ref") && !obj.has("\$values"))) {
+        "sequence_center_invalid"
+    }
     if (obj.has("\$ref")) return NinaValue.Ref(obj.getString("\$ref"))
     if (obj.has("\$values")) {
         val values = obj.getJSONArray("\$values")
@@ -53,31 +56,33 @@ private fun parseObject(obj: JSONObject): NinaValue {
             type = obj.optString("\$type", ""),
             id = obj.optString("\$id", "").ifEmpty { null },
             fields = fields
-        )
+        ).decodeCenterType()
     )
 }
 
-private fun writeNode(node: NinaNode): JSONObject {
+internal fun NinaNode.runtimeJson(): JSONObject = writeNode(this, persist = false)
+
+private fun writeNode(node: NinaNode, persist: Boolean = true): JSONObject {
     val obj = JSONObject()
     if (node.id != null) obj.put("\$id", node.id)
-    if (node.type.isNotEmpty()) obj.put("\$type", node.type)
+    if (node.type.isNotEmpty()) obj.put("\$type", if (persist) node.persistedType() else node.type)
     for ((key, value) in node.fields) {
-        obj.put(key, writeValue(value))
+        obj.put(key, writeValue(value, persist))
     }
     return obj
 }
 
-private fun writeValue(value: NinaValue): Any = when (value) {
+private fun writeValue(value: NinaValue, persist: Boolean): Any = when (value) {
     NinaValue.Null -> JSONObject.NULL
     is NinaValue.Bool -> value.value
     is NinaValue.Num -> if (value.integral) value.value.toLong() else value.value
     is NinaValue.Text -> value.value
     is NinaValue.Ref -> JSONObject().put("\$ref", value.id)
-    is NinaValue.Obj -> writeNode(value.node)
-    is NinaValue.Array -> JSONArray().apply { value.values.forEach { put(writeValue(it)) } }
+    is NinaValue.Obj -> writeNode(value.node, persist)
+    is NinaValue.Array -> JSONArray().apply { value.values.forEach { put(writeValue(it, persist)) } }
     is NinaValue.Collection -> JSONObject().apply {
         if (value.id != null) put("\$id", value.id)
         if (value.type.isNotEmpty()) put("\$type", value.type)
-        put("\$values", JSONArray().apply { value.values.forEach { put(writeValue(it)) } })
+        put("\$values", JSONArray().apply { value.values.forEach { put(writeValue(it, persist)) } })
     }
 }

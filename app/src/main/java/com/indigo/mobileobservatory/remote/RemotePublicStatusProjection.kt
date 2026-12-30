@@ -126,8 +126,7 @@ private fun buildPublicStatus(root: JSONObject, context: RemoteRequestContext): 
         "running",
         "calibrating",
         "locked",
-        "exposing",
-        "status"
+        "exposing"
     )
     result.put("guide", guide)
 

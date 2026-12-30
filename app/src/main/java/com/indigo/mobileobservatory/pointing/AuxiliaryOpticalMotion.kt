@@ -1,7 +1,7 @@
 package com.indigo.mobileobservatory.pointing
 
 import com.indigo.mobileobservatory.astro.ObserverSite
-import kotlin.math.hypot
+import org.json.JSONObject
 
 data class AuxiliaryOpticalMotionState(val epoch: Long = 0, val phase: MotionPhase = MotionPhase.SETTLING,
     val observedElapsedMs: Long? = null, val reliable: Boolean = false, val measuredResidualPx: Double? = null,
@@ -14,13 +14,11 @@ internal fun AuxiliaryOpticalMotionState.changedFieldSince(before: OpticalFrameS
     val moved = lastMeasuredMoveMs ?: return false
     if (!reliable || phase != MotionPhase.STILL || moved <= before.endElapsedMs ||
         before.captureGeneration != after.captureGeneration || before.width != after.width || before.height != after.height) return false
-    val elapsedSec = (after.endElapsedMs - before.endElapsedMs) / 1000.0
-    if (elapsedSec <= 0) return false
-    val drift = if (trackingSky) 0.0 else .0042 * elapsedSec / (plateScaleDegPerPixel ?: return false)
-    val corridor = minOf(before.width, before.height) * .12 + drift
-    return before.stars.count { old ->
-        after.stars.none { new -> hypot(old.x - new.x, old.y - new.y) <= corridor }
-    } >= (before.stars.size * .6).coerceAtLeast(4.0)
+    return motionRequest("changedField", trackingSky).put("start", before.endElapsedMs)
+        .put("end", after.endElapsedMs).put("knownScale", plateScaleDegPerPixel)
+        .put("width", before.width).put("height", before.height)
+        .put("before", before.stars.motionStars()).put("after", after.stars.motionStars())
+        .evaluateMotion() as Boolean
 }
 
 /** Camera pixels observe the rigid auxiliary installation. Missing data never counts as quiet. */
@@ -34,6 +32,14 @@ class AuxiliaryOpticalMotion(private val site: ObserverSite, private val trackin
     private var knownScale: Double? = null
 
     @Synchronized fun expectAcquisitionRestart() { allowRestart = true }
+
+    /** Accept only the validated, contiguous sample produced by captureAuxiliaryStableReference. */
+    internal fun configure(evidence: OpticalPairStabilityEvidence) {
+        configure(evidence.solvedSamples.first(),
+            certifiedQuiet = JSONObject().put("op", "certified").put("motion", evidence.motionUpperBoundDeg)
+                .put("maximum", VerificationPolicy().maxExposureMotionDeg).evaluateMotion() as Boolean,
+            observedElapsedMs = evidence.frameSamples.last().endElapsedMs)
+    }
     @Synchronized fun configure(sample: OpticalStabilitySample, certifiedQuiet: Boolean = false,
         observedElapsedMs: Long? = null) {
         sample.validate(); anchor = sample; knownScale = sample.observation.plateScaleDegPerPixel
@@ -56,30 +62,30 @@ class AuxiliaryOpticalMotion(private val site: ObserverSite, private val trackin
         if (runCatching { frame.validate() }.isFailure) { invalidate(); return state }
         if (layout.isNotEmpty() && layout != layoutKey) invalidate()
         layout = layoutKey
-        val before = previous
+        var before = previous
         val controlledRestart = allowRestart && before?.captureGeneration != frame.captureGeneration
         if (before != null && !controlledRestart && (before.captureGeneration != frame.captureGeneration ||
-            frame.frameId != before.frameId + 1 || frame.startElapsedMs != before.endElapsedMs)) invalidate()
+            frame.frameId != before.frameId + 1 || frame.startElapsedMs != before.endElapsedMs)) {
+            invalidate()
+            before = null
+        }
         allowRestart = false
         previous = frame
         val reference = anchor
         val stars = reference?.stars ?: before?.stars
         if (stars == null) return state.copy(observedElapsedMs = frame.endElapsedMs).also { state = it }
-        val used = HashSet<Int>()
-        val distances = stars.mapNotNull { star ->
-            val expected = if (reference != null) runCatching {
-                OpticalRelativeMotion.predictedPixel(star, reference.observation, (frame.startElapsedMs + frame.endElapsedMs) / 2,
-                    site, trackingSky)
-            }.getOrNull() ?: return@mapNotNull null else star.x to star.y
-            val index = frame.stars.indices.filterNot { it in used }.minByOrNull {
-                hypot(frame.stars[it].x - expected.first, frame.stars[it].y - expected.second)
-            } ?: return@mapNotNull null
-            val current = frame.stars[index]
-            val distance = hypot(current.x - expected.first, current.y - expected.second)
-            if (distance > 60) return@mapNotNull null
-            used += index; distance
+        val result = try {
+            motionRequest("frame", trackingSky, reference?.observation, site)
+                .put("start", frame.startElapsedMs).put("end", frame.endElapsedMs)
+                .put("before", stars.motionStars()).put("after", frame.stars.motionStars())
+                .put("anchored", reference != null).put("quiet", quietFrames)
+                .put("knownScale", knownScale).evaluateMotion() as? JSONObject
+        } catch (_: IllegalArgumentException) {
+            // An invalid projection cannot establish motion or a quiet frame.
+            invalidate()
+            return state
         }
-        if (distances.size < 5 || distances.size < minOf(stars.size, frame.stars.size) * .6) {
+        if (result == null) {
             // Two consecutive valid star fields may have no common stars after a large push.
             // Keep this motion boundary only for retry; a stable new field and a fresh solve
             // are still required after old optical proof is revoked.
@@ -92,24 +98,18 @@ class AuxiliaryOpticalMotion(private val site: ObserverSite, private val trackin
             previous = frame
             return state
         }
-        val residual = distances.maxOrNull()!!
-        val intervalMs = frame.endElapsedMs - frame.startElapsedMs
-        val threshold = if (reference != null) .75 else {
-            // Initial/bootstrap quietness only schedules a capture; it cannot certify arrival.
-            // The eventual WCS/PSF certificate measures a positive angular bound independently.
-            val earthAllowance = if (trackingSky) 0.0 else knownScale?.let { intervalMs * .0042 / 1000 / it } ?: 0.0
-            3 * frame.stars.maxOf { it.sigmaMajorPx } + 2 + earthAllowance
-        }
-        if (residual > threshold) {
+        val residual = result.getDouble("residual")
+        quietFrames = result.getInt("quiet")
+        if (result.getBoolean("moving")) {
             if (state.phase != MotionPhase.MOVING) state = state.copy(epoch = state.epoch + 1)
-            quietFrames = 0; anchor = null
+            anchor = null
             state = state.copy(phase = MotionPhase.MOVING, observedElapsedMs = frame.endElapsedMs, reliable = true,
                 measuredResidualPx = residual, stableFrame = null, lastMeasuredMoveMs = frame.endElapsedMs)
         } else {
-            quietFrames++
-            state = state.copy(phase = if (quietFrames >= 3) MotionPhase.STILL else MotionPhase.SETTLING,
+            val still = result.getBoolean("still")
+            state = state.copy(phase = if (still) MotionPhase.STILL else MotionPhase.SETTLING,
                 observedElapsedMs = frame.endElapsedMs, reliable = true, measuredResidualPx = residual,
-                stableFrame = frame.takeIf { quietFrames >= 3 }, plateScaleDegPerPixel = knownScale)
+                stableFrame = frame.takeIf { still }, plateScaleDegPerPixel = knownScale)
         }
         return state
     }

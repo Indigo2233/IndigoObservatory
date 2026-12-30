@@ -1,6 +1,6 @@
 # 靛空台远程客户端架构与三端共用界面
 
-Android 本机、Android 远程和 Web 远程使用同一组 `remote-shared/src/commonMain` Compose 页面、状态接口和动作契约。差异通过会话状态绑定、能力声明、平台服务和少量槽位接入。Host 始终是设备控制、权限、任务、文件与观测计算的权威来源。最终代码为 `HEAD 8b67033f69c0a29cdaef056b2bef1eac0d46bf1d`，第三轮复审 `cr-20261221-150216-b1214b` 为 `completed`、`findings=[]`。最终验收结果见[验证顺序](05-validation.md)：Rust `observatory_domain` 62 项通过，`remote-shared` 与 `app` JVM 测试通过，严格 CSP Chromium 15/15、Playwright WebKit smoke 2/2，Android 模拟器 Extra 76/76、Rest 117/117、Push 31/31、Star 15/15，导航/生命周期 52 项 51 通过、1 项预期跳过、0 失败，S22 正式包安装与浏览器远控验收 PASS。最终签名 Release 包 60,589,928 字节，SHA-256 `da6878266a790a39077513d8460a246033e6206c113fbd7ea1f739d7a05a26a8`。
+Android 本机、Android 远程和 Web 远程使用同一组 `remote-shared/src/commonMain` Compose 页面、状态接口和动作契约。差异通过会话状态绑定、能力声明、平台服务和少量槽位接入。Host 始终是设备控制、权限、任务、文件与观测计算的权威来源。以下发布验收数据对应历史版本 `HEAD 8b67033f69c0a29cdaef056b2bef1eac0d46bf1d`，第三轮复审 `cr-20261221-150216-b1214b` 为 `completed`、`findings=[]`。最终验收结果见[验证顺序](05-validation.md)：Rust `observatory_domain` 62 项通过，`remote-shared` 与 `app` JVM 测试通过，严格 CSP Chromium 15/15、Playwright WebKit smoke 2/2，Android 模拟器 Extra 76/76、Rest 117/117、Push 31/31、Star 15/15，导航/生命周期 52 项 51 通过、1 项预期跳过、0 失败，S22 正式包安装与浏览器远控验收 PASS。最终签名 Release 包 60,589,928 字节，SHA-256 `da6878266a790a39077513d8460a246033e6206c113fbd7ea1f739d7a05a26a8`。
 
 | 层次 | 共用入口 | Android 本机 | Android 远程 | Web 远程 |
 |---|---|---|---|---|
@@ -15,9 +15,9 @@ Android 本机、Android 远程和 Web 远程使用同一组 `remote-shared/src/
 | 星图 | `ObservatoryStarMapScreen`、`StarMapPage`、`StarMapHud`、`StarMapFovSheet`、`StarMapPlatform`、`StarMapOverlayBridge`、`ObservatoryStellariumMapHost`、`StarMapPreferenceStore` | `StarMapScreen` 与 Android WebView 宿主，使用 `StarMapPhoneOrientation` 提供仅用于浏览的手机跟随，并配合本机 Rust `optics.computeFov`；样本过期或拖动后暂停跟随，手动点动与调速受 `canSetSlewRate` 门控 | `ObservatoryStarMapScreen` 使用 WebView 宿主；`ProvideAndroidStarMapPlatform` 与 `StarMapPhoneOrientation` 提供方向传感器适配，FOV 经 Host `POST /api/v1/star-map/fov` | 同源 iframe 星图；不具备本地方向传感器、在线巡天和影像缓存，FOV 与解析由 Host 提供；星图偏好以白名单键和值保存到 `localStorage`，存储异常时安全降级 |
 | 目标库 | `ObservatoryTargetLibraryPage`、`ObservatoryTargetLibraryContent`、`rememberObservatoryTargetLibraryState` | `TargetLibraryScreen` 共用同一全屏页面，提供本机 `AssetDeepSkyCatalog`、定位和返回动作 | `ObservatoryStarMapScreen` 与 `RemoteWorkspaceApp` 共用同一页面及会话选中目标 | 与 Android 远程共用共享默认目标目录和同一页面；旧 `ObservatoryTargetLibraryDialog` 已移除 |
 | 旋转器角度校准 | `StarMapPageSensorAngle`、`StarMapSensorAngleControls`、`SensorAngleRuntime`、`rememberSensorAngleUiResult`、`rememberSensorAngleAdjuster`、`RemoteWorkspaceController.computeSensorAngle` | `StarMapScreen` 经本机 JNI 调用 Rust `optics.computeSensorAngle`，偏移与反向偏好保存在本机平台偏好 | 经 `POST /api/v1/star-map/fov` 的 `operation:"sensorAngle"` 调用 Host Rust；旧 Host 不支持时控件不可用 | 与 Android 远程共用 Host RPC；`computeSensorAngleWithLocalRust` 返回 null，无浏览器本地算法 |
-| 解析、极轴与校准 | `SharedPlateSolvePage`、`SharedPolarWorkflowPage`、`ObservatorySolveScreens`、`SharedPolarWorkflow`、`ObservatoryPreparationScreens` | `PlateSolveScreen`、`PolarAlignmentScreen`、`PointingCameraCalibrationScreen` 复用共享布局，本机设备/解算和传感器通过本地模块执行 | 共享页面经 `RemoteObservatoryActions` 调用 Host 解析、极轴与校准任务 | 同一共享页面，Host 执行采样、解算和误差计算；无浏览器本地星表或 Rust 解算 |
+| 解析、极轴与校准 | `SharedPlateSolvePage`、`SharedPolarWorkflowPage`、`ObservatorySolveScreens`、`SharedPolarWorkflow`、`ObservatoryPreparationScreens` | `PlateSolveScreen`、`PolarAlignmentScreen`、`PointingCameraCalibrationScreen` 复用共享布局，本机设备/解算和传感器通过本地模块执行 | 共享页面经 `RemoteObservatoryActions` 调用 Host 主镜或导星镜解析、极轴等任务。光路配对和现场标定在 Host 完成 | 同一共享页面，Host 执行采样、解算和误差计算；无浏览器本地星表或 Rust 解算 |
 | 太阳线扫 | `ObservatorySolarScanScreen`、`ObservatorySolarWorkflow`、`SharedSolarHardwareTab`、`SharedSolarReconstruction`、`SharedSolarHistory`、`SolarSlitControls`、`SharedSolarDemo` | `SolarScanScreen` 复用共享页，注入本机预览、Rust 重建、MJSol'Ex 和本机文件 | 共享页经 Host 命令执行试扫、往复、重建与历史读取；Host 持有 MJSol'Ex 和产品文件 | 同一共享页，预览/进度/结果来自 Host；无本地 Rust Wasm 和本地太阳文件处理 |
-| 推镜与观测地点 | `ObservatoryMainCameraPushToScreen`、`ObservatoryPushToTargetCard`、`ObservatoryPushToTaskScaffold`、`ObservatoryUnsupportedPushToScreen`、`ObserverSiteDialog`、`StarMapPlatformSiteStore` | `MainCameraPushToScreen` 绑定本机参考目录、本机指向测量、手机定位/观测地点对话框和本机天体位置 | `RemoteMainCameraPushToScreen` 请求 Host 当前帧解析并显示 Host 结果；辅助相机推镜页面显示不支持；观测地点表单使用客户端本地存储，不支持手机定位，Host 观测地点单独受权 | 与 Android 远程相同的主相机推镜由 Host 解析；辅助推镜明确显示不支持；浏览器不执行本机指向计算，观测地点使用手动本地存储 |
+| 推镜与观测地点 | `ObservatoryMainCameraPushToScreen`、`HostAuxiliaryPushTo`、`ObservatoryPushToTargetCard`、`ObservatoryPushToTaskScaffold`、`ObservatoryUnsupportedPushToScreen`、`ObserverSiteDialog`、`StarMapPlatformSiteStore` | 主镜与辅助光路分别采集，本地手机可手推或在精标核对后参与差量居中。地点来自本机设置 | 主镜由 Host 解析。具备 `pointing.auxiliary` 和控制权时可请求 Host 的辅助推镜快照。缺能力时保留原提示。客户端地点和 Host 地点分开 | 与 Android 远程共用主镜推镜和辅助快照。浏览器只用手动地点，不能替 Host 完成安装标定或手机纠偏 |
 
 ### 平台与权限边界
 
@@ -51,6 +51,10 @@ Android 本机、Android 远程和 Web 远程使用同一组 `remote-shared/src/
 - **离线序列草稿。** 远程简单序列新增或编辑曝光后立即保存为待提交编辑，同时保留 Host 修订和基线草稿用于冲突判断。连接离线且草稿仍脏时显示“修改已保留，连接恢复后可继续”，不隐式提交；Host 修订或基线草稿变化使旧草稿失效。`pendingSimpleEdit` 修正了 original 与 draft 参数反转导致新增编辑被立即清除的问题；回归入口为 `RemoteSequenceEditBindingTest`、`SequenceActionGuardTest` 和 `RemoteSequenceDraftTest`。
 - **地点与时间面板。** 三端共用 `SharedMountControlScreen` 的内联 `MountSiteTimePanel`，保留读取、应用、取消、系统返回和 Escape，以及全部地点和时间动作；面板不使用 Dialog 模态层，避免 Compose Web 关闭模态层后丢失主语义 Owner。各动作继续受 `canReadSite`、`canSubmitSite`、`canReadTime`、`canWriteTime` 等能力门控。
 - **Host 文件与预览帧。** 远程预览和播放经活动控制端的 `GET /api/v1/files/{id}/preview?frame=N`，原片下载使用一次性票据。`frame` 必须是从 0 开始且小于 Host 返回帧数的整数，缺失、非整数、重复或负数由 Host 返回 400；FITS 序列目录不作为单文件打开、解析或编辑。
+
+### 指向来源
+
+新端以 `pointing.auxiliary` 协商导星相机解析、推镜快照与差量居中。只使用 Host 接入的相机，校准和现场安装核对由 Host 完成。普通 GOTO、主镜解析和主镜居中保留各自入口。远程快照对应曝光时刻，移动后要重新取样。新序列策略也须由 Host 理解，缺少能力时拒绝发送。手机精标纠偏只在手机本地前台执行。见[协议](03-protocol-web.md)与[整体验证](../POINTING_SOURCE_INTEGRATION_PLAN.md)。
 
 ### 平台限制与验证边界
 

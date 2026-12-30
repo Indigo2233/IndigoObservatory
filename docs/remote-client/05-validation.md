@@ -1,6 +1,16 @@
 # 验证顺序与退出条件
 
-[研究索引](README.md) · 本文定义验证范围、退出条件和复测入口。模拟 Host、Android 模拟器、桌面 Chromium、Windows Playwright WebKit 与真实器材属于不同验收环境。最终验收结果见本页“统一验收结果”与“最终构建与三端验收结果”。最终代码为 `HEAD 8b67033f69c0a29cdaef056b2bef1eac0d46bf1d`，第三轮复审 `cr-20261221-150216-b1214b` turn 3 状态 `completed`、`findings=[]`。最终验收、签名产物与 Android 模拟器结果已全部回填。
+[研究索引](README.md) · 本文定义验证范围、退出条件和复测入口。模拟 Host、Android 模拟器、桌面 Chromium、Windows Playwright WebKit 与真实器材属于不同验收环境。最终验收结果见本页“统一验收结果”与“最终构建与三端验收结果”。下文历史验收数据对应 `HEAD 8b67033f69c0a29cdaef056b2bef1eac0d46bf1d`，第三轮复审 `cr-20261221-150216-b1214b` turn 3 状态 `completed`、`findings=[]`。最终验收、签名产物与 Android 模拟器结果已全部回填。
+
+## 指向来源整合的增量验证
+
+此节下列计数对应 `main@0f08e86b62fd` 上的本地 P0–P2 初次验收。后续复审、模拟 Host 覆盖范围和增量测试另见[指向来源计划第 9.6 节](../POINTING_SOURCE_INTEGRATION_PLAN.md)。下方旧发布版本的签名、S22、WebKit 与其他验收结果不覆盖此次改动。
+
+- 主应用 2,553 项、共享模块 276 项 JVM 测试均通过，无跳过。远程序列读写互斥用有效旧文件验证，另测缺少类型的文档不能下发至旧 Host。
+- 使用生产 Compose Wasm、桌面 Chromium、严格同源 CSP 和模拟 Host，15 组通过。校验了生产分发的 83 个文件和两个 Wasm 模块。本地调试 APK 按项目配置另用开发分发，82 个 Web 文件逐个核对一致。两组 Python 验证脚本自测各 7 项通过。证据在本机忽略目录 `build/pointing-p12/` 下的 `web-verify.log`、`web-current.log` 和 `web-current/artifacts/`。
+- 共享导航实际点击目标、选择辅助来源、核对确认、发送命令。检查旧确认失效时不会再提交。弹窗关闭后曾读到浏览器保留的旧无障碍树，改为检查当前可交互页面和 Host 命令记录，保留了真实点击。
+- Android 8.0、14 两台模拟器在本机回环使用实际 HTTP 服务、控制租约、Host 分派和共享客户端。未持权时无辅助记录，申请控制后用导星相机完成 6 帧目镜居中，释放后记录消失。相机与架台是测试设备，跳过热点和前台服务的启动。两台各 147 项去重后的仪器结果中均含这条用例，见 `retest26.log`、`retest34.log`。
+- 远程控制还需用真实 Android Host 验证端到端配对、断线接管、新旧版本互连、实体相机复锁与 STOP。浏览器取得 Host 的测量快照，不能用客户端姿态更新，也不能远程建立安装标定。详见[指向整合复核与验收记录](../POINTING_SOURCE_INTEGRATION_PLAN.md#95-p1-与-p2-接入及整体复核)。
 
 ## 验证范围
 

@@ -3,7 +3,6 @@ package com.indigo.mobileobservatory.ui.viewmodel
 import com.indigo.mobileobservatory.camera.CoolingCapable
 import com.indigo.mobileobservatory.camera.CameraEnvironmentControlCapable
 import com.indigo.mobileobservatory.camera.CameraUsbBandwidthCapable
-import com.indigo.mobileobservatory.guide.GuideCalibrationState
 import com.indigo.mobileobservatory.mount.MountConnectionState
 import com.indigo.mobileobservatory.mount.MountMotionStopped
 import com.indigo.mobileobservatory.mount.MountTrackingRate
@@ -14,6 +13,10 @@ import com.indigo.mobileobservatory.mount.PrecisionGotoPhase
 import com.indigo.mobileobservatory.sequence.AutofocusRun
 import com.indigo.mobileobservatory.sequence.DeviceUnavailable
 import com.indigo.mobileobservatory.sequence.SequenceHardware
+import com.indigo.mobileobservatory.sequence.SequenceCenterPolicy
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import com.indigo.mobileobservatory.sequence.SessionFrame
 import java.io.File
 import java.util.UUID
@@ -111,25 +114,82 @@ class CameraSequenceHardware(
         viewModel.slewSequenceMount(raHours, decDeg)
     }
 
-    override suspend fun center(raHours: Double, decDeg: Double) {
+    override suspend fun center(raHours: Double, decDeg: Double) =
+        center(raHours, decDeg, SequenceCenterPolicy.LEGACY)
+
+    override suspend fun center(raHours: Double, decDeg: Double, policy: SequenceCenterPolicy) {
         val ownerToken = UUID.randomUUID().toString()
-        val previous = viewModel.precisionGotoProgress.value
-        val started = viewModel.startPrecisionGoto("sequence", raHours, decDeg, "J2000", ownerToken = ownerToken)
-        if (!started) throw DeviceUnavailable(viewModel.precisionGotoProgress.value.message.ifBlank { "center" })
+        val main = viewModel.cameraManager.activeCamera
+        val offer = if (!policy.auxiliary) null else {
+            val selected = viewModel.auxiliaryCenterOffer(
+                secondaryOnly = policy.secondaryOnly, sequenceOwner = ownerToken
+            ) ?: throw DeviceUnavailable("sequence_center_guide_camera")
+            selected.problem?.let { throw DeviceUnavailable("sequence_center_issue_${it.name}") }
+            if (selected.handoff && !policy.allowGuideHandoff) throw DeviceUnavailable("sequence_center_handoff")
+            if (policy.toleranceArcmin == null && !selected.eyepiece) throw DeviceUnavailable("sequence_center_eyepiece")
+            if (policy.verifyPrimary && (main?.isOpen?.value != true || selected.eyepiece)) {
+                throw DeviceUnavailable("sequence_center_main")
+            }
+            selected
+        }
+        val source = if (offer == null) main else offer.binding?.camera
+        currentCoroutineContext().ensureActive()
+        val started = if (offer != null) {
+            viewModel.startAuxiliaryCenter(offer, "sequence", raHours, decDeg, "J2000",
+                policy.toleranceArcmin?.toDouble(), sequenceOwner = ownerToken)
+        } else {
+            viewModel.startPrecisionGoto("sequence", raHours, decDeg, "J2000",
+                toleranceArcmin = requireNotNull(policy.toleranceArcmin).toDouble(), ownerToken = ownerToken)
+        }
+        if (!started) {
+            val rejected = viewModel.sequenceCenterProgress.value
+            // Rejection leaves another owner's progress intact. Do not present its message
+            // (or the result of a previous slew) as this sequence step's failure.
+            val reason = when {
+                rejected.isActive || viewModel.sequenceMountMotion.value.isActive -> "sequence_center_issue_BUSY"
+                rejected.phase == PrecisionGotoPhase.FAILED && rejected.targetName == "sequence" &&
+                    rejected.ownerToken == null -> rejected.message.ifBlank { "sequence_center_failed" }
+                else -> "sequence_center_failed"
+            }
+            throw DeviceUnavailable(reason)
+        }
         try {
             val deadline = SystemClock.elapsedRealtime() + 300_000
-            while (viewModel.mountMotionState.value.ownerToken == ownerToken) {
-                check(SystemClock.elapsedRealtime() < deadline) { "Center timed out" }
-                delay(200)
+            // Read the actual Host flows, never the asynchronously mirrored client snapshot.
+            while (viewModel.sequenceMountMotion.value.ownerToken == ownerToken) {
+                if (SystemClock.elapsedRealtime() >= deadline) throw DeviceUnavailable("sequence_center_timeout")
+                delay(100)
             }
-            val progress = viewModel.precisionGotoProgress.value
-            if (viewModel.mountConnectionState.value !is MountConnectionState.Connected ||
-                viewModel.cameraManager.activeCamera?.isOpen?.value != true
-            ) throw DeviceUnavailable(progress.message.ifBlank { "Center device disconnected" })
-            if (progress === previous || progress.isActive || progress.phase == PrecisionGotoPhase.CANCELLED) {
+            val progress = viewModel.sequenceCenterProgress.value
+            if (progress.ownerToken != ownerToken || progress.isActive || progress.phase == PrecisionGotoPhase.CANCELLED) {
                 throw MountMotionStopped()
             }
-            check(progress.phase == PrecisionGotoPhase.SUCCEEDED) { progress.message.ifBlank { "Center failed" } }
+            val current = if (offer == null) viewModel.cameraManager.activeCamera else viewModel.guideCameraManager.activeCamera
+            if (!viewModel.sequenceMountConnected || source !== current || source?.isOpen?.value != true) {
+                throw DeviceUnavailable("sequence_center_disconnected")
+            }
+            if (offer != null) {
+                if (progress.auxiliary?.id != ownerToken) throw MountMotionStopped()
+                if (progress.phase != PrecisionGotoPhase.SUCCEEDED) {
+                    throw DeviceUnavailable(progress.message.ifBlank { "sequence_center_failed" })
+                }
+                if (offer.handoff && (progress.guideRestored != true || !guidingLocked())) {
+                    throw DeviceUnavailable("sequence_center_guide_lost")
+                }
+                if (policy.verifyPrimary) {
+                    if (viewModel.cameraManager.activeCamera !== main) throw DeviceUnavailable("sequence_center_main")
+                    currentCoroutineContext().ensureActive()
+                    try {
+                        viewModel.verifySequencePrimary(ownerToken, raHours, decDeg, requireNotNull(policy.toleranceArcmin).toDouble())
+                    } catch (cancel: CancellationException) {
+                        throw cancel
+                    } catch (_: Exception) {
+                        throw DeviceUnavailable("sequence_center_verify_failed")
+                    }
+                }
+            } else {
+                check(progress.phase == PrecisionGotoPhase.SUCCEEDED) { progress.message.ifBlank { "Center failed" } }
+            }
         } finally {
             withContext(NonCancellable) { viewModel.stopSequenceCenter(ownerToken) }
         }
@@ -142,24 +202,12 @@ class CameraSequenceHardware(
     }
 
     override suspend fun guide(enabled: Boolean, forceCalibration: Boolean) {
-        if (enabled && forceCalibration) {
-            try {
-                viewModel.startGuideCalibration()
-                val deadline = SystemClock.elapsedRealtime() + 180_000L
-                while (viewModel.guideCalibrating.value && SystemClock.elapsedRealtime() < deadline) {
-                    delay(500)
-                }
-                when (viewModel.guideCalibrationState.value) {
-                    GuideCalibrationState.COMPLETE -> Unit
-                    GuideCalibrationState.FAILED -> throw IllegalStateException("guide calibration")
-                    else -> throw IllegalStateException("guide calibration timeout")
-                }
-            } finally {
-                if (viewModel.guideCalibrating.value) viewModel.setGuideRunning(false)
-            }
+        if (enabled && forceCalibration) viewModel.calibrateGuideForSequence()
+        currentCoroutineContext().ensureActive()
+        if (enabled) viewModel.awaitSequenceGuideStart() else {
+            viewModel.setGuideRunning(false)
+            if (viewModel.sequenceGuideRunning) throw DeviceUnavailable(viewModel.guideStatus.value)
         }
-        viewModel.setGuideRunning(enabled)
-        if (viewModel.guideRunning.value != enabled) throw DeviceUnavailable(viewModel.guideStatus.value)
     }
 
     override suspend fun dither(radiusPx: Double) {
@@ -268,7 +316,8 @@ class CameraSequenceHardware(
         while (System.currentTimeMillis() < epochMillis) delay(1_000)
     }
 
-    override fun guidingLocked(): Boolean = viewModel.guideLocked()
+    override fun guidingLocked(): Boolean = viewModel.sequenceGuideLocked()
+    override fun guidingActive(): Boolean = viewModel.sequenceGuideRunning
 
     override fun raHours(): Double? = viewModel.mountCoordinates.value?.raHours
 

@@ -4,6 +4,11 @@ import java.util.concurrent.ConcurrentHashMap
 
 /** Only SDK bindings with a proven process-global native camera handle require a lease. */
 object CameraSessionIsolation {
+    /** Some SDKs report a serial number even when Android cannot identify the USB device. */
+    fun matchesSerial(entry: DeviceEntry, brand: CameraBrand?, serialNumber: String?): Boolean =
+        entry.brand == brand && entry.serialNumber.isNotBlank() &&
+            !entry.serialNumber.equals("Unknown", ignoreCase = true) && entry.serialNumber == serialNumber
+
     fun incompatible(first: CameraBrand?, second: CameraBrand?): Boolean = first != null && first == second &&
         first in setOf(CameraBrand.TOUPCAM, CameraBrand.QHY)
 }

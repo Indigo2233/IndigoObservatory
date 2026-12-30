@@ -1,5 +1,6 @@
 package com.indigo.mobileobservatory.remote.shared
 
+import com.indigo.mobileobservatory.ui.screens.MainCenterSettings
 import com.indigo.mobileobservatory.astro.FovComputation
 import com.indigo.mobileobservatory.astro.SensorAngleComputation
 import com.indigo.mobileobservatory.astro.SensorAngleRequest
@@ -18,6 +19,7 @@ import com.indigo.mobileobservatory.solar.SolarRunUi
 import com.indigo.mobileobservatory.ui.components.RecordLimit
 import com.indigo.mobileobservatory.ui.components.RecordLimitType
 import com.indigo.mobileobservatory.ui.model.ObservatoryActions
+import com.indigo.mobileobservatory.ui.model.AuxiliaryPointingUi
 import com.indigo.mobileobservatory.ui.model.PolarAxisReading
 import com.indigo.mobileobservatory.ui.model.ObservatoryCaptureActions
 import com.indigo.mobileobservatory.ui.model.ObservatorySolarRoiUi
@@ -435,14 +437,30 @@ fun remoteObservatoryActions(
         override fun sync(name: String, raHours: Double, decDegrees: Double, frame: String) {
             changeMotion(RemoteCommands.mountSync(name, raHours, decDegrees, frame)) { it.canSync }
         }
+        override fun startAuxiliaryCenter(
+            source: AuxiliaryPointingUi, target: ObservatoryTargetUi, secondaryOnly: Boolean, toleranceArcmin: Double?
+        ): Boolean {
+            val mount = current() ?: return false
+            val offer = (if (secondaryOnly) source.secondary else source.primary) ?: return false
+            if (!mount.canChangeMotion || !mount.canGoto || !target.hasPosition || mount.auxiliary != source ||
+                offer.issue != null || (toleranceArcmin == null && !offer.eyepiece)) return false
+            controller.sendCommand(RemoteCommands.startAuxiliaryCenter(
+                source.revision, target.name, target.raHours, target.decDegrees, target.frame,
+                target.solarBody, secondaryOnly, toleranceArcmin, offer.handoff
+            ))
+            return true
+        }
         override fun startPrecisionGoto(
             name: String,
             raHours: Double,
             decDegrees: Double,
             frame: String,
-            toleranceArcmin: Double
+            toleranceArcmin: Double,
+            settings: MainCenterSettings?
         ) {
-            changeMotion(RemoteCommands.startPrecisionGoto(name, raHours, decDegrees, frame, toleranceArcmin)) { it.canGoto }
+            changeMotion(RemoteCommands.startPrecisionGoto(name, raHours, decDegrees, frame, toleranceArcmin, settings)) {
+                it.canGoto && (settings == null || it.canSetMainCenterSettings)
+            }
         }
         override fun setTracking(enabled: Boolean) {
             changeMotion(RemoteCommands.setMountTracking(enabled)) { it.canTrack }
@@ -618,7 +636,10 @@ fun remoteObservatoryActions(
     }
     val tasks = object : ObservatoryTaskActions {
         override fun startSequence(expectedRevision: Int?) {
-            controller.sendCommand(RemoteCommands.startSequence(expectedRevision = expectedRevision))
+            val supports = controller.state.value.snapshot?.supports(AUXILIARY_POINTING) == true
+            controller.sendCommand(RemoteCommands.startSequence(
+                expectedRevision = expectedRevision, centerPolicyReviewed = supports
+            ))
         }
         override fun pauseSequence() {
             controller.sendCommand(RemoteCommands.pauseSequence())
@@ -904,6 +925,13 @@ fun remoteObservatoryActions(
             ) { result ->
                 val sequence = result?.long("sequence")?.takeIf { it > 0L }
                 if (sequence != null) onStarted(sequence) else onUnconfirmed(null)
+            }
+        }
+        override fun solveAuxiliary(revision: String) {
+            val current = controller.state.value
+            val snapshot = current.snapshot ?: return
+            if (snapshot.supports("plate.solve") && mapMount(snapshot, current).auxiliary?.revision == revision) {
+                controller.sendCommand(RemoteCommands.solveAuxiliary(revision))
             }
         }
         override fun solveHostFile(

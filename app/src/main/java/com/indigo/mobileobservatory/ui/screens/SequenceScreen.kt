@@ -43,6 +43,7 @@ import com.indigo.mobileobservatory.remote.RemoteSessionRole
 import com.indigo.mobileobservatory.sequence.SequenceEditorMode
 import com.indigo.mobileobservatory.sequence.SequencePhase
 import com.indigo.mobileobservatory.sequence.SimpleSequenceDraft
+import com.indigo.mobileobservatory.sequence.hasCenterStep
 import com.indigo.mobileobservatory.sequence.catalog.SequenceCatalog
 import com.indigo.mobileobservatory.sequence.catalog.SequenceHardwareSnapshot
 import com.indigo.mobileobservatory.sequence.catalog.validateSequence
@@ -328,7 +329,7 @@ fun SequenceScreen(
         simpleSaveEnabled = false,
         simpleValid = true,
         canStart = canControl && !checkingRecovery && !running &&
-            (mode != SequenceEditorMode.Simple || draft.plannedFrames() > 0),
+            (mode != SequenceEditorMode.Simple || draft.plannedFrames() > 0 || draft.hasCenterStep()),
         confirmStart = false,
         title = draft.title,
         planTitle = document?.textField("Name") ?: draft.title,

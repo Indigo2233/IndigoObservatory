@@ -71,7 +71,6 @@
     <string name="sequence_tree_save_as">Save as template</string>
     <string name="sequence_tree_insert">Use Advanced to insert saved sets and targets.</string>
     <string name="sequence_tree_saved">Saved in the host library</string>
-    <string name="sequence_tree_zh">false</string>
     <string name="sequence_tree_altitude">Tonight’s altitude</string>
     <string name="sequence_category_camera">Camera</string>
     <string name="sequence_category_mount">Mount</string>

@@ -132,7 +132,20 @@ class CapturePortraitInstrumentedTest {
         evidence("portrait-exposure")
         compose.onNodeWithContentDescription(app.getString(R.string.close)).performClick()
         compose.onNodeWithTag("capture-gain").performClick()
-        compose.onNodeWithTag("capture-parameter-sheet").assertIsDisplayed()
+        val gainSheet = compose.onNodeWithTag("capture-parameter-sheet").assertIsDisplayed()
+        // On Oreo the keyboard opened by editing exposure can remain above the next sheet.
+        // Verify that Back dismisses it first, then exercise Back on the focused sheet itself.
+        val window = (gainSheet.fetchSemanticsNode().root as androidx.compose.ui.platform.ViewRootForTest).view
+        fun keyboardVisible() = compose.runOnIdle {
+            androidx.core.view.ViewCompat.getRootWindowInsets(window)
+                ?.isVisible(androidx.core.view.WindowInsetsCompat.Type.ime()) == true
+        }
+        compose.waitUntil(5_000) { compose.runOnIdle { window.hasWindowFocus() } }
+        if (keyboardVisible()) {
+            systemBack()
+            compose.waitUntil(5_000) { !keyboardVisible() }
+            gainSheet.assertIsDisplayed()
+        }
         systemBack()
         compose.waitUntil(3_000) { compose.onAllNodesWithTag("capture-parameter-sheet").fetchSemanticsNodes().isEmpty() }
         compose.onNodeWithTag("capture-parameter-sheet").assertDoesNotExist()
@@ -200,8 +213,10 @@ class CapturePortraitInstrumentedTest {
         evidence("planet-advanced")
         compose.onNodeWithText(app.getString(R.string.planet_track_readout)).performScrollTo().performClick()
         compose.onNodeWithTag("capture-roi-presets-toggle").performScrollTo().performClick()
-        compose.onNodeWithText("480x480").performScrollTo().performClick()
-        compose.onNodeWithText(app.getString(R.string.roi_apply_current)).performScrollTo().performClick()
+        // Bring the horizontal list into the vertical viewport before scrolling within the list.
+        compose.onNodeWithTag("capture-roi-presets").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("480x480").performScrollTo().assertIsDisplayed().performClick().assertIsSelected()
+        compose.onNodeWithText(app.getString(R.string.roi_apply_current)).performScrollTo().assertIsEnabled().performClick()
         compose.waitUntil(12_000) {
             val current = vm.planetTracking.ui.value
             vm.roi.value.width == 480 && current.width == 480 && current.crop != null &&
@@ -344,6 +359,12 @@ class CapturePortraitInstrumentedTest {
         }
         portrait()
         if (scale >= 2f) {
+            // The 4:3 preview must keep its full width. Short screens intentionally scroll
+            // the preview and quick controls together. Tall screens must show both immediately.
+            val viewport = bounds("capture-viewport")
+            val quick = compose.onNodeWithTag("capture-quick-controls").getUnclippedBoundsInRoot()
+            val short = viewport.height < viewport.width * .75f + quick.height
+            if (short) compose.onNodeWithTag("capture-exposure").performScrollTo().assertIsDisplayed()
             val value = compose.onNode(hasText("500ms") and hasAnyAncestor(hasTestTag("capture-exposure")),
                 useUnmergedTree = true).assertIsDisplayed()
             val layouts = mutableListOf<TextLayoutResult>()
@@ -358,6 +379,10 @@ class CapturePortraitInstrumentedTest {
                 layout.hasVisualOverflow || layout.isLineEllipsized(0)
             )
             assertTrue(value.fetchSemanticsNode().boundsInRoot.height + 1 >= layout.size.height)
+            if (short) {
+                compose.onNodeWithTag("capture-preview").performScrollTo()
+                portrait()
+            }
         }
         evidence("$prefix-portrait")
         rotate(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE, Configuration.ORIENTATION_LANDSCAPE)
@@ -510,7 +535,8 @@ class CapturePortraitInstrumentedTest {
     @Test fun explicitVisitCameraFromTargetsOrRecordingReturnsToItsCaller() {
         startDemo()
         fun visitPreview() {
-            compose.onNodeWithContentDescription("${app.getString(R.string.camera)} status").performScrollTo().performClick()
+            compose.onNodeWithContentDescription("${app.getString(R.string.calibration_mode_main)} status")
+                .performScrollTo().performClick()
             compose.onNodeWithText(app.getString(R.string.wf_device_open_capture)).performScrollTo().performClick()
             compose.onNodeWithTag("workspace-CAPTURE").assertIsSelected()
             compose.onNodeWithTag("capture-preview").assertIsDisplayed()

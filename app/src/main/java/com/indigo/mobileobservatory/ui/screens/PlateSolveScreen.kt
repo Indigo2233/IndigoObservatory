@@ -26,6 +26,8 @@ import com.indigo.mobileobservatory.astrometry.PlateSolveEngine
 import com.indigo.mobileobservatory.astrometry.PlateSolveInputKind
 import com.indigo.mobileobservatory.astrometry.PlateSolveOptics
 import com.indigo.mobileobservatory.astrometry.PlateSolveResult
+import com.indigo.mobileobservatory.astrometry.RemotePlateSolveOutcome
+import com.indigo.mobileobservatory.ui.model.PrimaryEstimateUi
 import com.indigo.mobileobservatory.astrometry.PlateSolveRouting
 import com.indigo.mobileobservatory.astrometry.SolvedFrameFraming
 import com.indigo.mobileobservatory.simulation.VirtualObservatorySession
@@ -62,6 +64,8 @@ fun PlateSolveScreen(
     cameraFrameHints: FitsSolveHints = PlateSolveOptics.cameraHints(cameraInfo),
     onCaptureCurrentFrame: (suspend (Float?) -> File?)? = null,
     solver: ImagePlateSolver? = null,
+    auxiliaryCamera: String? = null,
+    onSolveAuxiliary: (suspend () -> RemotePlateSolveOutcome)? = null,
     onSolved: (PlateSolveResult) -> Unit = {},
     recordingsDir: File? = null,
     capturesDir: File? = null,
@@ -80,6 +84,10 @@ fun PlateSolveScreen(
 
     val canCaptureCurrentFrame = cameraInfo != null && onCaptureCurrentFrame != null
     val supportsCurrentFrame = onCaptureCurrentFrame != null || initialCurrentFrame
+    var useFinder by rememberSaveable(initialFile?.absolutePath, initialCurrentFrame) {
+        mutableStateOf(initialFile == null && !initialCurrentFrame && !canCaptureCurrentFrame && auxiliaryCamera != null)
+    }
+    var primaryEstimate by remember { mutableStateOf<PrimaryEstimateUi?>(null) }
     var d50Status by remember { mutableStateOf(d50Manager.status()) }
     var selectedDatabase by remember { mutableStateOf(d50Status.database ?: AstapDatabase.D20) }
     var sourceMode by rememberSaveable(initialFile?.absolutePath, initialCurrentFrame) {
@@ -87,7 +95,7 @@ fun PlateSolveScreen(
             resolveInitialPlateSolveSourceMode(
                 requestCurrentFrame = initialCurrentFrame,
                 hasInitialFile = initialFile != null,
-                canCaptureCurrentFrame = canCaptureCurrentFrame
+                canCaptureCurrentFrame = canCaptureCurrentFrame || useFinder
             )
         )
     }
@@ -138,10 +146,11 @@ fun PlateSolveScreen(
     }
 
     LaunchedEffect(result) {
-        result?.takeIf { it.success }?.let(onSolved)
+        if (!useFinder) result?.takeIf { it.success }?.let(onSolved)
     }
 
     fun selectImage(file: File, mode: PlateSolveSourceMode) {
+        useFinder = false
         sourceMode = mode
         selectedPath = file.absolutePath
         result = null
@@ -150,7 +159,9 @@ fun PlateSolveScreen(
         autoSolveAttempted = true
     }
 
-    fun selectCurrentFrame() {
+    fun selectCurrentFrame(auxiliary: Boolean = false) {
+        useFinder = auxiliary
+        primaryEstimate = null
         sourceMode = PlateSolveSourceMode.CURRENT_FRAME
         selectedPath = null
         result = null
@@ -255,6 +266,36 @@ fun PlateSolveScreen(
     )
 
     fun solveNow(reusePreCaptured: Boolean = false) {
+        if (solving) return
+        if (useFinder) {
+            val run = onSolveAuxiliary ?: return
+            val label = auxiliaryCamera ?: return
+            solving = true
+            error = null
+            result = null
+            solvedFraming = null
+            primaryEstimate = null
+            solveJob = scope.launch {
+                try {
+                    val outcome = run()
+                    result = outcome.result
+                    primaryEstimate = outcome.primaryEstimate?.let {
+                        PrimaryEstimateUi(it.direction.raDeg, it.direction.decDeg, it.uncertaintyDeg, it.absoluteUtcMs)
+                    }
+                    solvedFraming = SolvedFrameFraming.fromSolveResult(outcome.result, outcome.hints, label,
+                        SolvedFramingSource.AUXILIARY)
+                } catch (cancelled: CancellationException) {
+                    result = PlateSolveResult(false, context.getString(R.string.stopped))
+                    throw cancelled
+                } catch (failure: Exception) {
+                    result = PlateSolveResult(false, failure.message ?: plateSolveFailedText)
+                } finally {
+                    solving = false
+                    solveJob = null
+                }
+            }
+            return
+        }
         val focal = focalLengthText.toFloatOrNull()?.takeIf { it > 0f }
         val pixel = pixelSizeText.toFloatOrNull()?.takeIf { it > 0f }
         val radius = searchRadius ?: 30.0
@@ -367,8 +408,8 @@ fun PlateSolveScreen(
     val hasSource = if (isCurrentFrame) (canCaptureCurrentFrame || hasFileReady) else hasFileReady
     val canSolve = plateSolveRunEnabled(
         canControl = !progress.active && !solving && !loadingFile,
-        hasSource = hasSource,
-        paramsValid = userFocal != null && solverReady && computedFovDeg != null && searchRadius != null
+        hasSource = if (useFinder) auxiliaryCamera != null && onSolveAuxiliary != null else hasSource,
+        paramsValid = if (useFinder) d50Status.installed else userFocal != null && solverReady && computedFovDeg != null && searchRadius != null
     )
     IrisPageHelp {
         "ASTAP sourceMode=${sourceMode.name} inputSelected=${selectedFile != null} databaseInstalled=$solverReady" +
@@ -405,7 +446,8 @@ fun PlateSolveScreen(
         val open = viewFraming
         { open(frame) }
     } else null
-    val displayResult = result?.toPlateSolveResultUi(openFraming != null)
+    val displayResult = result?.toPlateSolveResultUi(openFraming != null)?.copy(
+        auxiliary = useFinder, primaryEstimate = primaryEstimate.takeIf { useFinder })
 
     SharedPlateSolvePage(
         state = PlateSolvePageUi(
@@ -421,7 +463,10 @@ fun PlateSolveScreen(
                 hintText = hintText,
                 loading = loadingFile,
                 enabled = !progress.active && !solving && !loadingFile,
-                onChooseCurrentFrame = ::selectCurrentFrame,
+                onChooseCurrentFrame = { selectCurrentFrame() },
+                auxiliarySelected = useFinder,
+                auxiliaryCamera = auxiliaryCamera,
+                onChooseAuxiliary = { selectCurrentFrame(true) },
                 onOpenImageLibrary = { showImageLibrary = true },
                 onOpenDeviceFile = {
                     picker.launch(arrayOf("image/*", "application/fits", "application/octet-stream", "*/*"))
@@ -544,12 +589,17 @@ internal fun RemotePlateSolveScreen(
     }
     val sensors = remember(connectedSensor) { listOfNotNull(connectedSensor) + OpticsEquipment.defaultSensors }
     val initialHostFile = initialSource as? RemotePlateSolveSource.HostFile
+    val auxiliaryCamera = remoteClient.auxiliarySolveCamera()
+    var useFinder by rememberSaveable(initialSource) {
+        mutableStateOf(initialSource == null && cameraInfo == null && auxiliaryCamera != null)
+    }
+    var primaryEstimate by remember { mutableStateOf<PrimaryEstimateUi?>(null) }
     var sourceMode by rememberSaveable(initialSource) {
         mutableStateOf(
             resolveInitialPlateSolveSourceMode(
                 requestCurrentFrame = initialSource is RemotePlateSolveSource.CurrentFrame,
                 hasInitialFile = initialHostFile != null,
-                canCaptureCurrentFrame = cameraInfo != null
+                canCaptureCurrentFrame = cameraInfo != null || useFinder
             )
         )
     }
@@ -646,11 +696,11 @@ internal fun RemotePlateSolveScreen(
     )
     val supportsRemoteSolve = "plate.solve" in remoteState.capabilities
     val isController = remoteState.role == RemoteSessionRole.CONTROL && remoteState.isController
-    val sourceReady = if (isCurrentFrame) cameraInfo != null else !hostFileId.isNullOrBlank()
+    val sourceReady = if (useFinder) auxiliaryCamera != null else if (isCurrentFrame) cameraInfo != null else !hostFileId.isNullOrBlank()
     val canSolve = plateSolveRunEnabled(
         canControl = !solving,
         hasSource = sourceReady,
-        paramsValid = supportsRemoteSolve && isController && searchRadius != null
+        paramsValid = supportsRemoteSolve && isController && (useFinder || searchRadius != null)
     )
     val solveFailedText = context.getString(R.string.plate_solve_failed)
 
@@ -671,7 +721,7 @@ internal fun RemotePlateSolveScreen(
         }
         val radius = searchRadius ?: 30.0
         val blind = blindFallback
-        prefs.edit().apply {
+        if (!useFinder) prefs.edit().apply {
             focalLength?.let { putFloat(PREF_PLATE_FOCAL_LENGTH_MM, it.toFloat()) }
             selectedPixel?.let { putFloat(PREF_PLATE_PIXEL_SIZE_UM, it.toFloat()) }
             putString(PREF_PLATE_SENSOR_ID, selectedSensorId)
@@ -684,9 +734,18 @@ internal fun RemotePlateSolveScreen(
         framing = null
         val mountHint = useMountHint && mountCoordinates != null
         val currentFrame = isCurrentFrame
+        primaryEstimate = null
         val pickedName = hostFileName
         solveJob = scope.launch {
             try {
+                if (useFinder) {
+                    val label = checkNotNull(auxiliaryCamera)
+                    val value = remoteClient.solveAuxiliaryFrame()
+                    result = value.result
+                    primaryEstimate = value.remoteEstimate
+                    framing = SolvedFrameFraming.fromSolveResult(value.result, value.hints, label, SolvedFramingSource.AUXILIARY)
+                    return@launch
+                }
                 val value = if (currentFrame) {
                     remoteClient.captureAndSolveRemoteCurrentFrame(
                         focalLengthMm = focalLength,
@@ -772,7 +831,20 @@ internal fun RemotePlateSolveScreen(
                 fileName = if (isCurrentFrame) null else hostFileName,
                 hintText = hintText,
                 enabled = !solving,
+                auxiliaryCamera = auxiliaryCamera,
+                auxiliarySelected = useFinder,
+                onChooseAuxiliary = {
+                    autoSolveAttempted = true
+                    useFinder = true
+                    sourceMode = PlateSolveSourceMode.CURRENT_FRAME
+                    solvedHints = FitsSolveHints()
+                    error = null
+                    result = null
+                    primaryEstimate = null
+                    framing = null
+                },
                 onChooseCurrentFrame = {
+                    useFinder = false
                     autoSolveAttempted = true
                     sourceMode = PlateSolveSourceMode.CURRENT_FRAME
                     solvedHints = FitsSolveHints()
@@ -812,7 +884,8 @@ internal fun RemotePlateSolveScreen(
             runLabel = if (isCurrentFrame) PlateSolveRunLabel.CAPTURE_AND_SOLVE else PlateSolveRunLabel.SOLVE,
             accessNotice = accessNotice,
             error = error,
-            result = result?.toPlateSolveResultUi(openFraming != null)
+            result = result?.toPlateSolveResultUi(openFraming != null)?.copy(
+                auxiliary = useFinder, primaryEstimate = primaryEstimate.takeIf { useFinder })
         ),
         actions = PlateSolvePageActions(
             onBack = {
@@ -837,6 +910,7 @@ internal fun RemotePlateSolveScreen(
             onClose = { showFilePicker = false },
             onPick = { index ->
                 val entry = solvableFiles[index]
+                useFinder = false
                 sourceMode = PlateSolveSourceMode.LIBRARY_IMAGE
                 hostFileId = entry.id
                 hostFileName = entry.name

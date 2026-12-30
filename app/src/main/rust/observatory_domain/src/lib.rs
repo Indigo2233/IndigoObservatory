@@ -10,7 +10,12 @@ mod horizon;
 mod mount_protocol;
 mod oasis;
 mod optics;
+mod optics_psf;
+mod optics_wcs;
+mod pointing;
+mod pointing_motion;
 mod polar;
+mod push_ephemeris;
 mod sequence;
 mod skywatcher;
 mod widefield;
@@ -31,6 +36,7 @@ fn dispatch(operation: &str, input: &Value) -> Result<Value, String> {
         "gemini.identity" => gemini::parse_identity(input),
         "gemini.firmware" => gemini::parse_firmware(input),
         "gemini.status" => gemini::parse_status(input),
+        "astro.pushTarget" => push_ephemeris::position(input),
         "astro.j2000ToTopocentric" => astro::j2000_to_topocentric(input),
         "astro.projectField" => astro::project_field(input),
         "astro.topocentricToJ2000" => astro::topocentric_to_j2000(input),
@@ -44,6 +50,13 @@ fn dispatch(operation: &str, input: &Value) -> Result<Value, String> {
         "astro.refractedAltitudeFromConstants" => astro::refracted_altitude_from_constants(input),
         "astro.trueAltitude" => astro::true_altitude(input),
         "astro.trueAltitudeFromConstants" => astro::true_altitude_from_constants(input),
+        "pointing.assessAuxiliaryCentering" => pointing::assess_auxiliary_centering(input),
+        "pointing.motion" => pointing_motion::evaluate(input),
+        "pointing.measurePhoneAxis" => astro::phone::measure(input),
+        "pointing.fitHandEye" => astro::phone::hand_eye::fit(input),
+        "pointing.convertPose" => astro::phone::hand_eye::convert(input),
+        "pointing.phoneHold" => astro::phone::hold(input),
+        "optics.parseWcs" => optics_wcs::parse(input),
         "optics.computeFov" => optics::compute_fov(input),
         "optics.computeSensorAngle" => optics::compute_sensor_angle(input),
         "polar.determineAxis" => polar::determine_axis(input),

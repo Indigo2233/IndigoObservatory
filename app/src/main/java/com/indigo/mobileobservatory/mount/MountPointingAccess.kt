@@ -24,6 +24,16 @@ internal class MountPointingAccess {
     private val _axis = MutableStateFlow<MountAxisObservation?>(null)
     val axisObservation = _axis.asStateFlow()
     private var connected = false
+    @Volatile private var failedStopConnection: Long? = null
+
+    fun stopUnconfirmed() = failedStopConnection == revision.value.connection
+
+    @Synchronized fun markStopUnconfirmed(connection: Long) {
+        if (!connected || _revision.value.connection != connection || stopUnconfirmed()) return
+        failedStopConnection = connection
+        modelChanged()
+        publish()
+    }
     private var protocolCapabilities = PointingMountCapabilities()
 
     @Synchronized fun setAccessMode(mode: MountAccessMode) {
@@ -32,9 +42,9 @@ internal class MountPointingAccess {
         modelChanged()
         publish()
     }
-    fun requireWritable() { check(_access.value == MountAccessMode.READ_WRITE) { "Mount connection is read-only." } }
+    fun requireWritable() { check(_access.value == MountAccessMode.READ_WRITE && !stopUnconfirmed()) { "Mount connection is read-only." } }
     fun requireWireAllowed(payload: ByteArray) {
-        if (_access.value == MountAccessMode.READ_WRITE) return
+        if (_access.value == MountAccessMode.READ_WRITE && !stopUnconfirmed()) return
         check(MountReadOnlyWirePolicy.permits(payload)) { "Mount connection is read-only." }
     }
 
@@ -66,7 +76,7 @@ internal class MountPointingAccess {
             axes.resolutionDeg, axes.kind, observedRevision)
     }
     private fun publish() {
-        _capabilities.value = if (!connected) PointingMountCapabilities() else if (_access.value == MountAccessMode.READ_WRITE) protocolCapabilities
+        _capabilities.value = if (!connected) PointingMountCapabilities() else if (_access.value == MountAccessMode.READ_WRITE && !stopUnconfirmed()) protocolCapabilities
         else protocolCapabilities.copy(goto = false, sync = false, tracking = false, manualMove = false,
             home = false, setHome = false, writeSite = false, writeTime = false)
     }

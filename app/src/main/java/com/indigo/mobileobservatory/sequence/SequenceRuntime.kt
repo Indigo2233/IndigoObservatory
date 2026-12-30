@@ -134,6 +134,10 @@ interface SequenceHardware {
     suspend fun warm(durationMinutes: Double = 0.0)
     suspend fun slew(raHours: Double, decDeg: Double)
     suspend fun center(raHours: Double, decDeg: Double)
+    suspend fun center(raHours: Double, decDeg: Double, policy: SequenceCenterPolicy) {
+        if (policy != SequenceCenterPolicy.LEGACY) throw DeviceUnavailable("sequence_center_unsupported")
+        center(raHours, decDeg)
+    }
     suspend fun plateSolve(): Pair<Double, Double>
     suspend fun syncMount(raHours: Double, decDeg: Double)
     suspend fun guide(enabled: Boolean, forceCalibration: Boolean = false)
@@ -151,6 +155,7 @@ interface SequenceHardware {
     suspend fun autofocus(destDir: File): AutofocusRun
     suspend fun waitUntil(epochMillis: Long)
     fun guidingLocked(): Boolean
+    fun guidingActive(): Boolean = guidingLocked()
     fun raHours(): Double?
     fun decDeg(): Double?
     fun focuserPosition(): Int = 0
@@ -255,6 +260,7 @@ class SequenceRuntime(
         }
     }
     private var guidingWanted = false
+    private var centerPending = false
 
     fun setMode(mode: SequenceEditorMode) {
         if (running()) return
@@ -281,6 +287,7 @@ class SequenceRuntime(
         val root = ensureDocument()
         val before = root.toJson(indent = 0)
         if (block(root)) {
+            root.syncMosaicPreparations()
             history.record(before)
             publishHistory()
             _generation.value = _generation.value + 1
@@ -762,6 +769,7 @@ class SequenceRuntime(
         _frames.value = emptyList()
         _autofocus.value = emptyList()
         guidingWanted = false
+        centerPending = false
         runSettings = settings.copy(
             ditherPixels = if (_mode.value == SequenceEditorMode.Simple) {
                 _draft.value.ditherPixels.coerceAtLeast(0.0)
@@ -959,14 +967,14 @@ class SequenceRuntime(
 
     internal fun runRequiresEquipment(): Boolean {
         fun requiresEquipment(node: NinaNode): Boolean {
-            if (sequenceNodeDisabled(node)) return false
+            if (sequenceNodeDisabled(node) || node.triggerRunnerDisabled()) return false
             val spec = SequenceCatalog.specByClass(node.className) ?: return false
             if (spec.level != SupportLevel.Execute) return false
             if (spec.device != null) return true
             for (field in listOf("Items", "Conditions", "Triggers")) {
                 if (node.collectionNodes(field).any(::requiresEquipment)) return true
             }
-            return (node.fields["TriggerRunner"] as? NinaValue.Obj)?.node?.let(::requiresEquipment) ?: false
+            return node.triggerRunnerNodes().any(::requiresEquipment)
         }
         return runRoot?.let(::requiresEquipment) ?: false
     }
@@ -1043,11 +1051,14 @@ class SequenceRuntime(
     }
 
     private suspend fun executeHardware(instruction: NinaNode, className: String) {
+        if (SequenceCenterPolicy.FIELD in instruction.fields) centerPending = true
+        val policy = instruction.centerPolicy() ?: throw DeviceUnavailable("sequence_center_invalid")
         val trigger = currentCoroutineContext()[SequenceTriggerTarget]
         val dso = if (trigger != null) trigger.dso else targetContainer(instruction)
         val target = instructionCoordinates(instruction, dso)
         when (className) {
             "TakeExposure" -> {
+                if (centerPending) throw DeviceUnavailable("sequence_center_failed")
                 val bin = (instruction.fields["Binning"] as? NinaValue.Obj)?.node
                 val x = bin?.intField("X") ?: 1
                 if (x < 1 || (bin?.intField("Y") ?: x) != x) throw DeviceUnavailable("Square binning required")
@@ -1103,14 +1114,22 @@ class SequenceRuntime(
                 )
                 hardware.slew(equatorial.first, equatorial.second)
             }
-            "Center" -> {
+            "Center", "CenterAndRotate" -> {
                 val coordinates = target ?: throw DeviceUnavailable("target coordinates")
-                hardware.center(coordinates.first, coordinates.second)
-            }
-            "CenterAndRotate" -> {
-                val coordinates = target ?: throw DeviceUnavailable("target coordinates")
-                hardware.center(coordinates.first, coordinates.second)
-                rotateIfAvailable(instructionPositionAngle(instruction, dso))
+                if (policy == SequenceCenterPolicy.LEGACY) {
+                    hardware.center(coordinates.first, coordinates.second)
+                } else {
+                    // Remember the running guide even during a pulse without a fresh lock. A failed restore followed by a
+                    // retry with guiding now off must not release an unguided exposure.
+                    if (policy.auxiliary && hardware.guidingActive()) guidingWanted = true
+                    hardware.center(coordinates.first, coordinates.second, policy)
+                    if (policy.auxiliary && hardware.guidingActive()) guidingWanted = true
+                }
+                centerPending = false
+                if (className == "CenterAndRotate") {
+                    awaitDispatch(instruction)
+                    rotateIfAvailable(instructionPositionAngle(instruction, dso))
+                }
             }
             "SolveAndSync" -> {
                 val solved = hardware.plateSolve()
@@ -1125,8 +1144,9 @@ class SequenceRuntime(
             )
             "StartGuiding" -> {
                 val forceCalibration = (instruction.fields["ForceCalibration"] as? NinaValue.Bool)?.value == true
-                hardware.guide(true, forceCalibration)
+                // A skipped or failed start is not permission to expose without a guide lock.
                 guidingWanted = true
+                if (forceCalibration || !hardware.guidingLocked()) hardware.guide(true, forceCalibration)
             }
             "StopGuiding" -> {
                 hardware.guide(false)
@@ -1271,31 +1291,128 @@ class SequenceRuntime(
             positionAngleDeg = plan.positionAngleDeg,
             slewBefore = true,
             centerBefore = true,
-            rotateBefore = plan.rotateWithRotator,
+            // The sky map reports a connected rotator, not a request to replace an
+            // auxiliary path with a primary-only CenterAndRotate instruction.
+            rotateBefore = plan.rotateWithRotator && !_draft.value.centerPolicy.auxiliary,
             targets = panelTargets
         )
         if (running()) return
         if (destination == SequenceEditorMode.Simple) {
-            _draft.value = mosaicDraft
+            val previous = _draft.value.targets.filter { it.mosaicPlanName == plan.name }
+            _draft.value = mosaicDraft.copy(targets = panelTargets.map { panel ->
+                val old = previous.singleOrNull { candidate ->
+                    if (candidate.panelRow != null && candidate.panelColumn != null) {
+                        candidate.panelRow == panel.panelRow && candidate.panelColumn == panel.panelColumn
+                    } else candidate.raHours == panel.raHours && candidate.decDegrees == panel.decDegrees
+                } ?: return@map panel
+                panel.copy(rows = old.rows, enabled = panel.enabled && old.enabled,
+                    loopExposures = old.loopExposures, loopCount = old.loopCount)
+            })
             _mode.value = SequenceEditorMode.Simple
             return
         }
-        val generatedTargets = mosaicDraft.toNinaSequence()
-            .childItems()
-            .first { it.className == "TargetAreaContainer" }
-            .childItems()
         editSequence { root ->
             val area = root.childItems().firstOrNull { it.className == "TargetAreaContainer" }
                 ?: return@editSequence false
             val areaId = area.id ?: return@editSequence false
-            area.childItems()
-                .filter { it.textField("MosaicPlanName") == plan.name }
-                .mapNotNull { it.id }
-                .forEach { deleteSequenceNode(root, it) }
-            generatedTargets.fold(false) { changed, target ->
-                insertSequenceSnippet(root, areaId, target.toJson(), "Items") || changed
+            val items = area.fields["Items"] as? NinaValue.Collection ?: return@editSequence false
+            if (panelTargets.isEmpty()) return@editSequence false
+            val previous = area.childItems().filter {
+                it.className == "DeepSkyObjectContainer" && it.textField("MosaicPlanName") == plan.name
+            }.toSet()
+            val targets = rebuildMosaicTargets(mosaicDraft, previous, areaId).iterator()
+            // Preserve the positions of unrelated instructions between existing panels.
+            val last = items.values.indexOfLast { it is NinaValue.Obj && it.node in previous }
+            val values = buildList {
+                items.values.forEachIndexed { index, entry ->
+                    if (entry is NinaValue.Obj && entry.node in previous) {
+                        if (targets.hasNext()) add(NinaValue.Obj(targets.next()))
+                    } else add(entry)
+                    if (index == last) while (targets.hasNext()) add(NinaValue.Obj(targets.next()))
+                }
+                while (targets.hasNext()) add(NinaValue.Obj(targets.next()))
+            }
+            area.fields["Items"] = items.copy(values = values)
+            true
+        }
+    }
+
+    private fun rebuildMosaicTargets(
+        draft: SimpleSequenceDraft, previous: Set<NinaNode>, areaId: String
+    ): List<NinaNode> {
+        fun cell(node: NinaNode): Pair<Int, Int>? {
+            val row = node.intField("MosaicRow") ?: return null
+            val column = node.intField("MosaicColumn") ?: return null
+            return row to column
+        }
+        // The planner renumbers panels on every traversal change. For old files without
+        // grid metadata only an unambiguous match of the original coordinates is safe.
+        val byCell = previous.groupBy(::cell)
+        val legacy = byCell[null].orEmpty().groupBy { dsoRaHours(it) to dsoDecDegrees(it) }
+        val used = mutableSetOf<NinaNode>()
+        val needsReview = previous.any { it.usesCenterPolicy() } || legacy.isNotEmpty()
+        val source = when {
+            previous.isEmpty() -> draft
+            else -> draft.copy(centerPolicy = SequenceCenterPolicy.LEGACY, rotateBefore = !needsReview && draft.rotateBefore)
+        }
+        val generated = source.toNinaSequence().childItems()
+            .first { it.className == "TargetAreaContainer" }.childItems()
+        val result = generated.map { fresh ->
+            val matches = byCell[cell(fresh)] ?: legacy[dsoRaHours(fresh) to dsoDecDegrees(fresh)]
+            val old = matches?.singleOrNull()?.takeIf { it !in used }
+            if (old != null && updateMosaicGeometry(old, fresh)) {
+                used += old
+                old
+            } else {
+                // Keep the generated main-camera setup intact. Selecting an auxiliary
+                // path later suppresses just the generated slew/stop, not user steps.
+                if (needsReview || matches != null) {
+                    fresh.childItems().single { it.className == "Center" || it.className == "CenterAndRotate" }
+                        .fields[SequenceCenterPolicy.FIELD] = NinaValue.Null
+                }
+                copySequenceChild(fresh, areaId)
             }
         }
+        // Never discard custom instructions from an ambiguous old plan. Retain them as
+        // disabled, independent targets, outside the editable mosaic and panel toggles.
+        val unresolved = previous.filter { old ->
+            old !in used && (cell(old) == null || generated.any { cell(it) == cell(old) })
+        }
+        unresolved.forEach { old ->
+            old.fields.remove("MosaicPlanName")
+            old.fields.remove("MosaicPanelNumber")
+            old.fields["Status"] = NinaValue.Num(SEQUENCE_STATUS_DISABLED.toDouble(), true)
+        }
+        return result + unresolved
+    }
+
+    private fun updateMosaicGeometry(panel: NinaNode, fresh: NinaNode): Boolean {
+        val oldTarget = (panel.fields["Target"] as? NinaValue.Obj)?.node ?: return false
+        val oldCoordinates = (oldTarget.fields["InputCoordinates"] as? NinaValue.Obj)?.node ?: return false
+        val target = (fresh.fields.getValue("Target") as NinaValue.Obj).node
+        val coordinates = (target.fields.getValue("InputCoordinates") as NinaValue.Obj).node
+        val previousAngle = dsoPositionAngle(panel)
+        val steps = panel.childItems()
+        val generatedSlew = fresh.childItems().firstOrNull { it.className == "SlewScopeToRaDec" }
+        for (step in steps) {
+            if (step.className == "CenterAndRotate" && step.doubleField("PositionAngle") == previousAngle) {
+                step.fields["PositionAngle"] = target.fields.getValue("PositionAngle")
+            }
+            if (step.className == "SlewScopeToRaDec" && generatedSlew != null &&
+                (MOSAIC_PREPARATION in step.fields ||
+                    (step.doubleField("RAHours") == dsoRaHours(panel) && step.doubleField("DecDegrees") == dsoDecDegrees(panel)))) {
+                for (field in listOf("RAHours", "RAMinutes", "DecDegrees")) {
+                    step.fields[field] = generatedSlew.fields.getValue(field)
+                }
+            }
+        }
+        oldTarget.fields["PositionAngle"] = target.fields.getValue("PositionAngle")
+        oldTarget.fields["TargetName"] = target.fields.getValue("TargetName")
+        oldCoordinates.fields.putAll(coordinates.fields)
+        panel.fields["Name"] = fresh.fields.getValue("Name")
+        fresh.fields.filterKeys { it.startsWith("Mosaic") }.forEach { (key, value) -> panel.fields[key] = value }
+        if (sequenceNodeDisabled(fresh)) panel.fields["Status"] = fresh.fields.getValue("Status")
+        return true
     }
 
     fun mosaicPlan(): SequenceMosaicPlan? {
@@ -1326,13 +1443,14 @@ class SequenceRuntime(
                 rotateWithRotator = draft.rotateBefore
             )
         }
-        val targets = _document.value
+        val allTargets = _document.value
             ?.childItems()
             ?.firstOrNull { it.className == "TargetAreaContainer" }
             ?.childItems()
             ?.filter { it.textField("MosaicPlanName") != null }
             .orEmpty()
-        val first = targets.firstOrNull() ?: return null
+        val first = allTargets.firstOrNull() ?: return null
+        val targets = allTargets.filter { it.textField("MosaicPlanName") == first.textField("MosaicPlanName") }
         return SequenceMosaicPlan(
             name = first.textField("MosaicPlanName") ?: dsoTargetName(first).orEmpty(),
             centerRaHours = first.doubleField("MosaicCenterRaHours") ?: dsoRaHours(first) ?: 0.0,
@@ -1410,6 +1528,8 @@ class SequenceRuntime(
 
     override suspend fun measurePointing(trigger: NinaNode): Pair<Double, Double>? = try {
         withOpticalPath(trigger) { hardware.plateSolve() }
+    } catch (unavailable: DeviceUnavailable) {
+        throw unavailable
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (_: Exception) {

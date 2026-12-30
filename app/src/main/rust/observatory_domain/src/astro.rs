@@ -1,3 +1,5 @@
+pub(crate) mod phone;
+
 use serde_json::{Value, json};
 use std::f64::consts::PI;
 
@@ -234,31 +236,17 @@ fn julian_date_utc(epoch_millis: i64) -> f64 {
 }
 
 fn tai_minus_utc_seconds(julian_date_utc: f64) -> f64 {
-    const LEAP_SECONDS: [(f64, f64); 14] = [
-        (2_447_161.5, 22.0),
-        (2_447_892.5, 23.0),
-        (2_448_257.5, 24.0),
-        (2_448_804.5, 25.0),
-        (2_449_169.5, 26.0),
-        (2_449_534.5, 27.0),
-        (2_450_083.5, 28.0),
-        (2_450_630.5, 29.0),
-        (2_451_179.5, 30.0),
-        (2_453_736.5, 31.0),
-        (2_454_832.5, 32.0),
-        (2_456_109.5, 33.0),
-        (2_457_204.5, 34.0),
-        (2_457_754.5, 35.0),
+    // IERS Bulletin C, Leap_Second_History.dat. Dates are effective at 00:00 UTC.
+    // UTC before the 1972 step system is outside the observing model.
+    const EFFECTIVE_MJD: [u32; 28] = [
+        41317, 41499, 41683, 42048, 42413, 42778, 43144, 43509, 43874, 44239, 44786, 45151, 45516,
+        46247, 47161, 47892, 48257, 48804, 49169, 49534, 50083, 50630, 51179, 53736, 54832, 56109,
+        57204, 57754,
     ];
-    let mut value = 21.0;
-    for (date, offset) in LEAP_SECONDS {
-        if julian_date_utc >= date {
-            value = offset;
-        } else {
-            break;
-        }
-    }
-    value
+    let mjd = julian_date_utc - 2_400_000.5;
+    9.0 + EFFECTIVE_MJD
+        .partition_point(|&date| mjd >= f64::from(date))
+        .max(1) as f64
 }
 
 fn julian_date_tt(epoch_millis: i64) -> f64 {
@@ -588,16 +576,12 @@ pub fn project_field(input: &Value) -> Result<Value, String> {
     Ok(Value::Array(coordinates))
 }
 
-pub fn topocentric_to_j2000(input: &Value) -> Result<Value, String> {
-    let altitude_deg = input_number(input, "altitudeDeg")?;
-    let azimuth_deg = input_number(input, "azimuthDeg")?;
-    let epoch_millis = input_i64(input, "epochMillis")?;
-    let position_site = site(input)?;
-    let parameters = refraction(input)?;
-    let context = reduction_context(epoch_millis, position_site);
-    let altitude_deg = parameters.map_or(altitude_deg, |parameters| {
-        true_altitude_deg(altitude_deg, compute_refraction_constants(parameters))
-    });
+fn horizontal_icrs(
+    altitude_deg: f64,
+    azimuth_deg: f64,
+    position_site: Site,
+    context: ReductionContext,
+) -> Vec3 {
     let altitude = altitude_deg * PI / 180.0;
     let azimuth = azimuth_deg * PI / 180.0;
     let latitude = position_site.latitude_deg * PI / 180.0;
@@ -609,7 +593,20 @@ pub fn topocentric_to_j2000(input: &Value) -> Result<Value, String> {
     let right_ascension = context.local_apparent_sidereal_time - hour_angle;
     let aberrated = Vec3::spherical(right_ascension, declination);
     let apparent = (aberrated - context.velocity_over_c).unit();
-    let icrs = context.matrix.transpose().multiply(apparent);
+    context.matrix.transpose().multiply(apparent)
+}
+
+pub fn topocentric_to_j2000(input: &Value) -> Result<Value, String> {
+    let altitude_deg = input_number(input, "altitudeDeg")?;
+    let azimuth_deg = input_number(input, "azimuthDeg")?;
+    let epoch_millis = input_i64(input, "epochMillis")?;
+    let position_site = site(input)?;
+    let parameters = refraction(input)?;
+    let context = reduction_context(epoch_millis, position_site);
+    let altitude_deg = parameters.map_or(altitude_deg, |parameters| {
+        true_altitude_deg(altitude_deg, compute_refraction_constants(parameters))
+    });
+    let icrs = horizontal_icrs(altitude_deg, azimuth_deg, position_site, context);
     Ok(json!({
         "raDeg": normalize_degrees(icrs.longitude_rad() * 180.0 / PI),
         "decDeg": icrs.latitude_rad() * 180.0 / PI
@@ -735,6 +732,21 @@ pub fn true_altitude_from_constants(input: &Value) -> Result<Value, String> {
 mod tests {
     use super::*;
     const J2000_MILLIS: i64 = 946_684_800_000;
+
+    #[test]
+    fn iers_atomic_offsets_change_at_utc_midnight() {
+        for (mjd, value) in [
+            (41317.0, 10.0),
+            (47161.0, 24.0),
+            (51179.0, 32.0),
+            (57204.0, 36.0),
+            (57754.0, 37.0),
+            (60700.0, 37.0),
+        ] {
+            assert_eq!(tai_minus_utc_seconds(2_400_000.5 + mjd), value);
+        }
+        assert_eq!(tai_minus_utc_seconds(2_457_754.5 - 1.0 / 86_400.0), 36.0);
+    }
 
     fn site_value() -> Value {
         json!({"latitudeDeg": 40.0, "longitudeDeg": 0.0, "elevationMeters": 250.0})

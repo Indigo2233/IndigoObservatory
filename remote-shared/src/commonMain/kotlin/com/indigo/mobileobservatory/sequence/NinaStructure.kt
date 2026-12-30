@@ -40,6 +40,41 @@ fun NinaNode.collectionNodes(field: String): List<NinaNode> {
 
 fun NinaNode.childItems(): List<NinaNode> = collectionNodes("Items")
 
+/** Preserve both NINA runner shapes and the original node identities across edits and dispatch. */
+fun NinaNode.triggerRunnerNodes(): List<NinaNode> = when (val runner = fields["TriggerRunner"]) {
+    is NinaValue.Obj -> listOf(runner.node)
+    is NinaValue.Collection -> collectionNodes("TriggerRunner")
+    else -> emptyList()
+}
+
+fun NinaNode.triggerInstructions(): List<NinaNode> =
+    (fields["TriggerRunner"] as? NinaValue.Obj)?.node?.childItems() ?: collectionNodes("TriggerRunner")
+
+/** A reference is data we can round-trip, but it is not an executable inline instruction.
+ * Check the original values before collectionNodes drops non-objects. Parent refs are normal. */
+fun NinaNode.hasUnreadableTriggerRunner(): Boolean {
+    fun unreadable(items: NinaValue?): Boolean {
+        val values = (items as? NinaValue.Collection)?.values ?: return true
+        return values.any { entry ->
+            val step = (entry as? NinaValue.Obj)?.node ?: return@any true
+            step.type.isBlank() || (!sequenceNodeDisabled(step) && "Items" in step.fields &&
+                unreadable(step.fields["Items"]))
+        }
+    }
+    return when (val runner = fields["TriggerRunner"]) {
+        null, NinaValue.Null -> false // Old sequences use the built-in trigger actions.
+        is NinaValue.Obj -> !sequenceNodeDisabled(runner.node) && unreadable(runner.node.fields["Items"])
+        else -> unreadable(runner)
+    }
+}
+
+/** Empty runners use built-in actions. A non-empty runner with all actions disabled is inert. */
+fun NinaNode.triggerRunnerDisabled(): Boolean {
+    fun disabled(node: NinaNode): Boolean = sequenceNodeDisabled(node) ||
+        ("Items" in node.fields && node.childItems().let { it.isNotEmpty() && it.all(::disabled) })
+    return triggerRunnerNodes().let { it.isNotEmpty() && it.all(::disabled) }
+}
+
 fun NinaNode.intField(name: String): Int? = when (val value = fields[name]) {
     is NinaValue.Num -> value.value.toInt()
     is NinaValue.Text -> value.value.toIntOrNull()

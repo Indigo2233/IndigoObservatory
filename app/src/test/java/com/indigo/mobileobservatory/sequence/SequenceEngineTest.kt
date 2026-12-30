@@ -2,6 +2,7 @@ package com.indigo.mobileobservatory.sequence
 
 import com.indigo.mobileobservatory.mount.MountMotionStopped
 import com.indigo.mobileobservatory.sequence.catalog.SequenceCatalog
+import com.indigo.mobileobservatory.sequence.catalog.validateSequence
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -746,11 +747,126 @@ class SequenceEngineTest {
     fun driftChecksKeepTheirIntervalEvenIfNoCorrectionIsNeededOrSolveFails() = runTest {
         for (pointing in listOf(1.0 to 2.0, null, 1.0 to 100.0)) {
             val port = RecordingPort().apply { this.pointing = pointing }
-            val result = SequenceEngine(port).run(driftedExposures(count = 7, every = 2))
+            val engine = SequenceEngine(port)
+            val job = launch { engine.run(driftedExposures(count = 7, every = 2)) }
+            if (pointing != (1.0 to 2.0)) {
+                repeat(3) { interval ->
+                    testScheduler.runCurrent()
+                    assertEquals(SequencePhase.Paused, engine.state.phase)
+                    assertTrue(engine.state.message.orEmpty().contains("Plate solve"))
+                    assertEquals(2 * (interval + 1), port.exposures.size)
+                    engine.control.requestSkip()
+                }
+            }
+            job.join()
             assertEquals(3, port.measurements)
             assertEquals(0, port.calls.count { it == "Center" })
-            assertEquals(7, result.framesDone)
-            if (pointing == null) assertTrue(result.message.orEmpty().contains("Plate solve"))
+            assertEquals(7, engine.state.framesDone)
+        }
+    }
+
+    @Test
+    fun disconnectedDriftCameraPausesAndRemeasuresBeforeNextExposure() = runTest {
+        val port = RecordingPort().apply {
+            pointing = 2.0 to 2.0
+            missingCamera = true
+        }
+        val engine = SequenceEngine(port)
+        val job = launch { engine.run(driftedExposures()) }
+        testScheduler.runCurrent()
+        assertEquals(SequencePhase.Paused, engine.state.phase)
+        assertEquals("camera", engine.state.message)
+        assertEquals(listOf("TakeExposure"), port.calls)
+        port.missingCamera = false
+        engine.control.resume()
+        job.join()
+        assertEquals(2, port.measurements)
+        assertEquals(listOf("TakeExposure", "Center", "TakeExposure"), port.calls)
+    }
+
+    @Test
+    fun triggerFailureHonorsSkipRestAbortAndJumpToEnd() = runTest {
+        for (behavior in 1..3) {
+            val root = driftedExposures(count = 3)
+            val center = root.find("Center").single()
+            center.fields["ErrorBehavior"] = NinaValue.Num(behavior.toDouble(), true)
+            center.fields["Attempts"] = NinaValue.Num(1.0, true)
+            assertTrue(addSequenceNode(root, checkNotNull(root.childItems()[2].id), "StopGuiding"))
+            val port = RecordingPort().apply { pointing = 2.0 to 2.0; failCenter = true }
+            val result = SequenceEngine(port).run(root)
+            assertEquals(1, result.framesDone)
+            assertEquals(if (behavior == 2) SequencePhase.Failed else SequencePhase.Completed, result.phase)
+            assertEquals(behavior != 2, "StopGuiding" in port.calls)
+        }
+    }
+
+    @Test
+    fun nestedRunnerReplaysItsChildrenEveryTime() = runTest {
+        val root = driftedExposures(count = 3)
+        val runner = root.find("CenterAfterDriftTrigger").single().triggerRunnerNodes().single()
+        val nested = SequenceCatalog.create("SequentialContainer")
+        nested.fields["Items"] = runner.fields.getValue("Items")
+        runner.fields["Items"] = NinaValue.Collection("", null, listOf(NinaValue.Obj(nested)))
+        val port = RecordingPort().apply { pointing = 2.0 to 2.0 }
+        assertEquals(SequencePhase.Completed, SequenceEngine(port).run(root).phase)
+        assertEquals(listOf("TakeExposure", "Center", "TakeExposure", "Center", "TakeExposure"), port.calls)
+    }
+
+    @Test
+    fun unreadableRunnerReferencesCannotInsertAnImplicitPrimaryCenter() = runTest {
+        for (shape in listOf("wrapper", "collection", "reference", "mixed")) {
+            val root = driftedExposures()
+            val trigger = root.find("CenterAfterDriftTrigger").single()
+            val runner = trigger.triggerRunnerNodes().single()
+            val items = runner.fields.getValue("Items") as NinaValue.Collection
+            val ref = NinaValue.Ref("42")
+            val refs = items.copy(values = listOf(ref))
+            when (shape) {
+                "wrapper" -> runner.fields["Items"] = refs
+                "collection" -> trigger.fields["TriggerRunner"] = refs
+                "reference" -> trigger.fields["TriggerRunner"] = ref
+                "mixed" -> trigger.fields["TriggerRunner"] = items.copy(values = items.values + ref)
+            }
+            val imported = parseNinaSequence(root.toJson())
+            assertTrue(validateSequence(imported).any { it.messageEn == "Check the trigger instructions" })
+            val port = RecordingPort().apply { pointing = 2.0 to 2.0 }
+            assertEquals(SequencePhase.Failed, SequenceEngine(port).run(imported).phase)
+            assertTrue(port.calls.isEmpty())
+            assertEquals(0, port.measurements)
+        }
+    }
+
+    @Test
+    fun disabledRunnerOrSoleActionRequiresNoDriftCamera() = runTest {
+        for (shape in listOf("wrapper", "child", "collection")) {
+            val root = driftedExposures()
+            val trigger = root.find("CenterAfterDriftTrigger").single()
+            val runner = trigger.triggerRunnerNodes().single()
+            val center = runner.childItems().single()
+            assertTrue(center.setCenterPolicy(SequenceCenterPolicy(SequenceCenterPath.AUX_ONLY)))
+            if (shape == "collection") trigger.fields["TriggerRunner"] = runner.fields.getValue("Items")
+            val disabled = if (shape == "wrapper") runner else center
+            disabled.fields["Status"] = NinaValue.Num(SEQUENCE_STATUS_DISABLED.toDouble(), true)
+            assertTrue(validateSequence(trigger).isEmpty())
+            val port = RecordingPort().apply { pointing = 2.0 to 2.0 }
+            assertEquals(2, SequenceEngine(port).run(root).framesDone)
+            assertEquals(0, port.measurements)
+            assertEquals(listOf("TakeExposure", "TakeExposure"), port.calls)
+        }
+    }
+
+    @Test
+    fun bothLegacyAndExplicitCenterRunBeforeParallelExposure() = runTest {
+        for (tolerance in listOf(1, 2)) {
+            val root = emptyAdvancedSequence("P")
+            assertTrue(addSequenceNode(root, checkNotNull(root.childItems()[0].id), "ParallelContainer"))
+            val parallelId = checkNotNull(root.childItems()[0].childItems().single().id)
+            assertTrue(addSequenceNode(root, parallelId, "TakeExposure"))
+            assertTrue(addSequenceNode(root, parallelId, "Center"))
+            root.find("Center").single().setCenterPolicy(SequenceCenterPolicy(toleranceArcmin = tolerance))
+            val port = RecordingPort()
+            assertEquals(SequencePhase.Completed, SequenceEngine(port).run(root).phase)
+            assertEquals(listOf("Center", "TakeExposure"), port.calls)
         }
     }
 
@@ -887,9 +1003,12 @@ private class RecordingPort(
 
     var measurements = 0
     var holdPointing = false
+    var missingCamera = false
+    var failCenter = false
 
     override suspend fun measurePointing(trigger: NinaNode): Pair<Double, Double>? {
         measurements++
+        if (missingCamera) throw DeviceUnavailable("camera")
         if (holdPointing) awaitCancellation()
         return pointing
     }
@@ -897,6 +1016,7 @@ private class RecordingPort(
     override suspend fun execute(instruction: NinaNode, className: String) {
         calls += className
         when (className) {
+            "Center" -> if (failCenter) error("center failed")
             "SwitchFilter" -> filters += instruction.textField("ComboBoxText").orEmpty()
             "TakeExposure" -> {
                 exposureStarts += 1

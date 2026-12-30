@@ -86,6 +86,8 @@ internal enum class RemoteCapability(val wireName: String) {
     POLAR_AXIS("polar.axis"),
     POLAR_WORKFLOW("polar.workflow"),
     PLATE_SOLVE("plate.solve"),
+    AUXILIARY_POINTING("pointing.auxiliary"),
+    MAIN_CENTER_SETTINGS(com.indigo.mobileobservatory.remote.shared.MAIN_CENTER_SETTINGS),
     FILE_BROWSING("files.browse"),
     MEDIA_IMPORT("files.import"),
     MEDIA_PREVIEW("files.preview"),

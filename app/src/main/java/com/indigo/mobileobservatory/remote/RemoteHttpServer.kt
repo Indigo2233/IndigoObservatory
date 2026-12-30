@@ -117,7 +117,7 @@ internal class RemoteHttpServer(
             secure(newFixedLengthResponse(
                 Response.Status.INTERNAL_ERROR,
                 "application/json; charset=utf-8",
-                RemoteCommandCodec.failure(failure.message ?: "remote request failed")
+                RemoteCommandCodec.failure("remote request failed")
             )).apply { closeConnection(true) }
         }
     }
@@ -189,7 +189,8 @@ internal class RemoteHttpServer(
             "workspace:${context.role.name}:${context.sessionId}"
         }
 
-    private fun irisLiveScope(generation: Long): String = "live:$generation"
+    private fun irisLiveScope(generation: Long, cookie: String): String =
+        "live:$generation:" + irisViewerKey(irisViewerSecret, "owner:$cookie")
 
     private fun validIrisJobId(value: String): Boolean =
         value.length in 8..128 && value.all { it.isLetterOrDigit() || it in "._:-" }
@@ -420,7 +421,7 @@ internal class RemoteHttpServer(
         val outcome = runBlocking {
             gateway.ask(RemoteIrisAdmission(
                 channel = RemoteIrisChannel.LIVE,
-                ownerScope = irisLiveScope(live.generation),
+                ownerScope = irisLiveScope(live.generation, liveCookie),
                 viewerKey = viewerKey,
                 activeController = false,
                 requestId = payload.requestId,
@@ -433,23 +434,23 @@ internal class RemoteHttpServer(
 
     private fun irisLiveResult(session: IHTTPSession): Response {
         val gateway = irisGateway ?: return irisError(Response.Status.SERVICE_UNAVAILABLE, "IRIS_UNAVAILABLE")
-        val (_, live) = confirmLiveIrisSession(session) ?: return liveUnauthorized()
+        val (liveCookie, live) = confirmLiveIrisSession(session) ?: return liveUnauthorized()
         if (live.status == RemoteLiveBroadcastStatus.PAUSED) {
             return liveError(Response.Status.CONFLICT, REMOTE_LIVE_CODE_PAUSED)
         }
         val jobId = session.parameters["jobId"]?.singleOrNull()?.takeIf(::validIrisJobId)
             ?: return irisError(Response.Status.BAD_REQUEST, "IRIS_INVALID_REQUEST")
-        val outcome = runBlocking { gateway.poll(irisLiveScope(live.generation), jobId) }
+        val outcome = runBlocking { gateway.poll(irisLiveScope(live.generation, liveCookie), jobId) }
         return irisPollResponse(outcome)
     }
 
     private fun irisLiveCancel(session: IHTTPSession, body: PostBody): Response {
         val gateway = irisGateway ?: return irisError(Response.Status.SERVICE_UNAVAILABLE, "IRIS_UNAVAILABLE")
-        val (_, live) = confirmLiveIrisSession(session) ?: return liveUnauthorized()
+        val (liveCookie, live) = confirmLiveIrisSession(session) ?: return liveUnauthorized()
         if (!requestHasJsonContent(session)) return irisError(Response.Status.BAD_REQUEST, "IRIS_JSON_REQUIRED")
         if (!requestHasSameOrigin(session)) return irisError(Response.Status.FORBIDDEN, "IRIS_ORIGIN_REJECTED")
         val jobId = parseIrisJobId(body) ?: return irisError(Response.Status.BAD_REQUEST, "IRIS_INVALID_REQUEST")
-        val outcome = runBlocking { gateway.cancel(irisLiveScope(live.generation), jobId) }
+        val outcome = runBlocking { gateway.cancel(irisLiveScope(live.generation, liveCookie), jobId) }
         return irisCancelResponse(outcome)
     }
 
@@ -919,6 +920,7 @@ internal class RemoteHttpServer(
         if (id.isEmpty() || id.contains('/')) return notFound()
         val port = host as? RemoteFilePort ?: return notFound()
         val download = port.openRemoteFile(context, id) ?: return notFound()
+        if (!context.checkControl()) return conflict(controlRequiredMessage(context))
         if (!download.file.isFile) return notFound()
         val ticket = downloadTickets.issue(context.sessionId, id, context.control.epoch)
         val encodedId = URLEncoder.encode(id, "UTF-8").replace("+", "%20")
@@ -987,12 +989,17 @@ internal class RemoteHttpServer(
             if (!downloadTickets.consume(ticket, context.sessionId, id, context.control.epoch)) {
                 return conflict("download ticket is invalid or expired")
             }
-            context.copy(control = context.control.copy(isController = true))
+            context.copy(
+                control = context.control.copy(isController = true),
+                checkControl = { controlAuthority.isEpochActive(context.sessionId, context.control.epoch) }
+            )
         } else {
             if (!context.checkControl()) return conflict(controlRequiredMessage(context))
             context
         }
+        if (!effective.checkControl()) return conflict(controlRequiredMessage(context))
         val download = port.openRemoteFile(effective, id) ?: return notFound()
+        if (!effective.checkControl()) return conflict(controlRequiredMessage(context))
         val file = download.file
         if (!file.isFile) return notFound()
         val encodedName = URLEncoder.encode(download.downloadName, "UTF-8").replace("+", "%20")
@@ -1125,7 +1132,9 @@ internal class RemoteHttpServer(
         return if (raw.length in 1..128 && raw.all { it.isLetterOrDigit() || it in "._:-" }) {
             raw
         } else {
-            "default"
+            // Keep a first claim possible for legacy clients. Without a stable
+            // instance, claiming an existing lease must be an explicit takeover.
+            java.util.UUID.randomUUID().toString()
         }
     }
 

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="finder_target_main">居中主镜</string>
+    <string name="finder_target_only">仅居中导星镜</string>
+    <string name="finder_only">导星相机 → 仅导星镜</string>
+    <string name="finder_frame_label">导星相机视场</string>
+    <string name="finder_estimate">推算主镜轴 · 误差 ±%1$s′</string>
+    <string name="finder_estimate_coords">J2000 · 赤经 %1$s° 赤纬 %2$s°</string>
+    <string name="finder_settings">使用导星相机当前曝光和辅助光路参数。</string>
+    <string name="finder_switch">改用导星相机</string>
+    <string name="finder_verify">用主相机复核</string>
+    <string name="finder_verifying">主相机复核中…</string>
+    <string name="finder_verified">主镜实拍 · 偏差 %1$s′</string>
+    <string name="finder_verify_failed">主镜实拍未确认居中</string>
+</resources>

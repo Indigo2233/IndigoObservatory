@@ -40,6 +40,16 @@ import com.indigo.mobileobservatory.ui.model.PolarAxisReading
 import com.indigo.mobileobservatory.ui.model.PolarWorkflowRequest
 import org.jetbrains.compose.resources.stringResource
 
+/** A Host solve publishes a new sequence, status and source together. While waiting for
+ * that snapshot, never present a previous push instruction as a plate solution. */
+internal fun ObservatoryPlateSolveUi.matchesPlateSource(
+    clearedAtSequence: Long?, guideSelected: Boolean, guideCamera: String?
+): Boolean {
+    if (clearedAtSequence != null && sequence <= clearedAtSequence) return false
+    if (pushSample != null) return false
+    return if (guideSelected) guideCamera != null && auxiliaryCamera == guideCamera else auxiliaryCamera == null
+}
+
 @Composable
 fun ObservatoryPlateSolveScreen(
     state: ObservatorySessionUi,
@@ -53,6 +63,11 @@ fun ObservatoryPlateSolveScreen(
     localSlot: (@Composable () -> Unit)? = null
 ) {
     val plate = state.plateSolve
+    val auxiliary = state.mount.auxiliary.takeIf { state.canControl && state.capabilities.plateSolve }
+    // Keep a lost camera selected (disabled). Never dispatch a primary capture on its behalf.
+    var auxiliarySelected by rememberSaveable(initialFileId, initialCurrentFrame) {
+        mutableStateOf(initialFileId == null && !initialCurrentFrame && !state.camera.connected && auxiliary != null)
+    }
     val hints = plate.hints
     val focalText = rememberSaveable {
         mutableStateOf(hints.focalLengthMm?.let { formatDecimal(it, 2) }.orEmpty())
@@ -91,7 +106,7 @@ fun ObservatoryPlateSolveScreen(
             resolveInitialPlateSolveSourceMode(
                 requestCurrentFrame = initialCurrentFrame,
                 hasInitialFile = !initialFileId.isNullOrBlank(),
-                canCaptureCurrentFrame = state.camera.connected
+                canCaptureCurrentFrame = state.camera.connected || auxiliarySelected
             )
         )
     }
@@ -151,13 +166,17 @@ fun ObservatoryPlateSolveScreen(
     val canControl = state.canControl && state.capabilities.plateSolve && !solving
     val canSolve = plateSolveRunEnabled(
         canControl = canControl,
-        hasSource = if (isCurrentFrame) state.camera.connected else !fileId.isNullOrBlank(),
-        paramsValid = searchRadius != null
+        hasSource = when {
+            auxiliarySelected -> auxiliary != null
+            isCurrentFrame -> state.camera.connected
+            else -> !fileId.isNullOrBlank()
+        },
+        paramsValid = auxiliarySelected || searchRadius != null
     )
     val sourceImages = if (state.media.loading) emptyList() else state.media.items.filter {
         it.kind.uppercase() in setOf("FITS", "FIT", "JPG", "JPEG", "PNG")
     }
-    val resultVisible = clearedAtSequence == null || plate.sequence > clearedAtSequence!!
+    val resultVisible = plate.matchesPlateSource(clearedAtSequence, auxiliarySelected, auxiliary?.camera)
     val openFrame = onOpenFrame
     val framing = plate.framing
     val framingAvailable = resultVisible && openFrame != null && framing != null &&
@@ -167,15 +186,18 @@ fun ObservatoryPlateSolveScreen(
         val targetFrame = framing
         val offline = !isCurrentFrame
         val label = if (isCurrentFrame) state.camera.name else fileName
-        { open(targetFrame.copy(offlineImage = offline, sourceLabel = label)) }
+        { open(if (auxiliarySelected) targetFrame else targetFrame.copy(offlineImage = offline, sourceLabel = label)) }
     } else null
     val result = if (resultVisible) plate.toPlateSolveResultUi(framingAvailable = framingAvailable) else null
-    val hintsUi = if (resultVisible && hints.width > 0 && hints.height > 0) {
+    val hintsUi = if (!auxiliarySelected && resultVisible && hints.width > 0 && hints.height > 0) {
         PlateSolveDeviceHintsUi(hints.width, hints.height, hints.binning, hints.instrumentName)
     } else null
 
     fun runSolve() {
-        if (isCurrentFrame) {
+        if (!canSolve) return
+        if (auxiliarySelected) {
+            auxiliary?.let { actions.tasks.solveAuxiliary(it.revision) }
+        } else if (isCurrentFrame) {
             actions.tasks.captureAndSolveCurrentFrame(
                 focalLengthMm = focal,
                 pixelSizeUm = pixel,
@@ -198,7 +220,7 @@ fun ObservatoryPlateSolveScreen(
     }
 
     LaunchedEffect(autoSolve, initialCurrentFrame, canSolve, isCurrentFrame) {
-        if (!autoSolve || autoSolveAttempted) return@LaunchedEffect
+        if (!autoSolve || autoSolveAttempted || auxiliarySelected) return@LaunchedEffect
         if (isCurrentFrame && canSolve) {
             autoSolveAttempted = true
             runSolve()
@@ -220,7 +242,16 @@ fun ObservatoryPlateSolveScreen(
                 fileName = if (isCurrentFrame) null else fileName,
                 hintText = hintText,
                 enabled = canControl,
+                auxiliaryCamera = auxiliary?.camera,
+                auxiliarySelected = auxiliarySelected,
+                onChooseAuxiliary = {
+                    autoSolveAttempted = true
+                    auxiliarySelected = true
+                    sourceMode = PlateSolveSourceMode.CURRENT_FRAME
+                    clearedAtSequence = plate.sequence
+                },
                 onChooseCurrentFrame = {
+                    auxiliarySelected = false
                     autoSolveAttempted = true
                     sourceMode = PlateSolveSourceMode.CURRENT_FRAME
                     clearedAtSequence = plate.sequence
@@ -277,6 +308,7 @@ fun ObservatoryPlateSolveScreen(
             error = state.media.error,
             onClose = { picking = false },
             onPick = { index ->
+                auxiliarySelected = false
                 fileId = sourceImages[index].id
                 fileName = sourceImages[index].name
                 sourceMode = PlateSolveSourceMode.LIBRARY_IMAGE
@@ -324,7 +356,7 @@ private fun ObservatoryPlateSolveUi.toPlateSolveResultUi(framingAvailable: Boole
         measuredFocalLengthMm = measuredFocalLengthMm,
         log = log,
         framingAvailable = framingAvailable
-    )
+    ).copy(auxiliary = auxiliaryCamera != null, primaryEstimate = primaryEstimate)
 }
 
 @Composable

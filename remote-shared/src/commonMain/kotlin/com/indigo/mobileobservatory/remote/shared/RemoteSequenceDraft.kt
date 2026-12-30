@@ -1,6 +1,9 @@
 package com.indigo.mobileobservatory.remote.shared
 
 import com.indigo.mobileobservatory.sequence.SimpleExposureRow
+import com.indigo.mobileobservatory.sequence.parseEditorNode
+import com.indigo.mobileobservatory.sequence.usesCenterPolicy
+import com.indigo.mobileobservatory.sequence.SequenceCenterPolicy
 import com.indigo.mobileobservatory.sequence.SimpleSequenceDraft
 import com.indigo.mobileobservatory.sequence.SimpleSequenceTarget
 import kotlinx.serialization.json.JsonArray
@@ -15,6 +18,15 @@ internal fun parseSimpleDraft(sequence: JsonObject): SimpleSequenceDraft? = try 
     null
 }
 
+internal fun JsonObject.requiresCenterSupport(): Boolean = when (str("type")) {
+    SequenceCenterPolicy.CONFIGURE -> true
+    "sequence.configure" -> "centerPolicy" in this && str("centerPolicy") != SequenceCenterPolicy.LEGACY.wire
+    "sequence.document.set", "sequence.template.save" -> runCatching {
+        parseEditorNode(requireNotNull(str("json"))).usesCenterPolicy()
+    }.getOrDefault(true)
+    else -> false
+}
+
 private fun decodeDraft(sequence: JsonObject) = SimpleSequenceDraft(
     title = requireNotNull(sequence.str("title")),
     raHours = requireNotNull(sequence.dbl("raHours")),
@@ -23,6 +35,9 @@ private fun decodeDraft(sequence: JsonObject) = SimpleSequenceDraft(
     coolToC = sequence.dbl("coolToC"),
     slewBefore = sequence.bool("slewBefore") ?: false,
     centerBefore = sequence.bool("centerBefore") ?: false,
+    centerPolicy = if ("centerPolicy" in sequence)
+        requireNotNull(sequence.str("centerPolicy")?.let(SequenceCenterPolicy::parse))
+    else SequenceCenterPolicy.LEGACY,
     guideBefore = sequence.bool("guideBefore") ?: false,
     autofocusBefore = sequence.bool("autofocusBefore") ?: false,
     rotateBefore = sequence.bool("rotateBefore") ?: false,
@@ -74,13 +89,18 @@ private fun decodeTarget(target: JsonObject) = SimpleSequenceTarget(
 )
 
 internal fun encodeSimpleDraft(draft: SimpleSequenceDraft, expectedRevision: Int? = null): JsonObject = buildJsonObject {
-    val first = draft.rows.first()
-    put("type", "sequence.configure")
+    val rows = draft.rows
+    require(rows.isNotEmpty() || draft.centerBefore)
+    put("type", if (draft.centerPolicy == SequenceCenterPolicy.LEGACY) "sequence.configure" else SequenceCenterPolicy.CONFIGURE)
     put("fullDraft", true)
     expectedRevision?.let { put("expectedRevision", it) }
-    put("exposureSeconds", first.exposureSeconds)
-    put("gain", first.gain)
-    put("count", first.count)
+    // Leave scalar exposure fields absent on a centre-only draft. Legacy
+    // Hosts require them and must reject instead of inventing an exposure.
+    rows.firstOrNull()?.let { first ->
+        put("exposureSeconds", first.exposureSeconds)
+        put("gain", first.gain)
+        put("count", first.count)
+    }
     put("title", draft.title)
     put("raHours", draft.raHours)
     put("decDegrees", draft.decDegrees)
@@ -88,6 +108,7 @@ internal fun encodeSimpleDraft(draft: SimpleSequenceDraft, expectedRevision: Int
     draft.coolToC?.let { put("coolToC", it) }
     put("slewBefore", draft.slewBefore)
     put("centerBefore", draft.centerBefore)
+    put("centerPolicy", draft.centerPolicy.wire)
     put("guideBefore", draft.guideBefore)
     put("autofocusBefore", draft.autofocusBefore)
     put("rotateBefore", draft.rotateBefore)
@@ -100,7 +121,7 @@ internal fun encodeSimpleDraft(draft: SimpleSequenceDraft, expectedRevision: Int
     put("endGoHome", draft.endGoHome)
     put("endCloseCover", draft.endCloseCover)
     put("respectSiteHorizon", draft.respectSiteHorizon)
-    put("rows", JsonArray(draft.rows.map(::encodeRow)))
+    put("rows", JsonArray(rows.map(::encodeRow)))
     put("targets", JsonArray(draft.targets.map(::encodeTarget)))
 }
 

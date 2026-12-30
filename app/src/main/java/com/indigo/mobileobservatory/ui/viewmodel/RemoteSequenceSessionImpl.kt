@@ -6,6 +6,7 @@ import com.indigo.mobileobservatory.remote.RemoteCommand
 import com.indigo.mobileobservatory.remote.RemoteSequenceRowSpec
 import com.indigo.mobileobservatory.remote.RemoteSequenceTargetSpec
 import com.indigo.mobileobservatory.sequence.SequenceEditorMode
+import com.indigo.mobileobservatory.sequence.SequenceCenterPolicy
 import com.indigo.mobileobservatory.sequence.SequencePhase
 import com.indigo.mobileobservatory.sequence.SequenceRemoteSession
 import com.indigo.mobileobservatory.sequence.SequenceRunState
@@ -132,10 +133,13 @@ internal class RemoteSequenceSessionImpl(
     ) {
         scope.launch {
             try {
+                val author = transport.state.value
+                if (author.sequence.centerPolicy == null) return@launch
+                val aware = SequenceCenterPolicy.CAPABILITY in author.capabilities
                 var revision = syncedSnapshotRevision
                 if (mode == SequenceEditorMode.Advanced && documentJson != null) {
                     val applied = transport.executeJsonAndWait(
-                        RemoteCommand.SetSequenceDocument(documentJson, expectedRevision = revision)
+                        RemoteCommand.SetSequenceDocument(documentJson, expectedRevision = revision, centerPolicyReviewed = aware)
                     )
                     revision = applied.optJSONObject("result")?.optInt("revision")?.takeIf { it > 0 } ?: revision
                     syncedSnapshotRevision = revision
@@ -146,7 +150,13 @@ internal class RemoteSequenceSessionImpl(
                     revision = applied.optJSONObject("result")?.optInt("revision")?.takeIf { it > 0 } ?: revision
                     syncedSnapshotRevision = revision
                 }
-                transport.executeJsonAndWait(RemoteCommand.StartSequence(confirmRestart, expectedRevision = revision))
+                val live = transport.state.value
+                if (live.hostAddress != author.hostAddress || live.controlEpoch != author.controlEpoch ||
+                    live.isController != author.isController || live.phase != author.phase
+                ) return@launch
+                transport.executeJsonAndWait(RemoteCommand.StartSequence(
+                    confirmRestart, expectedRevision = revision, centerPolicyReviewed = aware
+                ))
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (_: Throwable) {
@@ -226,7 +236,8 @@ internal class RemoteSequenceSessionImpl(
                         name = name,
                         json = json,
                         expectedRevision = currentExpectedRevision(),
-                        apply = true
+                        apply = true,
+                        centerPolicyReviewed = SequenceCenterPolicy.CAPABILITY in transport.state.value.capabilities
                     )
                 )
                 updateRevisionFromResponse(response)
@@ -286,7 +297,6 @@ internal fun remoteSequenceConfigureCommand(
     draft: SimpleSequenceDraft,
     expectedRevision: Int? = null
 ): RemoteCommand.ConfigureSequence {
-    val first = draft.rows.firstOrNull()
     val rows = draft.rows.map {
         RemoteSequenceRowSpec(
             exposureSeconds = it.exposureSeconds,
@@ -300,32 +310,24 @@ internal fun remoteSequenceConfigureCommand(
             enabled = it.enabled
         )
     }.ifEmpty {
-        listOf(
-            RemoteSequenceRowSpec(
-                exposureSeconds = first?.exposureSeconds ?: 30.0,
-                gain = first?.gain ?: -1,
-                count = first?.count ?: 1,
-                filterName = first?.filterName,
-                offset = first?.offset ?: -1,
-                binX = first?.binX ?: 1,
-                binY = first?.binY ?: 1,
-                imageType = first?.imageType ?: "LIGHT",
-                enabled = true
-            )
-        )
+        // Keep the existing blank-editor default. A deliberate centre-only
+        // sequence must round-trip without an extra exposure row.
+        if (draft.centerBefore) emptyList() else listOf(RemoteSequenceRowSpec(30.0, -1, 1))
     }
+    val first = rows.firstOrNull()
     return RemoteCommand.ConfigureSequence(
         title = draft.title.ifBlank { "Target" },
         raHours = draft.raHours,
         decDegrees = draft.decDegrees,
-        exposureSeconds = rows.first().exposureSeconds,
-        gain = rows.first().gain,
-        count = rows.first().count,
+        exposureSeconds = first?.exposureSeconds ?: 0.0,
+        gain = first?.gain ?: -1,
+        count = first?.count ?: 0,
         rows = rows,
         positionAngleDeg = draft.positionAngleDeg,
         coolToC = draft.coolToC,
         slewBefore = draft.slewBefore,
         centerBefore = draft.centerBefore,
+        centerPolicy = draft.centerPolicy,
         guideBefore = draft.guideBefore,
         autofocusBefore = draft.autofocusBefore,
         rotateBefore = draft.rotateBefore,

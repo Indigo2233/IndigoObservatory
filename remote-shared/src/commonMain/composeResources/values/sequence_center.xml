@@ -1,0 +1,19 @@
+<resources>
+    <string name="sequence_center_source">Center with</string>
+    <string name="sequence_center_acceptance">Accept when</string>
+    <string name="sequence_center_field">In eyepiece</string>
+    <string name="sequence_center_allow_handoff">Allow pausing and restoring guiding</string>
+    <string name="sequence_center_rotate_hint">Rotation needs the main camera.</string>
+    <string name="sequence_center_invalid">Check the centering settings.</string>
+    <string name="sequence_center_unsupported">Update the Host to use this centering method.</string>
+    <string name="sequence_center_guide_camera">Connect the guide camera and check its optics.</string>
+    <string name="sequence_center_handoff">Stop guiding to resume, or allow guiding to pause before restarting.</string>
+    <string name="sequence_center_eyepiece">Set up the eyepiece and check alignment.</string>
+    <string name="sequence_center_main">Connect the main camera.</string>
+    <string name="sequence_center_timeout">Centering timed out. Check the mount and retry.</string>
+    <string name="sequence_center_disconnected">Device changed. Reconnect and retry.</string>
+    <string name="sequence_center_failed">Centering incomplete. Check alignment before imaging.</string>
+    <string name="sequence_center_guide_lost">Guiding did not resume. Lock a guide star and retry.</string>
+    <string name="sequence_center_verify_failed">Main-camera verification failed. Check alignment.</string>
+    <string name="sequence_center_drift">The main camera measures drift before recentering.</string>
+</resources>

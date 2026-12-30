@@ -424,6 +424,11 @@ internal fun remoteMountTime(remote: RemoteClientState): MountTime? =
 
 internal fun remotePrecisionGotoProgress(remote: RemoteClientState): PrecisionGotoProgress {
     val progress = remote.mount.precisionGoto
+    val auxiliary = remote.mount.auxiliaryProgress?.takeIf {
+        remote.isController && remote.phase == com.indigo.mobileobservatory.remote.RemoteClientPhase.CONNECTED &&
+            remote.role == com.indigo.mobileobservatory.remote.RemoteSessionRole.CONTROL &&
+            com.indigo.mobileobservatory.remote.shared.AUXILIARY_POINTING in remote.capabilities
+    }
     return PrecisionGotoProgress(
         phase = PrecisionGotoPhase.entries.firstOrNull {
             it.name.equals(progress.phase, ignoreCase = true)
@@ -434,7 +439,15 @@ internal fun remotePrecisionGotoProgress(remote: RemoteClientState): PrecisionGo
         errorArcmin = progress.errorArcmin,
         solvedRaHours = progress.solvedRaHours,
         solvedDecDeg = progress.solvedDecDeg,
-        message = progress.message
+        message = progress.message,
+        uncertaintyArcmin = auxiliary?.uncertaintyArcmin,
+        auxiliary = auxiliary?.let { task ->
+            com.indigo.mobileobservatory.mount.AuxiliaryCenterTask(
+                task.id, task.target.name, task.target.raHours, task.target.decDegrees, task.target.frame,
+                task.toleranceArcmin, com.indigo.mobileobservatory.astro.PushSolarBody.fromId(task.solarBody),
+                task.eyepiece, task.handoff, task.secondaryOnly
+            )
+        }
     )
 }
 
@@ -783,11 +796,12 @@ internal fun remoteSequenceRunState(remote: RemoteClientState): SequenceRunState
 internal fun remoteSimpleSequenceDraft(remote: RemoteClientState): SimpleSequenceDraft {
     val sequence = remote.sequence
     val sourceRows = sequence.rows.ifEmpty {
-        listOf(
+        if (sequence.centerBefore && sequence.exposureSeconds == null) emptyList() else listOf(
             com.indigo.mobileobservatory.remote.RemoteSequenceRowTelemetry(
                 exposureSeconds = sequence.exposureSeconds ?: 30.0,
                 gain = sequence.gain ?: -1,
-                count = sequence.count ?: 1
+                count = sequence.count ?: 1,
+                enabled = !sequence.centerBefore
             )
         )
     }
@@ -812,6 +826,8 @@ internal fun remoteSimpleSequenceDraft(remote: RemoteClientState): SimpleSequenc
         coolToC = sequence.coolToC,
         slewBefore = sequence.slewBefore,
         centerBefore = sequence.centerBefore,
+        // Unknown wire policies lock editing and invalidate the revision on receipt.
+        centerPolicy = sequence.centerPolicy ?: com.indigo.mobileobservatory.sequence.SequenceCenterPolicy.LEGACY,
         guideBefore = sequence.guideBefore,
         autofocusBefore = sequence.autofocusBefore,
         rotateBefore = sequence.rotateBefore,

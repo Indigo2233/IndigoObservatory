@@ -1,0 +1,9 @@
+<resources>
+    <string name="phone_center_eye">Phone → main eyepiece</string>
+    <string name="phone_center_scope">Phone → main telescope</string>
+    <string name="phone_center_locked">Phone locked in place and unchanged since alignment</string>
+    <string name="phone_center_recheck">Check alignment for motorized centering</string>
+    <string name="phone_center_mirror">Recalibrate mirror for motorized centering</string>
+    <string name="phone_center_foreground">Keep phone guidance open. Leaving it stops this move.</string>
+    <string name="phone_center_change_target">Stop centering before changing targets.</string>
+</resources>

@@ -11,8 +11,25 @@ internal object ObservatoryDomainNative {
         false
     }
 
+    @JvmStatic external fun imuPose(data: DoubleArray): Boolean
+    @JvmStatic external fun poseDistanceDeg(data: DoubleArray): Double
+
     @JvmStatic
     external fun execute(operation: String, inputJson: String): String
+
+    /** Populates the caller-owned motion state without serializing each IMU event. */
+    @JvmStatic
+    external fun motionStep(operation: Int, state: DoubleArray, timestamp: Long, rate: Double, flag: Boolean): Int
+
+    /** Fixed TAN coefficients are parsed by Rust once and reused by the overlay. */
+    @JvmStatic
+    external fun projectWcs(coefficients: DoubleArray, operation: Int, x: Double, y: Double): DoubleArray?
+
+    @JvmStatic
+    external fun sampleOpticalPsf(
+        data: ByteArray, width: Int, height: Int, bytesPerPixel: Int, bayer: Boolean,
+        bigEndian: Boolean, centers: DoubleArray?
+    ): DoubleArray?
 
     @JvmStatic
     external fun extractStars(

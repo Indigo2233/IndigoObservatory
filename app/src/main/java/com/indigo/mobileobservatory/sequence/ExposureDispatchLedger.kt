@@ -122,6 +122,9 @@ internal class ExposureDispatchLedger(private val directory: File) {
                 decDegrees = dsoDecDegrees(target) ?: return null,
                 positionAngleDeg = dsoPositionAngle(target) ?: 0.0,
                 rows = remaining,
+                // Remain an imaging-only proposal. Retain the choice for an explicit
+                // re-enable, never replay a slew or guide handoff automatically.
+                centerPolicy = SimpleSequenceDraft.fromNina(root)?.centerPolicy ?: return null,
                 altitudeEndDeg = altitude?.let(::altitudeOffset)
             )
             return RemainingExposures(draft, unconfirmed == 1L)

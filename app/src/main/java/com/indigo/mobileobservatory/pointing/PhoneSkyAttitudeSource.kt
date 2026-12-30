@@ -103,6 +103,15 @@ class PhoneSkyAttitudeSource(context: Context) : SkyAttitudeSource, SensorEventL
     var currentPose: SkyPose? = null
         private set
     val latestObservation: OpticalObservation? get() = alignment.observation
+    internal val sensorSessionId: String get() = "$sensorStreamIdentity:$sensorSessionRevision"
+
+    /** A motor command invalidates the old sky anchor, not the continuous IMU session. */
+    internal fun discardManualFix() {
+        alignment.clear()
+        currentPose = null
+        fix = null
+        anchorHandEyeUncertaintyDeg = 0.0
+    }
 
     @Volatile
     private var rawDirection: Direction3? = null
@@ -270,6 +279,13 @@ class PhoneSkyAttitudeSource(context: Context) : SkyAttitudeSource, SensorEventL
 
     fun motionBetween(startElapsedMs: Long, endElapsedMs: Long): Double? =
         attitudeTimeline.motionDuring(startElapsedMs, endElapsedMs)
+
+    internal fun recentSensorPose(): Pair<Long, SkyPose>? {
+        val latest = attitudeTimeline.latest() ?: return null
+        val time = latest.elapsedMs ?: return null
+        if (SystemClock.elapsedRealtime() - time !in 0L..500L) return null
+        return time to (latest.imuPose() ?: return null)
+    }
 
     internal fun recentMotionSamples() = attitudeTimeline.recentMotionSamples(SystemClock.elapsedRealtime())
 

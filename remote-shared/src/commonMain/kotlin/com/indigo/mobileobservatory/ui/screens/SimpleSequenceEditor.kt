@@ -610,6 +610,8 @@ fun SimpleEditor(
         },
         enabled = enabled
     ) { Text("+ ${stringResource(Res.string.sequence_add_row)}") }
+    val chinese = sequenceUsesChinese()
+    val auxiliaryCenter = draft.centerBefore && draft.centerPolicy.auxiliary
     val preparation = listOfNotNull(
         Res.string.sequence_cool.takeIf { draft.coolToC != null },
         Res.string.sequence_slew.takeIf { draft.slewBefore },
@@ -618,12 +620,13 @@ fun SimpleEditor(
         Res.string.sequence_guide.takeIf { draft.guideBefore },
         Res.string.sequence_autofocus_before.takeIf { draft.autofocusBefore }
     ).map { stringResource(it) }.joinToString(" · ")
-    SequenceDisclosure(stringResource(Res.string.seq_before), preparation) {
+    val summary = if (draft.centerBefore) "$preparation · ${draft.centerPolicy.summary(chinese)}" else preparation
+    SequenceDisclosure(stringResource(Res.string.seq_before), summary) {
         SequenceToggleFlow(Modifier.testTag("sequence_toggles_before")) {
             ToggleLine(
                 stringResource(Res.string.sequence_slew),
                 draft.slewBefore,
-                enabled,
+                enabled && !auxiliaryCenter,
                 "sequence_toggle_slew"
             ) { onChange(draft.copy(slewBefore = it)) }
             ToggleLine(
@@ -631,12 +634,15 @@ fun SimpleEditor(
                 draft.centerBefore,
                 enabled,
                 "sequence_toggle_center"
-            ) { onChange(draft.copy(centerBefore = it)) }
+            ) { center -> onChange(draft.copy(
+                centerBefore = center,
+                slewBefore = draft.slewBefore && !(center && draft.centerPolicy.auxiliary)
+            )) }
             if (rotatorConnected || draft.rotateBefore) {
                 ToggleLine(
                     stringResource(Res.string.sequence_rotate_to_angle),
                     draft.rotateBefore,
-                    enabled,
+                    enabled && (!auxiliaryCenter || draft.rotateBefore),
                     "sequence_toggle_rotate"
                 ) { onChange(draft.copy(rotateBefore = it)) }
             }
@@ -652,6 +658,11 @@ fun SimpleEditor(
                 enabled,
                 "sequence_toggle_autofocus"
             ) { onChange(draft.copy(autofocusBefore = it)) }
+        }
+        if (draft.centerBefore) {
+            SequenceCenterFields(draft.centerPolicy, draft.rotateBefore, enabled) { policy ->
+                onChange(draft.copy(centerPolicy = policy, slewBefore = draft.slewBefore && !policy.auxiliary))
+            }
         }
         OptionalDecimalInputField(
             value = draft.coolToC,

@@ -110,7 +110,9 @@ data class StarMapPageMount(
     val phoneFollowAvailable: Boolean = false,
     val phoneFollowCaption: String = "",
     val pointingSourceCaption: String = "",
-    val precisionProgressText: String? = null
+    val precisionProgressText: String? = null,
+    val centering: CenteringEntry? = null,
+    val hasCenterCapture: Boolean = false
 )
 
 /** Rate selection requires a connected manual-move mount with reported slew-rate control. */
@@ -552,6 +554,7 @@ fun StarMapPage(
                             onGoto = actions.onGoto,
                             onSync = actions.onSync,
                             onPrecisionGoto = actions.onPrecisionGoto,
+                            centering = mount.centering,
                             onUseCapture = actions.onUseCapture,
                             useCaptureEnabled = actions.useCaptureEnabled,
                             onAddToSequence = actions.onAddToSequence?.takeIf {
@@ -582,7 +585,8 @@ fun StarMapPage(
                                     }
                                     if (progress != null && precisionDetails != null) {
                                         TextButton(onClick = precisionDetails) {
-                                            Text(stringResource(Res.string.solve_view_capture))
+                                            Text(stringResource(if (mount.hasCenterCapture) Res.string.solve_view_capture
+                                                else Res.string.precision_goto_show_progress))
                                         }
                                     }
                                     targetProgressContent?.invoke(columnScope)

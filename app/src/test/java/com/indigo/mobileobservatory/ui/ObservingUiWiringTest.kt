@@ -545,7 +545,14 @@ class ObservingUiWiringTest {
         assertTrue(guideStart >= 0 && guideEnd > guideStart)
         val guide = viewModel.substring(guideStart, guideEnd)
         assertTrue(guide.contains("camerasAvailableToGuide"))
-        assertTrue(guide.contains("holdsUsbDevice"))
+        assertTrue(guide.contains("cameraOpenMutex.withLock"))
+        assertTrue(guide.contains("guideCameraManager.openCameraBySn(sn) { admitCamera(it, guide = true) }"))
+        val admission = viewModel.substringAfter("private fun admitCamera(").substringBefore("private fun activeCameraBrand(")
+        assertTrue(admission.contains("cameraConflict(entry, guide)"))
+        assertTrue(admission.contains("if (guide) cameraManager else guideCameraManager"))
+        assertTrue(admission.contains("other.holdsUsbDevice(entry.usbDevice)"))
+        assertTrue(admission.contains("CameraSessionIsolation.matchesSerial"))
+        assertTrue(admission.contains("CameraSessionIsolation.incompatible"))
         assertTrue(
             "an empty guide list still scans so a guide camera can connect on its own",
             guide.contains("listed.isEmpty()") && guide.contains("enumerateDevices()")
@@ -610,7 +617,9 @@ class ObservingUiWiringTest {
         assertTrue(viewModel.contains("EquatorialEpoch.j2000DegToJnowHours(direction.raDeg, direction.decDeg)"))
         assertTrue(starMap.contains("PrecisionGotoMath.PREFS_TOLERANCE_ARCMIN"))
         assertTrue(starMap.contains("centerOnRaDec(ra, dec, frame = \"JNOW\")"))
-        assertTrue(starMap.contains("onPrecisionGoto(target, currentPrecisionToleranceArcmin())"))
+        assertTrue(starMap.contains("mainRequest.consume(target)"))
+        assertTrue(starMap.contains("onPrecisionGoto(target, currentPrecisionToleranceArcmin(), settings)"))
+        assertTrue(camera.contains("solarBody = target.solarBody, settings = settings"))
         assertTrue(hud.contains("Res.string.precision_goto_tolerance"))
         assertTrue(math.contains("const val TOLERANCE_ARCMIN = 1.0"))
         assertTrue(mount.contains("null -> controller.supportsSync")) // Original star-map/sequence centering policy.

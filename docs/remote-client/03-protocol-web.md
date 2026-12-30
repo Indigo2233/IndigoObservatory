@@ -33,6 +33,21 @@
 
 客户端本地状态不进入远程协议：简单序列的新增或编辑草稿保存在当前会话，保持 Host 基线、原草稿与用户草稿的顺序，连接离线时只显示保留提示，Host 修订或基线草稿变化会使旧草稿失效；手机姿态只用于客户端浏览跟随，不生成指向源，也不影响 Host 光路验证；地点与时间表单使用内联 `MountSiteTimePanel`，读取、应用、取消、系统返回和 Escape 都保留在共享组合中。Web 星图偏好由 `StarMapPreferenceStore` 以白名单键值写入 `localStorage`，存储异常时降级，和 Host 观测地点及任务状态分离。
 
+## 导星相机定位与居中
+
+协议 v2 通过 `pointing.auxiliary` 协商。主机和用户当前可用的相机是两项独立条件。缺少能力时保留原主镜解析和 `mount.precisionGoto.start`，不得用旧命令兜底发送辅助请求。状态只给活动控制席。主机拒绝陌生字段、自带光学证据、无效轴或目标条件。授权校验、幂等与原有设备占用规则照常生效。
+
+- `mount.auxiliary` 提供导星相机显示名、不可解释的 `revision`、`primary` 与 `secondary` 两条路径的可用性、视场、残差、交接需求、临时曝光及阻断原因。`pushIssue` 另列手推条件。标定、离线星库和现场光路配置留在主机。该修订只用于匹配本次设备与授权快照，不能替代控制凭据。
+- `pointing.auxiliary.solve` 只收修订号，`pointing.auxiliary.push` 另收 `raHours`、`decDegrees`、`frame`、可选的 `solarBody` 和 `tracking`。两者按回执 `sequence` 关联 `host.plateSolve`。前者的单帧解算与可选 `primaryEstimate` 只用于读数，后者在主机验证三帧稳定性后返回带时间戳的 `pushSample`，移动后需重拍。网络延迟下不报告实时入镜，也不把辅助帧记作主镜解算。导星帧的光路数据单独放在 `auxiliaryHints`，不能预填主镜、极轴或构图参数。打开星图时 `framing` 始终指向带来源标签的实际曝光范围，`primaryEstimate` 仅为附注。
+- `mount.auxiliaryCenter.start` 在同一目标坐标之外要求 `name`、`revision`、`confirmed=true`、`axis=primary|secondary`、`goal=FIELD|PRECISION` 和明确的 `handoff`。目镜入镜只用于主镜，精确居中另需 `toleranceArcmin`。主机复核本机光路、设备、占用和同意交接的状态。任务仅差量纠偏，不写回架台坐标。`mount.precisionGoto.auxiliary` 标识本次任务、目标、光路、误差和不确定度。全局 STOP 仍可随时停止运动。重连读取任务，不补发动作。
+- 观看、未持权和公开 Live 不公开上述记录。浏览器不读写主机原始标定，也不能提交光学证据。主机本机手机定位和现场标定操作不经这些协议执行。
+
+### 序列居中策略
+
+- 仍按序列修订和控制权校验。普通主镜沿用 `sequence.configure`。自定义居中要求主机声明 `pointing.auxiliary`，简单草稿必须使用 `sequence.configure.center`、`fullDraft=true`、完整曝光组和 `centerPolicy`。只居中时停用所有曝光组。独立命令名可防旧主机忽略策略后按主相机执行。旧客户端不能省略策略覆盖一份已配置的新草稿。
+- 策略格式为 `v1/路径/精度/交接`。路径为 `PRIMARY`、`AUX_TO_PRIMARY`、`AUX_VERIFY_PRIMARY` 或 `AUX_ONLY`。精度为 1 至 30 角分的整数，只有 `AUX_TO_PRIMARY` 可用 `FIELD` 表示目镜入镜。交接默认 `KEEP`，仅辅助方案允许 `HANDOFF`。缺失的旧字段对应 `v1/PRIMARY/1/KEEP`，未知值或冲突组合禁止执行。
+- 高级树、模板和文件用 `Indigo.Sequence.OpticalCenter` 或 `Indigo.Sequence.OpticalCenterAndRotate` 携带 `IndigoCenterPolicy`，使旧应用遇到不支持的指令时暂停。旋转仅接受主相机。新客户端在上传含策略的树和模板前检查主机能力。主机只向活动控制端返回策略及复核摘要。启动自定义序列需 `sequence.start` 同时携带 `expectedRevision` 与 `centerPolicyReviewed=true`。重发保留原请求，主机逐次重查设备与光路，不信任客户端提交的光学证据。
+
 ## 共享导航与会话接入
 
 - **Android 本机**：`ObservatoryShell`/`CameraScreen` 组织本机页面与本地 Host；`AndroidObservatorySession`、`AndroidCapturePageAdapter`、`AndroidSequenceWorkspace` 等把 `CameraViewModel`/设备模块映射为共享状态和动作。

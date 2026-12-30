@@ -205,12 +205,19 @@ def exercise(page, host, artifacts):
                     "deltaX": 80 * direction,
                     "deltaY": 0,
                 })
+                # Compose scrolls the row asynchronously. An old AX rectangle can hit the
+                # adjacent preset (one wheel step away) while Wasm is still animating.
                 time.sleep(.25)
-                page.ensure_accessibility()
-                item = page.find_actionable_target((label,), exact=True)
-                target = visible_preset(item)
-                if target is not None:
-                    return target
+                previous = None
+                for _ in range(8):
+                    page.ensure_accessibility()
+                    target = visible_preset(page.find_actionable_target((label,), exact=True))
+                    if target is None:
+                        break
+                    if previous == (target.x, target.y):
+                        return target
+                    previous = (target.x, target.y)
+                    time.sleep(.15)
         raise TimeoutError(f"ROI preset did not scroll into view: {label}")
 
     def click_roi_preset(label):

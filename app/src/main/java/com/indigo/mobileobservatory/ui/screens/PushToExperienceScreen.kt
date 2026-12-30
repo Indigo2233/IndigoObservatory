@@ -220,13 +220,16 @@ fun PushToScreen(
     returnTargetName: String? = null,
     initialSolarBody: PushSolarBody? = null,
     onRemountCheck: ((relationshipId: String, cameraId: String) -> Unit)? = null,
-    calibrationPageOpen: Boolean = false
+    calibrationPageOpen: Boolean = false,
+    phoneCenterVm: com.indigo.mobileobservatory.ui.viewmodel.CameraViewModel? = null,
+    initialTargetFrame: String = "J2000"
 ) {
     val context = LocalContext.current
     val displayPrefs = rememberGuideDisplayPreferences()
     var chartExpanded by rememberSaveable { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val source = remember { PhoneSkyAttitudeSource(context) }
+    val motor = remember { PhoneCenterControl() }
     val uiUpdateGate = remember(source) { PushToUiUpdateGate() }
     val repository = remember(pointingRepository, context) { pointingRepository ?: PointingRepository(context.applicationContext) }
     val relationships by repository.relationships.collectAsStateWithPageLifecycle()
@@ -304,8 +307,13 @@ fun PushToScreen(
     var selectedRaHours by rememberSaveable { mutableDoubleStateOf(targetRaHours) }
     var selectedDecDeg by rememberSaveable { mutableDoubleStateOf(targetDecDeg) }
     var solarBody by rememberSaveable { mutableStateOf(initialSolarBody) }
+    var selectedFrame by rememberSaveable { mutableStateOf(initialTargetFrame) }
     fun targetAt(at: Instant, observer: ObserverSite?) = solarBody?.position(at, observer)
-        ?: EquatorialCoordinates(selectedRaHours * 15.0, selectedDecDeg)
+        ?: EquatorialCoordinates(selectedRaHours * 15.0, selectedDecDeg).let {
+            if (selectedFrame.equals("JNOW", ignoreCase = true))
+                com.indigo.mobileobservatory.astro.EquatorialEpoch.jnowToJ2000(it, at)
+            else it
+        }
     var fieldConfirmed by rememberSaveable { mutableStateOf(false) }
     var fieldShape by rememberSaveable { mutableStateOf("circle") }
     var fieldWidth by rememberSaveable { mutableStateOf("1.0") }
@@ -359,7 +367,7 @@ fun PushToScreen(
         else VerificationField(widthDeg = fieldWidth.toDouble(), heightDeg = fieldHeight.toDouble())
     }.getOrNull() else sharedField
     val eyepieceFov = configuredField?.let { it.circleDiameterDeg ?: minOf(it.widthDeg!!, it.heightDeg!!) } ?: 1.0
-    fun taskSignature() = "$targetName|$solarBody|$selectedRaHours|$selectedDecDeg|$selectedCameraId|$preferRaw|$configuredField|" +
+    fun taskSignature() = "$targetName|$solarBody|$selectedFrame|$selectedRaHours|$selectedDecDeg|$selectedCameraId|$preferRaw|$configuredField|" +
         "$fieldConfirmed/$fieldShape/$fieldWidth/$fieldHeight|${quick?.recordedUtcMs}|$site"
     var showMissed by rememberSaveable(taskSignature(), calibrationKey) { mutableStateOf(false) }
     var lastRecoveryFixMs by remember(taskSignature(), calibrationKey) { mutableStateOf<Long?>(null) }
@@ -393,7 +401,7 @@ fun PushToScreen(
             ?: return VerificationField()
         return field.copy(altitudeUpRollDeg = Math.toDegrees(kotlin.math.atan2(offsets.first, offsets.second)))
     }
-    LaunchedEffect(targetName, solarBody, selectedRaHours, selectedDecDeg, selectedCameraId, preferRaw, calibrationKey, configuredField, quick) {
+    LaunchedEffect(targetName, solarBody, selectedFrame, selectedRaHours, selectedDecDeg, selectedCameraId, preferRaw, calibrationKey, configuredField, quick) {
         solveJob?.cancel()
         quickReading = null
         hasSingleSkyFix = false
@@ -519,6 +527,7 @@ fun PushToScreen(
     }
 
     val visibility = rememberPushCaptureVisibility {
+        motor.lostForeground(phoneCenterVm)
         sessionMetrics.foreground(false, SystemClock.elapsedRealtime(), batteryPercent())
         solveJob?.cancel()
         source.stop()
@@ -618,10 +627,11 @@ fun PushToScreen(
 
     PushToNightBrightness(context.findActivityOrNull()?.window, pageVisible && ObservatoryTheme.redNight)
 
-    LaunchedEffect(initialTargetName, initialSolarBody, targetRaHours, targetDecDeg) {
+    LaunchedEffect(initialTargetName, initialSolarBody, initialTargetFrame, targetRaHours, targetDecDeg) {
         if (initialTargetName != null) {
             targetName = initialTargetName
             solarBody = initialSolarBody
+            selectedFrame = initialTargetFrame
             selectedRaHours = targetRaHours
             selectedDecDeg = targetDecDeg
         }
@@ -640,7 +650,7 @@ fun PushToScreen(
         sourceId = source.id
     )
     val now = Instant.ofEpochMilli(clockUtcMs)
-    val currentGoal = remember(solarBody, selectedRaHours, selectedDecDeg, site, if (solarBody != null) now.epochSecond else 0L) {
+    val currentGoal = remember(solarBody, selectedFrame, selectedRaHours, selectedDecDeg, site, if (solarBody != null) now.epochSecond else 0L) {
         targetAt(now, site)
     }
     val ephemerisMargin = if (solarBody != null) PushSolarBody.MARGIN_DEG else 0.0
@@ -694,14 +704,14 @@ fun PushToScreen(
     }
     SideEffect { previousProximity = geometricGuidance.proximity }
     val selectedCamera = cameras.firstOrNull { it.cameraId == selectedCameraId }
-    val readyToCapture = cameraGranted && site != null && selectedCamera != null && !solving && !belowHorizon
+    val readyToCapture = !motor.reserved && cameraGranted && site != null && selectedCamera != null && !solving && !belowHorizon
 
 
     fun startSolve(auto: Boolean, forceSingleFrame: Boolean = auto, diagnostic: Boolean = false) {
         val observer = site
         val camera = selectedCamera ?: return
         if (!diagnostic && (observer == null || targetName.isBlank() || belowHorizon)) return
-        if (solving || solveJob?.isCompleted == false || showQuickAlignment || !visibility.visible ||
+        if (motor.reserved || solving || solveJob?.isCompleted == false || showQuickAlignment || !visibility.visible ||
             capturePanelOpen() || (auto && showDiagnostic)) return
         val quickCapture = quick.takeUnless { diagnostic }
         val elapsed = SystemClock.elapsedRealtime()
@@ -1002,7 +1012,34 @@ fun PushToScreen(
     val restoreCamera = !cameraGranted && (!calibrationNeeded || cameraPermissionDenied)
     val openPermissionSettings = !cameraGranted && cameraPermissionDenied &&
         context.findActivityOrNull()?.shouldShowRequestPermissionRationale(Manifest.permission.CAMERA) == false
+    val phoneActions = if (phoneCenterVm == null) null else rememberPhoneActions(
+        phoneCenterVm, motor, visibility, source, selectedCamera,
+        // Never choose between two physical fits behind one logical Camera2 device.
+        // A pending mount check can open the existing recheck, never the motor confirmation.
+        remountCandidate?.takeIf { quick == null && !calibrationMismatch },
+        configuredField, site, targetName.takeIf { it.isNotBlank() && returnTargetName == null }?.let {
+            StarMapTarget(it, selectedRaHours, selectedDecDeg, selectedFrame, solarBody = solarBody)
+        },
+        PhoneSolveCaptureLadder.firstGuidedAttempt(PhoneCaptureAttempt(
+            exposureSeconds.toDouble(), if (autoIso) PhoneManualExposure.ISO_AUTO else iso.toInt(), 1
+        ), lastGoodSingle), preferRaw,
+        available = guideInForeground && cameraGranted && !belowHorizon && hasMotionSample && !calibrationPageOpen,
+        idleNow = { !solving && solveJob?.isCompleted != false && source.motionGate.phase == MotionPhase.STILL },
+        onCheck = onRemountCheck, onAlign = onCalibration, onOptics = { opticsDialog = true },
+        onBegin = {
+            source.discardManualFix()
+            axisEstimate = null
+            currentFix = null
+            acceptedAbsoluteEpoch = null
+            capturedFrame = null
+            hasSingleSkyFix = false
+            verificationFailure = ""
+            verification.retry(SystemClock.elapsedRealtime())
+            verificationState = verification.state
+        }
+    )
     val usagePrompt = when {
+        motor.binding != null -> stringResource(R.string.precision_goto_label)
         solving -> status.ifBlank { stringResource(R.string.wf_push_verifying) }
         !cameraListReady && cameraGranted && pendingCameraAction != null -> stringResource(R.string.sse_opening)
         chooseSource -> stringResource(R.string.wf_push_camera_unavailable)
@@ -1240,7 +1277,7 @@ fun PushToScreen(
             if (!solving && !showDiagnostic && !onTarget && !offerOtherTarget && verificationFailure.isNotBlank() && verificationFailure != usagePrompt) {
                 Text(verificationFailure, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
-            if (!showMissed && (!solving || (trialPhotoReady && calibrationNeeded))) {
+            if (motor.binding == null && !showMissed && (!solving || (trialPhotoReady && calibrationNeeded))) {
                 when {
                     restoreCamera -> {
                         ObservatoryPrimaryButton(onClick = { requestCamera(PushCameraAction.RESTORE_ACCESS) }, modifier = Modifier.fillMaxWidth().testTag("push-restore-camera")) {
@@ -1302,6 +1339,7 @@ fun PushToScreen(
                     }
                 }
             }
+            if (!showMissed && !showDiagnostic) phoneActions?.invoke()
         }
     }
 
@@ -1367,6 +1405,7 @@ fun PushToScreen(
             onTargetChanged(obj)
             targetName = obj.pointingTitle
             solarBody = obj.solarBody
+            selectedFrame = "J2000"
             selectedRaHours = obj.raHours; selectedDecDeg = obj.decDeg
             showTargetSheet = false
         })
@@ -1377,13 +1416,17 @@ fun PushToScreen(
     if (!showSettings) PushToTaskScaffold(targetName.ifBlank { stringResource(R.string.sse_instrument_title) },
         onBack = { if (showMissed) showMissed = false else if (showDiagnostic) closeDiagnostic() else if (expanded) chartExpanded = false else onBack() },
         onChooseTarget = when {
+            motor.binding != null -> null
             returnTargetName != null -> if (onTarget || awaitingEyepieceReply || offerOtherTarget) null else onBack
             (targetName.isBlank() && !calibrationNeeded) || (offerOtherTarget && !cameraMissing && !restoreCamera) -> null
             else -> ({ showTargetSheet = true })
         },
         changeTargetLabel = if (returnTargetName != null) R.string.sse_recovery_original
             else if (targetName.isBlank()) R.string.push_to_pick_target else R.string.push_to_change_target,
-        onSettings = { showSettings = true }) { padding ->
+        onSettings = {
+            val active = motor.binding
+            if (active == null) showSettings = true else motor.details = active.task.id
+        }) { padding ->
         val content = Modifier.fillMaxSize().padding(padding)
         if (expanded) {
             ExpandedPushGuide(content, chart = { bounds -> liveChart(bounds, true) }, actions = actions)

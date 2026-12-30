@@ -1,12 +1,20 @@
 package com.indigo.mobileobservatory.guide
 
 import com.indigo.mobileobservatory.camera.*
+import com.indigo.mobileobservatory.mount.MountDirection
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*
 import org.junit.Test
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class GuideAcquisitionTest {
     private class CameraFixture : Camera {
         override val isOpen = MutableStateFlow(true)
@@ -28,7 +36,10 @@ class GuideAcquisitionTest {
         override fun startCapture(callback: FrameCallback) { starts++; isCapturing.value = true; onStart() }
         override fun stopCapture() { stops++; if (!refusesStop) isCapturing.value = false }
         override fun close() { isOpen.value = false; isCapturing.value = false }
-        override fun setExposureTime(us: Float) { currentExposureUs = us }
+        var temporaryReadback = 1_000_000f
+        override fun setExposureTime(us: Float) {
+            currentExposureUs = if (us == 1_000_000f) temporaryReadback else us
+        }
         override fun setGain(value: Float) = Unit
         override fun setPixelFormat(format: PixelFormat) = Unit
         override fun setRoi(roi: Roi) = Unit
@@ -36,6 +47,152 @@ class GuideAcquisitionTest {
         override fun recycleBuffer(buf: ByteArray) = Unit
     }
     private val callback = object : FrameCallback { override fun onFrame(frame: FrameData) = Unit }
+
+    @Test fun handoffDrainsPhysicalPulseBeforeSlewAndRestoresShortGuideExposureAfterCapture() = runTest {
+        val events = mutableListOf<String>()
+        val camera = CameraFixture().apply { currentExposureUs = 100_000f }
+        val acquisition = GuideAcquisition(Mutex(), { camera }, { it.startCapture(callback) }, {}, {})
+        acquisition.requested = true
+        val runner = GuideTaskRunner(this, { d, _ -> events += "start-$d" }, { d ->
+            delay(250)
+            events += "stop-$d"
+        })
+        runner.launch {
+            try { pulse(MountDirection.EAST, 2000); pulse(MountDirection.NORTH, 2000) }
+            finally { events += "pulse-cleanup" }
+        }
+        runCurrent()
+        val loan = GuideHandoff(camera, true, acquisition) { camera }
+        assertTrue(loan.prepare(runner))
+        events += "slew"
+        assertFalse(runner.busy)
+        assertTrue(loan.ready())
+        assertEquals(1_000_000f, camera.currentExposureUs, 0f)
+        events += "captured"
+        assertTrue(loan.restorePreview())
+        events += "restored"
+        assertTrue(loan.restorePreview())
+        assertEquals(100_000f, camera.currentExposureUs, 0f)
+        assertEquals(2, camera.starts)
+        assertEquals(2, camera.stops)
+        assertEquals(listOf("start-EAST", "stop-EAST", "pulse-cleanup", "slew", "captured", "restored"), events)
+    }
+
+    @Test fun sdkMicrosecondRoundingIsAcceptedButLargerErrorsCannotAuthorizeMotion() = runTest {
+        for (readback in listOf(999_999f, 1_000_001f, 999_000f, 100_000f)) {
+            val camera = CameraFixture().apply { currentExposureUs = 100_000f; temporaryReadback = readback }
+            val acquisition = GuideAcquisition(Mutex(), { camera }, { it.startCapture(callback) }, {}, {})
+            acquisition.requested = true
+            val loan = GuideHandoff(camera, true, acquisition) { camera }
+            val runner = GuideTaskRunner(this, { _, _ -> fail("Unexpected pulse") }, { fail("Unexpected stop") })
+            assertEquals(readback in 999_999f..1_000_001f, loan.prepare(runner))
+            assertTrue(loan.restorePreview())
+            assertEquals(100_000f, camera.currentExposureUs, 0f)
+        }
+    }
+
+    @Test fun idlePreviewDoesNotTouchTheGuiderAndOnlyConfirmedLongExposuresAreShortened() = runTest {
+        val camera = CameraFixture()
+        val acquisition = GuideAcquisition(Mutex(), { camera }, { it.startCapture(callback) }, {}, {})
+        acquisition.requested = true
+        val runner = GuideTaskRunner(this, { _, _ -> fail("Unexpected guide pulse") }, { fail("Unexpected guide stop") })
+        val idle = GuideHandoff(camera, false, acquisition) { camera }
+        assertTrue(idle.prepare(runner))
+        assertTrue(idle.restorePreview())
+        assertEquals(0, camera.starts)
+        assertEquals(0, camera.stops)
+        camera.currentExposureUs = 200_000f
+        assertFalse(GuideHandoff(camera, false, acquisition) { camera }.prepare(runner))
+        assertEquals(0, camera.stops)
+        camera.currentExposureUs = 5_000_000f
+        val longExposure = GuideHandoff(camera, false, acquisition) { camera }
+        assertTrue(longExposure.prepare(runner))
+        assertEquals(1_000_000f, camera.currentExposureUs, 0f)
+        assertTrue(longExposure.restorePreview())
+        assertEquals(5_000_000f, camera.currentExposureUs, 0f)
+        assertFalse(runner.busy)
+    }
+
+    @Test fun laterExposureChangesAndReplacementDevicesAreNeverOverwritten() = runTest {
+        val original = CameraFixture().apply { currentExposureUs = 200_000f }
+        val replacement = CameraFixture().apply { currentExposureUs = 750_000f }
+        var current = original
+        val acquisition = GuideAcquisition(Mutex(), { current }, { it.startCapture(callback) }, {}, {})
+        acquisition.requested = true
+        val runner = GuideTaskRunner(this, { _, _ -> fail() }, { fail() })
+        val loan = GuideHandoff(original, true, acquisition) { current }
+        assertTrue(loan.prepare(runner))
+        original.currentExposureUs = 600_000f
+        assertFalse(loan.ready())
+        assertFalse(loan.restorePreview())
+        assertEquals(600_000f, original.currentExposureUs, 0f)
+        original.currentExposureUs = 1_000_000f
+        current = replacement
+        assertFalse(loan.restorePreview())
+        assertEquals(0, replacement.starts)
+        assertEquals(0, replacement.stops)
+        assertEquals(750_000f, replacement.currentExposureUs, 0f)
+        current = original
+        loan.invalidate()
+        assertFalse(loan.restorePreview())
+        assertEquals(1_000_000f, original.currentExposureUs, 0f)
+    }
+
+    @Test fun cancelWhilePausingKeepsTheReservationUntilPulseStopReturns() = runTest {
+        val camera = CameraFixture().apply { currentExposureUs = 200_000f }
+        val acquisition = GuideAcquisition(Mutex(), { camera }, { it.startCapture(callback) }, {}, {})
+        acquisition.requested = true
+        val stop = CompletableDeferred<Unit>()
+        val runner = GuideTaskRunner(this, { _, _ -> }, { stop.await() })
+        runner.launch { pulse(MountDirection.NORTH, 1000) }
+        runCurrent()
+        val loan = GuideHandoff(camera, true, acquisition) { camera }
+        var slews = 0
+        val task = async { if (loan.prepare(runner)) slews++ }
+        runCurrent()
+        task.cancel()
+        runCurrent()
+        assertFalse(task.isCompleted)
+        assertTrue(runner.busy)
+        stop.complete(Unit)
+        advanceUntilIdle()
+        assertTrue(task.isCancelled)
+        assertFalse(runner.busy)
+        assertEquals(0, camera.starts)
+        assertEquals(0, slews)
+        assertTrue(GuideHandoff(camera, true, acquisition) { camera }.prepare(runner))
+    }
+
+    @Test fun failedAxisStopCannotBecomeSuccessfulHandoffEvenIfThePulseJobHandlesIt() = runTest {
+        val camera = CameraFixture()
+        val acquisition = GuideAcquisition(Mutex(), { camera }, { it.startCapture(callback) }, {}, {})
+        acquisition.requested = true
+        val runner = GuideTaskRunner(this, { _, _ -> }, { error("Stop unconfirmed") })
+        runner.launch {
+            try { pulse(MountDirection.EAST, 3000) }
+            catch (_: IllegalStateException) { }
+        }
+        runCurrent()
+        try {
+            GuideHandoff(camera, true, acquisition) { camera }.prepare(runner)
+            fail("Failed physical stop must inhibit slewing")
+        } catch (error: IllegalStateException) { assertEquals("Stop unconfirmed", error.message) }
+        assertFalse(runner.busy)
+        assertEquals(0, camera.stops)
+    }
+
+    @Test fun cancellingAnIdleBorrowDoesNotOverrideTheLaterPreviewStop() = runTest {
+        val camera = CameraFixture().apply { currentExposureUs = 4_000_000f }
+        val acquisition = GuideAcquisition(Mutex(), { camera }, { it.startCapture(callback) }, {}, {})
+        acquisition.requested = true
+        val loan = GuideHandoff(camera, false, acquisition) { camera }
+        assertTrue(loan.prepare(GuideTaskRunner(this, { _, _ -> fail() }, { fail() })))
+        acquisition.requested = false
+        assertFalse(loan.restorePreview())
+        assertEquals(4_000_000f, camera.currentExposureUs, 0f)
+        assertTrue(camera.isCaptureStopped)
+        assertEquals(1, camera.starts)
+    }
 
     @Test fun stoppedExposureStaysStoppedAfterParameterChanges() = runTest {
         val camera = CameraFixture(); var retired = 0; var published = true

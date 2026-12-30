@@ -1,11 +1,13 @@
 package com.indigo.mobileobservatory.remote.shared
 
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.ImageBitmap
 import com.indigo.mobileobservatory.ui.model.ObservatoryExposureFrame
 import com.indigo.mobileobservatory.ui.model.ObservatoryMediaItem
+import com.indigo.mobileobservatory.ui.model.ObservatoryTargetUi
 import com.indigo.mobileobservatory.ui.navigation.ObservatoryDestination
 import com.indigo.mobileobservatory.ui.navigation.ObservatoryDestination.*
 import com.indigo.mobileobservatory.ui.navigation.ObservatoryNavigation
@@ -27,6 +29,22 @@ internal class RemoteWorkspaceNavigation(
         private set
     var equipmentKey by mutableStateOf<String?>(null)
     private val media = mutableMapOf<Int, ObservatoryMediaItem>()
+    // The camera's saved name is asynchronous and carries neither arbitrary coordinates nor an
+    // ephemeris identity. Preserve the actual selection for this page and this control grant.
+    private val pushTargets = mutableStateMapOf<Int, ObservatoryTargetUi>()
+    val pushTarget get() = stack.pages.lastOrNull()?.let { pushTargets[it.id] }
+
+    override fun openPushToTarget(target: ObservatoryTargetUi, auxiliary: Boolean) {
+        val destination = if (auxiliary) PUSH_TO_AUXILIARY else PUSH_TO
+        if (stack.current != destination) navigate(stack.open(destination))
+        selectPushTarget(target)
+    }
+
+    fun selectPushTarget(target: ObservatoryTargetUi) {
+        if (stack.current == PUSH_TO || stack.current == PUSH_TO_AUXILIARY) {
+            pushTargets[stack.pages.last().id] = target
+        }
+    }
     val item get() = stack.pages.lastOrNull()?.let { media[it.id] }
 
     private fun navigate(next: ObservatoryNavigation) {
@@ -36,6 +54,7 @@ internal class RemoteWorkspaceNavigation(
         next.pageIdsRemovedFrom(stack).forEach {
             discardPage(it)
             media.remove(it)
+            pushTargets.remove(it)
         }
         if (next.allPages.none { it.destination == SOLVED_FRAMING }) exposure = null
         stack = next
@@ -60,6 +79,8 @@ internal class RemoteWorkspaceNavigation(
     fun toggleSettings() {
         navigate(stack.toggleSettings())
     }
+
+    override fun openMountControls() = openDevice("mount")
 
     fun openDevice(key: String) {
         navigate(stack.visitRoot(ObservatoryWorkspace.EQUIPMENT))

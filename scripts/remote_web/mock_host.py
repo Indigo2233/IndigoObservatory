@@ -19,6 +19,7 @@ import http.server
 import json
 import mimetypes
 import os
+import re
 import pathlib
 import secrets
 import socketserver
@@ -53,6 +54,85 @@ STRICT_CSP = (
     "connect-src 'self'; worker-src 'self' blob:; font-src 'self' data:; "
     "frame-ancestors 'self'; base-uri 'self'; form-action 'self'"
 )
+
+# Commands exercised by the fixtures that need an acknowledgement but no simulated hardware.
+# Keep this list explicit so typos and removed protocol names fail the browser tests.
+_ACK_COMMANDS = frozenset("""
+camera.roi.set camera.solveCurrent capture.target.set exposure.set gain.set
+guide.exposure.setRunning guide.filter.set guide.focalLength.set guide.running.set
+guide.star.autoSelect guide.star.select guide.start mount.goto mount.readSite mount.sync
+planetTracking.configure plateSolve.file polar.axis polar.cancel polar.captureSolve polar.workflow
+sequence.altitude.get sequence.pointing.get solar.history solar.manual.finish solar.manual.hold
+solar.manual.prepare solar.manual.record solar.manual.release solar.mountTest
+solar.reciprocating.start solar.reconstruct stack.edit
+""".split())
+
+_AUXILIARY = ("pointing.auxiliary.solve", "pointing.auxiliary.push", "mount.auxiliaryCenter.start")
+_LEGACY_CENTER = "v1/PRIMARY/1/KEEP"
+
+
+def _valid_center_policy(value: Any) -> bool:
+    match = isinstance(value, str) and re.fullmatch(
+        r"v1/(PRIMARY|AUX_TO_PRIMARY|AUX_VERIFY_PRIMARY|AUX_ONLY)/(FIELD|[1-9]|[12][0-9]|30)/(KEEP|HANDOFF)",
+        value,
+    )
+    if not match:
+        return False
+    path, goal, action = match.groups()
+    return (path == "AUX_TO_PRIMARY" or goal != "FIELD") and (path != "PRIMARY" or action == "KEEP")
+
+
+def _in_range(value: Any, low: float, high: float) -> bool:
+    return type(value) in (int, float) and low <= value <= high
+
+
+def _valid_main_center(payload: Dict[str, Any]) -> bool:
+    allowed = {"type", "commandId", "name", "raHours", "decDegrees", "frame", "toleranceArcmin", "settings"}
+    if not (payload.keys() <= allowed and isinstance(payload.get("name"), str) and 1 <= len(payload["name"]) <= 80
+            and payload.get("frame", "JNOW") in ("J2000", "JNOW")
+            and _in_range(payload.get("raHours"), 0, 24) and _in_range(payload.get("decDegrees"), -90, 90)
+            and _in_range(payload.get("toleranceArcmin"), 1, 30)):
+        return False
+    if "settings" not in payload:
+        return True
+    settings = payload["settings"]
+    return (isinstance(settings, dict)
+            and settings.keys() <= {"exposureUs", "gain", "focal", "searchRadius", "blindFallback"}
+            and _in_range(settings.get("exposureUs"), 1, 86_400_000_000)
+            and _in_range(settings.get("searchRadius"), 0.1, 180)
+            and _in_range(settings.get("gain", 0), -10_000, 10_000)
+            and _in_range(settings.get("focal"), 1.4e-45, 1_000_000)
+            and isinstance(settings.get("blindFallback"), bool))
+
+
+def _valid_auxiliary(payload: Dict[str, Any]) -> bool:
+    revision = payload.get("revision")
+    if not isinstance(revision, str) or not revision.strip() or len(revision) > 96:
+        return False
+    allowed = {"commandId", "type", "revision"}
+    if payload["type"] == "pointing.auxiliary.solve":
+        return payload.keys() <= allowed
+
+    allowed.update(("raHours", "decDegrees", "frame", "solarBody"))
+    if not (_in_range(payload.get("raHours"), 0, 24) and _in_range(payload.get("decDegrees"), -90, 90)
+            and payload.get("frame") in ("J2000", "JNOW")):
+        return False
+    if "solarBody" in payload and payload["solarBody"] not in (
+        "Moon", "Mercury", "Venus", "Mars", "Jupiter", "Saturn", "Uranus", "Neptune", "Pluto"
+    ):
+        return False
+    if payload["type"] == "pointing.auxiliary.push":
+        return payload.keys() <= allowed | {"tracking"} and isinstance(payload.get("tracking"), bool)
+    allowed.update(("axis", "confirmed", "name", "goal", "toleranceArcmin", "handoff"))
+    name, axis = payload.get("name"), payload.get("axis")
+    if not (payload.keys() <= allowed and isinstance(name, str) and 1 <= len(name) <= 80
+            and axis in ("primary", "secondary") and payload.get("confirmed") is True
+            and isinstance(payload.get("handoff"), bool)):
+        return False
+    if payload.get("goal") == "FIELD":
+        return axis == "primary" and "toleranceArcmin" not in payload
+    return payload.get("goal") == "PRECISION" and _in_range(payload.get("toleranceArcmin"), 1, 30)
+
 
 ALL_CAPABILITIES = [
     "session.identity",
@@ -90,6 +170,7 @@ ALL_CAPABILITIES = [
     "focuser.config",
     "focuser.autofocus",
     "mount.goto",
+    "mount.precisionGoto.settings",
     "mount.stop",
     "mount.home",
     "mount.manualLease",
@@ -175,6 +256,7 @@ class SessionGrant:
     client_kind: str
     created_at: float
     last_seen: float
+    client_id: str = dataclasses.field(default_factory=lambda: secrets.token_hex(12))
 
 
 @dataclasses.dataclass
@@ -328,6 +410,9 @@ class MockHostState:
         self.control_lease: Optional[ControlLease] = None
         self.control_epoch: int = 0
         self.manual_lease: Optional[ManualLease] = None
+        self._retired_manual: Dict[Tuple[int, str], None] = {}
+        self._watchdog: Optional[threading.Timer] = None
+        self.auxiliary_revision = ""
         self.command_ledger: Dict[Tuple[str, str], Tuple[str, Dict[str, Any]]] = {}
 
         self.command_log: List[CommandRecord] = []
@@ -455,12 +540,51 @@ class MockHostState:
     def _prune_expired_leases_locked(self) -> None:
         now = time.time()
         if self.control_lease is not None and now >= self.control_lease.expires_at:
-            self.control_lease = None
+            self._end_control_locked()
         mono = time.monotonic()
         if self.manual_lease is not None and mono >= self.manual_lease.expires_at_mono:
             self._clear_manual_motion_locked()
 
+    def _end_control_locked(self) -> None:
+        self._clear_manual_motion_locked()
+        self.control_lease = None
+        self.control_epoch += 1
+        if self.auxiliary_revision:
+            self.auxiliary_revision = secrets.token_hex(16)
+
+    def _retire_owner_locked(self, owner: str) -> None:
+        self._retired_manual[(self.control_epoch, owner)] = None
+        if len(self._retired_manual) > 128:
+            self._retired_manual.pop(next(iter(self._retired_manual)))
+
+    def _arm_watchdog_locked(self) -> None:
+        # A stalled browser can stop polling altogether. Expire even without another HTTP request.
+        if self._watchdog is not None:
+            self._watchdog.cancel()
+        if self.manual_lease is None or self.control_lease is None:
+            return
+        remaining = min(self.manual_lease.expires_at_mono - time.monotonic(),
+                        self.control_lease.expires_at - time.time())
+
+        def expire() -> None:
+            with self.lock:
+                if self._watchdog is not timer:
+                    return
+                self._prune_expired_leases_locked()
+                if self.manual_lease is not None:
+                    self._arm_watchdog_locked()
+
+        timer = threading.Timer(max(0, remaining), expire)
+        timer.daemon = True
+        self._watchdog = timer
+        timer.start()
+
     def _clear_manual_motion_locked(self) -> None:
+        if self._watchdog is not None:
+            self._watchdog.cancel()
+            self._watchdog = None
+        if self.manual_lease is not None:
+            self._retire_owner_locked(self.manual_lease.owner_token)
         self.manual_lease = None
         self.mount_motion = "idle"
         self.mount_motion_label = ""
@@ -545,8 +669,9 @@ class MockHostState:
                         409, False, "another control client currently owns the host", ctrl
                     )
                 if lease is not None:
-                    self._clear_manual_motion_locked()
-                self.control_epoch += 1
+                    self._end_control_locked()
+                else:
+                    self.control_epoch += 1
                 new_cred = secrets.token_hex(16)
                 self.control_lease = ControlLease(
                     session_id=grant.session_id,
@@ -586,8 +711,7 @@ class MockHostState:
                 ):
                     ctrl = self.observe_control(grant, credential)
                     return record(409, False, "control credential is not active", ctrl)
-                self._clear_manual_motion_locked()
-                self.control_lease = None
+                self._end_control_locked()
                 ctrl = self.observe_control(grant, None)
                 return record(200, True, "control released", ctrl)
 
@@ -740,7 +864,7 @@ class MockHostState:
                 "capabilities": list(ALL_CAPABILITIES),
             }
             client = {
-                "id": grant.session_id[:12],
+                "id": grant.client_id,
                 "kind": grant.client_kind,
             }
 
@@ -942,8 +1066,11 @@ class MockHostState:
                     else "claim control after opening a control link"
                 )
                 return log_and_return(409, False, msg)
-            if not cmd_id or not cmd_type:
-                return log_and_return(400, False, "invalid command")
+            if not isinstance(payload.get("commandId"), str) or not re.fullmatch(r"[A-Za-z0-9._:-]{8,96}", cmd_id):
+                return log_and_return(400, False, "invalid commandId")
+
+            if cmd_type in _AUXILIARY and not _valid_auxiliary(payload):
+                return log_and_return(400, False, "invalid auxiliary command")
 
             # Idempotency scoped by (sessionId:epoch, commandId)
             scope = f"{grant.session_id}:{ctrl['epoch']}"
@@ -961,29 +1088,57 @@ class MockHostState:
                     )
                 return 200, prev_resp, True
 
-            # Optional one-shot failure injection (e.g. to trigger FeedbackStrip overlay)
-            if cmd_type in self.fail_next_commands:
-                err_msg = self.fail_next_commands.pop(cmd_type)
-                status, resp, replayed = log_and_return(200, False, err_msg)
+            def reject(reason: str) -> Tuple[int, Dict[str, Any], bool]:
+                # A valid command rejected by the device is still an idempotent HTTP 200.
+                status, resp, replayed = log_and_return(200, False, reason)
                 self.command_ledger[ledger_key] = (canonical, resp)
                 return status, resp, replayed
+
+            if cmd_type in self.fail_next_commands:
+                return reject(self.fail_next_commands.pop(cmd_type))
 
             ok = True
             message = "ok"
 
+            if cmd_type in ("sequence.configure", "sequence.configure.center", "sequence.document.set",
+                            "sequence.document.get", "sequence.start"):
+                draft = self.sequence_draft
+                expected = payload.get("expectedRevision")
+                if type(expected) is not int or expected < 1:
+                    return reject("sequence_revision_required")
+                if expected != draft["revision"]:
+                    return reject("sequence_changed")
+                if cmd_type != "sequence.document.get":
+                    if draft["locked"] or draft["phase"] != "idle":
+                        return reject("sequence is running or locked")
+                    if cmd_type in ("sequence.document.set", "sequence.start"):
+                        if draft.get("requiresCenterReview") and payload.get("centerPolicyReviewed") is not True:
+                            return reject("sequence_review_required")
+
+            if cmd_type in ("mount.manual.start", "mount.manual.renew", "mount.manual.stop"):
+                owner_token = payload.get("ownerToken")
+                if not isinstance(owner_token, str) or not 8 <= len(owner_token) <= 80:
+                    return log_and_return(400, False, "invalid manual owner")
+                duration_ms = payload.get("durationMs")
+                if cmd_type != "mount.manual.stop" and (type(duration_ms) is not int or not 100 <= duration_ms <= 1500):
+                    return log_and_return(400, False, "invalid manual duration")
+
             if cmd_type == "mount.manual.start":
-                owner_token = str(payload.get("ownerToken") or "")
                 direction = str(payload.get("direction") or "").upper()
-                duration_ms = int(payload.get("durationMs") or 1200)
-                if not owner_token or direction not in ("NORTH", "SOUTH", "EAST", "WEST"):
+                if direction not in ("NORTH", "SOUTH", "EAST", "WEST"):
                     return log_and_return(400, False, "invalid manual start parameters")
+                if (self.control_epoch, owner_token) in self._retired_manual:
+                    return reject("mount hold already ended")
+                if self.manual_lease is not None or self.mount_access_mode == "READ_ONLY":
+                    return reject("mount is busy or read-only")
                 self.manual_lease = ManualLease(
                     owner_token=owner_token,
                     direction=direction,
                     started_at_mono=now_mono,
-                    expires_at_mono=now_mono + max(duration_ms, 200) / 1000.0,
+                    expires_at_mono=now_mono + duration_ms / 1000.0,
                     renew_count=0,
                 )
+                self._arm_watchdog_locked()
                 self.mount_motion = "manual"
                 self.mount_manual_direction = direction
                 self.mount_motion_label = f"手动移动 {direction}"
@@ -992,15 +1147,14 @@ class MockHostState:
                 message = f"manual start {direction}"
 
             elif cmd_type == "mount.manual.renew":
-                owner_token = str(payload.get("ownerToken") or "")
-                duration_ms = int(payload.get("durationMs") or 1200)
                 lease = self.manual_lease
                 if lease is None or lease.owner_token != owner_token:
                     ok = False
                     message = "manual move lease is not active"
                 else:
                     lease.renew_count += 1
-                    lease.expires_at_mono = now_mono + max(duration_ms, 200) / 1000.0
+                    lease.expires_at_mono = now_mono + duration_ms / 1000.0
+                    self._arm_watchdog_locked()
                     self.mount_ra_hours = round(self.mount_ra_hours + 0.0004, 5)
                     self.mount_dec_degrees = round(self.mount_dec_degrees + 0.0003, 5)
                     self.mount_motion = "manual"
@@ -1011,25 +1165,38 @@ class MockHostState:
                     message = f"manual renew #{lease.renew_count}"
 
             elif cmd_type == "mount.manual.stop":
-                owner_token = str(payload.get("ownerToken") or "")
+                self._retire_owner_locked(owner_token)
                 lease = self.manual_lease
-                if lease is not None and (not owner_token or lease.owner_token == owner_token):
+                if lease is not None and lease.owner_token == owner_token:
                     self._clear_manual_motion_locked()
                 message = "manual stop"
+
+            elif cmd_type == "mount.precisionGoto.start":
+                if not _valid_main_center(payload):
+                    return log_and_return(400, False, "invalid main center command")
+                if self.manual_lease is not None or self.mount_access_mode == "READ_ONLY":
+                    return reject("mount is busy or read-only")
+
+            elif cmd_type in _AUXILIARY:
+                if payload["revision"] != self.auxiliary_revision:
+                    return reject("pointing configuration changed")
+                if cmd_type == "mount.auxiliaryCenter.start":
+                    # Both mock offers are idle. A stale request may not authorize a different handoff.
+                    if payload["handoff"] or self.manual_lease is not None or self.mount_access_mode == "READ_ONLY":
+                        return reject("centering offer changed")
+                    self.auxiliary_revision = secrets.token_hex(16)
 
             elif cmd_type in {"sequence.document.get", "sequence.document.set", "sequence.template.load"}:
                 revision = self.sequence_draft["revision"]
                 if cmd_type == "sequence.template.load":
-                    if payload["kind"] != "set" or payload["name"] not in self.sequence_draft["setTemplates"]:
+                    if payload.get("kind") != "set" or payload.get("name") not in self.sequence_draft.get("setTemplates", []):
                         return log_and_return(400, False, "unknown sequence set")
                     result = {"json": self.sequence_set}
-                elif payload.get("expectedRevision") != revision:
-                    return log_and_return(409, False, "sequence_changed")
                 elif cmd_type == "sequence.document.get":
                     result = {"revision": revision, "json": self.sequence_tree}
                 else:
-                    if self.sequence_draft["locked"] or self.sequence_draft["phase"] != "idle":
-                        return log_and_return(409, False, "locked")
+                    if not isinstance(payload.get("json"), str):
+                        return log_and_return(400, False, "invalid sequence document")
                     self.sequence_tree = payload["json"]
                     self.sequence_draft["revision"] = revision + 1
                     result = {"revision": revision + 1}
@@ -1038,17 +1205,36 @@ class MockHostState:
                 self.command_ledger[ledger_key] = (canonical, resp)
                 return status, resp, replayed
 
-            elif cmd_type == "sequence.configure":
-                if payload.get("fullDraft") is not True or not payload.get("rows"):
-                    return log_and_return(400, False, "a complete simple draft is required")
-                if payload.get("expectedRevision", 1) != self.sequence_draft["revision"]:
-                    return log_and_return(409, False, "sequence_changed")
-                self.sequence_draft["revision"] += 1
-                self.sequence_draft.update({
-                    key: value for key, value in payload.items()
-                    if key not in {"type", "commandId", "fullDraft", "expectedRevision"}
-                })
+            elif cmd_type in ("sequence.configure", "sequence.configure.center"):
+                policy = payload.get("centerPolicy", _LEGACY_CENTER)
+                explicit = policy != _LEGACY_CENTER
+                if not _valid_center_policy(policy) or explicit != (cmd_type == "sequence.configure.center"):
+                    return log_and_return(400, False, "invalid sequence center policy")
+                if draft["mode"] != "simple":
+                    return reject("not a simple sequence")
+                if draft.get("requiresCenterReview") and "centerPolicy" not in payload:
+                    return reject("sequence_review_required")
+                rows = payload.get("rows")
+                center = payload.get("centerBefore") is True
+                if not isinstance(rows, list) or payload.get("fullDraft") is not True or not (rows or center):
+                    return reject("sequence_rows_required")
+                if not rows and {"exposureSeconds", "count", "gain"} & payload.keys():
+                    return log_and_return(400, False, "unexpected center-only exposure")
+                if center and payload.get("rotateBefore") and not policy.startswith("v1/PRIMARY/"):
+                    return reject("sequence_center_invalid")
+                draft.update({key: payload[key] for key in (
+                    "title", "raHours", "decDegrees", "rows", "targets", "positionAngleDeg", "coolToC",
+                    "slewBefore", "centerBefore", "guideBefore", "autofocusBefore", "rotateBefore",
+                    "ditherEvery", "ditherPixels", "altitudeEndDeg", "endStopGuide", "endWarm",
+                    "endStopTracking", "endGoHome", "endCloseCover", "respectSiteHorizon",
+                ) if key in payload})
+                draft.update(revision=draft["revision"] + 1, requiresCenterReview=explicit, centerPolicy=policy)
                 message = "sequence saved"
+
+            elif cmd_type == "sequence.start":
+                if not draft.get("overviewComplete"):
+                    return reject("sequence_review_required")
+                draft["phase"] = "running"
 
             elif cmd_type == "stack.target.set":
                 if self.stack_state["hasResult"] and payload.get("resetConfirmed") is not True:
@@ -1088,8 +1274,10 @@ class MockHostState:
                         self._clear_manual_motion_locked()
                 message = f"access mode {self.mount_access_mode}"
 
-            else:
+            elif cmd_type in _ACK_COMMANDS:
                 message = f"accepted {cmd_type}"
+            else:
+                return log_and_return(400, False, "unsupported command")
 
             status, resp, replayed = log_and_return(200, ok, message)
             self.command_ledger[ledger_key] = (canonical, resp)
@@ -1152,6 +1340,8 @@ class MockRemoteHost:
     def stop(self) -> None:
         self._server.shutdown()
         self._server.server_close()
+        with self.state.lock:
+            self.state._clear_manual_motion_locked()
         if self._thread is not None:
             self._thread.join(timeout=3.0)
             self._thread = None
@@ -1242,11 +1432,31 @@ class MockRemoteHost:
                 ctype = self.headers.get("Content-Type", "")
                 return ctype.split(";", 1)[0].strip().lower() == "application/json"
 
-            def _read_body(self) -> bytes:
-                length = int(self.headers.get("Content-Length", "0") or "0")
-                if length <= 0:
-                    return b""
-                return self.rfile.read(length)
+            def parse_request(self) -> bool:
+                if not super().parse_request():
+                    return False
+                lengths = self.headers.get_all("Content-Length", [])
+                value = lengths[0] if lengths else "0"
+                if ("Transfer-Encoding" in self.headers or len(lengths) > 1
+                        or not re.fullmatch(r"[0-9]{1,18}", value)
+                        or (self.command == "GET" and int(value) != 0)):
+                    self.close_connection = True
+                    self._send_json(400, {"ok": False, "message": "invalid request body"})
+                    return False
+                return True
+
+            def _read_body(self, max_chars: int = 512 * 1024) -> Optional[bytes]:
+                length = int(self.headers.get("Content-Length", "0"))
+                if length <= max_chars * 3:
+                    raw = self.rfile.read(length)
+                    try:
+                        if len(raw) == length and len(raw.decode("utf-8")) <= max_chars:
+                            return raw
+                    except UnicodeDecodeError:
+                        pass
+                self.close_connection = True
+                self._send_json(400, {"ok": False, "message": "invalid or oversized JSON"})
+                return None
 
             def _serve_asset(self, rel_path: str) -> None:
                 cleaned = rel_path.lstrip("/")
@@ -1370,7 +1580,9 @@ class MockRemoteHost:
                 uri = parsed.path
 
                 if uri == "/api/v1/control":
-                    raw = self._read_body()
+                    raw = self._read_body(4096)
+                    if raw is None:
+                        return
                     grant = host_ref.state.touch_session(self._session_id())
                     if grant is None:
                         self._send_json(401, {"ok": False, "message": "unauthorized"})
@@ -1387,6 +1599,8 @@ class MockRemoteHost:
                         return
                     try:
                         req = json.loads(raw.decode("utf-8"))
+                        if not isinstance(req, dict):
+                            raise ValueError("not an object")
                     except Exception:
                         self._send_json(400, {"ok": False, "message": "invalid control request"})
                         return
@@ -1399,6 +1613,8 @@ class MockRemoteHost:
 
                 if uri == "/api/v1/command":
                     raw = self._read_body()
+                    if raw is None:
+                        return
                     grant = host_ref.state.touch_session(self._session_id())
                     if grant is None:
                         self._send_json(401, {"ok": False, "message": "unauthorized"})
@@ -1426,7 +1642,8 @@ class MockRemoteHost:
                     self._send_json(status, resp, extra_headers=extra)
                     return
 
-                self._read_body()
+                if self._read_body() is None:
+                    return
                 self._send_json(404, {"ok": False, "message": "not found"})
 
         return Handler

@@ -195,9 +195,14 @@ fun RemoteUiState.toObservatorySessionUi(includePreviews: Boolean = true): Obser
             reason = it.reason
         )
     } ?: ObservatoryStackUi()
-    val plateSolve = snap?.plateSolve?.let {
+    val plateSolve = snap?.plateSolve?.takeIf { it.auxiliaryCamera == null || privateAccess }?.let {
         ObservatoryPlateSolveUi(
-            framing = it.framing.takeIf { privateAccess },
+            auxiliaryCamera = it.auxiliaryCamera.takeIf { privateAccess },
+            primaryEstimate = it.primaryEstimate.takeIf { privateAccess },
+            pushSample = it.pushSample.takeIf { privateAccess },
+            framing = it.framing?.takeIf { privateAccess }?.let { frame ->
+                if (it.auxiliaryCamera == null) frame else frame.copy(auxiliary = true, sourceLabel = it.auxiliaryCamera)
+            },
             status = it.status,
             message = it.message,
             raDeg = it.raDeg,
@@ -215,7 +220,9 @@ fun RemoteUiState.toObservatorySessionUi(includePreviews: Boolean = true): Obser
             measuredFocalLengthMm = it.measuredFocalLengthMm,
             imageWidth = it.imageWidth,
             imageHeight = it.imageHeight,
-            hints = it.hints.let { hints ->
+            // These hints prefill the main camera, polar alignment and the live field overlay.
+            // Even legacy payloads placing finder metadata in "hints" must not cross optical paths.
+            hints = if (it.auxiliaryCamera != null) ObservatorySolveHintsUi() else it.hints.let { hints ->
                 ObservatorySolveHintsUi(
                     width = hints.width,
                     height = hints.height,
@@ -583,6 +590,9 @@ internal fun mapMount(snapshot: RemoteSnapshot, state: RemoteUiState): Observato
         siteUsesLocalConfiguration = details.siteUsesLocalConfiguration,
         canReadTime = details.readTime,
         canWriteTime = writable && details.writeTime,
+        canSetMainCenterSettings = authorized && snapshot.supports(MAIN_CENTER_SETTINGS),
+        auxiliary = mount.auxiliary.takeIf { authorized && state.pointingForeground && snapshot.supports(AUXILIARY_POINTING) },
+        auxiliaryProgress = mount.auxiliaryProgress.takeIf { authorized && snapshot.supports(AUXILIARY_POINTING) },
         precisionGotoPhase = mount.precisionGotoPhase.takeIf { authorized },
         precisionGotoMessage = mount.precisionGotoMessage.takeIf { authorized },
         precisionGotoActive = authorized && when (mount.precisionGotoPhase?.uppercase()) {

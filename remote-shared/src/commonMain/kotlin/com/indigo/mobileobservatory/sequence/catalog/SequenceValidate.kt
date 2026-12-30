@@ -3,6 +3,10 @@ package com.indigo.mobileobservatory.sequence.catalog
 import com.indigo.mobileobservatory.sequence.NinaNode
 import com.indigo.mobileobservatory.sequence.NinaValue
 import com.indigo.mobileobservatory.sequence.collectionNodes
+import com.indigo.mobileobservatory.sequence.centerPolicy
+import com.indigo.mobileobservatory.sequence.hasUnreadableTriggerRunner
+import com.indigo.mobileobservatory.sequence.triggerRunnerDisabled
+import com.indigo.mobileobservatory.sequence.triggerRunnerNodes
 import com.indigo.mobileobservatory.sequence.doubleField
 import com.indigo.mobileobservatory.sequence.expressionIsUnsupported
 import com.indigo.mobileobservatory.sequence.expressionNumber
@@ -42,8 +46,7 @@ fun validateSequence(
         listOf("Items", "Conditions", "Triggers").forEach { field ->
             node.collectionNodes(field).forEach { walk(it) }
         }
-        val runner = (node.fields["TriggerRunner"] as? NinaValue.Obj)?.node
-        if (runner != null) walk(runner)
+        node.triggerRunnerNodes().forEach(::walk)
     }
     walk(root)
     return issues
@@ -53,9 +56,26 @@ fun validateSequenceNode(
     node: NinaNode,
     hardware: SequenceHardwareSnapshot = SequenceHardwareSnapshot()
 ): List<SequenceIssue> {
+    if (sequenceNodeDisabled(node)) return emptyList()
+    if (node.hasUnreadableTriggerRunner()) {
+        return listOf(issue(node, "请检查触发器内的指令", "Check the trigger instructions"))
+    }
+    if (node.triggerRunnerDisabled()) return emptyList()
     val spec = SequenceCatalog.specByClass(node.className)
         ?: return listOf(issue(node, "未知序列节点", "Unknown sequence node"))
     val issues = ArrayList<SequenceIssue>()
+    if (node.className == "CenterAfterDriftTrigger" && !hardware.cameraConnected) {
+        issues += issue(node, "测量偏移需要主相机", "Drift measurement requires the main camera")
+    }
+    val centerPolicy = node.centerPolicy()
+    if (centerPolicy == null) {
+        issues += issue(node, "重新选择居中方式", "Select a valid centering method")
+    } else if (centerPolicy.auxiliary) {
+        if (!hardware.guiderConnected) issues += issue(node, "请连接导星相机", "Connect the guide camera")
+        if (centerPolicy.verifyPrimary && !hardware.cameraConnected) {
+            issues += issue(node, "复核需要主相机", "Connect the main camera for verification")
+        }
+    }
     when (spec.level) {
         SupportLevel.Pause -> issues += issue(node, "当前版本暂不可执行", "Not executable in this version yet")
         SupportLevel.Retain -> issues += issue(node, "仅兼容保存，当前版本不可执行", "Preserved for compatibility; not executable in this version")

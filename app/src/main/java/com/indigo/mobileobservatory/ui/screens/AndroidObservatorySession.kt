@@ -755,7 +755,6 @@ internal fun rememberAndroidObservatorySession(
             override fun solarStopManualMove() {
                 solarHold[0]?.let { token ->
                     viewModel.releaseSolarManualMove(token)
-                    viewModel.stopMountManualMove()
                 }
                 solarHold[0] = null
             }

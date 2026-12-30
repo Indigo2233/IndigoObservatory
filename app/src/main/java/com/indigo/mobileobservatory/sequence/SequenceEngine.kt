@@ -287,6 +287,12 @@ class SequenceEngine(
         clockDeadlines.clear()
         indexParents(root)
         seedDisabled(root)
+        root.invalidCenterPolicyNode()?.let { invalid ->
+            status[invalid] = EntityStatus.FAILED
+            currentNodeId = invalid.id
+            publish(SequencePhase.Failed, invalid.className, "sequence_center_invalid")
+            return state
+        }
         runStartedAt = world.nowMillis()
         publish(SequencePhase.Running)
         val areas = root.childItems()
@@ -390,18 +396,19 @@ class SequenceEngine(
                 val next = nextChild(container) ?: break
                 if (!canContinue(container, activeChild = next)) break
                 ran = true
-                fireTriggers(previous, next, TriggerMoment.Before)
-                when (val outcome = runNode(next)) {
+                var outcome = fireTriggers(previous, next, TriggerMoment.Before)
+                if (outcome == Outcome.Continue) outcome = runNode(next)
+                if (outcome == Outcome.Continue) outcome = fireTriggers(next, nextChild(container), TriggerMoment.After)
+                when (outcome) {
                     Outcome.Continue -> Unit
                     Outcome.SkipRest -> {
                         skipCreated(container)
-                        return Outcome.Continue
+                        // A nested runner must stop the enclosing exposure block too.
+                        return if (currentCoroutineContext()[SequenceTriggerTarget] != null) outcome else Outcome.Continue
                     }
                     Outcome.JumpToEnd, Outcome.Abort -> return outcome
                 }
                 previous = next
-                val upcoming = nextChild(container)
-                fireTriggers(next, upcoming, TriggerMoment.After)
             }
             if (!ran) break
             iterations[container] = (iterations[container] ?: 0) + 1
@@ -439,7 +446,9 @@ class SequenceEngine(
                     runParallelItems(items)
                 }
             } catch (exit: ParallelExit) {
-                if (exit.outcome != Outcome.SkipRest) return exit.outcome
+                if (exit.outcome != Outcome.SkipRest || currentCoroutineContext()[SequenceTriggerTarget] != null) {
+                    return exit.outcome
+                }
                 skipCreated(container)
                 return Outcome.Continue
             }
@@ -460,7 +469,22 @@ class SequenceEngine(
     }
 
     private suspend fun runParallelItems(items: List<NinaNode>) = coroutineScope {
-        items.map { item -> async {
+        // A mutex alone allows a queued exposure to win the race before a nested
+        // auxiliary center, or in the gap between an error and a retry prompt.
+        fun containsCenter(node: NinaNode): Boolean {
+            if (sequenceNodeDisabled(node) || node.triggerRunnerDisabled()) return false
+            return when (node.className) {
+                "Center", "CenterAndRotate", "CenterAfterDriftTrigger", "MeridianFlipTrigger" -> true
+                else -> node.childItems().any(::containsCenter) ||
+                    node.collectionNodes("Triggers").any(::containsCenter) || node.triggerRunnerNodes().any(::containsCenter)
+            }
+        }
+        val (centers, others) = items.partition(::containsCenter)
+        for (branch in centers) {
+            val outcome = runNode(branch)
+            if (outcome != Outcome.Continue) throw ParallelExit(outcome)
+        }
+        others.map { item -> async {
             val outcome = runNode(item)
             if (outcome != Outcome.Continue) throw ParallelExit(outcome)
         } }.awaitAll()
@@ -731,20 +755,24 @@ class SequenceEngine(
     private fun enclosingTriggers(anchor: NinaNode): List<NinaNode> {
         val triggers = mutableListOf<NinaNode>()
         var current: NinaNode? = parents[anchor] ?: if (isContainer(anchor)) anchor else null
+        var branch = anchor
         while (current != null) {
             triggers += current.collectionNodes("Triggers").filter {
-                entityStatus(it) != EntityStatus.DISABLED && entityStatus(it) != EntityStatus.SKIPPED
+                // Running a container inside a trigger must not re-enter that trigger.
+                it !== branch && entityStatus(it) != EntityStatus.DISABLED && entityStatus(it) != EntityStatus.SKIPPED &&
+                    !it.triggerRunnerDisabled()
             }
+            branch = current
             current = parents[current]
         }
         return triggers
     }
 
-    private suspend fun fireTriggers(previous: NinaNode?, next: NinaNode?, moment: TriggerMoment) {
+    private suspend fun fireTriggers(previous: NinaNode?, next: NinaNode?, moment: TriggerMoment): Outcome {
         val anchor = if (moment == TriggerMoment.After) previous else next
-        if (anchor == null) return
+        if (anchor == null) return Outcome.Continue
         val triggers = enclosingTriggers(anchor)
-        if (triggers.isEmpty()) return
+        if (triggers.isEmpty()) return Outcome.Continue
 
         fun entries(): List<SequenceTriggerEntry> = triggers.map { trigger ->
             SequenceTriggerEntry(
@@ -767,11 +795,11 @@ class SequenceEngine(
         unsupported.sortedBy { it.first }.forEach { (index, message) ->
             pauseOnUnknown(triggers[index], message)
         }
-        if (moment == TriggerMoment.After) return
+        if (moment == TriggerMoment.After) return Outcome.Continue
 
         val signals by lazy(LazyThreadSafetyMode.NONE) { liveSignals(anchor) }
         val plan = SequenceRustPolicy.triggerPlan(moment, next, signals, settings, entries())
-        if (plan.due.isEmpty()) return
+        if (plan.due.isEmpty()) return Outcome.Continue
         val activeDso = targetContainer(anchor) ?: currentCoroutineContext()[SequenceTriggerTarget]?.dso
         val activeCoordinates by lazy(LazyThreadSafetyMode.NONE) { validatedDsoCoordinates(activeDso) }
         for (index in plan.due) {
@@ -794,7 +822,10 @@ class SequenceEngine(
                 }
                 for (item in items) {
                     val outcome = withContext(SequenceTriggerTarget(activeDso)) {
-                        if (runnerItems.isNotEmpty()) runNode(item) else {
+                        if (runnerItems.isNotEmpty()) {
+                            resetTree(item)
+                            runNode(item)
+                        } else {
                             parents[anchor]?.let { parents[item] = it }
                             try {
                                 runNode(item)
@@ -804,10 +835,7 @@ class SequenceEngine(
                             }
                         }
                     }
-                    when (outcome) {
-                        Outcome.Continue -> Unit
-                        Outcome.JumpToEnd, Outcome.Abort, Outcome.SkipRest -> return
-                    }
+                    if (outcome != Outcome.Continue) return outcome
                     if (trigger.className == "MeridianFlipTrigger" && item.className == "StopGuiding") {
                         waitMeridianWindow(anchor)
                     }
@@ -818,10 +846,8 @@ class SequenceEngine(
                         delay(1_000)
                     }
                 }
-            } catch (stopped: SequenceStopped) {
-                throw stopped
-            } catch (skipEnd: SequenceSkipToEnd) {
-                throw skipEnd
+            } catch (_: SequenceConditionExpired) {
+                return Outcome.SkipRest
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (missing: AltitudeUnavailable) {
@@ -830,8 +856,11 @@ class SequenceEngine(
                 throw storage
             } catch (failure: Exception) {
                 lastError = "${trigger.className}: ${failure.message ?: failure.javaClass.simpleName}"
+                status[trigger] = EntityStatus.FAILED
+                return Outcome.Abort
             }
         }
+        return Outcome.Continue
     }
 
     private suspend fun waitMeridianWindow(anchor: NinaNode) {
@@ -846,24 +875,33 @@ class SequenceEngine(
     private suspend fun driftExceeded(trigger: NinaNode, target: Pair<Double, Double>): Boolean {
         val limit = expressionNumber(trigger, "DistanceArcMinutes") ?: 10.0
         control.instructionStarted(trigger)
-        val solved = try {
-            control.checkpoint()
-            if (control.consumeSkip(trigger)) return false
-            monitored(trigger) { port.measurePointing(trigger) } ?: throw DeviceUnavailable("Plate solve unavailable")
-        } catch (_: SequenceInstructionSkipped) {
-            return false
-        } catch (_: SequenceConditionExpired) {
-            return false
+        try {
+            while (true) {
+                control.checkpoint()
+                if (control.consumeSkip(trigger)) return false
+                try {
+                    val solved = monitored(trigger) { port.measurePointing(trigger) }
+                        ?: throw DeviceUnavailable("Plate solve unavailable")
+                    if (solved.first !in 0.0..24.0 || solved.second !in -90.0..90.0) {
+                        throw DeviceUnavailable("Plate solve returned invalid coordinates")
+                    }
+                    return SequenceRustPolicy.compareOrdered(
+                        equatorialSeparationArcmin(solved.first, solved.second, target.first, target.second),
+                        limit,
+                        4
+                    )
+                } catch (_: SequenceInstructionSkipped) {
+                    return false
+                } catch (unavailable: DeviceUnavailable) {
+                    // Resume remeasures this interval. Only explicit skip waives this check.
+                    val skipped = awaitUser(trigger, unavailable.message)
+                    publish(SequencePhase.Running, trigger.className)
+                    if (skipped) return false
+                }
+            }
         } finally {
             control.instructionFinished(trigger)
         }
-        if (solved.first !in 0.0..24.0 || solved.second !in -90.0..90.0)
-            throw DeviceUnavailable("Plate solve returned invalid coordinates")
-        return SequenceRustPolicy.compareOrdered(
-            equatorialSeparationArcmin(solved.first, solved.second, target.first, target.second),
-            limit,
-            4
-        )
     }
 
     private fun inheritedTarget(node: NinaNode): Pair<Double, Double>? = validatedDsoCoordinates(targetContainer(node))
@@ -924,7 +962,7 @@ class SequenceEngine(
                 parents[child] = node
                 link(child)
             }
-            (node.fields["TriggerRunner"] as? NinaValue.Obj)?.node?.let { runner ->
+            node.triggerRunnerNodes().forEach { runner ->
                 parents[runner] = node
                 link(runner)
             }

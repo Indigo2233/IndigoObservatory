@@ -20,6 +20,45 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class MountMotionRunnerTest {
+    @Test fun briefMoveBetweenVerificationChecksInvalidatesTheExposure() = runTest {
+        var invalidations = 0
+        val runner = MountMotionRunner(this, onAdmitted = { invalidations++ }) {}
+        val snapshot = runner.generation
+        assertTrue(runner.idleSince(snapshot))
+        val hold = MountMotionState(MountMotionType.MANUAL, manualDirection = MountDirection.EAST)
+        assertTrue(runner.start(hold) { assertEquals(1, invalidations) })
+        assertEquals(1, invalidations)
+        val next = runner.generation
+        assertFalse(runner.idleSince(next))
+        assertFalse(runner.start(hold) {})
+        assertEquals(1, invalidations)
+        advanceUntilIdle()
+        assertFalse(runner.state.value.isActive)
+        assertFalse(runner.idleSince(snapshot))
+        assertTrue(runner.idleSince(next))
+    }
+
+    @Test fun failedSlewKeepsItsCameraAndStopUntilAbortAndCleanupBothFinish() = runTest {
+        val abort = CompletableDeferred<Unit>()
+        val cleanup = CompletableDeferred<Unit>()
+        val events = mutableListOf<String>()
+        val runner = MountMotionRunner(this) { events += "abort"; abort.await() }
+        val state = MountMotionState(MountMotionType.GOTO, holdStop = true, ownerToken = "aux")
+        assertTrue(runner.start(state, onCleanup = { events += "release"; cleanup.await() }) { error("camera changed") })
+        runCurrent()
+        assertEquals(listOf("abort"), events)
+        assertTrue(runner.state.value.showsGlobalStop)
+        assertFalse(runner.start(state) {})
+        abort.complete(Unit)
+        runCurrent()
+        assertEquals(listOf("abort", "release"), events)
+        assertFalse(runner.start(state) {})
+        cleanup.complete(Unit)
+        advanceUntilIdle()
+        assertTrue(runner.start(state) {})
+        advanceUntilIdle()
+    }
+
     @Test fun lateSolarArrowReleaseCannotStopANewerHoldInTheSameDirection() = runTest {
         var aborts = 0
         val runner = MountMotionRunner(this) { aborts++ }

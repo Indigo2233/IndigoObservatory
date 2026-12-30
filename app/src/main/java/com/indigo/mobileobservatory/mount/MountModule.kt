@@ -11,7 +11,12 @@ import android.hardware.usb.UsbManager
 import android.os.Build
 import androidx.core.content.ContextCompat
 import com.indigo.mobileobservatory.R
+import com.indigo.mobileobservatory.pointing.AuxiliaryCenteringDecision
+import com.indigo.mobileobservatory.pointing.ObservationStamp
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -29,7 +34,8 @@ import com.indigo.mobileobservatory.util.FileLogger
 /** Owns mount state, transport lifecycle, permissions, and mutually exclusive motion. */
 class MountModule(
     private val application: Application,
-    private val scope: CoroutineScope
+    private val scope: CoroutineScope,
+    invalidateDirections: () -> Unit = {}
 ) {
     internal companion object {
         const val ACTION_MOUNT_USB_PERMISSION = "com.indigo.mobileobservatory.MOUNT_USB_PERMISSION"
@@ -74,11 +80,30 @@ class MountModule(
             MountAccessMode.valueOf(prefs.getString("mount_access_mode", MountAccessMode.READ_WRITE.name) ?: MountAccessMode.READ_WRITE.name)
         }.getOrDefault(MountAccessMode.READ_WRITE))
     }
-    private val motionRunner = MountMotionRunner(scope) {
-        controller.abortMotion()
+    internal fun stopUnconfirmed() = controller.stopUnconfirmed()
+    internal fun markStopUnconfirmed(connection: Long = modelRevision.value.connection) {
+        controller.markStopUnconfirmed(connection)
+        if (!stopUnconfirmed()) return
+        val warning = application.getString(R.string.aux_center_stop_unknown)
+        _statusMessage.value = warning
+        _mountMoveStatus.value = warning
+        if (_precisionGotoProgress.value.auxiliary != null && motionState.value.isActive) {
+            _precisionGotoProgress.value = _precisionGotoProgress.value.copy(
+                phase = PrecisionGotoPhase.FAILED, message = warning)
+        }
+    }
+    private val motionRunner = MountMotionRunner(scope, onAdmitted = invalidateDirections) {
+        val connection = modelRevision.value.connection
+        try { controller.abortMotion() }
+        catch (failure: Exception) {
+            markStopUnconfirmed(connection)
+            throw failure
+        }
         refreshMountTracking()
     }
     val motionState: StateFlow<MountMotionState> = motionRunner.state
+    internal val motionGeneration get() = motionRunner.generation
+    internal fun idleSince(generation: Long) = motionRunner.idleSince(generation)
 
     private val _statusMessage = MutableStateFlow("")
     val statusMessage: StateFlow<String> = _statusMessage.asStateFlow()
@@ -283,6 +308,8 @@ class MountModule(
                 _mountSite.value = site
                 _statusMessage.value = "Application site configuration updated; no location command sent to the mount."
                 refreshMountCoordinatesAfterCommand()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (error: Throwable) { _statusMessage.value = "Application site configuration failed: ${error.message}" }
         }
     }
@@ -377,9 +404,9 @@ class MountModule(
                     port,
                     protocol = _mountProtocol.value
                 )
-                runCatching { controller.setMoveRate(_mountSlewRate.value) }
+                mountAttempt { controller.setMoveRate(_mountSlewRate.value) }
                 _mountCoordinates.value = coordinates
-                runCatching { controller.readSite() }
+                mountAttempt { controller.readSite() }
                     .onSuccess { _mountSite.value = it }
                 val timeWarning = initializeMountTime()
                 refreshMountTracking()
@@ -395,6 +422,7 @@ class MountModule(
                 _mountTime.value = null
                 _mountDetectedInfo.value = ""
                 FileLogger.e(TAG, "connectTcp failed", e)
+                if (e is CancellationException) throw e
                 _mountConnectionState.value = MountConnectionState.Error(e.message ?: "Mount connection failed")
                 _statusMessage.value = "Mount error: ${e.message}"
             } finally {
@@ -482,9 +510,9 @@ class MountModule(
                     mode
                 )
                 _activeUsbMountDeviceId.value = selected.deviceId
-                runCatching { controller.setMoveRate(_mountSlewRate.value) }
+                mountAttempt { controller.setMoveRate(_mountSlewRate.value) }
                 _mountCoordinates.value = coordinates
-                runCatching { controller.readSite() }
+                mountAttempt { controller.readSite() }
                     .onSuccess { _mountSite.value = it }
                 val timeWarning = initializeMountTime()
                 refreshMountTracking()
@@ -501,6 +529,7 @@ class MountModule(
                 _mountSite.value = null
                 _mountTime.value = null
                 _mountDetectedInfo.value = ""
+                if (e is CancellationException) throw e
                 _mountConnectionState.value = MountConnectionState.Error(e.message ?: "Mount USB connection failed")
                 _statusMessage.value = "Mount USB error: ${e.message}"
             } finally {
@@ -551,9 +580,9 @@ class MountModule(
                     }
                 }
                 if (generation != mountConnectionGeneration) return@launch
-                runCatching { controller.setMoveRate(_mountSlewRate.value) }
+                mountAttempt { controller.setMoveRate(_mountSlewRate.value) }
                 _mountCoordinates.value = coordinates
-                runCatching { controller.readSite() }
+                mountAttempt { controller.readSite() }
                     .onSuccess { _mountSite.value = it }
                 val timeWarning = initializeMountTime()
                 refreshMountTracking()
@@ -623,9 +652,9 @@ class MountModule(
                     mode = _skyWatcherMountMode.value
                 )
                 _mountProtocol.value = MountProtocolType.SKYWATCHER
-                runCatching { controller.setMoveRate(_mountSlewRate.value) }
+                mountAttempt { controller.setMoveRate(_mountSlewRate.value) }
                 _mountCoordinates.value = coordinates
-                runCatching { controller.readSite() }
+                mountAttempt { controller.readSite() }
                     .onSuccess { _mountSite.value = it }
                 val timeWarning = initializeMountTime()
                 refreshMountTracking()
@@ -635,6 +664,7 @@ class MountModule(
                 _statusMessage.value =
                     "Sky-Watcher connected: ${coordinates.formatRa()} ${coordinates.formatDec()}" + timeWarning
             } catch (e: Throwable) {
+                if (e is CancellationException) throw e
                 FileLogger.e(TAG, "connectSynScan failed", e)
                 controller.disconnect()
                 _mountCoordinates.value = null
@@ -737,6 +767,7 @@ class MountModule(
                 _mountConnectionState.value = MountConnectionState.Connected
                 _statusMessage.value = "Mount site: ${site.format()}"
             } catch (e: Throwable) {
+                if (e is CancellationException) throw e
                 _mountConnectionState.value = MountConnectionState.Error(e.message ?: "Mount site read failed")
                 _statusMessage.value = "Mount site error: ${e.message}"
             } finally {
@@ -756,6 +787,7 @@ class MountModule(
                 _mountConnectionState.value = MountConnectionState.Connected
                 _statusMessage.value = "Mount site updated: ${site.format()}"
             } catch (e: Throwable) {
+                if (e is CancellationException) throw e
                 _mountConnectionState.value = MountConnectionState.Error(e.message ?: "Mount site sync failed")
                 _statusMessage.value = "Mount site error: ${e.message}"
             } finally {
@@ -774,6 +806,7 @@ class MountModule(
                 _mountConnectionState.value = MountConnectionState.Connected
                 _statusMessage.value = "Mount time updated: ${time.epochMillis}"
             } catch (e: Throwable) {
+                if (e is CancellationException) throw e
                 _mountConnectionState.value = MountConnectionState.Error(
                     e.message ?: "Mount time read failed"
                 )
@@ -795,6 +828,7 @@ class MountModule(
                 _mountConnectionState.value = MountConnectionState.Connected
                 _statusMessage.value = "Mount time updated from phone"
             } catch (e: Throwable) {
+                if (e is CancellationException) throw e
                 _mountConnectionState.value = MountConnectionState.Error(
                     e.message ?: "Mount time sync failed"
                 )
@@ -874,12 +908,23 @@ class MountModule(
             _statusMessage.value = application.getString(R.string.mount_sync_unsupported)
             return
         }
+        if (motionState.value.isActive) {
+            _statusMessage.value = application.getString(R.string.mount_sync_failed)
+            return
+        }
         val target = MountCoordinates(raHours = raHours, decDeg = decDeg)
+        val generation = motionRunner.generation
+        val connection = modelRevision.value.connection
         scope.launch {
+            if (!motionRunner.idleSince(generation) || connection != modelRevision.value.connection ||
+                controller.accessMode.value != MountAccessMode.READ_WRITE || stopUnconfirmed()) {
+                _statusMessage.value = application.getString(R.string.mount_sync_failed)
+                return@launch
+            }
             _mountBusy.value = true
             try {
                 controller.syncTo(target)
-                val coordinates = runCatching { controller.readCoordinates() }.getOrNull()
+                val coordinates = mountAttempt { controller.readCoordinates() }.getOrNull()
                 if (coordinates != null) {
                     _mountCoordinates.value = coordinates
                 }
@@ -891,6 +936,7 @@ class MountModule(
                     target.formatDec()
                 )
             } catch (e: Throwable) {
+                if (e is CancellationException) throw e
                 val detail = e.message ?: application.getString(R.string.mount_sync_failed)
                 _mountConnectionState.value = MountConnectionState.Error(detail)
                 _statusMessage.value = application.getString(R.string.mount_sync_error, detail)
@@ -1118,8 +1164,29 @@ class MountModule(
         fieldRequest: FieldMountRequest? = null,
         checkFieldOptics: () -> Unit = {},
         fieldExposureMidpoint: () -> Long? = { null },
+        originalTarget: FailedMainPointing? = null,
         captureAndSolve: suspend (hint: MountCoordinates?) -> MountCoordinates
+    ): Boolean = runPrecisionGoto(name, raHours, decDeg, maxIterations, toleranceArcmin, ownerToken,
+        onFinished, fieldRequest, checkFieldOptics, fieldExposureMidpoint, captureAndSolve, null, originalTarget)
+
+    internal fun startAuxiliaryCenter(session: AuxiliaryCenterSession): Boolean {
+        val task = session.task
+        val target = session.targetAt(System.currentTimeMillis())
+        return runPrecisionGoto(task.name, target.raHours, target.decDeg, PrecisionGotoMath.MAX_ITERATIONS,
+            task.toleranceArcmin ?: PrecisionGotoMath.TOLERANCE_ARCMIN, task.id, session.release,
+            session.request, {}, { null }, null, session)
+    }
+
+    /** The shared runner owns settling, STOP and retries. Only direct captures can reach syncMeasured. */
+    private fun runPrecisionGoto(
+        name: String, raHours: Double, decDeg: Double, maxIterations: Int, toleranceArcmin: Double,
+        ownerToken: String?, onFinished: suspend () -> Unit, fieldRequest: FieldMountRequest?,
+        checkFieldOptics: () -> Unit, fieldExposureMidpoint: () -> Long?,
+        captureAndSolve: (suspend (MountCoordinates?) -> MountCoordinates)?,
+        auxiliary: AuxiliaryCenterSession?, originalTarget: FailedMainPointing? = null
     ): Boolean {
+        require((auxiliary == null) == (captureAndSolve != null))
+        require(auxiliary == null || fieldRequest == auxiliary.request && fieldRequest.action == FieldMountAction.OFFSET_CENTER)
         if (!controller.isConnected) {
             return rejectPrecisionGoto(name, "Connect the mount before precision GOTO")
         }
@@ -1147,12 +1214,14 @@ class MountModule(
         } catch (error: IllegalStateException) {
             return rejectPrecisionGoto(name, error.message.orEmpty())
         }
-        fun writeSync() = when (fieldRequest?.action) {
+        fun writeSync() = auxiliary == null && when (fieldRequest?.action) {
             null -> controller.supportsSync
             FieldMountAction.SYNC_CENTER -> true
             else -> false
         }
         suspend fun syncMeasured(solved: MountCoordinates) {
+            check(writeSync())
+            currentCoroutineContext().ensureActive()
             validateFieldAction()
             val before = modelRevision.value
             controller.syncTo(solved)
@@ -1165,7 +1234,17 @@ class MountModule(
             refreshMountCoordinatesAfterCommand()
         }
         val stopArcmin = PrecisionGotoMath.clampToleranceArcmin(toleranceArcmin)
+        var finishAuxiliary: (() -> Unit)? = null
+        var measuringMain = false
         val started = motionRunner.start(
+            onCleanup = {
+                if (auxiliary != null) {
+                    try {
+                        onFinished()
+                        if (!motionState.value.isStopping) finishAuxiliary?.invoke()
+                    } finally { _mountBusy.value = false }
+                }
+            },
             state = MountMotionState(
                 type = MountMotionType.GOTO,
                 label = "Precision GOTO $name",
@@ -1173,8 +1252,9 @@ class MountModule(
                 ownerToken = ownerToken
             ),
             onError = { error ->
-                val message = error.message ?: "Precision GOTO failed"
-                if ((ownerToken == null && fieldRequest == null) || !controller.isConnected) {
+                val message = if (stopUnconfirmed()) application.getString(R.string.aux_center_stop_unknown)
+                    else error.message ?: "Precision GOTO failed"
+                if (!controller.isConnected || (ownerToken == null && fieldRequest == null && !measuringMain)) {
                     _mountConnectionState.value = MountConnectionState.Error(message)
                 }
                 _mountMoveStatus.value = message
@@ -1184,28 +1264,79 @@ class MountModule(
                     phase = PrecisionGotoPhase.FAILED,
                     targetName = name,
                     maxIterations = maxIterations,
-                    message = message
+                    message = message,
+                    ownerToken = ownerToken,
+                    failedMain = originalTarget.takeIf { measuringMain && !stopUnconfirmed() &&
+                        ownerToken == null && fieldRequest == null && controller.isConnected },
+                    auxiliary = auxiliary?.task,
+                    errorArcmin = auxiliary?.result?.residualArcmin,
+                    uncertaintyArcmin = auxiliary?.result?.uncertaintyArcmin
                 )
             }
         ) {
             _mountBusy.value = true
             var command = target
+            fun now() = ObservationStamp(System.currentTimeMillis(), android.os.SystemClock.elapsedRealtime(), 0, 0)
+            val taskClock = now()
+            val changed = application.getString(R.string.wfp_configuration_changed)
+            val stale = application.getString(R.string.wfa_push_fresh_required)
+            suspend fun checkOwner() {
+                currentCoroutineContext().ensureActive()
+                validateFieldAction()
+                if (auxiliary != null) {
+                    check(motionState.value.ownerToken == ownerToken && !motionState.value.isStopping) { changed }
+                    auxiliary.validate()
+                    check(taskClock.compatibleClock(now())) { stale }
+                }
+            }
+            suspend fun assess(session: AuxiliaryCenterSession, preflight: Boolean) {
+                checkOwner()
+                val tracking = refreshMountTracking()
+                checkOwner()
+                val sample = session.acquire(tracking, changed) { refreshMountTracking() }
+                val readback = controller.readCoordinates()
+                checkOwner()
+                check(refreshMountTracking() == tracking) { changed }
+                checkOwner()
+                check(sample.freshAt(now())) { stale }
+                val assessment = try {
+                    session.assess(readback, System.currentTimeMillis(), preflight, android.os.SystemClock.elapsedRealtime())
+                } catch (invalid: IllegalArgumentException) {
+                    throw IllegalStateException(application.getString(R.string.wfa_retry_stable), invalid)
+                }
+                when (assessment.decision) {
+                    AuxiliaryCenteringDecision.UNSAFE -> error(application.getString(R.string.aux_center_unsafe))
+                    AuxiliaryCenteringDecision.DIVERGED -> error(application.getString(R.string.aux_center_diverged))
+                    AuxiliaryCenteringDecision.INSUFFICIENT ->
+                        error(application.getString(R.string.aux_center_uncertain, assessment.uncertaintyArcmin))
+                    else -> Unit
+                }
+            }
             try {
-                if (fieldRequest != null && android.os.SystemClock.elapsedRealtime() > fieldRequest.referenceValidUntilElapsedMs) {
+                if (auxiliary != null) {
+                    publishPrecisionProgress(PrecisionGotoPhase.CAPTURING, name, 0, maxIterations,
+                        message = application.getString(if (auxiliary.task.handoff) R.string.aux_center_pause
+                            else R.string.field_mount_rechecking), auxiliary = auxiliary)
+                    auxiliary.prepare()
+                    assess(auxiliary, preflight = true)
+                } else if (fieldRequest != null && android.os.SystemClock.elapsedRealtime() > fieldRequest.referenceValidUntilElapsedMs) {
                     validateFieldAction()
                     publishPrecisionProgress(PrecisionGotoPhase.SOLVING, name, 0, maxIterations,
                         message = application.getString(R.string.field_mount_rechecking))
-                    captureAndSolve(controller.readCoordinates())
+                    checkNotNull(captureAndSolve)(controller.readCoordinates())
                     validateFieldAction()
                 }
                 for (iteration in 1..maxIterations) {
-                    if (movingTarget != null) {
+                    if (auxiliary != null) {
+                        if (iteration == 1) command = auxiliary.targetAt(System.currentTimeMillis())
+                    } else if (movingTarget != null) {
                         val atSlew = movingTarget.at(System.currentTimeMillis())
                         // Carry the last measured pointing offset forward while the target itself moves.
                         command = PrecisionGotoMath.correctiveCommand(command, atSlew, target)
                         target = atSlew
                     }
                     publishPrecisionProgress(
+                        auxiliary = auxiliary,
                         phase = PrecisionGotoPhase.SLEWING,
                         name = name,
                         iteration = iteration,
@@ -1213,11 +1344,15 @@ class MountModule(
                         message = application.getString(R.string.precision_goto_slewing,
                             application.getString(R.string.precision_goto_pass, iteration, maxIterations))
                     )
-                    validateFieldAction()
+                    checkOwner()
+                    if (auxiliary != null) check(auxiliary.last?.freshAt(now()) == true) { stale }
+                    currentCoroutineContext().ensureActive()
+                    auxiliary?.beforeSlew?.invoke()
                     controller.slewTo(command)
                     awaitGotoTarget(name, command)
 
                     publishPrecisionProgress(
+                        auxiliary = auxiliary,
                         phase = PrecisionGotoPhase.SETTLING,
                         name = name,
                         iteration = iteration,
@@ -1228,8 +1363,10 @@ class MountModule(
                         controller.readCoordinates().also { _mountCoordinates.value = it }
                     })
 
-                    val hint = runCatching { controller.readCoordinates() }.getOrNull()
+                    checkOwner()
+                    val hint = if (auxiliary != null) null else mountAttempt { controller.readCoordinates() }.getOrNull()
                     publishPrecisionProgress(
+                        auxiliary = auxiliary,
                         phase = PrecisionGotoPhase.CAPTURING,
                         name = name,
                         iteration = iteration,
@@ -1237,18 +1374,53 @@ class MountModule(
                         message = application.getString(R.string.solve_capturing_task)
                     )
                     publishPrecisionProgress(
+                        auxiliary = auxiliary,
                         phase = PrecisionGotoPhase.SOLVING,
                         name = name,
                         iteration = iteration,
                         maxIterations = maxIterations,
                         message = application.getString(R.string.solve_solving_task)
                     )
-                    val solved = captureAndSolve(hint)
+                    if (auxiliary != null) {
+                        assess(auxiliary, preflight = false)
+                        val result = checkNotNull(auxiliary.result)
+                        val axis = checkNotNull(auxiliary.last).axis
+                        if (result.decision == AuxiliaryCenteringDecision.SUCCESS) {
+                            val reached = application.getString(if (auxiliary.task.toleranceArcmin == null)
+                                R.string.aux_center_in_view else R.string.aux_center_precise,
+                                result.residualArcmin, result.uncertaintyArcmin)
+                            val restored = if (auxiliary.task.handoff) {
+                                publishPrecisionProgress(PrecisionGotoPhase.SETTLING, name, iteration, maxIterations,
+                                    result.residualArcmin, axis, application.getString(R.string.aux_center_relock), auxiliary)
+                                checkOwner()
+                                auxiliary.restoreGuiding()
+                            } else true
+                            currentCoroutineContext().ensureActive()
+                            validateFieldAction()
+                            finishAuxiliary = {
+                                val locked = !auxiliary.task.handoff || (restored && auxiliary.guideRestored())
+                                publishPrecisionProgress(PrecisionGotoPhase.SUCCEEDED, name, iteration, maxIterations,
+                                    result.residualArcmin, axis, if (locked) reached else
+                                        application.getString(R.string.aux_center_lost_guide, reached), auxiliary,
+                                    guideRestored = locked.takeIf { auxiliary.task.handoff })
+                            }
+                            return@start
+                        }
+                        check(iteration < maxIterations) { application.getString(R.string.aux_center_limit) }
+                        command = checkNotNull(result.command)
+                        publishPrecisionProgress(PrecisionGotoPhase.CORRECTING, name, iteration, maxIterations,
+                            result.residualArcmin, axis, application.getString(R.string.precision_goto_correcting), auxiliary)
+                        continue
+                    }
+                    measuringMain = true
+                    val solved = checkNotNull(captureAndSolve)(hint)
+                    measuringMain = false
                     target = exposureTarget()
                     validateFieldAction()
                     val errorDeg = PrecisionGotoMath.angularSeparationDeg(target, solved)
                     val errorArcmin = PrecisionGotoMath.degreesToArcmin(errorDeg)
                     publishPrecisionProgress(
+                        auxiliary = auxiliary,
                         phase = PrecisionGotoPhase.SOLVING,
                         name = name,
                         iteration = iteration,
@@ -1281,7 +1453,9 @@ class MountModule(
                             publishPrecisionProgress(phase = PrecisionGotoPhase.SOLVING, name = name,
                                 iteration = iteration, maxIterations = maxIterations,
                                 message = application.getString(R.string.precision_goto_verifying))
+                            measuringMain = true
                             verifiedSolved = captureAndSolve(target)
+                            measuringMain = false
                             target = exposureTarget()
                             validateFieldAction()
                             verifiedErrorArcmin = PrecisionGotoMath.angularSeparationDeg(target, verifiedSolved) * 60.0
@@ -1333,9 +1507,20 @@ class MountModule(
                         )
                     }
                 }
+            } catch (timeout: TimeoutCancellationException) {
+                currentCoroutineContext().ensureActive()
+                throw IllegalStateException(application.getString(R.string.wfa_retry_stable), timeout)
+            } catch (cancelled: CancellationException) {
+                if (auxiliary != null && _precisionGotoProgress.value.auxiliary == auxiliary.task) {
+                    _precisionGotoProgress.value = _precisionGotoProgress.value.copy(phase = PrecisionGotoPhase.CANCELLED,
+                        message = application.getString(R.string.precision_goto_cancelled))
+                }
+                throw cancelled
             } finally {
-                _mountBusy.value = false
-                withContext(kotlinx.coroutines.NonCancellable) { onFinished() }
+                if (auxiliary == null) {
+                    try { withContext(kotlinx.coroutines.NonCancellable) { onFinished() } }
+                    finally { _mountBusy.value = false }
+                }
             }
         }
         if (!started) {
@@ -1345,9 +1530,11 @@ class MountModule(
     }
 
     internal suspend fun stopOwnedPrecisionGoto(ownerToken: String) {
-        if (motionRunner.stop(ownerToken) && _precisionGotoProgress.value.isActive) {
-            _precisionGotoProgress.value = _precisionGotoProgress.value.copy(
-                phase = PrecisionGotoPhase.CANCELLED, message = application.getString(R.string.precision_goto_cancelled))
+        if (!motionRunner.stop(ownerToken)) return
+        val progress = _precisionGotoProgress.value
+        if (progress.ownerToken == ownerToken && progress.isActive) {
+            _precisionGotoProgress.compareAndSet(progress, progress.copy(
+                phase = PrecisionGotoPhase.CANCELLED, message = application.getString(R.string.precision_goto_cancelled)))
         }
     }
 
@@ -1358,9 +1545,16 @@ class MountModule(
         maxIterations: Int,
         errorArcmin: Double? = null,
         solved: MountCoordinates? = null,
-        message: String
+        message: String,
+        auxiliary: AuxiliaryCenterSession? = null,
+        guideRestored: Boolean? = null
     ) {
         _precisionGotoProgress.value = PrecisionGotoProgress(
+            ownerToken = motionState.value.ownerToken,
+            guideRestored = guideRestored,
+            motionGeneration = motionRunner.generation,
+            auxiliary = auxiliary?.task,
+            uncertaintyArcmin = auxiliary?.result?.uncertaintyArcmin,
             phase = phase,
             targetName = name,
             iteration = iteration,
@@ -1488,9 +1682,14 @@ class MountModule(
             }
             val stopped = motionRunner.stop()
             if (!stopped && controller.isConnected) {
-                runCatching { controller.abortMotion() }
+                val connection = modelRevision.value.connection
+                runCatching { controller.abortMotion() }.onFailure { markStopUnconfirmed(connection) }
             }
             _mountBusy.value = false
+            if (stopUnconfirmed()) {
+                markStopUnconfirmed()
+                return@launch
+            }
             if (_precisionGotoProgress.value.isActive) {
                 _precisionGotoProgress.value = _precisionGotoProgress.value.copy(
                     phase = PrecisionGotoPhase.CANCELLED, message = application.getString(R.string.precision_goto_cancelled))
@@ -1501,7 +1700,7 @@ class MountModule(
             refreshMountTracking()
         }
     }
-    fun startMountManualMove(direction: MountDirection, ownerToken: String? = null) {
+    fun startMountManualMove(direction: MountDirection, ownerToken: String) {
         if (!controller.isConnected) return
         val started = motionRunner.start(
             state = MountMotionState(
@@ -1529,13 +1728,6 @@ class MountModule(
         }
     }
 
-    fun stopMountManualMove(direction: MountDirection? = null) {
-        val motion = motionState.value
-        if (motion.ownerToken == null && motion.permitsManualRelease(direction)) {
-            stopMountMotion()
-        }
-    }
-
     internal fun releaseManualHold(ownerToken: String) {
         scope.launch {
             if (motionRunner.stop(ownerToken) && !motionState.value.isActive) {
@@ -1558,7 +1750,7 @@ class MountModule(
             while (controller.isConnected) {
                 if (!captureOwnsMountSettings) {
                     refreshMountCoordinatesAfterCommand()
-                    runCatching { controller.refreshTracking() }
+                    mountAttempt { controller.refreshTracking() }
                     if (trackingPoll++ % 4 == 0 && !motionState.value.isActive) refreshMountTracking()
                 }
                 kotlinx.coroutines.delay(500)
@@ -1587,6 +1779,7 @@ class MountModule(
                 _mountMoveStatus.value = "Rate ${rate.label}"
                 _statusMessage.value = _mountMoveStatus.value
             } catch (e: Throwable) {
+                if (e is CancellationException) throw e
                 _mountConnectionState.value = MountConnectionState.Error(e.message ?: "Mount rate failed")
                 _statusMessage.value = "Mount rate error: ${e.message}"
             }
@@ -1616,6 +1809,7 @@ class MountModule(
                 _statusMessage.value = _mountMoveStatus.value
                 refreshMountCoordinatesAfterCommand()
             } catch (e: Throwable) {
+                if (e is CancellationException) throw e
                 _mountConnectionState.value = MountConnectionState.Error(e.message ?: "Mount tracking failed")
                 _statusMessage.value = "Mount tracking error: ${e.message}"
             } finally {
@@ -1764,6 +1958,7 @@ class MountModule(
                 _statusMessage.value = _mountMoveStatus.value
                 refreshMountCoordinatesAfterCommand()
             } catch (e: Throwable) {
+                if (e is CancellationException) throw e
                 _mountConnectionState.value = MountConnectionState.Error(e.message ?: "Mount home reset failed")
                 _statusMessage.value = "Mount home reset error: ${e.message}"
             } finally {
@@ -1775,8 +1970,16 @@ class MountModule(
     private fun raDistanceDeg(a: Double, b: Double): Double =
         PrecisionGotoMath.raDistanceDeg(a, b)
 
+    private inline fun <T> mountAttempt(block: () -> T): Result<T> = try {
+        Result.success(block())
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (failure: Exception) {
+        Result.failure(failure)
+    }
+
     private suspend fun refreshMountCoordinatesAfterCommand() {
-        runCatching { controller.readCoordinates() }
+        mountAttempt { controller.readCoordinates() }
             .onSuccess {
                 _mountCoordinates.value = it
                 _mountConnectionState.value = MountConnectionState.Connected
@@ -1794,6 +1997,7 @@ class MountModule(
                 _mountConnectionState.value = MountConnectionState.Connected
                 _statusMessage.value = "Mount: ${coordinates.formatRa()} ${coordinates.formatDec()}"
             } catch (e: Throwable) {
+                if (e is CancellationException) throw e
                 _mountConnectionState.value = MountConnectionState.Error(e.message ?: "Mount read failed")
                 _statusMessage.value = "Mount error: ${e.message}"
             } finally {

@@ -23,6 +23,18 @@ import org.junit.rules.TemporaryFolder
 class SequenceInterruptedRunTest {
     @get:Rule val temporary = TemporaryFolder()
 
+    @Test fun recoveryNeverReplacesAnUnreadableCenterWithPrimary() = runBlocking {
+        val directory = temporary.newFolder("invalid-policy")
+        ExposureDispatchLedger(directory).create()
+        val policy = SequenceCenterPolicy(SequenceCenterPath.AUX_ONLY, 4)
+        val root = SimpleSequenceDraft("M42", 5.5, -5.0, listOf(SimpleExposureRow(null, 5.0, 10, 0, 3)),
+            centerBefore = true, centerPolicy = policy).toNinaSequence()
+        fun recover() = ExposureDispatchLedger.recover(directory, root, emptyList(), 0)
+        assertEquals(policy, recover()?.draft?.centerPolicy)
+        root.find("Center").single().fields[SequenceCenterPolicy.FIELD] = NinaValue.Null
+        assertNull(recover())
+    }
+
     @Test fun reviewSubtractsSavedAndUncertainExposuresWithoutReplayingEquipment() = runBlocking {
         val virtual = VirtualSequenceHardware()
         val issuedSecond = CompletableDeferred<Unit>()

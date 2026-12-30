@@ -264,6 +264,7 @@ class RemoteWorkspaceController(
         if (closed) return
         if (this.foreground == foreground) return
         this.foreground = foreground
+        _state.update { it.copy(pointingForeground = foreground) }
         resetPreviewRequest = true
         resetGuidePreviewRequest = true
         if (!foreground) {
@@ -427,19 +428,36 @@ class RemoteWorkspaceController(
             return
         }
         val type = command.str("type") ?: "command"
+        if (type == "mount.precisionGoto.start" && "settings" in command &&
+            current.snapshot?.supports(MAIN_CENTER_SETTINGS) != true
+        ) {
+            publishFeedback(false, "主机版本过旧，无法使用指定居中参数")
+            onFailure?.invoke()
+            return
+        }
+        val pointing = type in setOf("pointing.auxiliary.solve", "pointing.auxiliary.push", "mount.auxiliaryCenter.start")
+        if (pointing && (!foreground || current.snapshot?.supports(AUXILIARY_POINTING) != true)) {
+            onFailure?.invoke()
+            return
+        }
+        if (current.snapshot?.supports(AUXILIARY_POINTING) != true && command.requiresCenterSupport()) {
+            publishFeedback(false, "主机版本过旧，无法使用指定居中方式")
+            onFailure?.invoke()
+            return
+        }
         if (!current.canControl && type != RemoteCommands.mountStop().str("type")) {
             onFailure?.invoke()
             return
         }
         scope.launch {
-            if (api !== currentApi || credential != controlCredential) {
+            if (api !== currentApi || credential != controlCredential || (pointing && !foreground)) {
                 onFailure?.invoke()
                 return@launch
             }
             _state.update { it.copy(busyCommand = type) }
             try {
                 val result = currentApi.submitCommand(command, credential) {
-                    api === currentApi && controlCredential == credential && !closed
+                    api === currentApi && controlCredential == credential && !closed && (!pointing || foreground)
                 }
                 if (api !== currentApi || credential != controlCredential) {
                     onFailure?.invoke()

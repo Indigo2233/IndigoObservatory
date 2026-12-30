@@ -1,5 +1,6 @@
 package com.indigo.mobileobservatory.remote.shared
 
+import com.indigo.mobileobservatory.ui.screens.MainCenterSettings
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -232,10 +233,13 @@ object RemoteCommands {
         put("ditherPixels", ditherPixels)
     }
 
-    fun startSequence(confirmRestart: Boolean = false, expectedRevision: Int? = null): JsonObject = buildJsonObject {
+    fun startSequence(
+        confirmRestart: Boolean = false, expectedRevision: Int? = null, centerPolicyReviewed: Boolean = false
+    ): JsonObject = buildJsonObject {
         put("type", "sequence.start")
         expectedRevision?.let { put("expectedRevision", it) }
         put("confirmRestart", confirmRestart)
+        if (centerPolicyReviewed) put("centerPolicyReviewed", true)
     }
 
     fun pauseSequence(): JsonObject = buildJsonObject { put("type", "sequence.pause") }
@@ -729,14 +733,57 @@ object RemoteCommands {
     fun syncMountTime(): JsonObject = buildJsonObject { put("type", "mount.time.sync") }
     fun readMountSite(): JsonObject = buildJsonObject { put("type", "mount.readSite") }
 
+    fun solveAuxiliary(revision: String): JsonObject = buildJsonObject {
+        put("type", "pointing.auxiliary.solve")
+        put("revision", revision)
+    }
+
+    fun pushAuxiliary(
+        revision: String, raHours: Double, decDegrees: Double, frame: String, solarBody: String?, tracking: Boolean
+    ): JsonObject = buildJsonObject {
+        put("type", "pointing.auxiliary.push")
+        put("revision", revision)
+        put("raHours", raHours)
+        put("decDegrees", decDegrees)
+        put("frame", frame)
+        solarBody?.let { put("solarBody", it) }
+        put("tracking", tracking)
+    }
+
+    fun startAuxiliaryCenter(
+        revision: String, name: String, raHours: Double, decDegrees: Double, frame: String,
+        solarBody: String?, secondaryOnly: Boolean, toleranceArcmin: Double?, handoff: Boolean
+    ): JsonObject = buildJsonObject {
+        put("type", "mount.auxiliaryCenter.start")
+        put("confirmed", true)
+        put("revision", revision)
+        put("name", name)
+        put("raHours", raHours)
+        put("decDegrees", decDegrees)
+        put("frame", frame)
+        solarBody?.let { put("solarBody", it) }
+        put("axis", if (secondaryOnly) "secondary" else "primary")
+        put("goal", if (toleranceArcmin == null) "FIELD" else "PRECISION")
+        toleranceArcmin?.let { put("toleranceArcmin", it) }
+        put("handoff", handoff)
+    }
+
     fun startPrecisionGoto(
         name: String,
         raHours: Double,
         decDegrees: Double,
         frame: String = "JNOW",
-        toleranceArcmin: Double = 5.0
+        toleranceArcmin: Double = 5.0,
+        settings: MainCenterSettings? = null
     ): JsonObject = buildJsonObject {
         put("type", "mount.precisionGoto.start")
+        if (settings != null) put("settings", buildJsonObject {
+            put("exposureUs", settings.exposureUs)
+            put("searchRadius", settings.searchRadius)
+            settings.gain?.let { put("gain", it) }
+            settings.focal?.let { put("focal", it) }
+            put("blindFallback", settings.blindFallback)
+        })
         put("name", name)
         put("raHours", raHours)
         put("decDegrees", decDegrees)
@@ -765,6 +812,7 @@ object RemoteCommands {
 
     fun writeSequenceDocument(json: String, revision: Int) = buildJsonObject {
         put("type", "sequence.document.set")
+        put("centerPolicyReviewed", true)
         put("json", json)
         put("expectedRevision", revision)
     }
@@ -781,7 +829,10 @@ object RemoteCommands {
         put("name", name)
         put("json", json)
         put("expectedRevision", revision)
-        if (apply) put("apply", true)
+        if (apply) {
+            put("apply", true)
+            put("centerPolicyReviewed", true)
+        }
     }
 
     fun loadSequenceTemplate(kind: String, name: String, applyRevision: Int? = null): JsonObject = buildJsonObject {

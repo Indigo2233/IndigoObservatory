@@ -1,7 +1,7 @@
 package com.indigo.mobileobservatory.pointing
 
-import kotlin.math.abs
-import kotlin.math.hypot
+import org.json.JSONArray
+import org.json.JSONObject
 import com.indigo.mobileobservatory.astro.ObserverSite
 
 /** Raw-image evidence, in sensor pixels. Seeing and centroid error increase, never erase, motion. */
@@ -62,13 +62,9 @@ data class OpticalPairStabilityEvidence(val solvedSamples: List<OpticalStability
         // Independent astrometry must agree with the relative raw star evidence. An absolute
         // WCS error floor is not treated as precise motion, and neither is a claimed zero.
         solvedSamples.zipWithNext().forEach { (a, b) ->
-            val timeMs = abs(a.observation.stamp.elapsedMidpointMs - b.observation.stamp.elapsedMidpointMs) +
-                a.observation.stamp.clockUncertaintyMs + b.observation.stamp.clockUncertaintyMs
-            val allowed = motionUpperBoundDeg + a.observation.uncertaintyDeg + b.observation.uncertaintyDeg + timeMs * .0042 / 1000
-            require(a.observation.direction.vector().angleDeg(b.observation.direction.vector()) <= allowed)
-                { "Independent auxiliary solves disagree" }
-            require(requireNotNull(a.observation.pose).up.angleDeg(requireNotNull(b.observation.pose).up) <= allowed)
-                { "Auxiliary image rotation changed" }
+            JSONObject().put("op", "agreement").put("bound", motionUpperBoundDeg)
+                .put("a", a.observation.motionEvidence()).put("b", b.observation.motionEvidence())
+                .evaluateMotion()
         }
     }
 }
@@ -97,30 +93,13 @@ object OpticalPairStability {
         require(frames.size >= 3 && scaleDegPerPixel.isFinite() && scaleDegPerPixel > 0)
         frames.forEach { it.validate() }
         val first = frames.first()
-        val thisAnchor = anchor
-        var worstPx = 0.0
-        frames.drop(1).forEach { next ->
-            require(next.width == first.width && next.height == first.height)
-            val used = HashSet<Int>()
-            val distances = first.stars.mapNotNull { anchor ->
-                val expected = if (trackingSky) anchor.x to anchor.y else OpticalRelativeMotion.predictedPixel(
-                    anchor, requireNotNull(thisAnchor), next.exposureMidpointMs, site, false)
-                val nearest = next.stars.indices.filterNot { it in used }.minByOrNull {
-                    hypot(next.stars[it].x - expected.first, next.stars[it].y - expected.second)
-                } ?: return@mapNotNull null
-                val star = next.stars[nearest]
-                val distance = hypot(star.x - expected.first, star.y - expected.second)
-                if (distance > 60) return@mapNotNull null
-                used += nearest
-                // PSF widths cover motion during each exposure and a conservative centroid floor.
-                distance + 4 * maxOf(anchor.sigmaMajorPx, star.sigmaMajorPx) + .5
-            }
-            require(distances.size >= 5 && distances.size >= minOf(first.stars.size, next.stars.size) * .6)
-                { "Auxiliary stars cannot be matched reliably" }
-            worstPx = maxOf(worstPx, distances.maxOrNull() ?: error("Missing stars"))
+        val samples = JSONArray()
+        for (frame in frames) {
+            require(frame.width == first.width && frame.height == first.height)
+            samples.put(JSONObject().put("elapsed", frame.exposureMidpointMs)
+                .put("uncertainty", frame.timeUncertaintyMs).put("stars", frame.stars.motionStars()))
         }
-        val timeError = if (trackingSky) 0.0 else (requireNotNull(anchor).stamp.clockUncertaintyMs +
-            frames.maxOf { it.timeUncertaintyMs }) * .0042 / 1000
-        return worstPx * scaleDegPerPixel + timeError
+        return (motionRequest("bound", trackingSky, anchor, site).put("scale", scaleDegPerPixel)
+            .put("frames", samples).evaluateMotion() as Number).toDouble()
     }
 }

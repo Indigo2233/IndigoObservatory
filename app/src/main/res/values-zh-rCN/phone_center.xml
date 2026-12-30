@@ -1,0 +1,5 @@
+<resources>
+    <string name="phone_center_changed">请检查手机固定、相机权限和观测地点后重试。</string>
+    <string name="phone_center_unusable">请让手机对着星空，停稳后重新测量。</string>
+    <string name="phone_center_alignment">手机对准误差过大，请检查支架并重新对准。</string>
+</resources>

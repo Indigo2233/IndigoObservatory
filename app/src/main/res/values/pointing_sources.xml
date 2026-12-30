@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="aux_verify_failed">Main camera check missed by %1$.2f′</string>
+    <string name="finder_frame">Guide camera field</string>
+    <string name="finder_frame_note">This field shows the finder only.</string>
+    <string name="finder_confirm_optics">Confirm the guide camera and focal length in the secondary optical setup first.</string>
+</resources>

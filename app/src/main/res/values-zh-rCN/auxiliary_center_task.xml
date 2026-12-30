@@ -1,0 +1,12 @@
+<resources>
+    <string name="aux_center_unsafe">请核对架台位置和主镜对准后重试</string>
+    <string name="aux_center_diverged">偏差增大，已停止纠偏。请检查主镜对准。</string>
+    <string name="aux_center_uncertain">当前误差可达 %1$.1f′，精度不足。请检查对准或换用更大视场。</string>
+    <string name="aux_center_pause">正在暂停导星并复核对准…</string>
+    <string name="aux_center_relock">正在重新选星并确认锁定…</string>
+    <string name="aux_center_limit">仍未达到要求，请检查对准</string>
+    <string name="aux_center_in_view">预计已入目镜 · 推算偏差 %1$.1f′ ± %2$.1f′</string>
+    <string name="aux_center_precise">已达居中精度 · 主镜推算偏差 %1$.1f′ ± %2$.1f′</string>
+    <string name="aux_center_lost_guide">%1$s。导星未恢复，请重新选星。</string>
+    <string name="aux_center_stop_unknown">无法确认已停机。请检查架台，确认安全后重新连接。</string>
+</resources>

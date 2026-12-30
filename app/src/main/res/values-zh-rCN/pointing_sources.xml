@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="aux_verify_failed">主相机复核偏差 %1$.2f′，未达标</string>
+    <string name="finder_frame">导星相机视场</string>
+    <string name="finder_frame_note">此视场仅对应导星镜。</string>
+    <string name="finder_confirm_optics">请先在辅助光路里确认导星相机和焦距。</string>
+</resources>

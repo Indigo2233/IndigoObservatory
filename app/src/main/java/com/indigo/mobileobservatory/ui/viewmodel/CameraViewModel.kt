@@ -8,6 +8,8 @@ import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.indigo.mobileobservatory.BuildConfig
+import com.indigo.mobileobservatory.guide.GuideHandoff
+import com.indigo.mobileobservatory.guide.GuideRelock
 import com.indigo.mobileobservatory.R
 import com.indigo.mobileobservatory.pointing.PointingReferenceCameraState
 import com.indigo.mobileobservatory.pointing.PointingReferenceIssue
@@ -36,6 +38,18 @@ import com.indigo.mobileobservatory.astrometry.SolveCaptureSettings
 import com.indigo.mobileobservatory.astrometry.retrySolveCapture
 import com.indigo.mobileobservatory.astrometry.solveWithFallback
 import com.indigo.mobileobservatory.mount.MountModule
+import com.indigo.mobileobservatory.mount.AuxiliaryAxisMeasurement
+import com.indigo.mobileobservatory.mount.AuxiliaryCenterSession
+import com.indigo.mobileobservatory.mount.AuxiliaryCenterTask
+import com.indigo.mobileobservatory.pointing.auxiliaryRelationship
+import com.indigo.mobileobservatory.pointing.projectAuxiliary
+import com.indigo.mobileobservatory.pointing.finderAxis
+import com.indigo.mobileobservatory.pointing.PhoneSiteProvider
+import com.indigo.mobileobservatory.astro.FovInstrumentMode
+import com.indigo.mobileobservatory.astro.OpticsTrainId
+import com.indigo.mobileobservatory.astro.PointingOpticsEndpoint
+import com.indigo.mobileobservatory.astro.PointingOpticsSelection
+import com.indigo.mobileobservatory.astro.PushSolarBody
 import com.indigo.mobileobservatory.mount.MountAccessMode
 import com.indigo.mobileobservatory.mount.MountBluetoothDevice
 import com.indigo.mobileobservatory.mount.MountCoordinates
@@ -285,8 +299,15 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
         guideCameraManager.activeCamera?.let { guideCamera ->
             withContext(Dispatchers.IO) {
-                runCatching { guideAcquisition.reconcile(guideCamera) }
-                    .onFailure { runCatching { guideCamera.stopCapture() } }
+                try {
+                    guideAcquisition.reconcile(guideCamera)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    guideGainWriteMutex.withLock {
+                        if (guideCameraManager.activeCamera === guideCamera) guideCamera.stopCapture()
+                    }
+                }
             }
         }
         _guideExposing.value = false
@@ -330,7 +351,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private val guidePreviewPipeline = PreviewPipeline(viewModelScope, guideFrameProcessor, targetFps = 12)
     private val autoExposureController = AutoExposureController()
     private val fitsWriter = FITSWriter()
-    private val mountModule = MountModule(application, viewModelScope)
+    // Invalidate before preflight opens the camera. A Compose side effect could
+    // otherwise discard a fresh reference after the mount had already claimed it.
+    private val mountModule = MountModule(application, viewModelScope) { invalidateMountDirections() }
+    private fun invalidateMountDirections() = pointingRepository.invalidateCurrentDirections()
     internal val planetTracking = PlanetCaptureCoordinator(viewModelScope, mountModule, ::canMoveForPlanet)
     internal val planetTrackingUi: StateFlow<PlanetCaptureUi> =
         remoteMirror.override(planetTracking.ui) { remotePlanetCaptureUi(it) }
@@ -341,7 +365,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         remoteMirror.override(mountModule.motionState) { remoteMountMotionState(it) }
     val precisionGotoProgress: StateFlow<PrecisionGotoProgress> =
         remoteMirror.override(mountModule.precisionGotoProgress, ::remotePrecisionGotoProgress)
-    private val astapRunner = AstapRunner(application)
+    private val astapRunner: com.indigo.mobileobservatory.astrometry.ImagePlateSolver = AstapRunner(application)
     private val _virtualObservation = MutableStateFlow<com.indigo.mobileobservatory.simulation.VirtualObservatorySession?>(null)
     val virtualObservation = _virtualObservation.asStateFlow()
     private val _virtualObservationMessage = MutableStateFlow("")
@@ -967,6 +991,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     val statusMessage: StateFlow<String> = _statusMessage.asStateFlow()
 
     init {
+        cameraManager.onDeferredOpen = { index -> if (!remoteActive()) connectCamera(index) }
+        guideCameraManager.onDeferredOpen = { index ->
+            if (!remoteActive()) guideCameraManager.devices.value.firstOrNull { it.index == index }
+                ?.let { connectGuideCameraBySn(it.serialNumber) }
+        }
         viewModelScope.launch {
             remoteClient.commandFeedback.collect { feedback ->
                 if (feedback != null && !feedback.success) _statusMessage.value = feedback.message
@@ -1246,6 +1275,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private val exposureWriteMutex = Mutex()
     private val guideGainWriteMutex = Mutex()
     private val guideOperationLock = Any()
+    // Guide start ownership and settle evidence live under guideOperationLock. An already
+    // guiding observer may be awaited by a sequence, never stopped by its failed admission.
+    private var guideRunToken = Any()
+    private var guideSettleSince: Long? = null
     private val auxiliaryCaptureOwned = java.util.concurrent.atomic.AtomicBoolean(false)
     private var auxiliaryOrSolarCamera: Camera? = null // Protected by guideOperationLock.
     private val auxiliaryCollector = AtomicReference<com.indigo.mobileobservatory.pointing.AuxiliaryFrameCollector?>(null)
@@ -1253,7 +1286,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private val guideAcquisition by lazy {
         com.indigo.mobileobservatory.guide.GuideAcquisition(guideGainWriteMutex,
             current = { guideCameraManager.activeCamera },
-            start = { startGuidePreview() },
+            start = { startGuidePreview(it) },
             retireFrames = { guidePreviewPipeline.stop(clearFrame = false); guideMeasurements.clear() },
             publish = { _guideExposing.value = it })
     }
@@ -1298,8 +1331,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private var guideDeliveryElapsedMs = 0L
     private var guideDeliveryGeneration: Long? = null
     private val guideMeasurements = com.indigo.mobileobservatory.guide.GuideMeasurements()
+    // Only the serialized pulse runner touches this connection stamp. A late stop must
+    // never address a different transport after a disconnect and immediate reconnect.
+    private var guidePulseConnection: Long? = null
     private val guideTasks by lazy { com.indigo.mobileobservatory.guide.GuideTaskRunner(viewModelScope,
         { direction, durationMs ->
+            check(!mountModule.stopUnconfirmed()) { app.getString(R.string.aux_center_stop_unknown) }
+            val connection = mountModule.modelRevision.value.connection
             val virtual = guideCameraManager.activeCamera as? com.indigo.mobileobservatory.simulation.VirtualCamera
             check((virtual == null && mountModule.virtualObservatory == null) ||
                 virtual != null && virtual.observatory === mountModule.virtualObservatory) { "Guide camera and mount simulation sessions do not match" }
@@ -1308,13 +1346,36 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             // travels a scaled distance and the calibration overshoots its target.
             mountModule.setGuideRate(com.indigo.mobileobservatory.mount.MountSlewRate
                 .forGuideRateSidereal(_guideRateSidereal.value))
+            currentCoroutineContext().ensureActive()
+            if (centeringReserved || connection != mountModule.modelRevision.value.connection) {
+                throw CancellationException("Guide pulse superseded")
+            }
+            check(!mountModule.stopUnconfirmed()) { app.getString(R.string.aux_center_stop_unknown) }
+            guidePulseConnection = connection
             mountModule.startGuidePulse(direction, durationMs)
         },
         { direction ->
-            try { mountModule.stopGuidePulse(direction) }
-            catch (failure: Exception) { runCatching { mountModule.stopAllMotion() }; throw failure }
+            val connection = guidePulseConnection
+            guidePulseConnection = null
+            if (connection != null && connection == mountModule.modelRevision.value.connection) {
+                try { mountModule.stopGuidePulse(direction) }
+                catch (failure: Exception) {
+                    if (connection == mountModule.modelRevision.value.connection) {
+                        mountModule.markStopUnconfirmed(connection)
+                        stopGuideMotionSafely(connection)
+                    }
+                    throw IllegalStateException(app.getString(R.string.aux_center_stop_unknown), failure)
+                }
+            }
         }) }
     @Volatile private var pendingGuideConnect = false
+    // Both device roles reserve the SDK before checking the other manager. A
+    // permission request outlives openCamera(), so also check its USB reservation.
+    private val cameraOpenMutex = Mutex()
+    private var primaryOpening = false
+    private var guideOpening = false
+    private var guideClosing = false
+    private var guideGeneration = 0L
     private var lastRaGuideOutputPx = 0f
     private var lastDecGuideOutputPx = 0f
     private var lastRaGuideErrorPx = 0f
@@ -1578,6 +1639,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 override suspend fun warm(durationMinutes: Double) = current().warm(durationMinutes)
                 override suspend fun slew(raHours: Double, decDeg: Double) = current().slew(raHours, decDeg)
                 override suspend fun center(raHours: Double, decDeg: Double) = current().center(raHours, decDeg)
+                override suspend fun center(raHours: Double, decDeg: Double,
+                    policy: com.indigo.mobileobservatory.sequence.SequenceCenterPolicy) = current().center(raHours, decDeg, policy)
                 override suspend fun plateSolve(): Pair<Double, Double> = current().plateSolve()
                 override suspend fun syncMount(raHours: Double, decDeg: Double) = current().syncMount(raHours, decDeg)
                 override suspend fun guide(enabled: Boolean, forceCalibration: Boolean) = current().guide(enabled, forceCalibration)
@@ -1595,6 +1658,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 override suspend fun autofocus(destDir: File): AutofocusRun = current().autofocus(destDir)
                 override suspend fun waitUntil(epochMillis: Long) = current().waitUntil(epochMillis)
                 override fun guidingLocked(): Boolean = current().guidingLocked()
+                override fun guidingActive(): Boolean = current().guidingActive()
                 override fun raHours(): Double? = current().raHours()
                 override fun decDeg(): Double? = current().decDeg()
                 override fun focuserPosition(): Int = current().focuserPosition()
@@ -1629,6 +1693,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             scope = viewModelScope,
             hardware = effectiveHardware,
             runLifetime = { work ->
+                check(!centeringReserved) { app.getString(R.string.field_mount_equipment_busy) }
                 val useRealLifetime = virtualSequenceHardware == null || _virtualObservation.value != null
                 if (SequenceFeature.ENABLED && useRealLifetime && sequenceRuntime.runRequiresEquipment()) {
                     SequenceCaptureService.protect(files, sequenceRuntime.state, sequenceRuntime::stop, work)
@@ -1717,7 +1782,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     internal fun requireMainPushAvailable(expectedId: String?, allowOwnedMountMotion: Boolean = false) {
         check(expectedId != null && primaryReferenceCameraId() == expectedId) { app.getString(R.string.sse_main_camera_needed) }
-        check((allowOwnedMountMotion || !mountMotionState.value.isActive) && !_recordingFinalizing.value && !_isRecording.value &&
+        check((allowOwnedMountMotion || !mountModule.motionState.value.isActive) && !_recordingFinalizing.value && !_isRecording.value &&
             (stacking.live.state.value.phase == LiveStackPhase.EMPTY || stacking.live.state.value.phase == LiveStackPhase.CLOSED) &&
             !stacking.calibration.state.value.busy && !planetTracking.enabled && !_focusAssistEnabled.value &&
             solarRecordingCadence == null && !(SequenceFeature.ENABLED && sequenceRuntime.running()) &&
@@ -2204,26 +2269,37 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 when (state) {
                     is ConnectionState.Connected -> {
                         val cam = guideCameraManager.activeCamera ?: return@collect
-                        synchronized(guideOperationLock) {
-                            if (guideCaptureBlocked()) {
-                                _guideStatus.value = app.getString(R.string.wfa_capture_busy)
-                                return@collect
+                        // USB reconnect can publish the replacement before the old task has drained.
+                        auxiliaryCenterLease?.takeIf { it.loan.camera !== cam }?.retireForReplacement()
+                        val generation = synchronized(guideOperationLock) { guideGeneration }
+                        withContext(Dispatchers.IO) {
+                            guideGainWriteMutex.withLock {
+                                synchronized(guideOperationLock) {
+                                    if (guideCameraManager.activeCamera !== cam || guideClosing ||
+                                        generation != guideGeneration || remoteActive() ||
+                                        isGuideCamera(primaryCaptureOwner.get(), cam) ||
+                                        isGuideCamera(auxiliaryOrSolarCamera, cam) ||
+                                        pendingPrimaryWrites.any { isGuideCamera(it, cam) }) return@withLock
+                                    guideAcquisition.requested = true
+                                    stopGuideOperations(invalidateCalibration = true)
+                                }
+                                try {
+                                    cam.setExposureTime(_guideExposureUs.value)
+                                    if (guideCameraManager.activeCamera !== cam || !guideAcquisition.requested) return@withLock
+                                    updateGuideCameraGeometry(cam)
+                                    refreshGuideReadout(cam)
+                                    _guideStatus.value = app.getString(R.string.guide_camera_connected_status, cam.cameraInfo?.name.orEmpty())
+                                    startGuidePreview(cam)
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (error: Exception) {
+                                    _guideStatus.value = app.getString(R.string.guide_camera_error_detail, error.message.orEmpty())
+                                }
                             }
-                            guideAcquisition.requested = true
                         }
-                        cam.setExposureTime(_guideExposureUs.value)
-                        _guideExposureUs.value = cam.currentExposureUs
-                        _guideGainCapability.value = cam.gainCapability
-                        _guideGain.value = cam.currentGain
-                        stopGuideOperations(invalidateCalibration = true)
-                        updateGuideCameraGeometry(cam)
-                        _guidePixelFormat.value = cam.currentPixelFormat
-                        _guideSupportedPixelFormats.value = cam.supportedPixelFormats.filterNot { it.isRgb }
-                        refreshGuideReadout(cam)
-                        _guideStatus.value = app.getString(R.string.guide_camera_connected_status, cam.cameraInfo?.name.orEmpty())
-                        startGuidePreview()
                     }
                     is ConnectionState.Error -> {
+                        auxiliaryCenterLease?.cameraLost()
                         guideAcquisition.requested = false; _guideExposing.value = false
                         guidePreviewPipeline.stop(clearFrame = false)
                         stopGuideOperations(invalidateCalibration = true)
@@ -2236,6 +2312,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         _guideRunning.value = false
                     }
                     is ConnectionState.Disconnected -> {
+                        auxiliaryCenterLease?.cameraLost()
                         guideAcquisition.requested = false; _guideExposing.value = false
                         _guideProfile.value = null
                         _guideDisplayFrame.value = null
@@ -2559,6 +2636,218 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         pixelSizeUm = cameraManager.activeCamera?.cameraInfo?.pixelSizeUm?.toDouble()?.takeIf { it > 0 }
             ?: prefs.getFloat("plate_pixel_size_um", 0f).toDouble().takeIf { it > 0 })
 
+    private fun auxiliaryCenterSite(): ObserverSite? = PhoneSiteProvider.savedSite(app)?.site
+        ?: mountModule.mountSite.value?.let { ObserverSite(it.latitudeDeg, it.longitudeDeg) }
+
+    // A visible target polls pending device writes. Do not enumerate the entire catalog per tick.
+    // This hint never authorizes a move: every capture rechecks the actual installation on IO.
+    @Volatile private var auxiliaryCatalogHint: Pair<Long, Boolean>? = null
+    private fun auxiliaryCatalogAvailable(): Boolean {
+        val now = android.os.SystemClock.elapsedRealtime()
+        auxiliaryCatalogHint?.let { if (now - it.first in 0L..4999L) return it.second }
+        return d50Manager.status().installed.also { auxiliaryCatalogHint = now to it }
+    }
+
+    /** Read from UI on demand. Never requests a camera, stops guiding or supplies a main capture. */
+    fun auxiliaryCenterOffer(secondaryOnly: Boolean = false, sequenceOwner: String? = null): AuxiliaryCenterOffer? {
+        if (remoteActive()) return if (sequenceOwner == null) remoteClient.auxiliaryCenterOffer(secondaryOnly) else null
+        val camera = guideCameraManager.activeCamera?.takeIf { it.isOpen.value } ?: return null
+        val info = camera.cameraInfo ?: return null
+        val id = CameraReferenceIdentity.of(camera)
+        val site = auxiliaryCenterSite()
+        val optics = pointingOpticsConfiguration()
+        val eye = !secondaryOnly && optics.primary.mode == FovInstrumentMode.EYEPIECE
+        val field = optics.verificationField(PointingOpticsSelection(OpticsTrainId.PRIMARY, PointingOpticsEndpoint.EYEPIECE))
+            ?.circleDiameterDeg?.takeIf { eye }
+        val primaryFocal = optics.primaryReferenceFocalLengthMm()
+        val secondaryFocal = auxiliaryFocalLengthMm()
+        val relation = if (secondaryOnly) null else pointingRepository.auxiliaryRelationship(id)
+        val handoff = _guideRunning.value
+        val exposure = camera.currentExposureUs
+        val temporary = GuideHandoff.temporaryExposureUs(exposure, handoff)
+        val capabilities = mountModule.pointingCapabilities.value
+        val issue = when {
+            !mountModule.isConnected -> AuxiliaryCenterProblem.MOUNT_DISCONNECTED
+            mountModule.mountAccessMode.value != MountAccessMode.READ_WRITE || !capabilities.goto ->
+                AuxiliaryCenterProblem.MOUNT_READ_ONLY
+            !capabilities.readCoordinates || mountModule.mountCoordinates.value == null -> AuxiliaryCenterProblem.MOUNT
+            site == null -> AuxiliaryCenterProblem.SITE
+            isGuideCamera(cameraManager.activeCamera, camera) -> AuxiliaryCenterProblem.SAME_CAMERA
+            _guideCalibrating.value || _guideAutoStarting.value -> AuxiliaryCenterProblem.GUIDING
+            mountModule.motionState.value.isActive || mountModule.mountBusy.value || auxiliaryCaptureOwned.get() ->
+                AuxiliaryCenterProblem.BUSY
+            (!secondaryOnly && primaryFocal == null) || secondaryFocal == null || OpticsTrainId.SECONDARY !in optics.confirmedTrains ||
+                optics.secondary.mode != FovInstrumentMode.SENSOR || (eye && field == null) ||
+                info.pixelSizeUm?.let { it.isFinite() && it > 0 } != true ||
+                optics.secondaryGeometry?.hasKnownAxis == false -> AuxiliaryCenterProblem.OPTICS
+            !camera.recordsLiveViewAsScience || camera.sciencePixelTraits == null || camera.currentPixelFormat.isRgb ||
+                camera.requiresHighBitScienceCapture -> AuxiliaryCenterProblem.RAW
+            !handoff && !camera.isCapturing.value -> AuxiliaryCenterProblem.PREVIEW
+            (!handoff && exposure !in GuideHandoff.SOLVE_EXPOSURE_US) ||
+                (temporary != null && temporary !in camera.exposureRange.min..camera.exposureRange.max) ->
+                AuxiliaryCenterProblem.EXPOSURE
+            !auxiliaryCenterAvailable(camera, handoff, sequenceOwner) ->
+                if (handoff) AuxiliaryCenterProblem.GUIDING else AuxiliaryCenterProblem.BUSY
+            !auxiliaryCatalogAvailable() -> AuxiliaryCenterProblem.DATABASE
+            secondaryOnly -> null
+            relation == null || relation.source.physicalLensId != "sensor" ||
+                relation.sourceIntrinsicsFingerprint != "$id/sensor-center-frame-v1" ||
+                relation.trainingObservationIds.size != 2 || relation.validationObservationIds.size != 2 ||
+                relation.trainingObservationIds.intersect(relation.validationObservationIds).isNotEmpty() ||
+                relation.targetAcquisitionDeviceId?.let { it == id ||
+                    primaryReferenceCameraId()?.let { current -> current != it } == true } == true ->
+                AuxiliaryCenterProblem.CALIBRATION
+            else -> null
+        }
+        return AuxiliaryCenterOffer(info.name, eye, field, handoff, temporary, issue,
+            relation?.let { PrecisionGotoMath.degreesToArcmin(it.residualDeg) },
+            if (issue == null) AuxiliaryCenterBinding(
+                camera, id, checkNotNull(site), mountModule.modelRevision.value, relation,
+                pointingRepository.captureRevision("primary").pathRevision,
+                pointingRepository.captureRevision("secondary").pathRevision,
+                optics.primary, optics.secondary, primaryFocal, checkNotNull(secondaryFocal),
+                field, checkNotNull(info.pixelSizeUm), camera.currentRoi, camera.roiSensorScale,
+                (camera as? CameraBinningCapable)?.currentHardwareBin ?: 1, camera.currentPixelFormat,
+                camera.currentGain, exposure, _mountStopSignal.value
+            ) else null, secondaryOnly = secondaryOnly)
+    }
+
+    private fun checkAuxiliaryInstallation(binding: AuxiliaryCenterBinding) {
+        val optics = pointingOpticsConfiguration()
+        val field = optics.verificationField(PointingOpticsSelection(OpticsTrainId.PRIMARY, PointingOpticsEndpoint.EYEPIECE))
+        val camera = binding.camera
+        val referenceDevice = binding.relationship?.targetAcquisitionDeviceId
+        check(!remoteActive() && _mountStopSignal.value == binding.stopSignal &&
+            guideCameraManager.activeCamera === camera && camera.isOpen.value &&
+            CameraReferenceIdentity.of(camera) == binding.identity && auxiliaryCenterSite() == binding.site &&
+            mountModule.modelRevision.value == binding.revision &&
+            pointingRepository.captureRevision("secondary").pathRevision == binding.secondaryInstallation &&
+            (binding.relationship == null || (pointingRepository.auxiliaryRelationship(binding.identity) == binding.relationship &&
+                pointingRepository.captureRevision("primary").pathRevision == binding.primaryInstallation &&
+                optics.primary == binding.primary && optics.primaryReferenceFocalLengthMm() == binding.primaryFocal &&
+                (binding.fieldDiameterDeg == null || field?.circleDiameterDeg == binding.fieldDiameterDeg))) &&
+            (referenceDevice == null || primaryReferenceCameraId()?.let { it == referenceDevice } != false) &&
+            optics.secondary == binding.secondary &&
+            OpticsTrainId.SECONDARY in optics.confirmedTrains &&
+            auxiliaryFocalLengthMm() == binding.secondaryFocal &&
+            camera.cameraInfo?.pixelSizeUm == binding.pixelSizeUm && camera.currentRoi == binding.roi &&
+            camera.roiSensorScale == binding.scale && camera.currentPixelFormat == binding.pixelFormat &&
+            ((camera as? CameraBinningCapable)?.currentHardwareBin ?: 1) == binding.bin &&
+            camera.currentGain == binding.gain) { app.getString(R.string.wfp_configuration_changed) }
+    }
+
+    /** A remote offer is never forwarded as a legacy StartPrecisionGoto (which may authorize SYNC). */
+    fun startAuxiliaryCenter(
+        offer: AuxiliaryCenterOffer, name: String, raHours: Double, decDeg: Double, frame: String,
+        toleranceArcmin: Double?, solarBody: PushSolarBody? = null, sequenceOwner: String? = null
+    ): Boolean {
+        if (remoteActive() || offer.remoteRevision != null) {
+            return sequenceOwner == null && remoteActive() && offer.remoteRevision != null &&
+                remoteClient.startAuxiliaryCenter(offer, name, raHours, decDeg, frame, toleranceArcmin, solarBody)
+        }
+        val binding = offer.binding
+        val changed = app.getString(R.string.wfp_configuration_changed)
+        if (binding == null || offer.problem != null || offer != auxiliaryCenterOffer(offer.secondaryOnly, sequenceOwner)) {
+            return mountModule.rejectPrecisionGoto(name, changed)
+        }
+        val task = AuxiliaryCenterTask(sequenceOwner ?: java.util.UUID.randomUUID().toString(), name, raHours, decDeg,
+            frame, toleranceArcmin, solarBody, offer.eyepiece, offer.handoff, secondaryOnly = offer.secondaryOnly)
+        var lease: AuxiliaryCenterLease? = null
+        val seenFrames = mutableSetOf<String>()
+        val session = try {
+            AuxiliaryCenterSession(task, binding.revision, binding.site, binding.fieldDiameterDeg,
+                prepare = {
+                    checkAuxiliaryInstallation(binding)
+                    check(binding.camera.currentExposureUs == binding.exposureUs) { changed }
+                    lease = borrowAuxiliaryCenter(binding.camera, task.handoff, sequenceOwner)
+                },
+                validate = {
+                    checkNotNull(lease).checkActive()
+                    checkAuxiliaryInstallation(binding)
+                },
+                measure = { drive ->
+                    val tracking = drive.enabled == true
+                    val active = checkNotNull(lease)
+                    val notBefore = android.os.SystemClock.elapsedRealtime()
+                    val result = try {
+                        captureAuxiliaryStableReference(binding.site, tracking, active)
+                    } catch (cancel: CancellationException) {
+                        throw cancel
+                    } catch (error: Exception) {
+                        throw IllegalStateException(auxiliaryCalibrationFailure(error), error)
+                    }
+                    active.checkActive()
+                    checkAuxiliaryInstallation(binding)
+                    val stable = result.stability
+                    check(stable.site == binding.site && stable.trackingSky == tracking &&
+                        stable.solvedSamples.last().observation == result.observation &&
+                        stable.frameSamples.first().earliestExposureElapsedMs >= notBefore &&
+                        stable.frameSamples.last().captureGeneration == binding.camera.scienceCaptureGeneration &&
+                        stable.solvedSamples.all { sample ->
+                            (binding.relationship?.isIndependentReading(sample.observation) != false) &&
+                                seenFrames.add(sample.observation.id)
+                        } && result.observation in pointingRepository.directObservations.value) { changed }
+                    val estimated = if (task.secondaryOnly) result.finderAxis() else
+                        checkNotNull(pointingRepository.projectAuxiliary(result, binding.relationship)) {
+                            app.getString(R.string.wfa_push_calibrate)
+                        }
+                    AuxiliaryAxisMeasurement(result, estimated)
+                },
+                restoreGuiding = { checkNotNull(lease).resumeGuiding() },
+                release = { lease?.release() },
+                guideRestored = { _guideRunning.value && guideLocked() },
+                beforeSlew = pointingRepository::invalidateCurrentDirections)
+        } catch (_: IllegalArgumentException) {
+            return mountModule.rejectPrecisionGoto(name, changed)
+        }
+        return mountModule.startAuxiliaryCenter(session)
+    }
+
+    /** A phone is a foreground-only optical source. A page or permission loss cancels just this owner. */
+    internal fun startPhoneCenter(binding: com.indigo.mobileobservatory.pointing.PhoneCenterBinding): Boolean {
+        val task = binding.task
+        val changed = app.getString(R.string.wfp_configuration_changed)
+        if (remoteActive() || !task.phone || task.handoff || task.secondaryOnly) return false
+        val stopSignal = _mountStopSignal.value
+        val optics = pointingOpticsRevision.value
+        fun checkPhone() {
+            requireCenterEquipment(null, null)
+            check(!guideOwnsCamera() && !guideTasks.busy && !auxiliaryCaptureOwned.get() &&
+                !remoteActive() && _mountStopSignal.value == stopSignal && binding.revision == mountModule.modelRevision.value &&
+                optics == pointingOpticsRevision.value && phoneCenterOwner == task.id) { changed }
+        }
+        val session = try {
+            AuxiliaryCenterSession(task, binding.revision, binding.site, binding.fieldDiameterDeg,
+                prepare = {
+                    withCenterAdmission {
+                        check(!centeringReserved) { changed }
+                        phoneCenterOwner = task.id
+                        checkPhone()
+                    }
+                    binding.validate()
+                },
+                validate = { withCenterAdmission { checkPhone() }; binding.validate() },
+                measure = { tracking -> binding.measure(tracking) },
+                restoreGuiding = { error(changed) },
+                release = {
+                    try { binding.release() } finally {
+                        withCenterAdmission { if (phoneCenterOwner == task.id) phoneCenterOwner = null }
+                    }
+                },
+                beforeSlew = { binding.beforeSlew(); pointingRepository.invalidateCurrentDirections() })
+        } catch (_: IllegalArgumentException) {
+            return mountModule.rejectPrecisionGoto(task.name, changed)
+        }
+        return mountModule.startAuxiliaryCenter(session)
+    }
+
+    internal fun ownsPhoneCenter(ownerToken: String): Boolean =
+        mountModule.motionState.value.ownerToken == ownerToken
+
+    internal fun stopPhoneCenter(ownerToken: String) {
+        viewModelScope.launch { mountModule.stopOwnedPrecisionGoto(ownerToken) }
+    }
+
     fun startPrecisionGoto(
         name: String,
         raHours: Double,
@@ -2567,7 +2856,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         toleranceArcmin: Double = PrecisionGotoMath.TOLERANCE_ARCMIN,
         ownerToken: String? = null,
         fieldRequest: FieldMountRequest? = null,
-        fieldReference: OpticalObservation? = null
+        fieldReference: OpticalObservation? = null,
+        solarBody: PushSolarBody? = null,
+        settings: com.indigo.mobileobservatory.ui.screens.MainCenterSettings? = null
     ): Boolean {
         if (remoteActive()) {
             if (fieldRequest != null || fieldReference != null || ownerToken != null) {
@@ -2579,18 +2870,28 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 raHours = raHours,
                 decDegrees = decDeg,
                 frame = frame,
-                toleranceArcmin = PrecisionGotoMath.clampToleranceArcmin(toleranceArcmin)
+                toleranceArcmin = PrecisionGotoMath.clampToleranceArcmin(toleranceArcmin),
+                settings = settings?.takeIf { "mount.precisionGoto.settings" in remoteClient.state.value.capabilities }
             ))
             return true
         }
-        if (connectionState.value !is ConnectionState.Connected) {
+        if (cameraManager.connectionState.value !is ConnectionState.Connected) {
             return mountModule.rejectPrecisionGoto(name, app.getString(R.string.precision_goto_need_camera))
         }
         val preflight = runCatching {
             _virtualObservation.value?.let { check(mountModule.virtualObservatory === it.model) { "Virtual mount is disconnected" } }
             val storedOptions = precisionSolveSettings()
-            val options = if (fieldRequest == null) storedOptions else storedOptions.copy(
-                focalLengthMm = pointingOpticsConfiguration().primaryReferenceFocalLengthMm()?.toDouble())
+            val options = when {
+                fieldRequest != null -> storedOptions.copy(
+                    focalLengthMm = pointingOpticsConfiguration().primaryReferenceFocalLengthMm()?.toDouble())
+                settings == null -> storedOptions
+                else -> {
+                    require(settings.valid) { app.getString(R.string.plate_solve_need_optics) }
+                    storedOptions.copy(exposureUs = settings.exposureUs, gain = settings.gain,
+                        searchRadiusDeg = settings.searchRadius.toDouble(), focalLengthMm = settings.focal?.toDouble(),
+                        blindFallback = settings.blindFallback)
+                }
+            }
             val camera = _virtualObservation.value?.primary ?: synchronized(recordingLifecycleLock) { requirePointingReferenceReady(singleExposure = options) }
             if (fieldRequest != null) {
                 check(fieldReference?.kind == OpticalObservationKind.MAIN_PLATE && fieldReference.identity.opticalPathId == "primary" &&
@@ -2609,7 +2910,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val fieldInstallation = fieldRequest?.let { pointingRepository.captureRevision("primary") }
         var fieldExposureUtcMs: Long? = null
         val (jnowRa, jnowDec) = EquatorialEpoch.toJnowHours(raHours, decDeg, frame)
-        if (!precisionGotoProgress.value.isActive) precisionSamples.clear()
+        if (!mountModule.precisionGotoProgress.value.isActive) precisionSamples.clear()
         return mountModule.startPrecisionGoto(
             name = name,
             raHours = jnowRa,
@@ -2635,6 +2936,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 }
             },
             fieldExposureMidpoint = { fieldExposureUtcMs },
+            originalTarget = com.indigo.mobileobservatory.mount.FailedMainPointing(
+                name, raHours, decDeg, frame, toleranceArcmin, solarBody),
             onFinished = {
                 val qhy = camera as? QhyCamera
                 if (qhy != null && pausedQhyForCentering.compareAndSet(qhy, null)) resumeQhyAfterCentering(qhy)
@@ -2645,6 +2948,138 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 captureAndSolveForPrecisionGoto(hint, options) { fieldExposureUtcMs = it }
             }
         )
+    }
+
+    internal val sequenceGuideRunning get() = _guideRunning.value
+    internal fun sequenceGuideLocked(): Boolean = synchronized(guideOperationLock) {
+        if (!guideLocked()) return false
+        val since = guideSettleSince ?: return true
+        if (guideTasks.busy || !com.indigo.mobileobservatory.guide.ditherHasSettled(
+                _guideHistory.value.takeLast(3), since, _guideMinMovePx.value, _guideDecMinMovePx.value)) return false
+        guideSettleSince = null
+        true
+    }
+
+    internal suspend fun awaitSequenceGuideStart() {
+        currentCoroutineContext().ensureActive()
+        val (owned, token) = synchronized(guideOperationLock) {
+            if (remoteActive()) throw DeviceUnavailable("sequence_center_guide_lost")
+            val owned = !_guideRunning.value
+            if (owned) setGuideRunning(true)
+            if (!_guideRunning.value) throw DeviceUnavailable(_guideStatus.value)
+            owned to guideRunToken
+        }
+        var settled = false
+        try {
+            val deadline = android.os.SystemClock.elapsedRealtime() + 90_000L
+            while (android.os.SystemClock.elapsedRealtime() < deadline) {
+                currentCoroutineContext().ensureActive()
+                synchronized(guideOperationLock) {
+                    if (guideRunToken !== token || !_guideRunning.value || remoteActive()) {
+                        throw DeviceUnavailable("sequence_center_guide_lost")
+                    }
+                    if (sequenceGuideLocked()) {
+                        settled = true
+                        return
+                    }
+                }
+                delay(200)
+            }
+            throw DeviceUnavailable("sequence_center_guide_lost")
+        } finally {
+            if (owned && !settled) {
+                val pulse = synchronized(guideOperationLock) {
+                    if (guideRunToken === token && _guideRunning.value) {
+                        val active = guideTasks.activeTask()
+                        stopGuideOperations()
+                        _guideStatus.value = app.getString(R.string.guiding_stopped)
+                        active
+                    } else null
+                }
+                if (pulse != null) withContext(NonCancellable) { pulse.join() }
+            }
+        }
+    }
+
+    internal suspend fun calibrateGuideForSequence() {
+        val busy = app.getString(R.string.guide_operation_busy)
+        val task = synchronized(guideOperationLock) {
+            if (remoteActive() || _guideRunning.value || _guideCalibrating.value || _guideAutoStarting.value ||
+                guideTasks.busy
+            ) throw DeviceUnavailable(busy)
+            guideTasks.launchedTask { startGuideCalibration() } ?: throw DeviceUnavailable(_guideStatus.value)
+        }
+        try {
+            if (withTimeoutOrNull(180_000L) { task.join(); true } != true) {
+                throw DeviceUnavailable("sequence_center_guide_lost")
+            }
+            synchronized(guideOperationLock) {
+                if (!guideTasks.ownsTask(task) || task.isCancelled || remoteActive()) throw DeviceUnavailable(busy)
+                if (_guideCalibrationState.value != GuideCalibrationState.COMPLETE || _guideCalibration.value == null) {
+                    throw DeviceUnavailable(_guideStatus.value)
+                }
+            }
+        } finally {
+            // A manual stop or a replacement calibration revokes this sequence's cleanup right.
+            withContext(NonCancellable) {
+                synchronized(guideOperationLock) {
+                    if (guideTasks.ownsTask(task) && _guideCalibrating.value) stopGuideOperations()
+                }
+                task.join()
+            }
+        }
+    }
+    internal val sequenceMountMotion get() = mountModule.motionState
+    internal val sequenceCenterProgress get() = mountModule.precisionGotoProgress
+    internal val sequenceMountConnected get() = mountModule.mountConnectionState.value is
+        com.indigo.mobileobservatory.mount.MountConnectionState.Connected
+
+    /** A separate main exposure, never a second slew. The indirect result remains available on failure. */
+    internal suspend fun verifySequencePrimary(ownerToken: String, raHours: Double, decDeg: Double, toleranceArcmin: Double) {
+        val task = checkNotNull(sequenceCenterProgress.value.auxiliary)
+        check(task.id == ownerToken && task.raHours == raHours && task.decDeg == decDeg &&
+            EquatorialEpoch.isJ2000(task.frame) && task.toleranceArcmin == toleranceArcmin)
+        val residual = checkPrimaryExposure(task, sequence = true)
+        check(PrecisionGotoMath.withinTolerance(residual, toleranceArcmin)) {
+            app.getString(R.string.aux_verify_failed, residual)
+        }
+    }
+
+    internal suspend fun checkPrimaryExposure(task: AuxiliaryCenterTask, sequence: Boolean = false): Double {
+        val progress = sequenceCenterProgress.value
+        val camera = checkNotNull(cameraManager.activeCamera) { app.getString(R.string.precision_goto_need_camera) }
+        val revision = mountModule.modelRevision.value
+        val stop = _mountStopSignal.value
+        val movement = if (sequence) checkNotNull(progress.motionGeneration) else mountModule.motionGeneration
+        val targetSite = task.solarBody?.let { checkNotNull(auxiliaryCenterSite()) }
+        val optics = pointingOpticsRevision.value
+        val conditions = app.getString(R.string.wfp_configuration_changed)
+        fun checkVerification() {
+            check(!remoteActive() && (sequence == (SequenceFeature.ENABLED && sequenceRuntime.running())) &&
+                sequenceMountConnected && mountModule.idleSince(movement) &&
+                (targetSite == null || targetSite == auxiliaryCenterSite()) &&
+                mountModule.modelRevision.value == revision && !mountModule.stopUnconfirmed() &&
+                sequenceCenterProgress.value === progress && progress.ownerToken == task.id &&
+                progress.phase == com.indigo.mobileobservatory.mount.PrecisionGotoPhase.SUCCEEDED &&
+                !task.phone && !task.secondaryOnly && !task.eyepiece && task == progress.auxiliary &&
+                _mountStopSignal.value == stop && optics == pointingOpticsRevision.value &&
+                cameraManager.activeCamera === camera && camera.isOpen.value && !isGuideCamera(camera)) { conditions }
+        }
+        checkVerification()
+        val configuration = pointingOpticsConfiguration()
+        check(configuration.primary.mode == FovInstrumentMode.SENSOR) { app.getString(R.string.sse_main_optics_needed) }
+        val focal = checkNotNull(configuration.primaryReferenceFocalLengthMm()) { app.getString(R.string.sse_main_optics_needed) }
+        val settings = precisionSolveSettings().copy(focalLengthMm = focal.toDouble())
+        var exposureUtc: Long? = null
+        val solved = captureAndSolveForPrecisionGoto(mountModule.mountCoordinates.value, settings) { exposureUtc = it }
+        currentCoroutineContext().ensureActive()
+        checkVerification()
+        val target = task.solarBody?.let {
+            com.indigo.mobileobservatory.mount.FieldMountMovingTarget(it, checkNotNull(targetSite))
+                .at(checkNotNull(exposureUtc)).let { position -> position.raHours to position.decDeg }
+        } ?: EquatorialEpoch.toJnowHours(task.raHours, task.decDeg, task.frame)
+        return com.indigo.mobileobservatory.sequence.equatorialSeparationArcmin(
+            target.first, target.second, solved.raHours, solved.decDeg)
     }
 
     internal suspend fun stopSequenceCenter(ownerToken: String) = mountModule.stopOwnedPrecisionGoto(ownerToken)
@@ -2683,7 +3118,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             val solved = if (fov == null) {
                 PlateSolveResult(false, app.getString(R.string.plate_solve_need_optics))
             } else {
-                val hint = if (request.useMountHint) mountCoordinates.value else null
+                val hint = if (request.useMountHint) mountModule.mountCoordinates.value else null
                 val solver: com.indigo.mobileobservatory.astrometry.ImagePlateSolver =
                     _virtualObservation.value ?: astapRunner
                 solver.solveWithFallback(
@@ -2715,8 +3150,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             HostPolarSolveOutcome(
                 result = PlateSolveResult(
                     success = false,
-                    message = failure.message ?: "Host polar capture failed",
-                    log = failure.stackTraceToString()
+                    message = "Host polar capture failed",
+                    log = ""
                 ),
                 capturedAtUtcMs = startedUtcMs
             )
@@ -2779,7 +3214,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 hints = hints
             )
         }
-        val hint = if (useMountHint) mountCoordinates.value else null
+        val hint = if (useMountHint) mountModule.mountCoordinates.value else null
         val solver: com.indigo.mobileobservatory.astrometry.ImagePlateSolver =
             _virtualObservation.value?.takeIf { it.ownsCaptureFile(file) } ?: astapRunner
         val solved = solver.solveWithFallback(
@@ -2937,7 +3372,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     suspend fun sequencePlateSolve(): Pair<Double, Double> {
-        val solved = captureAndSolveForPrecisionGoto(mountCoordinates.value)
+        val solved = captureAndSolveForPrecisionGoto(mountModule.mountCoordinates.value)
         val j2000 = EquatorialEpoch.jnowToJ2000(
             EquatorialCoordinates(solved.raHours * 15.0, solved.decDeg)
         )
@@ -2979,6 +3414,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             ))
             return
         }
+        if (centeringReserved) {
+            _statusMessage.value = app.getString(R.string.field_mount_equipment_busy)
+            return
+        }
         stopGuideOperations()
         if (guideTasks.busy) {
             _statusMessage.value = app.getString(R.string.guide_operation_busy)
@@ -3014,12 +3453,15 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         stopGuideOperations()
         _guideStatus.value = app.getString(R.string.guiding_stopped)
     }
-    fun startMountManualMove(direction: MountDirection) {
+    /** Bind release to the pressed pad, route and motion even if the workspace changes. */
+    internal fun holdSkyMove(direction: MountDirection): () -> Unit {
+        val token = "sky-${java.util.UUID.randomUUID()}"
         if (remoteActive()) {
-            remoteClient.startMountManualMove(direction)
-            return
+            remoteClient.startMountManualMove(direction, token = token)
+            return { remoteClient.stopMountManualMove(token) }
         }
-        mountModule.startMountManualMove(direction)
+        mountModule.startMountManualMove(direction, token)
+        return { mountModule.releaseManualHold(token) }
     }
     fun startRemoteMountManualMove(direction: MountDirection, ownerToken: String) =
         mountModule.startMountManualMove(direction, ownerToken)
@@ -3038,13 +3480,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         mountModule.startMountManualMove(direction, ownerToken)
     }
     internal fun releaseSolarManualMove(ownerToken: String) = mountModule.releaseManualHold(ownerToken)
-    fun stopMountManualMove(direction: MountDirection? = null) {
-        if (remoteActive()) {
-            remoteClient.stopMountManualMove()
-            return
-        }
-        mountModule.stopMountManualMove(direction)
-    }
     fun setMountSlewRate(rate: MountSlewRate) {
         if (remoteActive()) {
             remoteSubmit(RemoteCommand.SetMountRate(rate))
@@ -3094,18 +3529,35 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             }
             return
         }
-        val entry = cameraManager.devices.value.firstOrNull { it.index == index }
-        if (entry != null && (guideCameraManager.holdsUsbDevice(entry.usbDevice) ||
-                CameraSessionIsolation.incompatible(entry.brand, activeCameraBrand(guideCameraManager)))) {
-            _statusMessage.value = app.getString(R.string.wfa_sdk_single_camera); return
-        }
+        openPrimaryCamera(index = index)
+    }
+
+    private fun openPrimaryCamera(index: Int = 0, serial: String? = null) {
         viewModelScope.launch(Dispatchers.IO) {
-            try {
-                _statusMessage.value = app.getString(R.string.connecting)
-                cameraManager.openCamera(index)
-            } catch (e: Throwable) {
-                Log.e(TAG, "connectCamera failed", e)
-                _statusMessage.value = app.getString(R.string.generic_error_detail, e.message.orEmpty())
+            cameraOpenMutex.withLock {
+                synchronized(guideOperationLock) {
+                    if (remoteActive() || centeringReserved || primaryOpening || guideOpening) {
+                        _statusMessage.value = app.getString(R.string.wfa_capture_busy)
+                        return@launch
+                    }
+                    primaryOpening = true
+                }
+                try {
+                    if (serial == null) {
+                        _statusMessage.value = app.getString(R.string.connecting)
+                        cameraManager.openCamera(index) { admitCamera(it, guide = false) }
+                    } else {
+                        _statusMessage.value = app.getString(R.string.connecting_serial, serial)
+                        cameraManager.openCameraBySn(serial) { admitCamera(it, guide = false) }
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (e: Exception) {
+                    Log.e(TAG, "connectCamera failed", e)
+                    _statusMessage.value = app.getString(R.string.generic_error_detail, e.message.orEmpty())
+                } finally {
+                    synchronized(guideOperationLock) { primaryOpening = false }
+                }
             }
         }
     }
@@ -3115,25 +3567,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             remoteSubmit(RemoteCommand.ConnectMainCamera(sn))
             return
         }
-        val entry = cameraManager.devices.value.firstOrNull { it.serialNumber == sn }
-        if (entry != null && CameraSessionIsolation.incompatible(entry.brand, activeCameraBrand(guideCameraManager))) {
-            _statusMessage.value = app.getString(R.string.wfa_sdk_single_camera)
-            return
-        }
-        if (entry != null && guideCameraManager.holdsUsbDevice(entry.usbDevice)) {
-            _statusMessage.value = app.getString(R.string.camera_in_use_as_guide)
-            return
-        }
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                _statusMessage.value = app.getString(R.string.connecting_serial, sn)
-                FileLogger.i(TAG, "connectCameraBySn sn=$sn")
-                cameraManager.openCameraBySn(sn)
-            } catch (e: Throwable) {
-                Log.e(TAG, "connectCameraBySn failed", e)
-                _statusMessage.value = app.getString(R.string.generic_error_detail, e.message.orEmpty())
-            }
-        }
+        openPrimaryCamera(serial = sn)
     }
 
     fun switchMainCamera(sn: String) {
@@ -3222,12 +3656,30 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun camerasAvailableToMain(devices: List<DeviceEntry>): List<DeviceEntry> =
-        devices.filterNot { guideCameraManager.holdsUsbDevice(it.usbDevice) ||
-            CameraSessionIsolation.incompatible(it.brand, activeCameraBrand(guideCameraManager)) }
+        devices.filter { cameraConflict(it, guide = false) == null }
 
     fun camerasAvailableToGuide(devices: List<DeviceEntry>): List<DeviceEntry> =
-        devices.filterNot { cameraManager.holdsUsbDevice(it.usbDevice) ||
-            CameraSessionIsolation.incompatible(it.brand, activeCameraBrand(cameraManager)) }
+        devices.filter { cameraConflict(it, guide = true) == null }
+
+    // The manager passes the actual entry after enumeration, under cameraOpenMutex.
+    private fun admitCamera(entry: DeviceEntry, guide: Boolean): Boolean {
+        val conflict = cameraConflict(entry, guide) ?: return true
+        (if (guide) _guideStatus else _statusMessage).value = app.getString(conflict)
+        return false
+    }
+
+    private fun cameraConflict(entry: DeviceEntry, guide: Boolean): Int? {
+        val other = if (guide) cameraManager else guideCameraManager
+        val otherBrand = activeCameraBrand(other)
+        val sameSerial = (entry.usbDevice == null || other.claimedUsbDevice == null) &&
+            CameraSessionIsolation.matchesSerial(entry, otherBrand, other.activeCamera?.cameraInfo?.serialNumber)
+        return when {
+            other.holdsUsbDevice(entry.usbDevice) || sameSerial ->
+                if (guide) R.string.select_different_guide_camera else R.string.camera_in_use_as_guide
+            CameraSessionIsolation.incompatible(entry.brand, otherBrand) -> R.string.wfa_sdk_single_camera
+            else -> null
+        }
+    }
 
     private fun activeCameraBrand(manager: DahengCameraManager): CameraBrand? = when (manager.activeCamera) {
         is DahengCamera -> CameraBrand.DAHENG
@@ -3236,7 +3688,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         is com.indigo.mobileobservatory.camera.zwo.ZwoAsiCamera -> CameraBrand.ZWO
         is PlayerOneCamera -> CameraBrand.PLAYERONE
         is com.indigo.mobileobservatory.camera.uvc.UvcCamera -> CameraBrand.UVC
-        else -> null
+        else -> manager.devices.value.firstOrNull { manager.holdsUsbDevice(it.usbDevice) }?.brand
     }
 
     private fun updateGuideCameraGeometry(cam: Camera) {
@@ -3282,24 +3734,31 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             remoteSubmit(RemoteCommand.ConnectGuideCamera(sn))
             return
         }
-        if (synchronized(guideOperationLock) { guideCaptureBlocked() }) {
-            _guideStatus.value = app.getString(R.string.wfa_capture_busy); return
-        }
-        val entry = guideCameraManager.devices.value.firstOrNull { it.serialNumber == sn }
-        if (entry != null && CameraSessionIsolation.incompatible(entry.brand, activeCameraBrand(cameraManager))) {
-            _guideStatus.value = app.getString(R.string.wfa_sdk_single_camera); return
-        }
-        if (entry != null && cameraManager.holdsUsbDevice(entry.usbDevice)) {
-            _guideStatus.value = app.getString(R.string.select_different_guide_camera)
-            return
-        }
+        val generation = synchronized(guideOperationLock) { guideGeneration }
         viewModelScope.launch(Dispatchers.IO) {
-            try {
-                _guideStatus.value = app.getString(R.string.connecting_guide_serial, sn)
-                guideCameraManager.openCameraBySn(sn)
-            } catch (e: Throwable) {
-                Log.e(TAG, "connectGuideCameraBySn failed", e)
-                _guideStatus.value = app.getString(R.string.guide_camera_error_detail, e.message.orEmpty())
+            cameraOpenMutex.withLock {
+                synchronized(guideOperationLock) {
+                    if (remoteActive() || generation != guideGeneration || primaryOpening || guideCaptureBlocked() ||
+                        guideOwnsCamera() || pendingGuideSettings > 0) {
+                        _guideStatus.value = app.getString(R.string.wfa_capture_busy)
+                        return@launch
+                    }
+                    guideOpening = true
+                }
+                try {
+                    guideGainWriteMutex.withLock {
+                        synchronized(guideOperationLock) { if (generation != guideGeneration) return@launch }
+                        _guideStatus.value = app.getString(R.string.connecting_guide_serial, sn)
+                        guideCameraManager.openCameraBySn(sn) { admitCamera(it, guide = true) }
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (e: Exception) {
+                    Log.e(TAG, "connectGuideCameraBySn failed", e)
+                    _guideStatus.value = app.getString(R.string.guide_camera_error_detail, e.message.orEmpty())
+                } finally {
+                    synchronized(guideOperationLock) { guideOpening = false }
+                }
             }
         }
     }
@@ -3310,15 +3769,36 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         if (_virtualObservation.value != null) { stopVirtualObservation(); return }
+        val lease = synchronized(guideOperationLock) {
+            if (guideClosing) return
+            guideClosing = true
+            guideGeneration++
+            guideAcquisition.requested = false
+            auxiliaryCenterLease?.also { it.cameraLost() }
+        }
         stopGuideOperations(invalidateCalibration = true)
-        auxiliaryCaptureJob?.cancel(CancellationException("Auxiliary camera disconnected"))
+        val capture = auxiliaryCaptureJob
+        capture?.cancel(CancellationException("Auxiliary camera disconnected"))
         auxiliaryCollector.get()?.fail()
         _guideCameraGeometry.value = null
         _guideReferenceReady.value = false
         _guideRunning.value = false
         guidePreviewPipeline.stop()
-        runCatching { guideCameraManager.activeCamera?.stopCapture() }
-        guideCameraManager.closeCamera()
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                // Neither cleanup can join while holding the SDK mutex: preview
+                // restoration and an in-flight guide pulse may still need it.
+                lease?.retireForReplacement()
+                capture?.join()
+                guideGainWriteMutex.withLock {
+                    guideAcquisition.requested = false
+                    runCatching { guideCameraManager.activeCamera?.stopCapture() }
+                    guideCameraManager.closeCamera()
+                }
+            } finally {
+                synchronized(guideOperationLock) { guideClosing = false }
+            }
+        }
         _guidePreviewBitmap.value = null
         _guideStar.value = null
         _guideStars.value = emptyList()
@@ -3371,6 +3851,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         val cam = synchronized(guideOperationLock) {
+            if (!enabled && centeringReserved) {
+                guideAcquisition.requested = false
+                auxiliaryCenterLease?.cancel()
+                return
+            }
             if (guideCaptureBlocked()) { _guideStatus.value = app.getString(R.string.wfa_capture_busy); return }
             guideAcquisition.requested = enabled
             if (!enabled) stopGuideOperations()
@@ -3418,7 +3903,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         synchronized(guideOperationLock) {
-            if (mountMotionState.value.type == MountMotionType.PLANET_TRACKING) {
+            if (mountModule.stopUnconfirmed()) {
+                _guideStatus.value = app.getString(R.string.aux_center_stop_unknown); return
+            }
+            if (mountModule.motionState.value.type == MountMotionType.PLANET_TRACKING) {
                 _guideStatus.value = app.getString(R.string.guide_operation_busy); return
             }
             if (_guideRunning.value || _guideCalibrating.value || _guideAutoStarting.value ||
@@ -3435,7 +3923,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 _guideStatus.value = app.getString(R.string.connect_guide_camera_first); return
             }
             if (!mountModule.isConnected) { _guideStatus.value = app.getString(R.string.connect_mount_before_guiding); return }
-            if (mountAccessMode.value != com.indigo.mobileobservatory.mount.MountAccessMode.READ_WRITE) {
+            if (mountModule.mountAccessMode.value != com.indigo.mobileobservatory.mount.MountAccessMode.READ_WRITE) {
                 _guideStatus.value = app.getString(R.string.guide_mount_read_only); return
             }
             _guideAutoStarting.value = true
@@ -3443,27 +3931,40 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 try {
                     val startupContext = currentCoroutineContext()
                     val stars = awaitGuideStars(afterSequence = guideMeasurements.boundary(), notBeforeMs = android.os.SystemClock.elapsedRealtime())
-                    startupContext.ensureActive()
-                    val primary = guideModule.matchStar(selected, stars) ?: run {
-                        _guideStatus.value = app.getString(R.string.guide_star_lost); return@launch
-                    }
+                    val owner = checkNotNull(startupContext[Job])
                     synchronized(guideOperationLock) {
                         startupContext.ensureActive()
+                        if (guideAutoStartJob !== owner || _guideRunning.value || _guideCalibrating.value ||
+                            remoteActive()) return@launch
+                        val primary = guideModule.matchStar(selected, stars) ?: run {
+                            _guideStatus.value = app.getString(R.string.guide_star_lost)
+                            return@launch
+                        }
                         applyGuideStarSelection(primary, stars)
                         val calibration = _guideCalibration.value
                         if (_guideCalibrationState.value != GuideCalibrationState.COMPLETE || calibration == null ||
-                            guideModule.projectError(calibration, 0f, 0f) == null) startGuideCalibration()
+                            guideModule.projectError(calibration, 0f, 0f) == null) {
+                            startLocalGuideCalibration(owner)
+                        }
                     }
                     while (_guideCalibrating.value || guideTasks.busy) delay(50)
-                    if (_guideCalibrationState.value != GuideCalibrationState.COMPLETE) return@launch
                     synchronized(guideOperationLock) {
                         startupContext.ensureActive()
+                        if (guideAutoStartJob !== owner || _guideRunning.value || _guideCalibrating.value ||
+                            remoteActive() || _guideCalibrationState.value != GuideCalibrationState.COMPLETE) return@launch
+                        _guideAutoStarting.value = false
+                        guideAutoStartJob = null
                         setGuideRunning(true)
                     }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (failure: Exception) {
-                    _guideStatus.value = app.getString(R.string.gw_start_failed, failure.message.orEmpty())
+                    val owner = currentCoroutineContext()[Job]
+                    synchronized(guideOperationLock) {
+                        if (guideAutoStartJob === owner && !_guideRunning.value) {
+                            _guideStatus.value = app.getString(R.string.gw_start_failed, failure.message.orEmpty())
+                        }
+                    }
                 } finally {
                     val completedJob = currentCoroutineContext()[Job]
                     synchronized(guideOperationLock) {
@@ -3554,6 +4055,265 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    // Per-frame auxiliaryCaptureOwned is released between rounds. The same task must keep
+    // the camera and all motion-sensitive work reserved until its final preview cleanup.
+    @Volatile private var auxiliaryCenterLease: AuxiliaryCenterLease? = null
+    @Volatile private var phoneCenterOwner: String? = null
+    private val centeringReserved get() = auxiliaryCenterLease != null || phoneCenterOwner != null
+    private var guideCorrectionBoundary = -1L // Under guideOperationLock.
+
+    private fun auxiliaryCenterAvailable(camera: Camera, handoff: Boolean, sequenceOwner: String?): Boolean = try {
+        requireAuxiliaryCenterAvailable(camera, handoff, sequenceOwner)
+        true
+    } catch (_: IllegalStateException) {
+        false
+    }
+
+    // Lock order matches withSolarCapture. Never wait for a coroutine or an SDK mutex here.
+    private inline fun <T> withCenterAdmission(block: () -> T): T =
+        synchronized(recordingLifecycleLock) { synchronized(guideOperationLock) { block() } }
+
+    private fun requireCenterEquipment(camera: Camera?, sequenceOwner: String?) {
+        check(!mountModule.stopUnconfirmed()) { app.getString(R.string.aux_center_stop_unknown) }
+        check(!remoteActive()) { app.getString(R.string.wfp_configuration_changed) }
+        if (camera != null) {
+            check(guideCameraManager.activeCamera === camera && camera.isOpen.value &&
+                guideCameraManager.connectionState.value is ConnectionState.Connected) { app.getString(R.string.wfa_camera_changed) }
+            check(!isGuideCamera(cameraManager.activeCamera, camera)) { app.getString(R.string.select_different_guide_camera) }
+        }
+        check(!guideOpening && !primaryOpening && !guideClosing && pendingGuideSettings == 0 && !_guideGainWriteInProgress.value &&
+            pendingPrimaryWrites.isEmpty() && pendingCaptureChanges.get() == 0 &&
+            !_gainWriteInProgress.value && !_cameraCfaApplying.value && !binningSwitching && !_roiApplying.value) {
+            app.getString(R.string.wfa_wait_settings)
+        }
+        check(primaryCaptureOwner.get() == null && frameSnapshots.currentState == null && !dslrStillBusy.get() &&
+            !_isRecording.value && !_recordingFinalizing.value && recordingWriteSession == null &&
+            currentRecordingFile == null && !solarCaptureOwned && solarRecordingCadence == null &&
+            !planetTracking.enabled && !_focusAssistEnabled.value && !autofocusProgress.value.running &&
+            !stacking.calibration.state.value.busy && stacking.live.state.value.phase in setOf(LiveStackPhase.EMPTY, LiveStackPhase.CLOSED) &&
+            ((sequenceOwner != null) == (SequenceFeature.ENABLED && sequenceRuntime.running())) && !mainPushSampling.get() &&
+            (cameraManager.activeCamera == null || autoExposureController.mode == AutoExposureMode.OFF)) {
+            app.getString(R.string.field_mount_equipment_busy)
+        }
+    }
+
+    private fun requireAuxiliaryCenterAvailable(camera: Camera, handoff: Boolean, sequenceOwner: String?) = withCenterAdmission {
+        requireCenterEquipment(camera, sequenceOwner)
+        check(!guideCaptureBlocked()) { app.getString(R.string.wfa_capture_busy) }
+        check(!_guideCalibrating.value && !_guideAutoStarting.value && pendingDitherSince == null &&
+            _guideRunning.value == handoff && (handoff || !guideTasks.busy)) {
+            app.getString(R.string.field_mount_equipment_busy)
+        }
+        // An active correction owns the SDK mutex and briefly suspends the stream itself.
+        val pulsing = handoff && guideTasks.busy
+        check(guideAcquisition.requested && (pulsing || camera.isCapturing.value)) {
+            app.getString(R.string.wfa_resume_auxiliary)
+        }
+        if (handoff) {
+            check(!guideStarLost && (pulsing || guideLocked()) && _guideReferenceStar.value != null &&
+                _guideCalibrationState.value == GuideCalibrationState.COMPLETE && _guideCalibration.value != null) {
+                app.getString(R.string.guide_operation_busy)
+            }
+        }
+        val exposure = camera.currentExposureUs
+        val temporary = GuideHandoff.temporaryExposureUs(exposure, handoff)
+        check(exposure.isFinite() && exposure > 0 && (handoff || exposure in GuideHandoff.SOLVE_EXPOSURE_US) &&
+            (temporary == null || temporary in camera.exposureRange.min..camera.exposureRange.max)) {
+            app.getString(R.string.wfa_exposure_range)
+        }
+    }
+
+    private suspend fun borrowAuxiliaryCenter(camera: Camera, handoff: Boolean, sequenceOwner: String?): AuxiliaryCenterLease {
+        val owner = currentCoroutineContext()
+        val lease = withCenterAdmission {
+            owner.ensureActive()
+            requireAuxiliaryCenterAvailable(camera, handoff, sequenceOwner)
+            val loan = GuideHandoff(camera, handoff, guideAcquisition) { guideCameraManager.activeCamera }
+            val reserved = AuxiliaryCenterLease(loan, owner[Job], sequenceOwner)
+            if (handoff) {
+                // Closing admission and disarming the loop is atomic. Cancel and join outside
+                // both locks so the active SDK job can finish its physical stop and restart.
+                stopGuideOperations(cancelPulses = false)
+                _guideStatus.value = app.getString(R.string.guiding_stopped)
+            }
+            // Even a manually selected, idle reference belongs to the old field.
+            _guideReferenceStar.value = null
+            _guideReferenceStars.value = emptyList()
+            _guideCorrection.value = null
+            auxiliaryCenterLease = reserved
+            reserved
+        }
+        try {
+            check(withContext(Dispatchers.IO) { lease.loan.prepare(guideTasks) }) {
+                app.getString(R.string.wfa_resume_auxiliary)
+            }
+            lease.checkActive()
+            return lease
+        } catch (failure: Throwable) {
+            withContext(NonCancellable) { lease.release() }
+            throw failure
+        }
+    }
+
+    private inner class AuxiliaryCenterLease(val loan: GuideHandoff, private val owner: Job?, private val sequenceOwner: String?) {
+        private val mountGeneration = mountModule.connectionGeneration
+        private val mountRevision = mountModule.modelRevision.value
+        private val stopSignal = _mountStopSignal.value
+        private val calibration = _guideCalibration.value
+        private val rate = _guideRateSidereal.value
+        private val focalLength = _guideFocalLength.value
+        private val reverseRa = _guideReverseRa.value
+        private val reverseDec = _guideReverseDec.value
+        private var resumeAllowed = loan.guiding
+        private var recoveredStar: GuideStar? = null
+        private var recoveredFrame: com.indigo.mobileobservatory.guide.GuideMeasurement? = null
+
+        fun disarm() { resumeAllowed = false }
+
+        fun cancel() {
+            synchronized(guideOperationLock) { disarm() }
+            owner?.cancel(CancellationException("Auxiliary preview stopped"))
+        }
+
+        fun cameraLost() {
+            loan.invalidate()
+            cancel()
+        }
+
+        suspend fun retireForReplacement() {
+            cameraLost()
+            owner?.join()
+        }
+
+        private fun ownsSession() = auxiliaryCenterLease === this && owner?.isCancelled != true &&
+            _mountStopSignal.value == stopSignal && mountModule.connectionGeneration == mountGeneration &&
+            mountModule.modelRevision.value == mountRevision &&
+            mountModule.isConnected && mountModule.mountAccessMode.value == MountAccessMode.READ_WRITE &&
+            !mountModule.motionState.value.isStopping && !mountModule.stopUnconfirmed() && !remoteActive()
+
+        fun checkActive() = withCenterAdmission {
+            check(ownsSession() && loan.ready()) { app.getString(R.string.wfa_camera_changed) }
+            requireCenterEquipment(loan.camera, sequenceOwner)
+            check(!guideOwnsCamera() && (!auxiliaryCaptureOwned.get() || auxiliaryOrSolarCamera === loan.camera)) {
+                app.getString(R.string.field_mount_equipment_busy)
+            }
+        }
+
+        private fun calibrationMatches() = calibration != null && _guideCalibration.value === calibration &&
+            _guideCalibrationState.value == GuideCalibrationState.COMPLETE && _guideRateSidereal.value == rate &&
+            _guideFocalLength.value == focalLength && _guideReverseRa.value == reverseRa &&
+            _guideReverseDec.value == reverseDec
+
+        private suspend fun restore(): Boolean = withContext(Dispatchers.IO) {
+            try {
+                loan.restorePreview()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                _guideStatus.value = app.getString(R.string.guide_camera_error_detail, failure.message.orEmpty())
+                false
+            }
+        }
+
+        /** Called only after the last verified capture has released its collector. Keep all
+         * corrections inhibited while measuring the new star field, including on timeout. */
+        suspend fun resumeGuiding(): Boolean {
+            if (!loan.guiding) return true
+            if (!restore()) return false
+            checkActive()
+            return try {
+                verifyNewLock()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                _guideStatus.value = app.getString(R.string.gw_start_failed, failure.message.orEmpty())
+                false
+            }
+        }
+
+        private suspend fun verifyNewLock(): Boolean {
+            val activeCalibration = synchronized(guideOperationLock) {
+                if (!resumeAllowed) return false
+                if (calibration == null || !calibrationMatches() || guideModule.projectError(calibration, 0f, 0f) == null) {
+                    _guideStatus.value = app.getString(R.string.calibrate_before_guiding)
+                    return false
+                }
+                calibration
+            }
+            val started = android.os.SystemClock.elapsedRealtime()
+            var boundary = guideMeasurements.boundary()
+            val exposureMs = (loan.camera.currentExposureUs / 1000f).roundToInt().coerceAtLeast(1)
+            val relock = GuideRelock(guideModule, started, _guideMultiStarEnabled.value, exposureMs,
+                _guideMinMovePx.value, _guideDecMinMovePx.value)
+            val success = withTimeoutOrNull(exposureMs * 8L + 5_000L) {
+                while (recoveredStar == null) {
+                    currentCoroutineContext().ensureActive()
+                    val frame = guideMeasurements.fresh(boundary, started)
+                    synchronized(guideOperationLock) {
+                        if (!ownsSession() || !resumeAllowed || !calibrationMatches() || !loan.ready()) {
+                            return@withTimeoutOrNull false
+                        }
+                        if (frame != null && guideMeasurementIsFresh(frame)) {
+                            boundary = frame.sequence
+                            val star = relock.accept(frame) { error, primary, timestamp ->
+                                solveGuideCorrection(activeCalibration, error.x, error.y, timestamp, primary)
+                            }
+                            if (star != null) {
+                                recoveredStar = star
+                                recoveredFrame = frame
+                                return@withTimeoutOrNull true
+                            }
+                        }
+                    }
+                    delay(50)
+                }
+                true
+            } == true
+            if (!success) synchronized(guideOperationLock) {
+                if (ownsSession() && resumeAllowed) _guideStatus.value = app.getString(
+                    if (calibrationMatches()) R.string.gw_select_star_first else R.string.calibrate_before_guiding)
+            }
+            return success
+        }
+
+        suspend fun release() {
+            if (auxiliaryCenterLease !== this) return
+            var restored = false
+            try {
+                // STOP during a pulse must drain the pulse even before prepare() was scheduled.
+                if (loan.guiding && guideTasks.busy) guideTasks.cancelAndJoin()
+                restored = recoveredStar != null && loan.ready() || restore()
+                if (!restored && guideCameraManager.activeCamera === loan.camera && loan.camera.isOpen.value &&
+                    guideAcquisition.requested && ownsSession()) {
+                    _guideExposureUs.value = loan.camera.currentExposureUs
+                    _guideStatus.value = app.getString(R.string.autofocus_preview_failed)
+                }
+            } finally {
+                synchronized(guideOperationLock) {
+                    if (auxiliaryCenterLease === this) {
+                        try {
+                            val frame = recoveredFrame
+                            val star = recoveredStar
+                            if (restored && resumeAllowed && ownsSession() && calibrationMatches() &&
+                                frame != null && star != null && loan.ready() && guideMeasurementIsFresh(frame)) {
+                                applyGuideStarSelection(star, frame.stars)
+                                clearGuideHistory()
+                                guideCorrectionBoundary = guideMeasurements.boundary()
+                                guideRunToken = Any()
+                                guideSettleSince = null // GuideRelock just verified three fresh corrections.
+                                guideStarLost = false
+                                _guideStatus.value = app.getString(R.string.guiding)
+                                _guideRunning.value = true
+                            }
+                        } finally {
+                            auxiliaryCenterLease = null
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // Read under guideOperationLock, including pending auto-start and physical pulse cleanup.
     private fun guideOwnsCamera() = _guideRunning.value || _guideCalibrating.value || _guideAutoStarting.value || guideTasks.busy
 
@@ -3574,16 +4334,18 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             (isGuideCamera(camera) && (guideOwnsCamera() || (includeGuidePreview && guideAcquisition.requested)))
 
     private fun tryClaimPrimaryCapture(camera: Camera): Boolean = synchronized(guideOperationLock) {
-        !guideUsesPhysicalCamera(camera) && !isGuideCamera(camera, auxiliaryOrSolarCamera) &&
+        !centeringReserved && !guideUsesPhysicalCamera(camera) && !isGuideCamera(camera, auxiliaryOrSolarCamera) &&
             pendingPrimaryWrites.none { isGuideCamera(camera, it) } && primaryCaptureOwner.compareAndSet(null, camera)
     }
 
-    private fun guideCaptureBlocked() = auxiliaryCaptureOwned.get() || isGuideCamera(primaryCaptureOwner.get()) ||
+    private fun guideCaptureBlocked(lease: AuxiliaryCenterLease? = null) =
+        guideClosing || guideOpening || phoneCenterOwner != null || auxiliaryCenterLease !== lease || auxiliaryCaptureOwned.get() || isGuideCamera(primaryCaptureOwner.get()) ||
         pendingPrimaryWrites.any { isGuideCamera(it) }
 
     // Hold the reservation while waiting for the SDK mutex, through the acquisition restart.
     private fun reservePrimaryWrite(cam: Camera): String? = synchronized(guideOperationLock) {
         when {
+            centeringReserved -> app.getString(R.string.field_mount_equipment_busy)
             guideUsesPhysicalCamera(cam) -> app.getString(R.string.capture_camera_in_use_by_guider)
             isGuideCamera(cam, auxiliaryOrSolarCamera) -> app.getString(R.string.polar_capture_busy)
             else -> {
@@ -3627,13 +4389,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun lockGuideStar() {
-        if (_guideCalibrating.value) return
+    fun lockGuideStar() = synchronized(guideOperationLock) {
+        if (_guideAutoStarting.value || _guideCalibrating.value || centeringReserved) return@synchronized
         if (_guideRunning.value) stopGuideOperations()
         val star = _guideStar.value
         if (star == null) {
             _guideStatus.value = app.getString(R.string.no_star_detected)
-            return
+            return@synchronized
         }
         val refs = guideModule.referenceStars(star, _guideStars.value, _guideMultiStarEnabled.value)
         guideModule.resetTrackingQuality()
@@ -3653,21 +4415,28 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         _guideStatus.value = app.getString(R.string.guide_lock_cleared)
     }
 
-    fun guideLocked(): Boolean = _guideRunning.value && !guideStarLost && guideMeasurementIsFresh()
+    fun guideLocked(): Boolean = _guideRunning.value && !guideStarLost &&
+        !mountModule.stopUnconfirmed() && guideMeasurementIsFresh()
 
-    private fun guideMeasurementIsFresh(): Boolean {
-        val measurement = guideMeasurements.latest ?: return false
+    private fun guideMeasurementIsFresh(
+        measurement: com.indigo.mobileobservatory.guide.GuideMeasurement? = guideMeasurements.latest
+    ): Boolean {
+        measurement ?: return false
         return android.os.SystemClock.elapsedRealtime() - measurement.deliveredMs <= (_guideExposureUs.value / 1000).toLong() * 2 + 1500
     }
 
-    private fun stopGuideOperations(invalidateCalibration: Boolean = false) = synchronized(guideOperationLock) {
+    private fun stopGuideOperations(invalidateCalibration: Boolean = false, cancelPulses: Boolean = true) = synchronized(guideOperationLock) {
+        auxiliaryCenterLease?.disarm()
+        pendingDitherSince = null
         guideModule.resetTrackingQuality()
-        guideAutoStartJob?.cancel(); guideAutoStartJob = null
+        val starting = guideAutoStartJob
+        guideAutoStartJob = null
+        starting?.cancel()
         _guideAutoStarting.value = false
         _guideRunning.value = false
         _guideCalibrating.value = false
         guideStarLost = true
-        guideTasks.cancel()
+        if (cancelPulses) guideTasks.cancel()
         guideDitherOffset = 0f to 0f
         resetGuideAlgorithmState()
         guideDecBacklash.reset()
@@ -3737,7 +4506,15 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         synchronized(guideOperationLock) {
-            if (enabled && mountMotionState.value.type == MountMotionType.PLANET_TRACKING) {
+            if (enabled && _guideRunning.value) return
+            if (enabled && _guideAutoStarting.value) {
+                _guideStatus.value = app.getString(R.string.guide_operation_busy)
+                return
+            }
+            if (enabled && mountModule.stopUnconfirmed()) {
+                _guideStatus.value = app.getString(R.string.aux_center_stop_unknown); return
+            }
+            if (enabled && mountModule.motionState.value.type == MountMotionType.PLANET_TRACKING) {
                 _guideStatus.value = app.getString(R.string.guide_operation_busy); return
             }
             if (enabled && guideCaptureBlocked()) {
@@ -3764,16 +4541,17 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     _guideStatus.value = app.getString(R.string.connect_mount_before_guiding)
                     return
                 }
-                if (mountAccessMode.value != com.indigo.mobileobservatory.mount.MountAccessMode.READ_WRITE) {
+                if (mountModule.mountAccessMode.value != com.indigo.mobileobservatory.mount.MountAccessMode.READ_WRITE) {
                     _guideStatus.value = app.getString(R.string.guide_mount_read_only)
                     return
                 }
-                if (!_guideRunning.value) {
-                    guideModule.resetTrackingQuality()
-                    clearGuideHistory()
-                }
+                guideRunToken = Any()
+                guideSettleSince = android.os.SystemClock.elapsedRealtime()
+                guideModule.resetTrackingQuality()
+                clearGuideHistory()
                 _guideStatus.value = app.getString(R.string.guiding)
             } else {
+                auxiliaryCenterLease?.takeIf { it.loan.guiding }?.cancel()
                 stopGuideOperations()
                 _guideStatus.value = app.getString(R.string.guiding_stopped)
             }
@@ -3915,10 +4693,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             remoteSubmit(RemoteCommand.SetGuideMultiStarEnabled(enabled))
             return
         }
-        _guideMultiStarEnabled.value = enabled
-        prefs.edit().putBoolean("guide_multi_star", enabled).apply()
-        if (_guideReferenceStar.value != null) {
-            lockGuideStar()
+        synchronized(guideOperationLock) {
+            if (_guideAutoStarting.value || _guideCalibrating.value || centeringReserved) return
+            _guideMultiStarEnabled.value = enabled
+            prefs.edit().putBoolean("guide_multi_star", enabled).apply()
+            if (_guideReferenceStar.value != null) lockGuideStar()
         }
     }
 
@@ -3998,8 +4777,19 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             remoteSubmit(RemoteCommand.StartGuideCalibration)
             return
         }
+        startLocalGuideCalibration(null)
+    }
+
+    private fun startLocalGuideCalibration(startup: Job?) {
         synchronized(guideOperationLock) {
-            if (mountMotionState.value.type == MountMotionType.PLANET_TRACKING) {
+            if (guideAutoStartJob !== startup || (_guideAutoStarting.value && startup == null)) {
+                _guideStatus.value = app.getString(R.string.guide_operation_busy)
+                return
+            }
+            if (mountModule.stopUnconfirmed()) {
+                _guideStatus.value = app.getString(R.string.aux_center_stop_unknown); return
+            }
+            if (mountModule.motionState.value.type == MountMotionType.PLANET_TRACKING) {
                 _guideStatus.value = app.getString(R.string.guide_operation_busy); return
             }
             if (guideCaptureBlocked()) {
@@ -4014,7 +4804,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 _guideStatus.value = app.getString(R.string.connect_mount_before_calibration)
                 return
             }
-            if (mountAccessMode.value != com.indigo.mobileobservatory.mount.MountAccessMode.READ_WRITE) {
+            if (mountModule.mountAccessMode.value != com.indigo.mobileobservatory.mount.MountAccessMode.READ_WRITE) {
                 _guideStatus.value = app.getString(R.string.guide_mount_read_only)
                 return
             }
@@ -4036,13 +4826,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     _guideCalibrationDistance.value, _guideCalibrationPulseMs.value,
                     com.indigo.mobileobservatory.guide.GuideStarAnalysis.arcsecPerPixel(
                         geometry?.let { it.pixelSizeUm * it.binning }, focalLength),
-                    guideRate, mountCoordinates.value?.decDeg?.takeIf { it.isFinite() }
+                    guideRate, mountModule.mountCoordinates.value?.decDeg?.takeIf { it.isFinite() }
                         ?.toFloat()?.coerceIn(-90f, 90f) ?: 0f)
             } catch (failure: IllegalArgumentException) {
                 _guideStatus.value = app.getString(R.string.calibration_failed_detail, failure.message.orEmpty())
                 return
             }
             _guideCalibrating.value = true
+            val calibrationConnection = mountModule.modelRevision.value.connection
             val started = guideTasks.launch {
                 _guideRunning.value = false
                 _guideCalibrating.value = true
@@ -4099,12 +4890,24 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     _guideCalibrationState.value = GuideCalibrationState.FAILED
                     _guideStatus.value = app.getString(R.string.calibration_failed_detail, e.message.orEmpty())
                     FileLogger.e("GuideCalibration", "Calibration failed: ${e.message}", e)
-                    runCatching { mountModule.stopAllMotion() }
+                    stopGuideMotionSafely(calibrationConnection)
                 } finally {
                     _guideCalibrating.value = false
                 }
             }
             if (!started) { _guideCalibrating.value = false; _guideStatus.value = app.getString(R.string.guide_operation_busy) }
+        }
+    }
+
+    private suspend fun stopGuideMotionSafely(connection: Long) = withContext(NonCancellable) {
+        if (connection == mountModule.modelRevision.value.connection) {
+            try {
+                mountModule.stopAllMotion()
+            } catch (failure: Exception) {
+                mountModule.markStopUnconfirmed(connection)
+                if (failure is CancellationException) throw failure
+                FileLogger.e("Guide", "Mount stop failed", failure)
+            }
         }
     }
 
@@ -4120,8 +4923,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         _guideStatus.value = app.getString(R.string.guide_calibration_cleared)
     }
 
-    private fun startGuidePreview() {
-        val cam = guideCameraManager.activeCamera ?: return
+    private fun startGuidePreview(expected: Camera? = guideCameraManager.activeCamera) {
+        val cam = expected?.takeIf { it === guideCameraManager.activeCamera } ?: return
         FileLogger.i("GuideCapture", "Start camera=${cam.cameraInfo?.name} format=${cam.currentPixelFormat} " +
             "mode=${cam.currentReadoutMode} exposureUs=${cam.currentExposureUs} traits=${cam.sciencePixelTraits}")
         synchronized(guideDeliveryLock) {
@@ -4176,7 +4979,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     _guideDisplayFrame.value = com.indigo.mobileobservatory.guide.GuideDisplayFrame(bitmap, frame.width, frame.height,
                         displayStars, displayedPrimary, _guideProfile.value, guidePreviewPipeline.frame.value?.sequence ?: 0, profiles)
                 }
-                processGuideCorrection(usable, badQuality = stars.isNotEmpty() && usable.isEmpty(), displayedPrimary = displayedPrimary)
+                processGuideCorrection(measurement, badQuality = stars.isNotEmpty() && usable.isEmpty(), displayedPrimary = displayedPrimary)
                 val analysisFinished = android.os.SystemClock.elapsedRealtime()
                 if (analysisFinished - lastTimingLogMs >= 10_000) {
                     val preview = guidePreviewPipeline.performance.value
@@ -4325,9 +5128,20 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private fun processGuideCorrection(stars: List<GuideStar>, badQuality: Boolean = false, displayedPrimary: GuideStar? = null) {
+    private fun solveGuideCorrection(calibration: GuideCalibration, dx: Float, dy: Float, now: Long, primary: GuideStar?) =
+        guideModule.solveCorrection(calibration, dx, dy, _guideAlgorithm.value,
+            _guideRaAggressiveness.value, _guideDecAggressiveness.value, _guideMinMovePx.value,
+            guideDecBacklash, _guideBacklashEnabled.value, _guideReverseRa.value, _guideReverseDec.value,
+            decAlgorithm = _guideDecAlgorithm.value, decMinMovePx = _guideDecMinMovePx.value,
+            raParameters = _guideFilterParameters.value, decParameters = _guideDecFilterParameters.value,
+            snr = primary?.snr ?: 5f, exposureSeconds = _guideExposureUs.value / 1_000_000.0,
+            timestampSeconds = now / 1000.0)
+
+    private fun processGuideCorrection(measurement: com.indigo.mobileobservatory.guide.GuideMeasurement,
+        badQuality: Boolean = false, displayedPrimary: GuideStar? = null) {
         synchronized(guideOperationLock) {
-            if (!_guideRunning.value) return
+            if (!_guideRunning.value || centeringReserved || measurement.sequence <= guideCorrectionBoundary) return
+            val stars = measurement.stars
             val calibration = _guideCalibration.value ?: return
             if (stars.isEmpty()) {
                 guideStarLost = true
@@ -4362,16 +5176,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 return
             }
-            guideStarLost = false
             val dx = error.x - guideDitherOffset.first
             val dy = error.y - guideDitherOffset.second
-            val solution = try { guideModule.solveCorrection(calibration, dx, dy, _guideAlgorithm.value,
-                _guideRaAggressiveness.value, _guideDecAggressiveness.value, _guideMinMovePx.value,
-                guideDecBacklash, _guideBacklashEnabled.value, _guideReverseRa.value, _guideReverseDec.value,
-                decAlgorithm = _guideDecAlgorithm.value, decMinMovePx = _guideDecMinMovePx.value,
-                raParameters = _guideFilterParameters.value, decParameters = _guideDecFilterParameters.value,
-                snr = _guideStar.value?.snr ?: 5f, exposureSeconds = _guideExposureUs.value / 1_000_000.0,
-                timestampSeconds = now / 1000.0)
+            val solution = try {
+                solveGuideCorrection(calibration, dx, dy, now, _guideStar.value)
             } catch (failure: Throwable) {
                 if (failure is CancellationException) throw failure
                 _guideRunning.value = false
@@ -4379,9 +5187,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 _guideStatus.value = app.getString(R.string.guide_pulse_error_detail, failure.message.orEmpty())
                 return
             } ?: run {
+                guideStarLost = true
                 _guideStatus.value = app.getString(R.string.guide_calibration_invalid)
                 return
             }
+            if (guideStarLost) guideSettleSince = now - 1L // Count this first valid correction.
+            guideStarLost = false
             appendGuideHistory(now, solution.raErrorPx, solution.decErrorPx)
             val correction = solution.correction
             _guideCorrection.value = correction
@@ -4415,7 +5226,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     _guideRunning.value = false
                     guideStarLost = true
                     _guideStatus.value = app.getString(R.string.guide_pulse_error_detail, e.message.orEmpty())
-                    mountModule.reportError(e.message ?: app.getString(R.string.guide_pulse_failed))
+                    if (!mountModule.stopUnconfirmed()) {
+                        mountModule.reportError(e.message ?: app.getString(R.string.guide_pulse_failed))
+                    }
                 }
             }
         }
@@ -4454,7 +5267,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         synchronized(recordingLifecycleLock) {
-            if (!_recordingFinalizing.value) {
+            if (!_recordingFinalizing.value && (!centeringReserved || mode == PlanetTrackingMode.OFF)) {
                 if (!_isRecording.value) planetTracking.configure(mode, fraction, detectionIntervalMs)
                 else if (mode == PlanetTrackingMode.OFF && recordingAdmission?.window != null)
                     planetTracking.stopFollowingForRecording()
@@ -4468,7 +5281,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         synchronized(recordingLifecycleLock) {
-        if (!_isRecording.value && !_recordingFinalizing.value) planetTracking.arm()
+            if (!centeringReserved && !_isRecording.value && !_recordingFinalizing.value) planetTracking.arm()
         }
     }
 
@@ -4483,9 +5296,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (cam is SimulatedCamera || virtual?.observatory !== mountModule.virtualObservatory ||
             (virtual != null && virtual !== _virtualObservation.value?.primary)) return false
         return mountModule.isConnected && cam.isCapturing.value && !_previewPaused.value &&
-            mountAccessMode.value == com.indigo.mobileobservatory.mount.MountAccessMode.READ_WRITE &&
+            mountModule.mountAccessMode.value == com.indigo.mobileobservatory.mount.MountAccessMode.READ_WRITE &&
             !_guideRunning.value && !_guideCalibrating.value && !_guideAutoStarting.value && !guideTasks.busy &&
-            !auxiliaryCaptureOwned.get() && primaryCaptureOwner.get() == null && pendingCaptureChanges.get() == 0 &&
+            !centeringReserved && !auxiliaryCaptureOwned.get() && primaryCaptureOwner.get() == null && pendingCaptureChanges.get() == 0 &&
             solarRecordingCadence == null && stacking.live.state.value.phase != LiveStackPhase.RUNNING &&
             !(SequenceFeature.ENABLED && sequenceRuntime.running())
     }
@@ -4788,7 +5601,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             format = cam?.currentPixelFormat ?: PixelFormat.MONO8,
             recording = _isRecording.value || recordingWriteSession != null || currentRecordingFile != null,
             calibration = stacking.calibration.state.value.busy,
-            snapshot = primaryCaptureOwner.get() != null || frameSnapshots.currentState != null,
+            snapshot = centeringReserved || primaryCaptureOwner.get() != null || frameSnapshots.currentState != null,
             settings = includeSettings && (_cameraCfaApplying.value || pendingCaptureChanges.get() != 0 || _gainWriteInProgress.value || binningSwitching),
             stackExists = stacking.live.state.value.phase !in setOf(LiveStackPhase.EMPTY, LiveStackPhase.CLOSED)), selection, resetConfirmed)
     }
@@ -4890,7 +5703,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     /** Same readiness checks power the inline guide and the actual start action. */
     fun liveStackStartIssue(): String? {
         if (remoteActive()) return null
-        if (primaryCaptureOwner.get() != null) return "settings_busy"
+        if (centeringReserved || primaryCaptureOwner.get() != null) return "settings_busy"
         val cam = cameraManager.activeCamera ?: return "connect_camera"
         if (!cam.recordsLiveViewAsScience) return "preview_only_camera"
         if (cam.requiresHighBitScienceCapture) return "high_bit_science_required"
@@ -5048,10 +5861,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         val key = currentStackKey() ?: run { stacking.report("wait_frame"); return }
-        if (stacking.live.state.value.phase == LiveStackPhase.PAUSED) stacking.live.resume(key)
-        else if (stacking.live.state.value.phase == LiveStackPhase.EMPTY) {
-            updateLiveStackCaptureLimit(_recordLimit.value)
-            stacking.startLive(key)
+        synchronized(recordingLifecycleLock) {
+            if (centeringReserved) { stacking.report("settings_busy"); return }
+            if (stacking.live.state.value.phase == LiveStackPhase.PAUSED) stacking.live.resume(key)
+            else if (stacking.live.state.value.phase == LiveStackPhase.EMPTY) {
+                updateLiveStackCaptureLimit(_recordLimit.value)
+                stacking.startLive(key)
+            }
         }
         if (stacking.live.state.value.phase == LiveStackPhase.RUNNING) {
             if (_focusAssistEnabled.value) toggleFocusAssist()
@@ -6114,7 +6930,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             }
             return
         }
-        if (_focusAssistEnabled.value) closeFocusAssist() else {
+        if (_focusAssistEnabled.value) closeFocusAssist() else synchronized(recordingLifecycleLock) {
+            if (centeringReserved) {
+                _statusMessage.value = app.getString(R.string.field_mount_equipment_busy)
+                return
+            }
             frameProcessor.focusAssistEnabled = true
             _focusAssistEnabled.value = true
         }
@@ -6735,7 +7555,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             _statusMessage.value = app.getString(R.string.camera_cfa_busy_settings)
             return@synchronized
         }
-        if (primaryCaptureOwner.get() != null || source is QhyCamera && precisionGotoProgress.value.isActive) {
+        if (centeringReserved || primaryCaptureOwner.get() != null || source is QhyCamera && mountModule.precisionGotoProgress.value.isActive) {
             _statusMessage.value = app.getString(R.string.polar_capture_busy)
             return
         }
@@ -7017,7 +7837,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             }
             synchronized(guideOperationLock) {
                 val main = cameraManager.activeCamera
-                check(!guideOwnsCamera() && !guideUsesPhysicalCamera(main) && primaryCaptureOwner.get() == null &&
+                check(!centeringReserved && !guideOwnsCamera() && !guideUsesPhysicalCamera(main) && primaryCaptureOwner.get() == null &&
                     pendingPrimaryWrites.none { isGuideCamera(main, it) } && auxiliaryCaptureOwned.compareAndSet(false, true)) {
                     app.getString(R.string.solar_trial_capture_busy)
                 }
@@ -7232,7 +8052,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             "iris.capture.capture_busy"
         pendingCaptureChanges.get() != 0 || _cameraCfaApplying.value || binningSwitching || _roiApplying.value ->
             "iris.capture.settings_busy"
-        precisionGotoProgress.value.isActive -> "iris.capture.precision_goto_active"
+        mountModule.precisionGotoProgress.value.isActive -> "iris.capture.precision_goto_active"
         else -> null
     }
 
@@ -7271,7 +8091,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             unavailable("iris.capture.simulation_unavailable")
             return
         }
-        if (primaryCaptureOwner.get() != null || cameraManager.activeCamera is QhyCamera && precisionGotoProgress.value.isActive) {
+        if (centeringReserved || primaryCaptureOwner.get() != null || cameraManager.activeCamera is QhyCamera && mountModule.precisionGotoProgress.value.isActive) {
             _statusMessage.value = app.getString(R.string.polar_capture_busy)
             unavailable("iris.capture.busy")
             return
@@ -7344,7 +8164,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             if (pendingCaptureChanges.get() != 0) rejectPolarCapture("settings_pending", R.string.polar_settings_busy)
             if (!tryClaimPrimaryCapture(cam))
                 rejectPolarCapture("capture_owned", R.string.polar_capture_owned)
-            val deferPreview = restoreQhySettings && precisionGotoProgress.value.isActive
+            val deferPreview = restoreQhySettings && mountModule.precisionGotoProgress.value.isActive
             val qhy = (cam as? QhyCamera)?.takeIf {
                 restoreQhySettings && (it.supportsSingleExposure || it.canSwitchToMono16ForCentering)
             }
@@ -7517,23 +8337,33 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         return prefs.getFloat("plate_focal_length_mm", 0f).takeIf { it.isFinite() && it > 0 }
     }
 
-    private suspend fun <T> withAuxiliaryCapture(block: suspend (AuxiliaryCaptureContext,
+    private suspend fun <T> withAuxiliaryCapture(lease: AuxiliaryCenterLease? = null, block: suspend (AuxiliaryCaptureContext,
         com.indigo.mobileobservatory.pointing.AuxiliaryFrameCollector) -> T): T {
-        val cam = synchronized(guideOperationLock) {
+        val (cam, generation) = synchronized(guideOperationLock) {
             check(!guideOwnsCamera()) { app.getString(R.string.wfa_stop_guiding) }
             val guide = guideCameraManager.activeCamera
             check(!guideUsesPhysicalCamera(guide, includeGuidePreview = false)) { app.getString(R.string.wfa_wait_settings) }
-            check(!guideCaptureBlocked() && auxiliaryCaptureOwned.compareAndSet(false, true)) {
+            check(auxiliaryCenterLease === lease && !guideCaptureBlocked(lease) &&
+                auxiliaryCaptureOwned.compareAndSet(false, true)) {
                 app.getString(R.string.wfa_capture_busy)
             }
             auxiliaryOrSolarCamera = guide
             _auxiliaryCaptureBusy.value = true
-            guide
+            guide to guideGeneration
         }
         var collector: com.indigo.mobileobservatory.pointing.AuxiliaryFrameCollector? = null
         try {
             return withContext(Dispatchers.IO) {
-                auxiliaryCaptureJob = currentCoroutineContext()[Job]
+                val captureJob = currentCoroutineContext()[Job]
+                fun requireCamera() {
+                    check(!guideClosing && generation == guideGeneration && guideCameraManager.activeCamera === cam) {
+                        app.getString(R.string.wfa_camera_changed)
+                    }
+                }
+                synchronized(guideOperationLock) {
+                    requireCamera()
+                    auxiliaryCaptureJob = captureJob
+                }
                 check(d50Manager.status().installed) { app.getString(R.string.precision_goto_need_d50) }
                 checkNotNull(cam) { app.getString(R.string.connect_guide_camera_first) }
                 check(guideCameraManager.activeCamera === cam) { app.getString(R.string.wfa_camera_changed) }
@@ -7553,15 +8383,22 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 val mainUsb = cameraManager.claimedUsbDevice
                 check(mainUsb == null || !guideCameraManager.holdsUsbDevice(mainUsb)) { app.getString(R.string.select_different_guide_camera) }
                 val captured = guideGainWriteMutex.withLock {
-                    check(guideCameraManager.activeCamera === cam)
+                    currentCoroutineContext().ensureActive()
+                    synchronized(guideOperationLock) { requireCamera() }
                     cam.stopCapture()
                     check(!cam.isCapturing.value) { app.getString(R.string.wfa_resume_auxiliary) }
+                    val priorGeneration = cam.scienceCaptureGeneration
                     val startedUtc = System.currentTimeMillis()
                     val started = android.os.SystemClock.elapsedRealtime()
                     val stream = com.indigo.mobileobservatory.pointing.AuxiliaryFrameCollector(started, startedUtc,
                         (cam.currentExposureUs / 1000).toLong(), rawBytes)
                     collector = stream; auxiliaryCollector.set(stream)
-                    startGuidePreview()
+                    currentCoroutineContext().ensureActive()
+                    synchronized(guideOperationLock) { requireCamera() }
+                    startGuidePreview(cam)
+                    if (lease != null) check(cam.scienceCaptureGeneration != priorGeneration) {
+                        app.getString(R.string.wfa_retry_stable)
+                    }
                     AuxiliaryCaptureContext(cam, requireNotNull(cam.cameraInfo), cam.currentRoi, cam.currentGain,
                         (cam as? CameraBinningCapable)?.currentHardwareBin ?: 1, cam.roiSensorScale,
                         auxiliaryFocalLengthMm(), requireNotNull(cam.scienceCaptureGeneration), CameraReferenceIdentity.of(cam), opticalRevision) to stream
@@ -7588,6 +8425,57 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             context.camera.currentGain == context.gain) { app.getString(R.string.wfa_camera_changed) }
     }
 
+    /** Display-only solve. Neither the finder footprint nor the optional annotation is a primary plate. */
+    suspend fun solveAuxiliaryFrame(): RemotePlateSolveOutcome {
+        if (remoteActive()) return remoteClient.solveAuxiliaryFrame()
+        // A main-camera or imported-file value in the legacy plate-solve preference
+        // cannot describe an independent finder. Only use its confirmed sensor train.
+        val revision = pointingOpticsRevision.value
+        val optics = pointingOpticsConfiguration()
+        val focal = optics.secondary.focalLengthMm(optics.telescopes)?.toFloat()
+        check(OpticsTrainId.SECONDARY in optics.confirmedTrains && optics.secondary.mode == FovInstrumentMode.SENSOR &&
+            focal != null && focal.isFinite() && focal > 0f) { app.getString(R.string.finder_confirm_optics) }
+        return withAuxiliaryCapture { context, stream ->
+            check(context.focalLengthMm == focal && revision == pointingOpticsRevision.value) {
+                app.getString(R.string.wfp_configuration_changed)
+            }
+            val raw = withTimeout(30_000) { stream.receive() }
+            checkAuxiliaryContext(context, raw)
+            auxiliaryCollector.compareAndSet(stream, null)
+            stream.close()
+            val frame = raw.frame
+            val info = context.info
+            val file = File.createTempFile("finder_", ".fits", app.cacheDir)
+            try {
+                fitsWriter.write(file = file, frame = frame, exposureSeconds = raw.stamp.exposureDurationMs / 1000f,
+                    gain = context.gain, cameraName = info.name, configuredFormat = frame.pixelFormat,
+                    pixelSizeUm = info.pixelSizeUm, focalLengthMm = focal, binning = context.binning)
+                val hints = FitsSolveHintReader.read(file)
+                val fov = checkNotNull(hints.fovHeightDeg?.takeIf { it > 0 }) { app.getString(R.string.plate_solve_need_optics) }
+                val result = astapRunner.solve(file, fov, mountCoordinates = null, searchRadiusDeg = null)
+                checkAuxiliaryContext(context, raw)
+                currentCoroutineContext().ensureActive()
+                // A cropped image can still be solved even when the optical axis is outside its ROI.
+                val axis = com.indigo.mobileobservatory.pointing.primaryTelescopeAxis
+                val installed = pointingRepository.auxiliaryRelationship(context.acquisitionIdentity)
+                val estimate = if (result.success && installed != null && result.wcsHeaderPath != null) {
+                    val observation = try {
+                        solvedReference(file, raw.stamp, context.roi, info, frame.width, frame.height, "secondary",
+                            context.roiSensorScale, context.acquisitionIdentity, result, null)
+                    } catch (cancel: CancellationException) { throw cancel }
+                    catch (_: Exception) { null }
+                    observation?.takeIf { installed.isIndependentReading(it) &&
+                        pointingRepository.relationshipFor(it, axis) == installed }?.let { installed.estimate(it, axis) }
+                } else null
+                checkAuxiliaryContext(context, raw)
+                check(revision == pointingOpticsRevision.value) { app.getString(R.string.wfp_configuration_changed) }
+                RemotePlateSolveOutcome(result.copy(wcsHeaderPath = null), hints, estimate)
+            } finally {
+                file.delete()
+            }
+        }
+    }
+
     /** A new verified auxiliary observation for push-to; this is never substituted for a main-camera plate. */
     suspend fun captureAuxiliaryReference(): com.indigo.mobileobservatory.pointing.OpticalObservation = withAuxiliaryCapture { context, stream ->
         val raw = withTimeout(30_000) { stream.receive() }
@@ -7603,7 +8491,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     /** Fresh final plate, after two independent solves, with continuous raw motion coverage
      * throughout solver work. A slow final solve is still old; the caller keeps the 10 s limit. */
     suspend fun captureAuxiliaryStableReference(site: ObserverSite, trackingSky: Boolean = false):
-        com.indigo.mobileobservatory.pointing.AuxiliaryStableReference = withAuxiliaryCapture { context, stream ->
+        com.indigo.mobileobservatory.pointing.AuxiliaryStableReference = captureAuxiliaryStableReference(site, trackingSky, null)
+
+    private suspend fun captureAuxiliaryStableReference(site: ObserverSite, trackingSky: Boolean, lease: AuxiliaryCenterLease?):
+        com.indigo.mobileobservatory.pointing.AuxiliaryStableReference = withAuxiliaryCapture(lease) { context, stream ->
         withTimeout(40_000) { coroutineScope {
             val evidence = ArrayList<com.indigo.mobileobservatory.pointing.OpticalFrameStability>()
             val latest = AtomicReference<com.indigo.mobileobservatory.pointing.AuxiliaryRawSample?>(null)
@@ -7654,7 +8545,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             val stability = com.indigo.mobileobservatory.pointing.OpticalPairStabilityEvidence(solved, frames, bound, site, trackingSky)
             stability.validate(observation, solved.first().observation)
             auxiliaryMotionMonitor.get()?.let {
-                it.configure(solved.first(), certifiedQuiet = bound <= .02, observedElapsedMs = frames.last().endElapsedMs)
+                it.configure(stability)
                 _auxiliaryOpticalMotion.value = it.state
             }
             com.indigo.mobileobservatory.pointing.AuxiliaryStableReference(observation, stability)
@@ -7875,11 +8766,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    private suspend fun recordSolvedReference(file: File, stamp: com.indigo.mobileobservatory.pointing.ObservationStamp,
+    private fun solvedReference(file: File, stamp: com.indigo.mobileobservatory.pointing.ObservationStamp,
         roi: Roi, info: CameraInfo, width: Int, height: Int, opticalPath: String, roiSensorScale: Int,
-        acquisitionIdentity: String, opticalRevision: com.indigo.mobileobservatory.pointing.PointingRepository.CaptureRevision,
-        solved: PlateSolveResult, mainPushWcs: SolvedImageWcs? = null): com.indigo.mobileobservatory.pointing.OpticalObservation {
-        check(pointingRepository.isCurrent(opticalRevision)) { app.getString(R.string.wfp_configuration_changed) }
+        acquisitionIdentity: String, solved: PlateSolveResult, mainPushWcs: SolvedImageWcs?): OpticalObservation {
         val (axisX, axisY) = com.indigo.mobileobservatory.pointing.ReferencePixelMapper.sensorCenter(
             info.sensorWidth, info.sensorHeight, roi, roiSensorScale, width, height,
             info.opticalCenterX, info.opticalCenterY)
@@ -7888,7 +8777,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val wcs = com.indigo.mobileobservatory.astrometry.OpticalWcs.parse(header)
         val pose = mainPushWcs?.poseAtImagePixel(com.indigo.mobileobservatory.astrometry.ImagePoint(axisX - 1, axisY - 1))
             ?: wcs.pose(axisX, axisY)
-        val observation = com.indigo.mobileobservatory.pointing.OpticalObservation(file.nameWithoutExtension,
+        return com.indigo.mobileobservatory.pointing.OpticalObservation(file.nameWithoutExtension,
             if (opticalPath == "primary") com.indigo.mobileobservatory.pointing.OpticalIdentity("telescope", "axis", opticalPath)
             else com.indigo.mobileobservatory.pointing.OpticalIdentity(acquisitionIdentity, "sensor", opticalPath),
             stamp, pose.forward.direction(), pose,
@@ -7900,10 +8789,20 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             if (opticalPath == "primary") com.indigo.mobileobservatory.pointing.OpticalObservationKind.MAIN_PLATE
             else com.indigo.mobileobservatory.pointing.OpticalObservationKind.AUXILIARY_PLATE,
             acquisitionDeviceId = acquisitionIdentity, plateScaleDegPerPixel = wcs.scaleDegPerPixel)
+    }
+
+    private suspend fun recordSolvedReference(file: File, stamp: com.indigo.mobileobservatory.pointing.ObservationStamp,
+        roi: Roi, info: CameraInfo, width: Int, height: Int, opticalPath: String, roiSensorScale: Int,
+        acquisitionIdentity: String, opticalRevision: com.indigo.mobileobservatory.pointing.PointingRepository.CaptureRevision,
+        solved: PlateSolveResult, mainPushWcs: SolvedImageWcs? = null): com.indigo.mobileobservatory.pointing.OpticalObservation {
+        check(pointingRepository.isCurrent(opticalRevision)) { app.getString(R.string.wfp_configuration_changed) }
+        val observation = solvedReference(file, stamp, roi, info, width, height, opticalPath, roiSensorScale,
+            acquisitionIdentity, solved, mainPushWcs)
+        val geometry = checkNotNull(observation.geometry)
         File(file.parentFile, "${file.nameWithoutExtension}.json").writeText(org.json.JSONObject().apply {
             put("camera", observation.acquisitionDeviceId); put("utcMidpointMs", stamp.utcMidpointMs)
             put("elapsedMidpointMs", stamp.elapsedMidpointMs); put("timeUncertaintyMs", stamp.clockUncertaintyMs)
-            put("axisFitsX", axisX); put("axisFitsY", axisY); put("raDeg", observation.direction.raDeg)
+            put("axisFitsX", geometry.axisPixelX + 1); put("axisFitsY", geometry.axisPixelY + 1); put("raDeg", observation.direction.raDeg)
             put("roiSensorScale", roiSensorScale)
             put("decDeg", observation.direction.decDeg); put("uncertaintyDeg", observation.uncertaintyDeg)
             put("scaleDegPerPixel", observation.plateScaleDegPerPixel)
@@ -7996,7 +8895,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             check(cameraManager.activeCamera === cam && cam.isOpen.value && cam.isCapturing.value &&
                 !_previewPaused.value && !_isRecording.value && recordingWriteSession == null &&
                 currentRecordingFile == null && frameSnapshots.currentState == null && pendingCaptureChanges.get() == 0 &&
-                !precisionGotoProgress.value.isActive && autoExposureController.mode == AutoExposureMode.OFF &&
+                !mountModule.precisionGotoProgress.value.isActive && autoExposureController.mode == AutoExposureMode.OFF &&
                 tryClaimPrimaryCapture(cam)) {
                 app.getString(R.string.polar_exposure_capture_busy)
             }
@@ -8177,6 +9076,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     internal fun sequenceStartBlockedByAutofocus(): Boolean {
+        if (centeringReserved) {
+            _statusMessage.value = app.getString(R.string.field_mount_equipment_busy)
+            return true
+        }
         if (!autofocusProgress.value.running) return false
         _statusMessage.value = app.getString(R.string.autofocus_stop_before_sequence)
         return true
@@ -8208,7 +9111,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             requireAutofocusDevice(!_isRecording.value && recordingWriteSession == null && currentRecordingFile == null &&
                 stacking.live.state.value.phase != LiveStackPhase.RUNNING && frameSnapshots.currentState == null &&
                 pendingCaptureChanges.get() == 0 && autoExposureController.mode == AutoExposureMode.OFF &&
-                !precisionGotoProgress.value.isActive &&
+                !mountModule.precisionGotoProgress.value.isActive &&
                 (allowDuringSequence || !SequenceFeature.ENABLED || !sequenceRuntime.running()) &&
                 tryClaimPrimaryCapture(cam)) { app.getString(R.string.autofocus_capture_busy) }
         }
@@ -8440,7 +9343,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val target = selection.fileLabel
         val still = cam as? CameraStillCaptureCapable
         if (still != null && still.stillCaptureSupported) {
-            if (!dslrStillBusy.compareAndSet(false, true)) {
+            if (!synchronized(guideOperationLock) { !centeringReserved && dslrStillBusy.compareAndSet(false, true) }) {
                 _statusMessage.value = "正在拍摄并生成 FITS，请稍候…"
                 onComplete?.invoke(CaptureAttempt(false, "FITS", "iris.capture.busy"))
                 return
@@ -8610,7 +9513,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val target = selection.fileLabel // Snapshot the capture task before awaiting a frame.
         val still = cam as? CameraStillCaptureCapable
         if (still != null && still.stillCaptureSupported) {
-            if (!dslrStillBusy.compareAndSet(false, true)) {
+            if (!synchronized(guideOperationLock) { !centeringReserved && dslrStillBusy.compareAndSet(false, true) }) {
                 _statusMessage.value = "正在拍摄并从相机下载 JPG，请稍候…"
                 onComplete?.invoke(CaptureAttempt(false, "JPG", "iris.capture.busy"))
                 return
@@ -9012,6 +9915,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             check(cameraManager.activeCamera?.isCapturing?.value == true) { app.getString(R.string.polar_capture_interrupted) }
             FileLogger.i("CaptureSnapshot", "Waiting owner=$owner timeoutMs=$timeoutMs exposureUs=${_exposureUs.value}")
         }, {
+            // The request is now visible to the borrower. Close the race with requestCapture().
+            check(!centeringReserved) { app.getString(R.string.field_mount_equipment_busy) }
             retained = copyDisplayedFrame(applySoftwareBin = owner != "photo_jpg")
             retained != null
         }) { snapshot ->

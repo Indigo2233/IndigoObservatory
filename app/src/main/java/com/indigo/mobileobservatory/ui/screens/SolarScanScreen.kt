@@ -361,7 +361,6 @@ internal fun SolarScanScreen(
                 } else {
                     solarHold[0]?.let { token ->
                         camera.releaseSolarManualMove(token)
-                        camera.stopMountManualMove()
                     }
                     solarHold[0] = null
                 }

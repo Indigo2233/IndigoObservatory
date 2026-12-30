@@ -1,7 +1,11 @@
 package com.indigo.mobileobservatory.remote
 
+import com.indigo.mobileobservatory.ui.screens.MainCenterSettings
 import com.indigo.mobileobservatory.remote.shared.toCommandJson
+import com.indigo.mobileobservatory.remote.shared.RemoteCommands
+import com.indigo.mobileobservatory.astro.PushSolarBody
 import com.indigo.mobileobservatory.camera.PixelFormat
+import com.indigo.mobileobservatory.sequence.SequenceCenterPolicy
 import com.indigo.mobileobservatory.camera.ReadoutMode
 import com.indigo.mobileobservatory.accessories.power.DewHeaterMode
 import com.indigo.mobileobservatory.guide.GuideAlgorithm
@@ -84,20 +88,30 @@ sealed interface RemoteCommand {
         val respectSiteHorizon: Boolean = false,
         val targets: List<RemoteSequenceTargetSpec> = emptyList(),
         val fullDraft: Boolean = false,
-        val expectedRevision: Int? = null
+        val expectedRevision: Int? = null,
+        val centerPolicy: SequenceCenterPolicy? = null
     ) : RemoteCommand
-    data class StartSequence(val confirmRestart: Boolean = false, val expectedRevision: Int? = null) : RemoteCommand
+    data class StartSequence(
+        val confirmRestart: Boolean = false,
+        val expectedRevision: Int? = null,
+        val centerPolicyReviewed: Boolean = false
+    ) : RemoteCommand
     data object ReadSequencePointing : RemoteCommand
     data class ReadSequenceAltitude(val raHours: Double, val decDegrees: Double) : RemoteCommand
     data class ReadSequenceDocument(val expectedRevision: Int) : RemoteCommand
     data class SetSequenceMode(val mode: String, val expectedRevision: Int) : RemoteCommand
-    data class SetSequenceDocument(val json: String, val expectedRevision: Int? = null) : RemoteCommand
+    data class SetSequenceDocument(
+        val json: String,
+        val expectedRevision: Int? = null,
+        val centerPolicyReviewed: Boolean = false
+    ) : RemoteCommand
     data class SaveSequenceTemplate(
         val kind: String,
         val name: String,
         val json: String,
         val expectedRevision: Int? = null,
-        val apply: Boolean = false
+        val apply: Boolean = false,
+        val centerPolicyReviewed: Boolean = false
     ) : RemoteCommand
     data class LoadSequenceTemplate(val kind: String, val name: String, val applyRevision: Int? = null) : RemoteCommand
     data class DeleteSequenceTemplate(
@@ -237,12 +251,22 @@ sealed interface RemoteCommand {
     ) : RemoteCommand
     data object StopMountRaMove : RemoteCommand
     data object EnsureMountTracking : RemoteCommand
+    data class SolveAuxiliary(val revision: String) : RemoteCommand
+    data class PushAuxiliary(
+        val revision: String, val raHours: Double, val decDegrees: Double, val frame: String,
+        val solarBody: PushSolarBody?, val tracking: Boolean
+    ) : RemoteCommand
+    data class StartAuxiliaryCenter(
+        val revision: String, val name: String, val raHours: Double, val decDegrees: Double, val frame: String,
+        val solarBody: PushSolarBody?, val secondaryOnly: Boolean, val toleranceArcmin: Double?, val handoff: Boolean
+    ) : RemoteCommand
     data class StartPrecisionGoto(
         val name: String,
         val raHours: Double,
         val decDegrees: Double,
         val frame: String,
-        val toleranceArcmin: Double
+        val toleranceArcmin: Double,
+        val settings: MainCenterSettings? = null
     ) : RemoteCommand
     data class CaptureTempFitsForPlateSolve(
         val exposureUs: Float? = null,
@@ -552,36 +576,10 @@ internal object RemoteCommandCodec {
             "mount.manual.stop" -> RemoteCommand.StopManualMove(
                 ownerToken = root.requireString("ownerToken", 8, 80)
             )
-            "sequence.configure" -> RemoteCommand.ConfigureSequence(
-                title = root.requireString("title", 1, 80),
-                raHours = root.requireDouble("raHours", 0.0, 24.0),
-                decDegrees = root.requireDouble("decDegrees", -90.0, 90.0),
-                exposureSeconds = root.requireDouble("exposureSeconds", 0.001, 86_400.0),
-                gain = root.requireInt("gain", -1, 10_000),
-                count = root.requireInt("count", 1, 10_000),
-                rows = parseSequenceRows(root.optJSONArray("rows")),
-                positionAngleDeg = root.requireOptionalDouble("positionAngleDeg", -360.0, 360.0) ?: 0.0,
-                coolToC = root.requireOptionalDouble("coolToC", -273.15, 1_000.0),
-                slewBefore = root.optBoolean("slewBefore", false),
-                centerBefore = root.optBoolean("centerBefore", false),
-                guideBefore = root.optBoolean("guideBefore", false),
-                autofocusBefore = root.optBoolean("autofocusBefore", false),
-                rotateBefore = root.optBoolean("rotateBefore", false),
-                ditherEvery = root.requireOptionalInt("ditherEvery", 1, 1_000_000),
-                ditherPixels = root.requireOptionalDouble("ditherPixels", 0.0, 1_000.0) ?: 3.0,
-                altitudeEndDeg = root.requireOptionalDouble("altitudeEndDeg", -90.0, 90.0),
-                endStopGuide = root.optBoolean("endStopGuide", false),
-                endWarm = root.optBoolean("endWarm", false),
-                endStopTracking = root.optBoolean("endStopTracking", false),
-                endGoHome = root.optBoolean("endGoHome", false),
-                endCloseCover = root.optBoolean("endCloseCover", false),
-                respectSiteHorizon = root.optBoolean("respectSiteHorizon", false),
-                targets = parseSequenceTargets(root.optJSONArray("targets")),
-                fullDraft = root.optBoolean("fullDraft", false),
-                expectedRevision = root.requireOptionalInt("expectedRevision", 1, Int.MAX_VALUE)
-            )
+            "sequence.configure", SequenceCenterPolicy.CONFIGURE -> parseSequenceConfiguration(root, type)
             "sequence.start" -> RemoteCommand.StartSequence(
-                root.optBoolean("confirmRestart", false), root.requireOptionalInt("expectedRevision", 1, Int.MAX_VALUE)
+                root.optBoolean("confirmRestart", false), root.requireOptionalInt("expectedRevision", 1, Int.MAX_VALUE),
+                root.opt("centerPolicyReviewed") == true
             )
             "sequence.pointing.get" -> RemoteCommand.ReadSequencePointing
             "sequence.altitude.get" -> RemoteCommand.ReadSequenceAltitude(
@@ -598,14 +596,16 @@ internal object RemoteCommandCodec {
             )
             "sequence.document.set" -> RemoteCommand.SetSequenceDocument(
                 json = root.requireString("json", 1, 400_000),
-                expectedRevision = root.requireOptionalInt("expectedRevision", 1, Int.MAX_VALUE)
+                expectedRevision = root.requireOptionalInt("expectedRevision", 1, Int.MAX_VALUE),
+                centerPolicyReviewed = root.opt("centerPolicyReviewed") == true
             )
             "sequence.template.save" -> RemoteCommand.SaveSequenceTemplate(
                 kind = parseSequenceTemplateKind(root.requireString("kind", 1, 16)),
                 name = parseSequenceTemplateName(root.requireString("name", 1, 160)),
                 json = root.requireString("json", 1, 400_000),
                 expectedRevision = root.requireOptionalInt("expectedRevision", 1, Int.MAX_VALUE),
-                apply = root.optBoolean("apply", false)
+                apply = root.optBoolean("apply", false),
+                centerPolicyReviewed = root.opt("centerPolicyReviewed") == true
             )
             "sequence.template.load" -> RemoteCommand.LoadSequenceTemplate(
                 kind = parseSequenceTemplateKind(root.requireString("kind", 1, 16)),
@@ -960,7 +960,45 @@ internal object RemoteCommandCodec {
             )
             "mount.ra.stop" -> RemoteCommand.StopMountRaMove
             "mount.tracking.ensure" -> RemoteCommand.EnsureMountTracking
+            "pointing.auxiliary.solve" -> {
+                root.requireAuxiliaryKeys()
+                RemoteCommand.SolveAuxiliary(root.auxiliaryRevision())
+            }
+            "pointing.auxiliary.push" -> {
+                root.requireAuxiliaryKeys("raHours", "decDegrees", "frame", "solarBody", "tracking")
+                RemoteCommand.PushAuxiliary(
+                    root.auxiliaryRevision(), root.requireDouble("raHours", 0.0, 24.0),
+                    root.requireDouble("decDegrees", -90.0, 90.0), root.auxiliaryFrame(), root.auxiliaryBody(),
+                    root.strictBoolean("tracking")
+                )
+            }
+            "mount.auxiliaryCenter.start" -> {
+                root.requireAuxiliaryKeys("name", "raHours", "decDegrees", "frame", "solarBody",
+                    "confirmed", "axis", "goal", "toleranceArcmin", "handoff")
+                require(root.strictBoolean("confirmed")) { "mount movement was not confirmed" }
+                val secondaryOnly = when (root.opt("axis")) {
+                    "primary" -> false
+                    "secondary" -> true
+                    else -> throw RemoteCommandException("unknown optical axis")
+                }
+                val tolerance = when (root.opt("goal")) {
+                    "FIELD" -> {
+                        require(!secondaryOnly && !root.has("toleranceArcmin")) { "eyepiece goal required" }
+                        null
+                    }
+                    "PRECISION" -> root.requireDouble("toleranceArcmin", 1.0, 30.0)
+                    else -> throw RemoteCommandException("unknown centering goal")
+                }
+                RemoteCommand.StartAuxiliaryCenter(
+                    root.auxiliaryRevision(), root.requireString("name", 1, 80),
+                    root.requireDouble("raHours", 0.0, 24.0), root.requireDouble("decDegrees", -90.0, 90.0),
+                    root.auxiliaryFrame(), root.auxiliaryBody(), secondaryOnly, tolerance, root.strictBoolean("handoff")
+                )
+            }
             "mount.precisionGoto.start" -> {
+                require(root.keys().asSequence().all { it in setOf(
+                    "type", "commandId", "name", "raHours", "decDegrees", "frame", "toleranceArcmin", "settings"
+                ) }) { "unexpected precision GOTO options" }
                 val frame = root.optString("frame", "JNOW").uppercase()
                 if (frame != "J2000" && frame != "JNOW") {
                     throw RemoteCommandException("unsupported coordinate frame")
@@ -970,7 +1008,8 @@ internal object RemoteCommandCodec {
                     raHours = root.requireDouble("raHours", 0.0, 24.0),
                     decDegrees = root.requireDouble("decDegrees", -90.0, 90.0),
                     frame = frame,
-                    toleranceArcmin = root.requireDouble("toleranceArcmin", 1.0, 30.0)
+                    toleranceArcmin = root.requireDouble("toleranceArcmin", 1.0, 30.0),
+                    settings = if (root.has("settings")) parseMainCenterSettings(root) else null
                 )
             }
             "camera.solveFits.capture" -> RemoteCommand.CaptureTempFitsForPlateSolve(
@@ -1298,13 +1337,18 @@ internal object RemoteCommandCodec {
             .put("type", "mount.manual.stop")
             .put("ownerToken", command.ownerToken)
         is RemoteCommand.ConfigureSequence -> JSONObject()
-            .put("type", "sequence.configure")
+            .put("type", if (command.centerPolicy != null && command.centerPolicy != SequenceCenterPolicy.LEGACY)
+                SequenceCenterPolicy.CONFIGURE else "sequence.configure")
             .put("title", command.title)
             .put("raHours", command.raHours)
             .put("decDegrees", command.decDegrees)
-            .put("exposureSeconds", command.exposureSeconds)
-            .put("gain", command.gain)
-            .put("count", command.count)
+            .apply {
+                if (!command.fullDraft || command.rows.isNotEmpty()) {
+                    put("exposureSeconds", command.exposureSeconds)
+                    put("gain", command.gain)
+                    put("count", command.count)
+                }
+            }
             .put("rows", org.json.JSONArray(command.rows.map { row ->
                 JSONObject()
                     .put("filterName", row.filterName ?: JSONObject.NULL)
@@ -1321,6 +1365,7 @@ internal object RemoteCommandCodec {
             .put("coolToC", command.coolToC ?: JSONObject.NULL)
             .put("slewBefore", command.slewBefore)
             .put("centerBefore", command.centerBefore)
+            .putOpt("centerPolicy", command.centerPolicy?.wire)
             .put("guideBefore", command.guideBefore)
             .put("autofocusBefore", command.autofocusBefore)
             .put("rotateBefore", command.rotateBefore)
@@ -1371,6 +1416,7 @@ internal object RemoteCommandCodec {
         is RemoteCommand.StartSequence -> JSONObject()
             .put("type", "sequence.start")
             .put("confirmRestart", command.confirmRestart)
+            .putOpt("centerPolicyReviewed", true.takeIf { command.centerPolicyReviewed })
             .putOpt("expectedRevision", command.expectedRevision)
         RemoteCommand.ReadSequencePointing -> JSONObject().put("type", "sequence.pointing.get")
         is RemoteCommand.ReadSequenceAltitude -> JSONObject()
@@ -1387,12 +1433,14 @@ internal object RemoteCommandCodec {
         is RemoteCommand.SetSequenceDocument -> JSONObject()
             .put("type", "sequence.document.set")
             .put("json", command.json)
+            .putOpt("centerPolicyReviewed", true.takeIf { command.centerPolicyReviewed })
             .putOpt("expectedRevision", command.expectedRevision)
         is RemoteCommand.SaveSequenceTemplate -> JSONObject()
             .put("type", "sequence.template.save")
             .put("kind", command.kind)
             .put("name", command.name)
             .put("json", command.json)
+            .putOpt("centerPolicyReviewed", true.takeIf { command.centerPolicyReviewed })
             .putOpt("expectedRevision", command.expectedRevision)
             .apply { if (command.apply) put("apply", true) }
         is RemoteCommand.LoadSequenceTemplate -> JSONObject()
@@ -1754,13 +1802,18 @@ internal object RemoteCommandCodec {
             .put("type", "mount.ra.stop")
         RemoteCommand.EnsureMountTracking -> JSONObject()
             .put("type", "mount.tracking.ensure")
-        is RemoteCommand.StartPrecisionGoto -> JSONObject()
-            .put("type", "mount.precisionGoto.start")
-            .put("name", command.name)
-            .put("raHours", command.raHours)
-            .put("decDegrees", command.decDegrees)
-            .put("frame", command.frame)
-            .put("toleranceArcmin", command.toleranceArcmin)
+        is RemoteCommand.SolveAuxiliary -> JSONObject(RemoteCommands.solveAuxiliary(command.revision).toString())
+        is RemoteCommand.PushAuxiliary -> JSONObject(RemoteCommands.pushAuxiliary(
+            command.revision, command.raHours, command.decDegrees, command.frame,
+            command.solarBody?.name, command.tracking
+        ).toString())
+        is RemoteCommand.StartAuxiliaryCenter -> JSONObject(RemoteCommands.startAuxiliaryCenter(
+            command.revision, command.name, command.raHours, command.decDegrees, command.frame, command.solarBody?.name,
+            command.secondaryOnly, command.toleranceArcmin, command.handoff
+        ).toString())
+        is RemoteCommand.StartPrecisionGoto -> JSONObject(RemoteCommands.startPrecisionGoto(
+            command.name, command.raHours, command.decDegrees, command.frame, command.toleranceArcmin, command.settings
+        ).toString())
         is RemoteCommand.CaptureTempFitsForPlateSolve -> JSONObject()
             .put("type", "camera.solveFits.capture")
             .put("exposureUs", command.exposureUs?.toDouble() ?: JSONObject.NULL)
@@ -1971,6 +2024,66 @@ internal object RemoteCommandCodec {
         return result
     }
 
+    private fun parseSequenceConfiguration(root: JSONObject, type: String): RemoteCommand.ConfigureSequence {
+        val centerOnly = root.opt("fullDraft") == true && root.opt("centerBefore") == true &&
+            root.optJSONArray("rows")?.length() == 0 && !root.has("exposureSeconds") &&
+            !root.has("gain") && !root.has("count")
+        if (root.optBoolean("fullDraft") && !centerOnly && root.optJSONArray("rows")?.optJSONObject(0) == null) {
+            throw RemoteCommandException("full draft requires exposure rows or explicit centering")
+        }
+        return RemoteCommand.ConfigureSequence(
+            title = root.requireString("title", 1, 80),
+            raHours = root.requireDouble("raHours", 0.0, 24.0),
+            decDegrees = root.requireDouble("decDegrees", -90.0, 90.0),
+            exposureSeconds = if (centerOnly) 0.0 else root.requireDouble("exposureSeconds", 0.001, 86_400.0),
+            gain = if (centerOnly) -1 else root.requireInt("gain", -1, 10_000),
+            count = if (centerOnly) 0 else root.requireInt("count", 1, 10_000),
+            rows = parseSequenceRows(root.optJSONArray("rows")),
+            positionAngleDeg = root.requireOptionalDouble("positionAngleDeg", -360.0, 360.0) ?: 0.0,
+            coolToC = root.requireOptionalDouble("coolToC", -273.15, 1_000.0),
+            slewBefore = root.optBoolean("slewBefore", false),
+            centerBefore = root.optBoolean("centerBefore", false),
+            centerPolicy = if (!root.has("centerPolicy")) null else
+                SequenceCenterPolicy.parse(root.requireString("centerPolicy", 1, 80))
+                    ?: throw RemoteCommandException("invalid sequence center policy"),
+            guideBefore = root.optBoolean("guideBefore", false),
+            autofocusBefore = root.optBoolean("autofocusBefore", false),
+            rotateBefore = root.optBoolean("rotateBefore", false),
+            ditherEvery = root.requireOptionalInt("ditherEvery", 1, 1_000_000),
+            ditherPixels = root.requireOptionalDouble("ditherPixels", 0.0, 1_000.0) ?: 3.0,
+            altitudeEndDeg = root.requireOptionalDouble("altitudeEndDeg", -90.0, 90.0),
+            endStopGuide = root.optBoolean("endStopGuide", false),
+            endWarm = root.optBoolean("endWarm", false),
+            endStopTracking = root.optBoolean("endStopTracking", false),
+            endGoHome = root.optBoolean("endGoHome", false),
+            endCloseCover = root.optBoolean("endCloseCover", false),
+            respectSiteHorizon = root.optBoolean("respectSiteHorizon", false),
+            targets = parseSequenceTargets(root.optJSONArray("targets")),
+            fullDraft = root.optBoolean("fullDraft", false),
+            expectedRevision = root.requireOptionalInt("expectedRevision", 1, Int.MAX_VALUE)
+        ).also {
+            val explicit = it.centerPolicy != null && it.centerPolicy != SequenceCenterPolicy.LEGACY
+            if (explicit != (type == SequenceCenterPolicy.CONFIGURE)) {
+                throw RemoteCommandException("sequence center command and policy do not match")
+            }
+        }
+    }
+
+    private fun parseMainCenterSettings(root: JSONObject): MainCenterSettings {
+        val input = root.optJSONObject("settings") ?: throw RemoteCommandException("invalid settings")
+        require(input.keys().asSequence().all { it in setOf(
+            "exposureUs", "searchRadius", "gain", "focal", "blindFallback"
+        ) }) { "unexpected precision GOTO settings" }
+        return MainCenterSettings(
+            exposureUs = input.requireFloat("exposureUs", 1f, 86_400_000_000f),
+            searchRadius = input.requireFloat("searchRadius", .1f, 180f),
+            gain = input.requireOptionalFloat("gain", -10_000f, 10_000f),
+            focal = input.requireFloat("focal", Float.MIN_VALUE, 1_000_000f),
+            blindFallback = input.opt("blindFallback") as? Boolean
+                ?: throw RemoteCommandException("invalid blindFallback")
+        )
+    }
+
     private fun parseSequenceRows(array: org.json.JSONArray?): List<RemoteSequenceRowSpec> {
         if (array == null || array.length() == 0) return emptyList()
         if (array.length() > 64) throw RemoteCommandException("too many sequence rows")
@@ -2028,6 +2141,24 @@ internal object RemoteCommandCodec {
             )
         }
     }
+
+    private fun JSONObject.requireAuxiliaryKeys(vararg fields: String) {
+        val allowed = setOf("type", "commandId", "revision", *fields)
+        require(keys().asSequence().all { it in allowed }) { "unexpected auxiliary options" }
+    }
+
+    private fun JSONObject.auxiliaryRevision(): String =
+        (opt("revision") as? String)?.takeIf { it.isNotBlank() && it.length <= 96 }
+            ?: throw RemoteCommandException("invalid pointing revision")
+
+    private fun JSONObject.strictBoolean(key: String): Boolean =
+        opt(key) as? Boolean ?: throw RemoteCommandException("boolean required")
+
+    private fun JSONObject.auxiliaryFrame(): String =
+        requireString("frame").also { require(it == "J2000" || it == "JNOW") { "unsupported coordinate frame" } }
+
+    private fun JSONObject.auxiliaryBody(): PushSolarBody? = if (!has("solarBody")) null else
+        PushSolarBody.fromId(requireString("solarBody")) ?: throw RemoteCommandException("unknown moving target")
 
     private fun JSONObject.requireString(key: String, min: Int = 1, max: Int = 128): String {
         val value = optString(key)

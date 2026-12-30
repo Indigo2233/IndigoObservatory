@@ -27,6 +27,7 @@ internal class SequenceEditorDocument(initial: String, revision: Int) {
     fun edit(block: (NinaNode) -> Boolean) {
         if (locked) return
         if (block(root)) {
+            root.syncMosaicPreparations()
             val next = root.editorJson()
             if (next != json) {
                 history.record(json)
@@ -106,6 +107,9 @@ private fun JsonElement.asNinaValue(depth: Int): NinaValue {
             else -> NinaValue.Num(double.also { require(it.isFinite()) }, double % 1.0 == 0.0)
         }
         is JsonObject -> {
+            require(SequenceCenterPolicy.FIELD !in this || ("\$ref" !in this && "\$values" !in this)) {
+                "sequence_center_invalid"
+            }
             val type = get("\$type")?.jsonPrimitive?.contentOrNull.orEmpty()
             val id = get("\$id")?.jsonPrimitive?.contentOrNull
             when {
@@ -117,7 +121,7 @@ private fun JsonElement.asNinaValue(depth: Int): NinaValue {
                     for ((key, field) in this) {
                         if (key != "\$type" && key != "\$id") node.fields[key] = field.asNinaValue(depth + 1)
                     }
-                    NinaValue.Obj(node)
+                    NinaValue.Obj(node.decodeCenterType())
                 }
             }
         }
@@ -135,7 +139,7 @@ private fun NinaValue.wireValue(): JsonElement = when (this) {
     is NinaValue.Array -> JsonArray(values.map { it.wireValue() })
     is NinaValue.Obj -> buildJsonObject {
         node.id?.let { put("\$id", it) }
-        if (node.type.isNotEmpty()) put("\$type", node.type)
+        if (node.type.isNotEmpty()) put("\$type", node.persistedType())
         node.fields.forEach { (key, field) -> put(key, field.wireValue()) }
     }
     is NinaValue.Collection -> buildJsonObject {

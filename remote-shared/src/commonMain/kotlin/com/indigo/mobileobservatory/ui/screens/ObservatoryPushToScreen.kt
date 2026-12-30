@@ -75,7 +75,8 @@ data class ObservatoryPushToScope(
     val sessionKey: Long?,
     val controlEpoch: Long,
     val pageId: Int?,
-    val targetKey: String
+    val targetKey: String,
+    val hostAddress: String? = null
 )
 
 data class ObservatoryPushToNotice(

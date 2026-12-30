@@ -40,8 +40,7 @@ import com.indigo.mobileobservatory.horizon.HorizonPoint
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
+import com.indigo.mobileobservatory.mount.PrecisionGotoPhase
 import java.io.File
 
 @Composable
@@ -55,8 +54,18 @@ internal fun SkyWorkspaceScreen(viewModel: CameraViewModel, selectedTarget: Star
     pointingSources: List<FovPointingCandidate> = emptyList(),
     solvedFraming: SolvedFrameFraming? = null,
     onReturnToCameraPreview: () -> Unit,
+    preferAuxiliary: Boolean = false,
+    centerNavigation: CenteringNavigation = CenteringNavigation({ _, _ -> onPreparation() }, onPreparation,
+        onPreparation, onPreparation, { target, _ -> onPushTo(target) }),
     opticalPathIds: Map<OpticsTrainId, String> = emptyMap(),
     onOpticalPathInvalidated: (OpticsTrainId, PointingOpticsChange) -> Unit = { _, _ -> }) {
+    val holds = remember(viewModel) { mutableMapOf<com.indigo.mobileobservatory.mount.MountDirection, () -> Unit>() }
+    DisposableEffect(viewModel) {
+        onDispose {
+            holds.values.forEach { release -> release() }
+            holds.clear()
+        }
+    }
     val mountCoordinates by viewModel.mountCoordinates.collectAsStateWithPageLifecycle()
     val mountTime by viewModel.mountTime.collectAsStateWithPageLifecycle()
     val mountSite by viewModel.mountSite.collectAsStateWithPageLifecycle()
@@ -69,7 +78,7 @@ internal fun SkyWorkspaceScreen(viewModel: CameraViewModel, selectedTarget: Star
     val precisionSamples by viewModel.precisionSamples.samples.collectAsStateWithPageLifecycle()
     // Capture and solve share one mount operation. The sample is the authority for
     // the active exposure, including while the progress dialog is closed.
-    val precisionGotoProgress = if (progress.isActive && precisionSamples.isNotEmpty()) when (precisionSamples.first().phase) {
+    val precisionGotoProgress = if (progress.auxiliary == null && progress.isActive && precisionSamples.isNotEmpty()) when (precisionSamples.first().phase) {
         com.indigo.mobileobservatory.polar.PolarSamplePhase.CAPTURING ->
             progress.copy(message = stringResource(R.string.solve_capturing_task))
         com.indigo.mobileobservatory.polar.PolarSamplePhase.SOLVING ->
@@ -77,7 +86,6 @@ internal fun SkyWorkspaceScreen(viewModel: CameraViewModel, selectedTarget: Star
         else -> progress
     } else progress
     val cameraPreviewSettings = viewModel.cameraPreviewSettings()
-    var showPrecision by rememberSaveable { mutableStateOf(false) }
     var pendingSequenceImport by remember { mutableStateOf<Triple<String, Double, Double>?>(null) }
     fun requestImportToSequence(name: String, raHours: Double, decDeg: Double) {
         val existing = viewModel.listSequenceTargets()
@@ -87,8 +95,6 @@ internal fun SkyWorkspaceScreen(viewModel: CameraViewModel, selectedTarget: Star
             pendingSequenceImport = Triple(name, raHours, decDeg)
         }
     }
-    var inspectPrecision by remember { mutableStateOf<File?>(null) }
-    LaunchedEffect(precisionGotoProgress.isActive) { if (precisionGotoProgress.isActive) showPrecision = true }
     val connectionState by viewModel.connectionState.collectAsStateWithPageLifecycle()
     val roi by viewModel.roi.collectAsStateWithPageLifecycle()
     val appBinning by viewModel.binning.collectAsStateWithPageLifecycle()
@@ -131,6 +137,31 @@ internal fun SkyWorkspaceScreen(viewModel: CameraViewModel, selectedTarget: Star
     var siteDialog by rememberSaveable { mutableStateOf(false) }
     val pageForeground = rememberPageForeground()
     val mountConnected = mountConnectionState is com.indigo.mobileobservatory.mount.MountConnectionState.Connected
+    val modelRevision by viewModel.mountModelRevision.collectAsStateWithPageLifecycle()
+    val client by viewModel.remoteClient.state.collectAsStateWithPageLifecycle()
+    val authority = Triple(client.hostAddress, client.controlEpoch, client.isController)
+    var inspectPrecision by remember(authority) { mutableStateOf<File?>(null) }
+    val details = rememberCenterDetails(authority, precisionGotoProgress.phase.name,
+        precisionGotoProgress.isActive, precisionGotoProgress.auxiliary?.id, includeMain = true)
+    val hostDefaultsOnly = client.isRemoteActive && "mount.precisionGoto.settings" !in client.capabilities
+    val mainRevision = listOf(modelRevision, connectionState, opticsRevision, client.hostAddress,
+        client.controlEpoch, client.isController, hostDefaultsOnly)
+    val offer = rememberAuxiliaryOffer(viewModel, selectedTarget != null &&
+        solvedFraming == null && !details.visible)
+    val centering = rememberAndroidCentering(viewModel, selectedTarget, offer, centerNavigation,
+        allowMain = connectionState is ConnectionState.Connected && (!client.isRemoteActive || client.isController),
+        preferAuxiliary = preferAuxiliary,
+        onStarted = details.open)
+    fun startMainCenter(target: StarMapTarget, toleranceArcmin: Double, settings: MainCenterSettings?) {
+        details.open()
+        viewModel.startPrecisionGoto(
+            name = target.name,
+            raHours = target.raHours,
+            decDeg = target.decDegrees,
+            frame = target.frame,
+            toleranceArcmin = toleranceArcmin, solarBody = target.solarBody, settings = settings
+        )
+    }
     LaunchedEffect(pageForeground) {
         // Existing permission may refresh the shared location; opening the map never prompts for it.
         if (pageForeground && PhoneSiteProvider.hasPermission(context) && savedSite?.origin != "manual") {
@@ -172,7 +203,7 @@ internal fun SkyWorkspaceScreen(viewModel: CameraViewModel, selectedTarget: Star
                         mountMotionState = globalMountMotionState,
                         mountSlewRate = mountSlewRate,
                         precisionGotoProgress = precisionGotoProgress,
-                        onPrecisionDetails = { showPrecision = true },
+                        onPrecisionDetails = details.open,
                         cameraPixelSizeUm = (connectionState as? ConnectionState.Connected)
                             ?.info?.pixelSizeUm,
                         cameraFrameWidthPx = roi.width,
@@ -203,16 +234,10 @@ internal fun SkyWorkspaceScreen(viewModel: CameraViewModel, selectedTarget: Star
                                 frame = target.frame
                             )
                         },
-                        onPrecisionGoto = { target, toleranceArcmin ->
-                            showPrecision = true
-                            viewModel.startPrecisionGoto(
-                                name = target.name,
-                                raHours = target.raHours,
-                                decDeg = target.decDegrees,
-                                frame = target.frame,
-                                toleranceArcmin = toleranceArcmin
-                            )
-                        },
+                        onPrecisionGoto = ::startMainCenter,
+                        hostDefaultsOnly = hostDefaultsOnly,
+                        centering = centering,
+                        mainCenterRevision = mainRevision,
                         onAddToSequence = viewModel::addSequenceMosaic,
                         onAddSelectedToSequence = { target ->
                             requestImportToSequence(target.name, target.raHours, target.decDegrees)
@@ -224,8 +249,8 @@ internal fun SkyWorkspaceScreen(viewModel: CameraViewModel, selectedTarget: Star
                         onTargetSelected = onTargetSelected,
                         cameraConnected = connectionState is ConnectionState.Connected,
                         onSlewRateChange = viewModel::setMountSlewRate,
-                        onManualMoveStart = viewModel::startMountManualMove,
-                        onManualMoveStop = { viewModel.stopMountManualMove(it) },
+                        onManualMoveStart = { direction -> holds.getOrPut(direction) { viewModel.holdSkyMove(direction) } },
+                        onManualMoveStop = { holds.remove(it)?.invoke() },
                         onStopMount = viewModel::stopMountMotion,
                         onGoHome = viewModel::goMountHome,
                         redNightMode = redNightMode,
@@ -247,6 +272,17 @@ internal fun SkyWorkspaceScreen(viewModel: CameraViewModel, selectedTarget: Star
     } else {
         var showOptics by rememberSaveable { mutableStateOf(false) }
         var pendingGoto by remember { mutableStateOf<StarMapTarget?>(null) }
+        val mainRequest = rememberMainCenterRequest<StarMapTarget>(mainRevision, selectedTarget?.confirmationTarget(),
+            pageForeground && (!client.isRemoteActive || client.isController), centering.mainAvailable, mountConnected,
+            mountCapabilities.goto, mountCapabilities.sync, mountBusy)
+        mainRequest.target?.let { target ->
+            val tolerance = storedCenterTolerance()
+            StarMapPrecisionGotoConfirmation(target.name, target.coordinatesText(), tolerance,
+                sync = mountCapabilities.sync, enabled = mainRequest.ready, hostDefaultsOnly = hostDefaultsOnly,
+                onConfirm = { settings ->
+                    mainRequest.consume(target) { startMainCenter(target, tolerance, settings) }
+                }, onDismiss = mainRequest::dismiss)
+        }
         if (showOptics && pageForeground) {
             PointingOpticsConfigurationSheet(primaryGeometry = primaryCameraGeometry, secondaryGeometry = guideCameraGeometry,
                 onOpticalPathInvalidated = onOpticalPathInvalidated, onDismiss = { showOptics = false },
@@ -302,22 +338,9 @@ internal fun SkyWorkspaceScreen(viewModel: CameraViewModel, selectedTarget: Star
                 )
                 val canGoto = selectedTarget != null && mountCapabilities.goto &&
                     mountConnectionState is com.indigo.mobileobservatory.mount.MountConnectionState.Connected
-                val hasProgress = precisionGotoProgress.phase != com.indigo.mobileobservatory.mount.PrecisionGotoPhase.IDLE
-                if (canGoto || hasProgress) {
-                    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (canGoto) {
-                            ObservatorySecondaryButton(onClick = { pendingGoto = selectedTarget }, enabled = !mountBusy) {
-                                Text(stringResource(R.string.goto_label))
-                            }
-                        }
-                        if (hasProgress) {
-                            TextButton(onClick = { showPrecision = true },
-                                modifier = Modifier.testTag("precision-goto-details")) {
-                                Text(stringResource(R.string.precision_goto_show_progress))
-                            }
-                        }
-                    }
-                }
+                LibraryMountActions(centering, canGoto, !mountBusy, details.available,
+                    onGoto = { pendingGoto = selectedTarget }, onCenter = { mainRequest.open(selectedTarget) },
+                    onDetails = details.open)
                 if (horizonVisible && horizon.isNotEmpty()) NativeHorizonSilhouette(horizon)
                 TargetLibraryContent(
                     onGuideTo = { obj -> onPushTo(StarMapTarget("${obj.id} · ${obj.name}", obj.raHours, obj.decDeg, "J2000")) },
@@ -371,32 +394,33 @@ internal fun SkyWorkspaceScreen(viewModel: CameraViewModel, selectedTarget: Star
             }
         )
     }
-    if (showPrecision && pageForeground) {
-        val sample = precisionSamples.first()
-        val failure = precisionGotoProgress.message.takeIf {
-            precisionGotoProgress.phase == com.indigo.mobileobservatory.mount.PrecisionGotoPhase.FAILED
-        }
-        var previousFile by remember { mutableStateOf<File?>(null) }
-        LaunchedEffect(sample) { if (sample.file != null) previousFile = sample.file }
-        Dialog(onDismissRequest = { showPrecision = false; inspectPrecision = null },
-            properties = DialogProperties(usePlatformDefaultWidth = false)) {
-            Surface(Modifier.fillMaxSize()) {
-                Column(Modifier.fillMaxSize().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(stringResource(R.string.precision_goto_label), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                        if (precisionGotoProgress.isActive) TextButton(onClick = viewModel::stopMountMotion,
-                            modifier = Modifier.testTag("precision-goto-stop")) {
-                            Text(stringResource(R.string.stop))
-                        }
-                        TextButton(onClick = { showPrecision = false; inspectPrecision = null }) { Text(stringResource(R.string.close)) }
+    if (details.visible && pageForeground) {
+        val dismiss = { details.close(); inspectPrecision = null }
+        if (precisionGotoProgress.auxiliary != null) {
+            AuxiliaryProgressDialog(viewModel, precisionGotoProgress, centerNavigation, dismiss)
+        } else {
+            val sample = precisionSamples.first()
+            val failure = precisionGotoProgress.message.takeIf { precisionGotoProgress.phase == PrecisionGotoPhase.FAILED }
+            var previousFile by remember { mutableStateOf<File?>(null) }
+            LaunchedEffect(sample) { if (sample.file != null) previousFile = sample.file }
+            CenteringProgressDialog(precisionGotoProgress.targetName, precisionGotoProgress.isActive,
+                if (failure == null) precisionGotoProgress.message else "", failure != null, viewModel::stopMountMotion, dismiss) {
+                precisionGotoProgress.failedMain?.let { original ->
+                    val replacement = rememberAuxiliaryOffer(viewModel, !mountBusy, includeSecondary = false)
+                    if (replacement != null) {
+                        val frozen = StarMapTarget(original.name, original.raHours, original.decDeg, original.frame,
+                            solarBody = original.solarBody)
+                        val entry = rememberAndroidCentering(viewModel, frozen, replacement,
+                            centerNavigation.copy(mount = { dismiss(); centerNavigation.mount() }),
+                            fixedTolerance = original.toleranceArcmin, onStarted = {})
+                        AuxiliaryFallbackButton(entry)
                     }
-                    if (failure == null) Text(precisionGotoProgress.message, modifier = Modifier.testTag("precision-goto-stage"))
-                    PolarWorkflowPreview(file = sample.file ?: previousFile, label = stringResource(R.string.solve_view_capture),
-                        livePreview = null, sample = sample, status = "", error = failure,
-                        busy = precisionGotoProgress.isActive, onStop = viewModel::stopMountMotion,
-                        inspectFile = inspectPrecision, onInspect = { inspectPrecision = it }, modifier = Modifier.weight(1f),
-                        previewSettings = cameraPreviewSettings.copy(monochrome = true), showInlineStop = false)
                 }
+                PolarWorkflowPreview(file = sample.file ?: previousFile, label = stringResource(R.string.solve_view_capture),
+                    livePreview = null, sample = sample, status = "", error = failure,
+                    busy = precisionGotoProgress.isActive, onStop = viewModel::stopMountMotion,
+                    inspectFile = inspectPrecision, onInspect = { inspectPrecision = it }, modifier = Modifier.weight(1f),
+                    previewSettings = cameraPreviewSettings.copy(monochrome = true), showInlineStop = false)
             }
         }
     }

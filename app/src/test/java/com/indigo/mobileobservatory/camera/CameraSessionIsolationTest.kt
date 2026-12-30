@@ -6,6 +6,16 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicInteger
 
 class CameraSessionIsolationTest {
+    @Test fun missingUsbDescriptorStillExcludesTheSameSdkSerialWithoutConflatingTwoCameras() {
+        val entry = DeviceEntry(1, "MER", "SN-1", CameraBrand.DAHENG)
+        assertTrue(CameraSessionIsolation.matchesSerial(entry, CameraBrand.DAHENG, "SN-1"))
+        assertFalse(CameraSessionIsolation.matchesSerial(entry, CameraBrand.DAHENG, "SN-2"))
+        assertFalse(CameraSessionIsolation.matchesSerial(entry, CameraBrand.ZWO, "SN-1"))
+        for (missing in listOf("", "Unknown", "UNKNOWN")) {
+            assertFalse(CameraSessionIsolation.matchesSerial(entry.copy(serialNumber = missing), entry.brand, missing))
+        }
+    }
+
     @Test fun blocksOnlyProvenSingletonSdkPairs() {
         assertTrue(CameraSessionIsolation.incompatible(CameraBrand.TOUPCAM, CameraBrand.TOUPCAM))
         assertTrue(CameraSessionIsolation.incompatible(CameraBrand.QHY, CameraBrand.QHY))

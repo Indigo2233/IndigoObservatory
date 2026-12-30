@@ -43,10 +43,11 @@ class RemoteIrisHostTest {
     private val answerCalls = AtomicInteger(0)
     private val answerChannels = Collections.synchronizedList(mutableListOf<String>())
     private val answerScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val liveSessionIds = AtomicInteger()
     private val live = RemoteLiveBroadcast(
         clock = { wallClock },
         watchCodeFactory = { "watch-code-123456" },
-        sessionIdFactory = { "live-session-0001" },
+        sessionIdFactory = { "live-session-" + liveSessionIds.incrementAndGet().toString().padStart(4, '0') },
     )
     private val host = object : RemoteHostPort, RemoteIrisHostPort {
         override fun statusJson(context: RemoteRequestContext, clients: Int): String =
@@ -494,6 +495,33 @@ class RemoteIrisHostTest {
         val lost = poll("/api/v1/iris/result", cookie, jobId, credential)
         assertEquals(404, lost.code)
         deferred.complete("late answer")
+    }
+
+    @Test
+    fun liveAudienceJobsArePrivateEvenWithIdenticalRequestIdsAndQuestions() {
+        startServer()
+        assertTrue(live.start())
+        val a = openLiveSession()
+        val b = openLiveSession()
+        assertFalse(a == b)
+        val gate = CompletableDeferred<String?>()
+        answerProvider = { gate.await() }
+        val prefix = "/api/v1/live/iris"
+        val id = "req-00000077"
+        fun submit(cookie: String): String {
+            val accepted = ask("$prefix/ask", cookie, id, "What is visible?")
+            assertEquals(accepted.body, 202, accepted.code)
+            return JSONObject(accepted.body).getString("jobId")
+        }
+        val first = submit(a)
+        val second = submit(b)
+        assertFalse(first == second)
+        assertEquals(404, poll("$prefix/result", b, first).code)
+        assertEquals(404, cancel("$prefix/cancel", a, second).code)
+        assertEquals(429, ask("$prefix/ask", b, "req-00000078", "another question").code)
+        assertEquals(200, cancel("$prefix/cancel", a, first).code)
+        gate.complete("second viewer")
+        assertEquals("second viewer", awaitCompleted("$prefix/result", b, second).getString("answer"))
     }
 
     @Test

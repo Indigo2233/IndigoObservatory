@@ -17,11 +17,20 @@ internal class MountMotionStopped : CancellationException("Mount motion was stop
 /** Owns at most one mount motion and guarantees an abort on cancellation or failure. */
 class MountMotionRunner(
     private val scope: CoroutineScope,
+    private val onAdmitted: () -> Unit = {},
     private val abortMotion: suspend () -> Unit
 ) {
     private val lock = Any()
     private val _state = MutableStateFlow(MountMotionState.Idle)
     val state: StateFlow<MountMotionState> = _state.asStateFlow()
+
+    // A complete press/release can fall between two StateFlow reads. Keep a synchronous
+    // admission counter so an exposure overlapping even a brief move cannot certify arrival.
+    private var admitted = 0L
+    internal val generation: Long get() = synchronized(lock) { admitted }
+    internal fun idleSince(expected: Long): Boolean = synchronized(lock) {
+        admitted == expected && operationJob == null && !_state.value.isActive
+    }
 
     private var operationJob: Job? = null
     private var operationOwner: MotionOperation? = null
@@ -37,6 +46,8 @@ class MountMotionRunner(
     fun start(
         state: MountMotionState,
         onError: (Throwable) -> Unit = {},
+        // Release borrowed hardware only after any concurrent abort has drained.
+        onCleanup: suspend () -> Unit = {},
         operation: suspend () -> Unit
     ): Boolean {
         require(state.isActive) { "A mount motion cannot start in the idle state." }
@@ -44,6 +55,8 @@ class MountMotionRunner(
             // A canceled Job is immediately inactive, while its finally/abort can still be running.
             if (operationJob != null || scope.coroutineContext[Job]?.isActive == false) return false
             val owner = MotionOperation()
+            onAdmitted()
+            admitted++
             _state.value = state
             val job = scope.launch(start = CoroutineStart.LAZY) {
                 try {
@@ -57,6 +70,7 @@ class MountMotionRunner(
                     // A stop may have elected another sender. Its command must finish before this job exits.
                     withContext(NonCancellable) {
                         synchronized(lock) { owner.abortCompletion }?.await()
+                        try { onCleanup() } catch (failure: Throwable) { onError(failure) }
                     }
                 }
             }
