@@ -185,6 +185,26 @@ fn ranks_only_advertised_modes_without_rounding_discrete_rates() {
 }
 
 #[test]
+fn preview_prefers_near_30_fps_on_the_exact_descriptor_grid() {
+    let score = uvc_preview_score(MJPEG, 1920, 1080, 333_333);
+    for other in [
+        uvc_preview_score(MJPEG, 1920, 1080, 166_666),
+        uvc_preview_score(MJPEG, 1920, 1080, 2_000_000),
+        uvc_preview_score(YUYV, 1920, 1080, 333_333),
+        uvc_preview_score(MJPEG, 640, 480, 333_333),
+    ] {
+        assert!(score < other);
+    }
+    assert_eq!(uvc_preview_score(MJPEG, 0, 1080, 333_333), u64::MAX);
+    assert_eq!(
+        uvc_preview_interval(166_666, 2_000_000, 166_666, 666_664),
+        333_332
+    );
+    assert_eq!(uvc_preview_interval(200_000, 400_000, 0, 380_000), 380_000);
+    assert_eq!(uvc_preview_interval(0, 400_000, 100, 380_000), 0);
+}
+
+#[test]
 fn rejects_unsupported_or_oversized_modes_before_negotiation() {
     for (f, w, h, t) in [
         (4, 640, 480, FPS_30),
@@ -677,10 +697,12 @@ fn continuous_mode_ceil_preserves_the_grid_and_default_without_overflow() {
 }
 
 #[test]
-fn startup_and_write_drain_require_elapsed_time_and_two_distinct_frames() {
+fn diagnostic_startup_and_write_drain_require_elapsed_time_and_two_distinct_frames() {
     let wait = uvc_diag_wait_ns(1_000_000, 50_000);
     assert_eq!(wait, 250_000_000);
     assert_eq!(uvc_diag_wait_ns(1_000_000, -1), 300_000_000);
+    assert_eq!(uvc_capture_wait_ns(1_000_000, -1), 100_000_000);
+    assert_eq!(uvc_diag_preview_long_wait_ns(1_000_000, -1), -1);
     assert_eq!(uvc_diag_wait_ns(1_000_000, 100_001), -1);
     assert_eq!(uvc_diag_wait_ns(50_000_000, 5_000_000), 15_000_000_000);
     assert_eq!(uvc_diag_timeout_ns(1_000_000), 6_000_000_000);

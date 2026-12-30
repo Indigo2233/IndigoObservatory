@@ -162,7 +162,8 @@ std::array<Mode, 3> enumerate(uvc_device_handle_t* device, Observer& observer,
                 bool eligible = false;
                 auto offer = [&](uint32_t ticks) {
                     if (!kind || !fmt->bFormatIndex || !frame->bFrameIndex) return;
-                    const auto rank = request.experimental ? uvc_diag_trial_score : uvc_diag_score;
+                    const auto rank = request.preview ? uvc_preview_score :
+                                      request.experimental ? uvc_diag_trial_score : uvc_diag_score;
                     const auto score = rank(kind, frame->wWidth, frame->wHeight, ticks);
                     if (score == UINT64_MAX) return;
                     eligible = true;
@@ -199,8 +200,9 @@ std::array<Mode, 3> enumerate(uvc_device_handle_t* device, Observer& observer,
                     line += to_string(frame->dwMinFrameInterval) + ".." + to_string(frame->dwMaxFrameInterval)
                             + " step=" + to_string(frame->dwFrameIntervalStep)
                             + " default=" + to_string(frame->dwDefaultFrameInterval);
-                    const auto preferred = uvc_diag_interval(frame->dwMinFrameInterval, frame->dwMaxFrameInterval,
-                                                              frame->dwFrameIntervalStep, frame->dwDefaultFrameInterval);
+                    const auto preferredRate = request.preview ? uvc_preview_interval : uvc_diag_interval;
+                    const auto preferred = preferredRate(frame->dwMinFrameInterval, frame->dwMaxFrameInterval,
+                                                         frame->dwFrameIntervalStep, frame->dwDefaultFrameInterval);
                     const auto covering = request.experimental
                         ? uvc_diag_trial_interval(frame->dwMinFrameInterval, frame->dwMaxFrameInterval,
                                                   frame->dwFrameIntervalStep, frame->dwDefaultFrameInterval)
@@ -283,14 +285,18 @@ std::string capture(uvc_device_handle_t* dev, const Mode& mode, Observer& observ
     auto failure = settings.apply();
     if (!failure.empty()) return failure;
     if (observer.cancelled()) return "Stopped";
+    const bool primary = request.preview && !request.guide;
+    const bool onePeriod = primary || settings.warmRestart();
+    const auto streamOn = onePeriod ? observer.nowNs() : 0;
     rc = uvc_stream_start(stream.handle, nullptr, nullptr, 0);
     if (rc != UVC_SUCCESS) return error("Start", rc);
     observer.event("Streaming " + label);
     failure = settings.verify();
     if (!failure.empty()) return failure;
-    const auto epoch = observer.nowNs();
+    const auto epoch = onePeriod ? streamOn : observer.nowNs();
     // A long manual setting can slow the camera without changing the negotiated period.
-    const auto wait = request.experimental ? uvc_diag_preview_long_wait_ns(mode.interval, request.exposureUs)
+    const auto wait = onePeriod ? uvc_capture_wait_ns(mode.interval, request.experimental ? request.exposureUs : -1) :
+                      request.experimental ? uvc_diag_preview_long_wait_ns(mode.interval, request.exposureUs)
                                            : uvc_diag_wait_ns(mode.interval, -1);
     const auto timeout = request.experimental ? uvc_diag_preview_long_timeout_ns(mode.interval, request.exposureUs)
                                               : uvc_diag_timeout_ns(mode.interval);
@@ -328,8 +334,12 @@ std::string capture(uvc_device_handle_t* dev, const Mode& mode, Observer& observ
             continue;
         }
         if (observer.cancelled()) break;
-        const auto freshness = uvc_diag_fresh(epoch, wait, discarded, previousNs, previousSeq,
-                                               now, raw->sequence);
+        // UvcCamera consumes the first valid primary frame as its discarded baseline.
+        // Only subsequent frames can supply pixels, after a full sensor period.
+        const bool baseline = primary && !valid;
+        const auto freshness = onePeriod && !baseline
+            ? uvc_capture_fresh(epoch, wait, previousNs, previousSeq, now, raw->sequence)
+            : uvc_diag_fresh(epoch, baseline ? 0 : wait, discarded, previousNs, previousSeq, now, raw->sequence);
         if (freshness < 0) {
             if (++rejected == 1) observer.event("Stale frame sequence or receipt time");
             continue;
@@ -340,7 +350,7 @@ std::string capture(uvc_device_handle_t* dev, const Mode& mode, Observer& observ
             ++discarded;
             continue;
         }
-        if (!valid || now - lastReport >= 2 * second) {
+        if (!valid || (primary && valid == 1) || now - lastReport >= 2 * second) {
             failure = settings.confirm();
             if (observer.cancelled()) return "Stopped";
             if (!failure.empty()) {
@@ -403,6 +413,10 @@ std::string capture(uvc_device_handle_t* dev, const Mode& mode, Observer& observ
 
 std::string run(int fd, Observer& observer, const Request& request) {
     if (fd < 0) return "Invalid USB descriptor";
+    if ((request.guide && !request.preview) ||
+        (request.warmRestart && (!request.guide || request.modeId.empty() || request.ae != 1 ||
+                                 request.gain < 0 || request.exposureUs <= 0 || request.rgb24)))
+        return "Invalid guide restart";
     const auto slowValid = request.preview ? uvc_diag_preview_long_valid : uvc_diag_trial_valid;
     if (request.experimental && (request.ae != 1 || !slowValid(request.exposureUs)))
         return request.preview ? "Invalid long manual exposure"

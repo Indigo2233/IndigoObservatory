@@ -204,6 +204,7 @@ struct PreviewJpegCamera : TrialJpegCamera {
     bool published = false;
     uint8_t padded[sizeof(jpeg) + 2]{};
     explicit PreviewJpegCamera(int fd) : TrialJpegCamera(fd) {
+        expectedInterval = 333333;
         std::memcpy(padded, jpeg, sizeof(jpeg));
         desc.dwMaxVideoFrameBufferSize = sizeof(padded);
         frame.data = padded;
@@ -213,14 +214,15 @@ struct PreviewJpegCamera : TrialJpegCamera {
     bool configured(const std::string& id, int mode, const indigo::uvc::ControlValues& exp,
                     const indigo::uvc::ControlValues& gains, bool manual, bool automatic) override {
         assert(!published && !snapshots && mode == 1 && manual && automatic);
-        assert(id == "4/3/5/MJPEG/2x2/666666" && exp[0] == 500000 && gains[0] == 0);
+        assert(id == "4/3/5/MJPEG/2x2/" + std::to_string(expectedInterval) && exp[0] == 500000 && gains[0] == 0);
         published = true;
         return true;
     }
     bool snapshot(const uint8_t* bytes, size_t size, const char* fmt, int w, int h,
                   uint32_t sequence, int64_t receivedNs, const std::string& settings) override {
         assert(published && std::strcmp(fmt, "MJPEG") == 0 && w == 2 && h == 2);
-        assert(sequence >= 3 && receivedNs >= 1500000000);
+        if (!snapshots) firstSequence = sequence;
+        assert(sequence == firstSequence + snapshots && receivedNs == sequence * 500000000LL);
         assert(size == sizeof(jpeg) && std::memcmp(bytes, jpeg, size) == 0);
         assert(settings.find("stride=0 sourceBytes=" + std::to_string(frame.data_bytes)) != std::string::npos);
         assert(settings.find("current=500000") != std::string::npos);
@@ -234,20 +236,21 @@ struct PreviewJpegCamera : TrialJpegCamera {
 struct PreviewCamera : Camera {
     using Values = indigo::uvc::ControlValues;
     int stopAfter = -1;
+    uint32_t minimumSequence = 1;
     bool published = false;
     const uint8_t* expectedRgb = nullptr;
     PreviewCamera(int fd, Case scenario = Case::Manual) : Camera(scenario, fd) {
         camera = this;
         // The chosen rate need not be the last one sent to the mode picker.
         rates[0] = interval;
-        rates[1] = 333333;
+        rates[1] = 1000000;
     }
     bool cancelled() override {
         return (published && snapshots == stopAfter) || Camera::cancelled();
     }
     bool configured(const std::string& id, int mode, const Values& exp, const Values& gains,
                     bool manual, bool automatic) override {
-        assert(streaming && !published && !snapshots && polls >= 3);
+        assert(streaming && !published && !snapshots && polls >= int(minimumSequence));
         published = true;
         assert(id == "4/3/5/YUYV/2x2/625001" && id != modeId);
         if (which == Case::Capture) {
@@ -263,7 +266,7 @@ struct PreviewCamera : Camera {
     }
     bool snapshot(const uint8_t* bytes, size_t size, const char* fmt, int w, int h,
                   uint32_t sequence, int64_t receivedNs, const std::string& settings) override {
-        assert(published && !cancelled() && w == 2 && h == 2 && sequence >= 3);
+        assert(published && !cancelled() && w == 2 && h == 2 && sequence >= minimumSequence);
         assert(sequence == frame.sequence && receivedNs == time);
         assert(settings.find("stride=" + std::to_string(frame.step) +
                              " sourceBytes=" + std::to_string(frame.data_bytes)) != std::string::npos);
@@ -415,8 +418,8 @@ uvc_error_t uvc_stream_get_frame(uvc_stream_handle_t*, uvc_frame_t** frame, int3
         return UVC_ERROR_NO_DEVICE;
     if (camera->which == Case::Timeout || camera->polls % camera->frameEvery != 0)
         return UVC_ERROR_TIMEOUT;
-    if (camera->which == Case::LateReset && camera->polls == 3) ++camera->exposure;
-    if (camera->which == Case::Drift && camera->snapshots) camera->exposure = 2000;
+    if (camera->which == Case::LateReset && camera->polls == 2) ++camera->exposure;
+    if (camera->which == Case::Drift && camera->snapshots && camera->polls > 2) camera->exposure = 2000;
     // In the cancellation case a complete frame arrives during stop. It must not be delivered.
     camera->frame.sequence = camera->which == Case::Stale ? 1 : camera->polls / camera->frameEvery;
     *frame = &camera->frame;
@@ -431,6 +434,68 @@ int __real_libusb_control_transfer(libusb_device_handle*, uint8_t, uint8_t, uint
 }
 }
 
+static void checkPreviewModes(int fd) {
+    // Stop at STREAMON. The probe and commit stubs check the exact interval.
+    for (bool guide : {false, true}) {
+        for (bool continuous : {false, true}) {
+            for (bool manual : {false, true}) {
+                PreviewCamera current(fd, Case::StartError);
+                current.rates[1] = 333333;
+                if (continuous) {
+                    current.desc.intervals = nullptr;
+                    current.desc.bFrameIntervalType = 0;
+                    current.desc.dwMinFrameInterval = 333333;
+                    current.desc.dwMaxFrameInterval = current.desc.dwDefaultFrameInterval = interval;
+                    current.desc.dwFrameIntervalStep = interval - 333333;
+                }
+                current.expectedInterval = manual ? interval : 333333;
+                indigo::uvc::Request request{manual ? "4/3/5/YUYV/2x2/625001" : ""};
+                request.preview = true;
+                request.guide = guide;
+                assert(indigo::uvc::run(fd, current, request).find("Start") == 0 && current.probes == 1);
+            }
+        }
+    }
+}
+
+static void checkGuide(int fd) {
+    using indigo::uvc::Request;
+    using indigo::uvc::run;
+    {
+        PreviewJpegCamera current(fd);
+        const Request guide{"", 1, 500000, 0, 60, true, true, false, true};
+        assert(run(fd, current, guide).find("Read") == 0);
+        assert(current.published && current.firstSequence == 3 && current.snapshots == 4);
+    }
+    const Request warm{"4/3/5/YUYV/2x2/625001", 1, 500000, 4, 60, true, true, false, true, true};
+    for (bool same : {true, false}) {
+        PreviewCamera current(fd);
+        current.ae = 1;
+        current.maxExposure = 10000;
+        current.exposure = same ? 5000 : 100;
+        current.frameEvery = 5;
+        current.unplugAfter = 20;
+        current.stopAfter = 1;
+        current.minimumSequence = same ? 1 : 3;
+        assert(run(fd, current, warm) == "Stopped");
+        assert(current.firstSequence == current.minimumSequence && current.writes == (same ? 0 : 2));
+        assert(current.firstReceipt == (same ? 500000000 : 1500000000));
+    }
+    for (auto scenario : {Case::Manual, Case::Reset, Case::LateReset}) {
+        PreviewCamera current(fd, scenario);
+        current.ae = 1;
+        current.maxExposure = current.exposure = 5000;
+        current.stopAfter = 1;
+        const auto result = run(fd, current, warm);
+        if (scenario == Case::Manual) {
+            // Early packets must not shorten the integration window.
+            assert(result == "Stopped" && current.firstReceipt == 500000000 && current.firstSequence == 5);
+        } else {
+            assert(!current.published && !current.snapshots && result != "Stopped");
+        }
+    }
+}
+
 static void checkPreview(int fd) {
     using indigo::uvc::Request;
     using indigo::uvc::run;
@@ -442,7 +507,8 @@ static void checkPreview(int fd) {
         PreviewCamera current(fd, scenario);
         current.stopAfter = 3;
         assert(run(fd, current, keep) == "Stopped");
-        assert(current.snapshots == 3 && !current.writes && current.firstSequence == 3);
+        // Hand the first good frame to UvcCamera as its single discarded baseline.
+        assert(current.snapshots == 3 && !current.writes && current.firstSequence == 1 && current.polls == 3);
         assert(current.metadata.find(" transfer=0 matrix=0 ") != std::string::npos);
         assert(current.order == "init wrap open start stop close exit");
     }
@@ -507,12 +573,12 @@ static void checkPreview(int fd) {
         PreviewCamera probe(fd);
         probe.stopAfter = 0; // Probe cancelled during configured() suppresses the first frame.
         assert(run(fd, probe, keep) == "Stopped" && probe.published && !probe.snapshots);
-        assert(probe.polls == 3 && probe.order == "init wrap open start stop close exit");
+        assert(probe.polls == 1 && probe.order == "init wrap open start stop close exit");
     }
     {
         PreviewCamera current(fd);
         assert(run(fd, current, manual).find("Read") == 0); // Unplug mid-preview.
-        assert(current.snapshots == 3 && current.exposure == 100 && current.gain == 8);
+        assert(current.snapshots == 5 && current.exposure == 100 && current.gain == 8);
         assert(current.metadata.find("current=10000") != std::string::npos);
         assert(current.order == "init wrap open start stop close exit");
     }
@@ -529,7 +595,7 @@ static void checkPreview(int fd) {
         const Request trial{"", 1, 500000, 0, 60, true, true, rgb24};
         assert(run(fd, current, trial).find("Read") == 0);
         assert(current.metadata.find(" transfer=7 matrix=1 ") != std::string::npos);
-        assert(current.snapshots == 4 && current.order == "init wrap open start stop close exit");
+        assert(current.firstSequence == 1 && current.snapshots == 6 && current.order == "init wrap open start stop close exit");
     }
     for (int total : {250000, 750000, 1000000, 1000001, 1500000, 2000000, 2000001}) {
         PreviewCamera current(fd);
@@ -543,9 +609,20 @@ static void checkPreview(int fd) {
         Request slow = manual;
         slow.exposureUs = plan.hardware_us;
         slow.experimental = plan.over_interval;
+        current.frameEvery = (plan.hardware_us + 99999) / 100000;
         assert(run(fd, current, slow) == "Stopped");
         assert(current.snapshots == 2 && current.exposure * 100 == plan.hardware_us);
-        assert(current.firstReceipt >= plan.hardware_us * 3000);
+        assert(current.firstSequence == 1 && current.firstReceipt == current.frameEvery * 100000000LL);
+        assert(current.polls == 2 * current.frameEvery);
+    }
+    {
+        // Stale packets arriving before one full period must not join the baseline.
+        PreviewCamera current(fd);
+        current.maxExposure = 10000;
+        current.cancelPoll = 5;
+        const Request slow{"4/3/5/YUYV/2x2/625001", 1, 500000, 0, 60, true, true};
+        assert(run(fd, current, slow) == "Stopped");
+        assert(current.firstSequence == 1 && current.snapshots == 1);
     }
     {
         PreviewCamera current(fd, Case::Clamp);
@@ -557,7 +634,11 @@ static void checkPreview(int fd) {
     for (auto scenario : {Case::Mismatch, Case::Reset, Case::LateReset, Case::Stale, Case::Drift}) {
         PreviewCamera current(fd, scenario);
         const auto result = run(fd, current, manual);
-        if (scenario == Case::Drift) {
+        if (scenario == Case::Stale || scenario == Case::LateReset) {
+            // The first raw frame is only a baseline. Neither fault may deliver the second.
+            assert(current.snapshots == 1 && current.firstSequence == 1);
+            assert(result.find(scenario == Case::Stale ? "No valid frame" : "Exposure readback changed") == 0);
+        } else if (scenario == Case::Drift) {
             assert(current.snapshots > 1 && result.find("Exposure readback changed") == 0);
             assert(current.metadata.find("current=10000") != std::string::npos);
         } else assert(!current.published && !current.snapshots);
@@ -770,6 +851,8 @@ int main() {
                result.find("No matching interval") == 0);
     }
     checkLongExposure(fd);
+    checkPreviewModes(fd);
+    checkGuide(fd);
     checkPreview(fd);
     close(fd);
     std::puts("UVC simulated transport checks passed");

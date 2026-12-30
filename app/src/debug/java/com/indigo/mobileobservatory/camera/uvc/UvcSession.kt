@@ -197,10 +197,17 @@ internal class UvcSession(
                 }
                 event(message)
             }
+            val attachment = camera.attachment()
+            val session = coroutineContext.job
             try {
+                if (!attachment.claim(session)) {
+                    fail("Camera already in use")
+                    return@launch
+                }
                 event("Selected $label session=$serial")
-                val callback = callback(coroutineContext.job, serial, label, modes)
+                val callback = callback(session, serial, label, modes)
                 val result = reader.run(
+                    path = attachment.path,
                     authorize = { authorize(camera) },
                     open = { attached(camera)?.takeIf { usb.hasPermission(it) }?.let { usb.openDevice(it) } },
                     close = UsbDeviceConnection::close
@@ -223,6 +230,7 @@ internal class UvcSession(
             } catch (e: Exception) {
                 fail("USB camera failed (${e.javaClass.simpleName})")
             } finally {
+                attachment.release(session)
                 selected = null
                 capture = null
                 mutable.value = state.value.finish(serial, modes.toList())

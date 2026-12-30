@@ -36,7 +36,7 @@ if grep '(NEEDED)' "$out/dependencies.txt" | grep -Ev '\[lib(c|m|log|dl|usb1\.0)
 fi
 exports=$(awk '$7 != "UND" && $1 ~ /^[0-9]+:/ { print $8 }' "$out/symbols.txt" | LC_ALL=C sort)
 prefix=Java_com_indigo_mobileobservatory_camera_uvc_UvcNative
-[[ "$exports" == "$(printf '%s\n' "${prefix}_"{brightness,burstAdd,burstFinish,exposurePlan,linearFrame,luma,preview,run})" ]]
+[[ "$exports" == "$(printf '%s\n' "${prefix}_"{brightness,burstAdd,burstFinish,exposurePlan,guideExposurePlan,guidePrimeUs,guideReuseBlocker,linearFrame,luma,preview,run})" ]]
 unzip -p "$apk" lib/arm64-v8a/libusb1.0.so | cmp - app/src/main/jniLibs/arm64-v8a/libusb1.0.so
 grep -E ' UND libusb_init_context$' "$out/symbols.txt"
 grep -E ' UND libusb_wrap_sys_device$' "$out/symbols.txt"

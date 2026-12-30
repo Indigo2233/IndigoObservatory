@@ -31,13 +31,25 @@ internal object UvcNative {
         requestedUs: Long, minUs: Long, maxUs: Long, stepUs: Long, interval100ns: Long, budgetMs: Long
     ): LongArray?
 
+    /** Use native exposure when possible, otherwise divide the guide exposure into equal steps. */
+    external fun guideExposurePlan(
+        requestedUs: Long, minUs: Long, maxUs: Long, stepUs: Long, interval100ns: Long, budgetMs: Long
+    ): LongArray?
+    external fun guidePrimeUs(hardwareUs: Long, periodNs: Long): Long
+    /** Null if a fresh guide sample can use the current stream, otherwise the reason to restart. */
+    external fun guideReuseBlocker(
+        exposureUs: Long, hardwareUs: Long, frames: Int, periodNs: Long, sinceRawNs: Long, sinceOutputNs: Long,
+        sinceFirstRawNs: Long, priorPeriodNs: Long, sinceStartNs: Long, priorStartupNs: Long
+    ): String?
+
     /** Decoded luma to linear little-endian MONO16. Transfer is UVC bTransferCharacteristics
      * plus bit 8 for studio-range Y. The same conversion precedes additive stacking.
      */
     external fun linearFrame(pixels: ByteArray, width: Int, height: Int, transfer: Int): ByteArray?
 
     /** One zeroed float plane (four bytes per pixel) and 121-entry history per exposure.
-     * Pass -1 to record the discarded baseline, then the count already summed. Returns
+     * Start with -1 for a discarded baseline or -2 to count the first full exposure
+     * after a verified guide restart. Then pass the count already summed. Returns
      * 1 on success, 0 on a repeated image or -1 on invalid state.
      */
     external fun burstAdd(
@@ -49,7 +61,7 @@ internal object UvcNative {
 
     external fun preview(
         fd: Int, callback: UvcPreviewCallback, modeId: String, ae: Int, exposureUs: Long, gain: Int,
-        session: Long, experimental: Boolean, rgb24: Boolean
+        session: Long, experimental: Boolean, rgb24: Boolean, guide: Boolean, warmRestart: Boolean
     ): String
 
     /** Diagnostic only. Like preview, borrows the FD through native shutdown. */

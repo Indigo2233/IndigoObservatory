@@ -17,6 +17,8 @@ struct Request {
     bool experimental = false; // slow manual timing (diagnostics require a preset)
     bool preview = false;
     bool rgb24 = false; // Preview only. MJPEG is decoded after the callback.
+    bool guide = false;
+    bool warmRestart = false; // Same attachment, pinned mode and confirmed manual settings.
 };
 
 // Current, minimum, maximum, step, default, supports GET+SET. Unknowns are

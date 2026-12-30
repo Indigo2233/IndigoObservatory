@@ -114,6 +114,7 @@ std::string Settings::apply() {
     }
     targetAe_ = uvc_diag_ae(request_.ae, ae_.current, ae_.step);
     if (targetAe_ <= 0) return failed("AE mode: " + status(targetAe_));
+    warmRestart_ = request_.warmRestart && targetAe_ == ae_.current;
     if (ae_.current != targetAe_) {
         auto err = usb_.write(Control::Ae, targetAe_);
         if (!err.empty()) return failed("AE write: " + err);
@@ -143,7 +144,11 @@ std::string Settings::apply() {
             return failed(std::string(w.name) + " unavailable: " + access(w.info));
         w.target = uvc_diag_target(w.kind, w.requested, w.info.min, w.info.max, w.info.step, interval_);
         if (w.target < 0) return failed(std::string(w.name) + ": " + status(w.target));
+        if (w.info.current != w.target) warmRestart_ = false;
     }
+    // A reset during re-open needs the normal write and startup drain. Otherwise
+    // leave controls untouched and still verify after STREAMON and on the first frame.
+    if (warmRestart_) return {};
     for (auto& w : writes) {
         if (w.target < 0) continue;
         if (observer_.cancelled()) return "Stopped";

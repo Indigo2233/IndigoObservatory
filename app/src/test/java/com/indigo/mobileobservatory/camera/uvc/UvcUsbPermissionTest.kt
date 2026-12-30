@@ -24,6 +24,44 @@ class UvcUsbPermissionTest {
     private suspend fun connect(requestUsb: suspend () -> Unit = { error("unexpected USB prompt") }) =
         gate.authorize({ attached }, { runtime }, { usb }, requestUsb)
 
+    @Test fun concurrentSlotsShareOneCameraPromptAndGetSeparateUsbGrants() = runTest {
+        gate.resumed.value = true
+        val firstUsb = CompletableDeferred<Unit>()
+        var secondUsb = false
+        val main = async { connect { firstUsb.await(); usb = true } }
+        runCurrent()
+        val prompt = checkNotNull(gate.prompt.value)
+        val guide = async { gate.authorize({ true }, { runtime }, { secondUsb }) { secondUsb = true } }
+        runCurrent()
+        assertEquals(prompt, gate.prompt.value)
+        runtime = true
+        prompt.answer.complete(true)
+        runCurrent()
+        assertNull(gate.prompt.value)
+        assertFalse(secondUsb)
+        assertFalse(guide.isCompleted)
+        firstUsb.complete(Unit)
+        assertEquals(UvcGrant.GRANTED, main.await())
+        assertEquals(UvcGrant.GRANTED, guide.await())
+        assertTrue(usb && secondUsb)
+    }
+
+    @Test fun queuedSlotRechecksAttachmentAndAlreadyAuthorizedDeviceDoesNotWait() = runTest {
+        gate.resumed.value = true
+        runtime = true
+        val waiting = async { connect { CompletableDeferred<Unit>().await() } }
+        runCurrent()
+        var guideAttached = true
+        val queued = async { gate.authorize({ guideAttached }, { true }, { false }) { error("detached") } }
+        runCurrent()
+        assertFalse(queued.isCompleted)
+        assertEquals(UvcGrant.GRANTED, gate.authorize({ true }, { true }, { true }) { error("already granted") })
+        assertEquals(0L, currentTime)
+        guideAttached = false
+        waiting.cancelAndJoin()
+        assertEquals(UvcGrant.DETACHED, queued.await())
+    }
+
     @Test fun promptsAreOrderedAndNeitherPromptNorOpenRunsInTheBackground() = runTest {
         var usbPrompts = 0
         val result = async {

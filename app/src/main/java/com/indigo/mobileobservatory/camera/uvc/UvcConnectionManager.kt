@@ -8,6 +8,12 @@ import android.hardware.usb.UsbManager
 import android.util.Log
 import com.indigo.mobileobservatory.BuildConfig
 import com.indigo.mobileobservatory.R
+import com.indigo.mobileobservatory.astro.AndroidOpticsPrefs
+import com.indigo.mobileobservatory.astro.FovInstrumentMode
+import com.indigo.mobileobservatory.astro.OpticsTrainId
+import com.indigo.mobileobservatory.astro.PointingOpticsConfiguration
+import com.indigo.mobileobservatory.astro.SensorSpec
+import com.indigo.mobileobservatory.astro.resolveSensor
 import com.indigo.mobileobservatory.camera.CameraBrand
 import com.indigo.mobileobservatory.camera.CameraInfo
 import com.indigo.mobileobservatory.camera.DahengCameraManager
@@ -26,6 +32,15 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+/** UVC lacks pixel pitch. Use the confirmed optical train's sensor selection. */
+internal fun PointingOpticsConfiguration.configuredSensor(guide: Boolean): SensorSpec? {
+    val role = if (guide) OpticsTrainId.SECONDARY else OpticsTrainId.PRIMARY
+    val selected = train(role)
+    if (role !in confirmedTrains || selected.mode != FovInstrumentMode.SENSOR) return null
+    return resolveSensor(sensorsFor(role), selected.sensorId, selected.customSensorPixelUm,
+        selected.customSensorWidth, selected.customSensorHeight)
+}
+
 /** The host owns the camera slot. Reserve, publish and release it under the same
  * monitor used to open simulated cameras. Permissions and USB I/O run outside it.
  */
@@ -38,14 +53,23 @@ internal class UvcConnectionManager(
     private val onConnected: (UsbDevice, UvcCamera, CameraInfo) -> Unit,
     private val onClosed: (String?) -> Unit
 ) {
-    private val enabled = sessionName == "main" && !BuildConfig.EMULATOR_TEST
+    private val guide = sessionName == "guide"
+    private val enabled = (sessionName == "main" || guide) && !BuildConfig.EMULATOR_TEST
     private val index = UvcDeviceIndex()
     private val scope = CoroutineScope(Dispatchers.Main)
-    val permission = UvcUsbPermission(::recheck)
+    val permission = UvcUsbPermission.shared
 
     // The opening job remains a unique token for callbacks after open() returns.
     @Volatile private var current: Job? = null
+    private var reserved: UvcAttachment? = null
     val hasSession get() = current != null
+
+    init {
+        // Both slots use the existing Activity binding and revalidate only their own device.
+        if (enabled) scope.launch(Dispatchers.Main.immediate) {
+            permission.resumed.collect { if (it) recheck() }
+        }
+    }
 
     // Galaxy enumerates asynchronously, after the USB scan publishes the UVC list.
     fun recognizes(device: UsbDevice) = enabled && device.isUvc() &&
@@ -96,7 +120,8 @@ internal class UvcConnectionManager(
         return synchronized(owner) { owner.holdsUsbDevice(device) && close() }
     }
 
-    fun shutdown() {
+    fun shutdown() = synchronized(owner) {
+        close()
         scope.cancel()
     }
 
@@ -135,15 +160,16 @@ internal class UvcConnectionManager(
 
     fun open(entry: DeviceEntry): Boolean = synchronized(owner) {
         val target = entry.usbDevice ?: return false
+        val attachment = target.attachment()
         if (!enabled || !scope.isActive || hasSession || !canReserve() ||
-            !index.matches(target.attachment(), entry.serialNumber)) return false
+            !index.matches(attachment, entry.serialNumber)) return false
         val opening = scope.launch(start = CoroutineStart.LAZY) {
             val session = coroutineContext.job
             var candidate: UvcCamera? = null
             try {
                 val usb = context.getSystemService(Context.USB_SERVICE) as UsbManager
                 fun attached(): UsbDevice? {
-                    if (current !== session || !index.matches(target.attachment(), entry.serialNumber)) return null
+                    if (current !== session || !index.matches(attachment, entry.serialNumber)) return null
                     return usb.deviceList[target.deviceName]?.takeIf { it.matches(target) && it.isUvc() }
                 }
 
@@ -163,10 +189,18 @@ internal class UvcConnectionManager(
                     close(session, context.getString(failure))
                     return@launch
                 }
-                val identity = withContext(Dispatchers.IO) { usb.uvcIdentity(target) }
+                val (identity, exposureUs, sensor) = withContext(Dispatchers.IO) {
+                    val prefs = context.getSharedPreferences("mobile_observatory", Context.MODE_PRIVATE)
+                    val saved = if (guide) prefs.getFloat("guide_exposure_us", 1_000_000f) else null
+                    val optics = PointingOpticsConfiguration.load(AndroidOpticsPrefs(prefs))
+                    Triple(usb.uvcIdentity(target), saved, optics.configuredSensor(guide))
+                }
                 val camera = UvcCamera(
                     name = uvcName(target),
                     identity = identity,
+                    attachment = attachment,
+                    guideExposureUs = exposureUs,
+                    configuredSensor = sensor,
                     openConnection = {
                         // The adapter owns this connection all the way through JNI teardown.
                         attached()?.takeIf { cameraAllowed() && usb.hasPermission(it) }?.let(usb::openDevice)
@@ -195,6 +229,12 @@ internal class UvcConnectionManager(
                 candidate?.close()
             }
         }
+        if (!attachment.claim(opening)) {
+            opening.cancel()
+            onClosed(context.getString(R.string.sse_source_busy))
+            return false
+        }
+        reserved = attachment
         current = opening
         onConnecting(target)
         opening.start()
@@ -212,6 +252,8 @@ internal class UvcConnectionManager(
         current = null
         session.cancel()
         (owner.activeCamera as? UvcCamera)?.close()
+        reserved?.release(session)
+        reserved = null
         onClosed(error)
     }
 

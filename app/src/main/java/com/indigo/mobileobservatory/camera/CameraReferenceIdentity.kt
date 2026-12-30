@@ -7,8 +7,10 @@ import java.util.UUID
 object CameraReferenceIdentity {
     private val anonymous = WeakHashMap<Camera, String>()
     @Synchronized fun of(camera: Camera): String {
-        val serial = camera.cameraInfo?.serialNumber?.trim().orEmpty()
-        return if (serial.isNotEmpty()) "${camera.javaClass.name}:$serial" else
+        val info = camera.cameraInfo
+        return if (info != null && info.serialNumber.isNotBlank())
+            "${camera.javaClass.name}:${info.serialNumber.trim()}${info.referenceSuffix}"
+        else
             anonymous.getOrPut(camera) { "session:${camera.javaClass.name}:${UUID.randomUUID()}" }
     }
 }

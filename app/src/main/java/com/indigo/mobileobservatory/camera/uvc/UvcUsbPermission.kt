@@ -20,6 +20,8 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 
 /** Only a fresh UsbManager grant authorizes opening. The broadcast just wakes the caller. */
@@ -45,8 +47,12 @@ internal suspend fun UsbManager.requestUvcPermission(context: Context, device: U
 
 internal enum class UvcGrant { GRANTED, DETACHED, CAMERA_DENIED, USB_DENIED }
 
-/** Owned by the camera manager. Activity callbacks never hold an open camera or authorize a later attempt. */
-internal class UvcUsbPermission(private val onForeground: () -> Unit = {}) {
+/** The Activity services both slots. Each USB grant still belongs to the selected attachment. */
+internal class UvcUsbPermission {
+    companion object { val shared = UvcUsbPermission() }
+
+    private val dialogs = Mutex()
+
     internal class Prompt {
         val key = "uvc-camera-${UUID.randomUUID()}"
         val answer = CompletableDeferred<Boolean>()
@@ -59,10 +65,7 @@ internal class UvcUsbPermission(private val onForeground: () -> Unit = {}) {
     /** Re-register the same pending result key on configuration changes without launching twice. */
     suspend fun bind(activity: ComponentActivity) {
         val observer = object : DefaultLifecycleObserver {
-            override fun onResume(owner: LifecycleOwner) {
-                resumed.value = true
-                onForeground()
-            }
+            override fun onResume(owner: LifecycleOwner) { resumed.value = true }
             override fun onPause(owner: LifecycleOwner) { resumed.value = false }
         }
         activity.lifecycle.addObserver(observer)
@@ -95,6 +98,18 @@ internal class UvcUsbPermission(private val onForeground: () -> Unit = {}) {
     }
 
     suspend fun authorize(
+        attached: () -> Boolean,
+        cameraAllowed: () -> Boolean,
+        usbAllowed: () -> Boolean,
+        requestUsb: suspend () -> Unit
+    ): UvcGrant {
+        if (!attached()) return UvcGrant.DETACHED
+        if (cameraAllowed() && usbAllowed()) return UvcGrant.GRANTED
+        // Re-read permissions after the preceding dialog. Do not queue an authorized camera.
+        return dialogs.withLock { requestPermissions(attached, cameraAllowed, usbAllowed, requestUsb) }
+    }
+
+    private suspend fun requestPermissions(
         attached: () -> Boolean,
         cameraAllowed: () -> Boolean,
         usbAllowed: () -> Boolean,
