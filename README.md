@@ -1,5 +1,7 @@
 # 靛空台（Indigo Observatory）
 
+简体中文 | [English](README.en.md)
+
 [![Android CI](https://github.com/Indigo2233/IndigoObservatory/actions/workflows/android-ci.yml/badge.svg)](https://github.com/Indigo2233/IndigoObservatory/actions/workflows/android-ci.yml)
 [![Android Nightly](https://github.com/Indigo2233/IndigoObservatory/actions/workflows/android-nightly.yml/badge.svg)](https://github.com/Indigo2233/IndigoObservatory/actions/workflows/android-nightly.yml)
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](LICENSE)

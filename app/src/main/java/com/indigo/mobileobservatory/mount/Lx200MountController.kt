@@ -149,6 +149,8 @@ class Lx200MountController(private val elapsedRealtime: () -> Long = { SystemClo
         private set
     var mountModel: String? = null
         private set
+    @Volatile
+    private var onStepAltAz: Boolean? = null
     private val isOnStepFirmware: Boolean
         get() = activeProtocol == MountProtocolType.LX200_ONSTEP &&
             mountModel?.filter(Char::isLetterOrDigit)?.contains("OnStep", ignoreCase = true) == true
@@ -156,10 +158,34 @@ class Lx200MountController(private val elapsedRealtime: () -> Long = { SystemClo
     private val isOnStepX: Boolean
         get() = mountModel?.filter(Char::isLetterOrDigit)?.contains("OnStepX", ignoreCase = true) == true
 
+    private fun recordOnStepStatus(status: String) {
+        if (status.isNotBlank()) {
+            onStepAltAz = 'A' in status && 'E' !in status && 'K' !in status
+        }
+    }
+
+    private fun probeOnStepAltAz() {
+        if (!isOnStepFirmware) return
+        runCatching { sendCommand(":GU#", 750) }
+            .getOrNull()
+            ?.let(::recordOnStepStatus)
+    }
+
+    private fun resolveManualDirection(direction: MountDirection): MountDirection {
+        if (activeProtocol == MountProtocolType.LX200_ONSTEP && onStepAltAz == true) {
+            return when (direction) {
+                MountDirection.EAST -> MountDirection.WEST
+                MountDirection.WEST -> MountDirection.EAST
+                MountDirection.NORTH, MountDirection.SOUTH -> direction
+            }
+        }
+        return direction
+    }
+
     private fun readOnStepStatusReply(): String {
         pointingAccess.requireWritable()
         check(supportsSolarSweep) { "Connect a writable OnStep equatorial mount." }
-        return sendCommand(":GU#", 750)
+        return sendCommand(":GU#", 750).also(::recordOnStepStatus)
     }
 
     internal suspend fun readOnStepMotionStatus(): OnStepMotionStatus = withContext(Dispatchers.IO) {
@@ -601,6 +627,7 @@ class Lx200MountController(private val elapsedRealtime: () -> Long = { SystemClo
             skyWatcherAdapter = null
             activeProtocol = MountProtocolType.AUTO
             mountModel = null
+            onStepAltAz = null
         }
     }
 
@@ -649,6 +676,7 @@ class Lx200MountController(private val elapsedRealtime: () -> Long = { SystemClo
         skyWatcherAdapter = null
         activeProtocol = MountProtocolType.AUTO
         mountModel = null
+        onStepAltAz = null
         runCatching { oldSession?.close() }
 
         runCatching { oldInput?.close() }
@@ -700,6 +728,7 @@ class Lx200MountController(private val elapsedRealtime: () -> Long = { SystemClo
         }
         if (isOnStepFirmware) {
             val status = sendCommand(":GU#", 750)
+            recordOnStepStatus(status)
             val state = MountTrackingCodec.onStep(status)
             if (state.enabled == false) return@withContext state
             // GU reports enablement. GT supplies the rate; generic LX200 GT alone cannot
@@ -931,9 +960,10 @@ class Lx200MountController(private val elapsedRealtime: () -> Long = { SystemClo
     }
 
     suspend fun startMove(direction: MountDirection) = withContext(Dispatchers.IO) {
+        ensureActive()
         pointingAccess.requireWritable()
-        FileLogger.i(TAG, "Mount manual move start ${direction.name} command=${direction.command}")
         skyWatcherAdapter?.let {
+            FileLogger.i(TAG, "Mount manual move start ${direction.name} command=${direction.command}")
             it.startMove(direction)
             return@withContext
         }
@@ -944,9 +974,15 @@ class Lx200MountController(private val elapsedRealtime: () -> Long = { SystemClo
                 MountDirection.EAST -> ":mw#"
                 MountDirection.WEST -> ":me#"
             }
+            FileLogger.i(TAG, "Mount manual move start ${direction.name} command=$command")
             sendNoReplyCommand(command)
         } else {
-            sendNoReplyCommand(direction.command)
+            val wireDirection = resolveManualDirection(direction)
+            FileLogger.i(
+                TAG,
+                "Mount manual move start ${direction.name} wire=${wireDirection.name} command=${wireDirection.command}"
+            )
+            sendNoReplyCommand(wireDirection.command)
         }
     }
 
@@ -964,7 +1000,7 @@ class Lx200MountController(private val elapsedRealtime: () -> Long = { SystemClo
     }
 
     suspend fun stopGuidePulse(direction: MountDirection) = withContext(Dispatchers.IO) {
-        stopMoveBlocking(direction, requireStop = true)
+        stopMoveBlocking(direction, requireStop = true, mapManualDirection = false)
     }
 
     suspend fun stopMove(direction: MountDirection? = null) = withContext(Dispatchers.IO) {
@@ -980,7 +1016,11 @@ class Lx200MountController(private val elapsedRealtime: () -> Long = { SystemClo
         }
     }
 
-    private fun stopMoveBlocking(direction: MountDirection? = null, requireStop: Boolean = false) {
+    private fun stopMoveBlocking(
+        direction: MountDirection? = null,
+        requireStop: Boolean = false,
+        mapManualDirection: Boolean = true
+    ) {
         FileLogger.i(TAG, "Mount manual move stop ${direction?.name ?: "ALL"}")
         skyWatcherAdapter?.let {
             if (accessMode.value == MountAccessMode.READ_ONLY) it.abortMotion() else it.stopMove(direction)
@@ -996,7 +1036,8 @@ class Lx200MountController(private val elapsedRealtime: () -> Long = { SystemClo
             }
             if (requireStop) check(stopped.getOrThrow()) { "Mount rejected the guide stop." }
         } else {
-            val axisStop = direction?.let { runCatching { sendNoReplyCommand(it.stopCommand) } }
+            val wireDirection = if (mapManualDirection) direction?.let(::resolveManualDirection) else direction
+            val axisStop = wireDirection?.let { runCatching { sendNoReplyCommand(it.stopCommand) } }
             val allStop = runCatching { sendNoReplyCommand(":Q#") }
             if (requireStop && axisStop?.isSuccess != true) allStop.getOrThrow()
         }
@@ -1204,6 +1245,7 @@ class Lx200MountController(private val elapsedRealtime: () -> Long = { SystemClo
         activeProtocol = MountProtocolType.LX200_ONSTEP
         mountModel = runCatching { sendCommand(":GVP#", HANDSHAKE_TIMEOUT_MS) }
             .getOrNull()?.takeIf { it.isNotBlank() } ?: "LX200 / OnStep"
+        probeOnStepAltAz()
     }
 
     private fun probeUsbIoptron(mode: String): String? =
@@ -1572,6 +1614,7 @@ class Lx200MountController(private val elapsedRealtime: () -> Long = { SystemClo
                     .getOrNull()
                     ?.takeIf { it.isNotBlank() }
                     ?: "LX200 / OnStep"
+                probeOnStepAltAz()
                 FileLogger.i(TAG, "USB LX200 handshake ok reply=$reply model=$mountModel")
                 return true
             }
@@ -1617,6 +1660,7 @@ class Lx200MountController(private val elapsedRealtime: () -> Long = { SystemClo
                         runCatching { sendCommand(":GVP#", HANDSHAKE_TIMEOUT_MS) }
                             .getOrNull()
                     }?.takeIf { it.isNotBlank() } ?: "LX200 / OnStep"
+                    probeOnStepAltAz()
                     return
                 }
                 failures.add("${mode.name} $command: ${result.exceptionOrNull()?.message ?: "failed"}")
