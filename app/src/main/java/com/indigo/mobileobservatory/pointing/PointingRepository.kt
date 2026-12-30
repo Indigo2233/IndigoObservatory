@@ -24,6 +24,15 @@ class PointingRepository(context: Context) {
     private val pathRevisions = mutableMapOf<String, Long>()
     private val connectedCameras = mutableMapOf<String, String>()
     private var directionRevision = 0L
+    // Persisted relationships remain suitable for manual guidance. A powered slew needs
+    // evidence of this mounting, obtained in this run, never inferred from saved preferences.
+    private var phoneMount: PhoneMountWitness? = null
+
+    @Synchronized internal fun phoneMountFor(calibration: OpticalCalibration): PhoneMountWitness? =
+        phoneMount?.takeIf {
+            it.calibration == calibration && calibration in _relationships.value && calibration.valid &&
+                (it.handEye == null || it.handEye in _handEyes.value && it.handEye.valid)
+        }
 
     data class CaptureRevision(val path: String, val pathRevision: Long, val directionRevision: Long)
     @Synchronized fun captureRevision(path: String) = CaptureRevision(path, pathRevisions[path] ?: 0, directionRevision)
@@ -45,6 +54,7 @@ class PointingRepository(context: Context) {
     }
 
     @Synchronized fun clearOpticalPathDirection(path: String) {
+        if (path == "phone" || path == "primary") phoneMount = null
         pathRevisions[path] = (pathRevisions[path] ?: 0) + 1
         _directObservations.value = _directObservations.value.filterNot { it.identity.opticalPathId == path }
         val estimate = _estimate.value
@@ -117,7 +127,10 @@ class PointingRepository(context: Context) {
         } catch (t: Throwable) { evidence.failWrite(output); throw t }
         persist(_relationships.value.filterNot(key) + value, nextHandEyes)
         if (value.source.deviceId == "phone" && value.source.opticalPathId == "phone" &&
-            value.target.opticalPathId == "primary") quickAlignments.supersedeLens(value.source.physicalLensId)
+            value.target.opticalPathId == "primary") {
+            quickAlignments.supersedeLens(value.source.physicalLensId)
+            phoneMount = PhoneMountWitness.from(value, pairs.last().camera, handEye)
+        }
         _estimate.value = null
     }
 
@@ -161,8 +174,9 @@ class PointingRepository(context: Context) {
             catch (failure: Throwable) { evidence.failWrite(out); throw failure }
             // A single static field can revalidate the telescope axis. Restoring the mirror
             // extrinsic requires new independent measurements across multiple IMU orientations.
-            persist(_relationships.value.map { if (it != expected) it else it.copy(
-                version = it.version + 1, invalidReason = null, lastRemount = result.measurement) })
+            val checked = expected.copy(version = expected.version + 1, invalidReason = null, lastRemount = result.measurement)
+            persist(_relationships.value.map { if (it != expected) it else checked })
+            phoneMount = PhoneMountWitness.from(checked, pair.camera, null)
         }
         return result
     }
@@ -239,13 +253,46 @@ class PointingRepository(context: Context) {
 
     private fun loadHandEyes(): List<HandEyeCalibration> = runCatching {
         val bytes = file.openRead().use { it.readBytes() }; require(bytes.size <= 1_048_576)
-        val values = JSONObject(bytes.toString(Charsets.UTF_8)).optJSONArray("handEyes") ?: return@runCatching emptyList()
-        require(values.length() <= 100)
-        (0 until values.length()).map { HandEyeCalibrationJson.decode(values.getJSONObject(it)) }
+        CalibrationJson.decodeHandEyes(JSONObject(bytes.toString(Charsets.UTF_8)))
     }.getOrDefault(emptyList())
 }
 
 internal object CalibrationJson {
+    fun decodeHandEyes(registry: JSONObject): List<HandEyeCalibration> {
+        if (registry.opt("schema") != 1) return emptyList()
+        val values = registry.optJSONArray("handEyes") ?: return emptyList()
+        if (values.length() > 100) return emptyList()
+        val damaged = mutableSetOf<Pair<OpticalIdentity, String>>()
+        val decoded = (0 until values.length()).mapNotNull { i ->
+            val entry = values.optJSONObject(i) ?: return@mapNotNull null
+            try {
+                // Schema 1 always wrote this field, including an explicit null for valid models.
+                require(entry.has("invalidReason"))
+                HandEyeCalibrationJson.decode(entry)
+            } catch (_: Exception) {
+                // Do not fall back to an older valid copy if a replacement for this lens is broken.
+                // Evidence from a failed fit is used only to disqualify a duplicate.
+                val training = entry.optJSONArray("training")
+                val samples = listOf(training?.optJSONObject(0), entry.optJSONObject("validation"),
+                    training?.optJSONObject(1))
+                samples.firstNotNullOfOrNull { sample ->
+                    val observation = sample?.optJSONObject("observation") ?: return@firstNotNullOfOrNull null
+                    runCatching {
+                        identity(observation.getJSONObject("identity")) to
+                            observation.getJSONObject("geometry").getString("intrinsics")
+                    }.getOrNull()
+                }?.let(damaged::add)
+                null
+            }
+        }
+        // saveValidated stores exactly one model per installation and geometry. Ambiguous
+        // duplicates must not let an invalidated model become valid again.
+        val counts = decoded.groupingBy { it.source to it.geometry }.eachCount()
+        return decoded.filter {
+            counts[it.source to it.geometry] == 1 && (it.source to it.geometry.intrinsicsFingerprint) !in damaged
+        }
+    }
+
     private fun identity(v: OpticalIdentity) = JSONObject().put("device", v.deviceId).put("lens", v.physicalLensId)
         .put("path", v.opticalPathId).put("installation", v.installationRevision).put("optics", v.opticsRevision)
     private fun identity(v: JSONObject) = OpticalIdentity(v.getString("device"), v.getString("lens"), v.getString("path"), v.getLong("installation"), v.getLong("optics"))

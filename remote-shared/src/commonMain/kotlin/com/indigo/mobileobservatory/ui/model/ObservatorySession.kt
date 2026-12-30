@@ -236,6 +236,8 @@ data class ObservatoryMountUi(
     val canHome: Boolean = false,
     val canSync: Boolean = false,
     val manualDirection: String? = null,
+    val auxiliary: AuxiliaryPointingUi? = null,
+    val auxiliaryProgress: AuxiliaryProgressUi? = null,
     val precisionGotoPhase: String? = null,
     val precisionGotoMessage: String? = null,
     val precisionGotoActive: Boolean = false,
@@ -260,7 +262,8 @@ data class ObservatoryMountUi(
     val canReadTime: Boolean = false,
     val canWriteTime: Boolean = false,
     val showMotionStop: Boolean? = null,
-    val shellShowsMotionStop: Boolean = false
+    val shellShowsMotionStop: Boolean = false,
+    val canSetMainCenterSettings: Boolean = true
 ) {
     val manualMotion: Boolean get() = motion.equals("manual", ignoreCase = true)
     val automaticMotion: Boolean get() = precisionGotoActive || (moving && !manualMotion)
@@ -468,10 +471,14 @@ data class ObservatoryExposureFrame(
     val raHours: Double, val decDegrees: Double, val widthDeg: Double,
     val heightDeg: Double, val positionAngleDeg: Double,
     val offlineImage: Boolean = false,
-    val sourceLabel: String? = null
+    val sourceLabel: String? = null,
+    val auxiliary: Boolean = false
 )
 
 data class ObservatoryPlateSolveUi(
+    val auxiliaryCamera: String? = null,
+    val primaryEstimate: PrimaryEstimateUi? = null,
+    val pushSample: AuxiliaryPushSampleUi? = null,
     val framing: ObservatoryExposureFrame? = null,
     val status: String = "IDLE",
     val message: String? = null,
@@ -719,7 +726,8 @@ data class ObservatoryTargetUi(
     val sizeArcmin: Double? = null,
     val aliases: List<String> = listOf(id, name).distinct(),
     val frame: String = "J2000",
-    val hasPosition: Boolean = true
+    val hasPosition: Boolean = true,
+    val solarBody: String? = null
 )
 
 data class ObservatoryTargetSelectionUi(

@@ -155,7 +155,10 @@ class PointingReferencePreflightInstrumentedTest {
         assertTrue(camera.gainWrite.isCompleted)
         assertTrue(vm.guideExposureRequested.value)
         vm.togglePreviewPause()
-        withTimeout(5_000) { while (camera.isCapturing.value) delay(20) }
+        withTimeout(5_000) {
+            camera.isCapturing.first { !it }
+            vm.previewPaused.first { it }
+        }
         assertTrue(vm.previewPaused.value)
         assertTrue(second.isCapturing.value)
         assertEquals(0, second.stops)
@@ -211,8 +214,11 @@ class PointingReferencePreflightInstrumentedTest {
             withTimeout(10_000) { camera.firstStart.await() }
             val busy = app.getString(R.string.wfa_capture_busy)
             vm.startGuiding()
-            assertEquals(app.getString(R.string.guide_operation_busy), vm.guideStatus.value)
+            val guidingBusy = app.getString(R.string.guide_operation_busy)
+            withTimeout(5_000) { vm.guideStatus.first { it == guidingBusy } }
+            assertEquals(guidingBusy, vm.guideStatus.value)
             vm.startGuideCalibration()
+            withTimeout(5_000) { vm.guideStatus.first { it == busy } }
             assertEquals(busy, vm.guideStatus.value)
             vm.setGuideRunning(true)
             assertEquals(busy, vm.guideStatus.value)
@@ -275,21 +281,24 @@ class PointingReferencePreflightInstrumentedTest {
         assertTrue(vm.pointingRepository.directObservations.value.isEmpty())
     }
 
-    @Test fun fieldGotoRequiresTheCurrentMainExposureAndAnIdleCameraBeforeReachingTheMount() {
+    @Test fun fieldGotoRequiresTheCurrentMainExposureAndAnIdleCameraBeforeReachingTheMount(): Unit = runBlocking {
         prepareReferenceCapture()
-        instrumentation.runOnMainSync {
+        withContext(Dispatchers.Main) {
             @Suppress("UNCHECKED_CAST")
             val connection = vm.cameraManager.javaClass.getDeclaredField("_connectionState").apply { isAccessible = true }
                 .get(vm.cameraManager) as MutableStateFlow<ConnectionState>
             connection.value = ConnectionState.Connected(camera.cameraInfo)
+            withTimeout(5_000) { vm.connectionState.first { it is ConnectionState.Connected } }
             val request = com.indigo.mobileobservatory.mount.FieldMountRequest(
                 com.indigo.mobileobservatory.mount.FieldMountAction.OFFSET_CENTER, MountModelRevision(0, 0, 0, "EQ"))
             val primary = OpticalObservation("main-frame", OpticalIdentity("telescope", "axis", "primary"),
                 ObservationStamp(System.currentTimeMillis(), android.os.SystemClock.elapsedRealtime(), 500, 2),
                 SkyDirection(45.0, 20.0), null, null, .01, OpticalObservationKind.MAIN_PLATE,
                 acquisitionDeviceId = requireNotNull(vm.primaryReferenceCameraId()))
-            fun reject(reference: OpticalObservation?, reason: String) {
+            suspend fun reject(reference: OpticalObservation?, reason: String) {
                 assertFalse(vm.startPrecisionGoto("M45", 3.0, 20.0, "J2000", fieldRequest = request, fieldReference = reference))
+                // RemoteSessionMirror exposes an asynchronously combined flow, even in local mode.
+                withTimeout(5_000) { vm.precisionGotoProgress.first { it.message == reason } }
                 assertEquals(reason, vm.precisionGotoProgress.value.message)
                 assertFalse(vm.mountMotionState.value.isActive)
             }

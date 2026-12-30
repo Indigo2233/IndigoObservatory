@@ -212,6 +212,7 @@ class DahengCameraManager(
     private var pendingToupcamDevice: UsbDevice? = null
     @Volatile private var toupcamUsbConnection: UsbDeviceConnection? = null
     @Volatile private var pendingAutoOpen = false
+    internal var onDeferredOpen: ((Int) -> Unit)? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private val toupcamPermissionGeneration = AtomicInteger(0)
 
@@ -675,7 +676,7 @@ class DahengCameraManager(
 
             if (pendingAutoOpen && updated.isNotEmpty()) {
                 pendingAutoOpen = false
-                openCamera(0)
+                onDeferredOpen?.invoke(0) ?: openCamera(0)
             } else if (_connectionState.value !is ConnectionState.Connected &&
                 _connectionState.value !is ConnectionState.Connecting
             ) {
@@ -731,7 +732,7 @@ class DahengCameraManager(
         }
     }
 
-    fun openCamera(deviceIndex: Int = 0): Boolean {
+    fun openCamera(deviceIndex: Int = 0, admit: (DeviceEntry) -> Boolean = { true }): Boolean {
         if (_devices.value.isEmpty()) {
             pendingAutoOpen = true
             enumerateDevices()
@@ -740,6 +741,7 @@ class DahengCameraManager(
         if (devs.isEmpty()) return false
         pendingAutoOpen = false
         val entry = CameraDeviceListIndexer.resolveForOpen(devs, deviceIndex) ?: return false
+        if (!admit(entry)) return false
         if (entry.brand != CameraBrand.UVC) uvc.close()
         return when (entry.brand) {
             CameraBrand.DAHENG -> {
@@ -778,7 +780,7 @@ class DahengCameraManager(
         }
     }
 
-    fun openCameraBySn(sn: String): Boolean {
+    fun openCameraBySn(sn: String, admit: (DeviceEntry) -> Boolean = { true }): Boolean {
         val entry = _devices.value.firstOrNull { it.serialNumber == sn }
         if (entry == null) {
             if (activeCamera != null || reservedUsbDevice != null) return false
@@ -786,6 +788,7 @@ class DahengCameraManager(
             return false
         }
         pendingAutoOpen = false
+        if (!admit(entry)) return false
         if (entry.brand != CameraBrand.UVC) uvc.close()
         return when (entry.brand) {
             CameraBrand.DAHENG -> openDahengCameraBySn(sn)
@@ -834,8 +837,9 @@ class DahengCameraManager(
             }
 
             val validSn = preferredSn?.takeIf { it.isNotBlank() && it != "Unknown" }
-            val info = (if (validSn != null) deviceInfoList.firstOrNull { it.sn == validSn } else null)
-                ?: deviceInfoList.firstOrNull { it.index == sdkIndex }
+            // A new enumeration must not substitute another role's camera at a reused SDK index.
+            val info = if (validSn != null) deviceInfoList.firstOrNull { it.sn == validSn }
+                else deviceInfoList.firstOrNull { it.index == sdkIndex }
             if (info == null) {
                 _connectionState.value = ConnectionState.Error("Daheng device #$sdkIndex not found")
                 return false

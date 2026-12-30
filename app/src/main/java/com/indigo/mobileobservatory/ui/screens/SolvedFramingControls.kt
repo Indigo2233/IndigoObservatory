@@ -58,11 +58,12 @@ internal fun SolvedFramingControls(
         framing.exposureStartedAt?.let { DateFormat.getDateTimeInstance().format(Date.from(it)) }
     }
     val focal = framing.focalLengthMm
+    val finder = framing.source == SolvedFramingSource.AUXILIARY
     val isOfflineImage = framing.source == SolvedFramingSource.OFFLINE_IMAGE
     Column(Modifier.testTag("star-map-solved-framing")) {
         Text(
             stringResource(
-                if (isOfflineImage) R.string.solved_framing_offline_frame else R.string.solved_framing_frame
+                if (finder) R.string.finder_frame else if (isOfflineImage) R.string.solved_framing_offline_frame else R.string.solved_framing_frame
             ),
             style = MaterialTheme.typography.titleSmall
         )
@@ -73,12 +74,12 @@ internal fun SolvedFramingControls(
             style = MaterialTheme.typography.bodySmall)
         Text(
             stringResource(
-                if (isOfflineImage) R.string.solved_framing_offline_note else R.string.solved_framing_repeat
+                if (finder) R.string.finder_frame_note else if (isOfflineImage) R.string.solved_framing_offline_note else R.string.solved_framing_repeat
             ),
             style = MaterialTheme.typography.bodySmall
         )
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (isOfflineImage) {
+            if (isOfflineImage || finder) {
                 TextButton(
                     onClick = onBack,
                     modifier = Modifier.testTag("solved-framing-return-to-solve")
@@ -90,7 +91,7 @@ internal fun SolvedFramingControls(
                     Text(stringResource(R.string.solved_framing_return_to_preview))
                 }
             }
-            if (framing.sensor != null && focal != null) {
+            if (!finder && framing.sensor != null && focal != null) {
                 TextButton(onClick = { confirm = true }, enabled = !opticsApplied,
                     modifier = Modifier.testTag("solved-framing-apply-optics")) {
                     Text(stringResource(if (opticsApplied) R.string.solved_framing_applied else R.string.solved_framing_apply))

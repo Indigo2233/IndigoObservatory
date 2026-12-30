@@ -129,6 +129,8 @@ class Lx200MountController(private val elapsedRealtime: () -> Long = { SystemClo
     private val pointingAccess = MountPointingAccess()
     val accessMode get() = pointingAccess.accessMode
     val pointingCapabilities get() = pointingAccess.capabilities
+    internal fun markStopUnconfirmed(connection: Long) = pointingAccess.markStopUnconfirmed(connection)
+    internal fun stopUnconfirmed() = pointingAccess.stopUnconfirmed()
     val modelRevision get() = pointingAccess.revision
     val axisObservation get() = pointingAccess.axisObservation
     fun setAccessMode(mode: MountAccessMode) = pointingAccess.setAccessMode(mode)
@@ -1012,7 +1014,7 @@ class Lx200MountController(private val elapsedRealtime: () -> Long = { SystemClo
         synchronized(solarWireLock) { emergencyStop() }
         synchronized(this@Lx200MountController) {
             drainTransportInput()
-            stopMoveBlocking()
+            stopMoveBlocking(requireStop = true)
         }
     }
 
@@ -1034,7 +1036,7 @@ class Lx200MountController(private val elapsedRealtime: () -> Long = { SystemClo
             } else {
                 runCatching { sendIoptronOk(":Q#") }
             }
-            if (requireStop) check(stopped.getOrThrow()) { "Mount rejected the guide stop." }
+            if (requireStop) check(stopped.getOrThrow()) { "Mount rejected the stop." }
         } else {
             val wireDirection = if (mapManualDirection) direction?.let(::resolveManualDirection) else direction
             val axisStop = wireDirection?.let { runCatching { sendNoReplyCommand(it.stopCommand) } }

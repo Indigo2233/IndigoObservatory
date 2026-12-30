@@ -28,6 +28,29 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RemoteTargetSequenceClientTest {
+    @Test fun unknownOrNullPolicyLocksOnlyTheSequenceAndPreservesMountStop() {
+        for (policy in listOf(JSONObject.NULL, "v2/FUTURE/1/KEEP", JSONObject())) {
+            val state = RemoteClientHttpSession.parseState(JSONObject()
+                .put("role", "control")
+                .put("control", JSONObject().put("held", true).put("isController", true).put("epoch", 1))
+                .put("mount", JSONObject().put("state", "Connected").put("showsGlobalStop", true))
+                .put("sequence", JSONObject().put("revision", 7).put("centerPolicy", policy))
+                .toString())
+            assertTrue(state.isController)
+            assertEquals(true, state.mount.showsGlobalStop)
+            assertNull(state.sequence.revision)
+            assertTrue(state.sequence.locked)
+            assertNull(state.sequence.centerPolicy)
+            RemoteCommand.StopMount.requireSequenceSupport(emptySet(), false)
+            assertTrue(runCatching {
+                RemoteCommand.StartSequence(expectedRevision = 7).requireSequenceSupport(emptySet(), false)
+            }.isFailure)
+        }
+        val legacy = RemoteClientHttpSession.parseState("""{"role":"control","sequence":{"revision":7}}""")
+        assertEquals(7, legacy.sequence.revision)
+        assertFalse(legacy.sequence.locked)
+    }
+
     private val orion = ObservatoryTargetUi("M42", "Orion Nebula", "Nebula", 5.588, -5.391)
 
     private class ReadGate {
@@ -760,10 +783,11 @@ class RemoteTargetSequenceClientTest {
             withTimeout(5_000) {
                 controller.state.first { it.busyCommand == "sequence.altitude.get" }
             }
+            val document = javaClass.getResource("/sequence/nina-retained-nodes.json")!!.readText()
             val writeSaved = CompletableDeferred<Int>()
             val templateSaved = CompletableDeferred<Int>()
-            actions.tasks.writeSequenceDocument("{}", 7) { writeSaved.complete(it) }
-            actions.tasks.saveSequenceTemplate("set", "Night", "{}", 7) {
+            actions.tasks.writeSequenceDocument(document, 7) { writeSaved.complete(it) }
+            actions.tasks.saveSequenceTemplate("sequence", "Night", document, 7) {
                 templateSaved.complete(it)
             }
             delay(200)
@@ -806,8 +830,9 @@ class RemoteTargetSequenceClientTest {
                 }
             }
             val actions = remoteObservatoryActions(controller, NoopNavigationActions)
+            val document = javaClass.getResource("/sequence/nina-retained-nodes.json")!!.readText()
             val writeSaved = CompletableDeferred<Int>()
-            actions.tasks.writeSequenceDocument("{}", 7) { writeSaved.complete(it) }
+            actions.tasks.writeSequenceDocument(document, 7) { writeSaved.complete(it) }
             assertTrue("write action was not issued", writeGate.started.await(5, TimeUnit.SECONDS))
             withTimeout(5_000) {
                 controller.state.first { it.busyCommand == "sequence.document.set" }
@@ -821,13 +846,14 @@ class RemoteTargetSequenceClientTest {
             assertFalse(snippet.isCompleted)
             assertEquals(1, host.commands.size)
             assertTrue(host.commands.single() is RemoteCommand.SetSequenceDocument)
+            assertEquals(document, (host.commands.single() as RemoteCommand.SetSequenceDocument).json)
             val feedback = controller.state.value.feedback
             assertNotNull(feedback)
             val checked = requireNotNull(feedback)
             assertFalse(checked.ok)
             assertTrue(checked.message.contains("更新"))
             writeGate.release.countDown()
-            withTimeout(5_000) { writeSaved.await() }
+            assertEquals(8, withTimeout(5_000) { writeSaved.await() })
         } finally {
             writeGate.release.countDown()
             controller.close()

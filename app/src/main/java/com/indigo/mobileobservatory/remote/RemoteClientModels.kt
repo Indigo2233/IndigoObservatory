@@ -97,6 +97,9 @@ data class RemoteSolveHintsTelemetry(
 )
 
 data class RemotePlateSolveTelemetry(
+    val auxiliaryCamera: String? = null,
+    val primaryEstimate: com.indigo.mobileobservatory.ui.model.PrimaryEstimateUi? = null,
+    val pushSample: com.indigo.mobileobservatory.ui.model.AuxiliaryPushSampleUi? = null,
     val sequence: Long = 0L,
     val status: String = "IDLE",
     val message: String? = null,
@@ -437,6 +440,8 @@ data class RemoteMountTelemetry(
     val timeEpochMillis: Long? = null,
     val usbDevices: List<RemoteMountUsbDeviceTelemetry> = emptyList(),
     val bluetoothDevices: List<RemoteMountBluetoothDeviceTelemetry> = emptyList(),
+    val auxiliary: com.indigo.mobileobservatory.ui.model.AuxiliaryPointingUi? = null,
+    val auxiliaryProgress: com.indigo.mobileobservatory.ui.model.AuxiliaryProgressUi? = null,
     val precisionGoto: RemotePrecisionGotoTelemetry = RemotePrecisionGotoTelemetry(),
     val capabilities: RemoteMountCapabilities? = null,
     val canSolarSweep: Boolean = false
@@ -545,7 +550,9 @@ data class RemoteSequenceTelemetry(
     val targets: List<RemoteSequenceTargetTelemetry> = emptyList(),
     val templates: List<String> = emptyList(),
     val setTemplates: List<String> = emptyList(),
-    val savedTargets: List<String> = emptyList()
+    val savedTargets: List<String> = emptyList(),
+    val centerPolicy: com.indigo.mobileobservatory.sequence.SequenceCenterPolicy? =
+        com.indigo.mobileobservatory.sequence.SequenceCenterPolicy.LEGACY
 )
 
 data class RemoteStackTelemetry(

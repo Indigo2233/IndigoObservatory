@@ -36,6 +36,9 @@ class SolvedFrameFramingTest {
         val framing = requireNotNull(SolvedFrameFraming.fromSolveResult(solved, hints, "Connected camera"))
         val configuration = PointingOpticsConfiguration.load(MapOpticsPrefs()).copy(
             confirmedTrains = setOf(OpticsTrainId.PRIMARY, OpticsTrainId.SECONDARY))
+        val finder = framing.copy(source = SolvedFramingSource.AUXILIARY)
+        assertEquals(framing.field, finder.field)
+        assertEquals(null, finder.updatedPrimaryOptics(configuration))
         val updated = requireNotNull(framing.updatedPrimaryOptics(configuration))
         val camera = updated.cameras.single { it.id == updated.primary.sensorId }
         assertEquals("Capture camera", camera.name)

@@ -20,6 +20,7 @@ import com.indigo.mobileobservatory.catalog.CatalogObject
 import com.indigo.mobileobservatory.camera.ConnectionState
 import com.indigo.mobileobservatory.pointing.*
 import com.indigo.mobileobservatory.ui.viewmodel.CameraViewModel
+import com.indigo.mobileobservatory.ui.model.CenteringIssue
 import kotlinx.coroutines.*
 import java.time.Instant
 
@@ -30,7 +31,10 @@ fun AuxiliaryPushToScreen(viewModel: CameraViewModel, target: SkyDirection?, tar
     onBack: () -> Unit, onCalibration: () -> Unit,
     opticsConfiguration: PointingOpticsConfiguration? = null,
     sourceOptions: @Composable () -> Unit = {}, onTargetChanged: ((CatalogObject) -> Unit)? = null,
-    onCheckStar: ((CatalogObject) -> Unit)? = null, returnTargetName: String? = null, solarBody: PushSolarBody? = null) {
+    onCheckStar: ((CatalogObject) -> Unit)? = null, returnTargetName: String? = null, solarBody: PushSolarBody? = null,
+    showRecoveryOnEntry: Boolean = false,
+    centerControls: @Composable (cancelSample: () -> Unit, onMissed: () -> Unit, solving: Boolean,
+        setupActions: Set<CenteringIssue>) -> Unit = { _, _, _, _ -> }) {
     require(target == null || target.epoch == SkyEpoch.J2000)
     fun goalAt(at: Instant, observer: ObserverSite) = solarBody?.position(at, observer) ?: requireNotNull(target).let {
         EquatorialCoordinates(it.raDeg, it.decDeg)
@@ -74,8 +78,7 @@ fun AuxiliaryPushToScreen(viewModel: CameraViewModel, target: SkyDirection?, tar
     var nowElapsed by remember { mutableStateOf(SystemClock.elapsedRealtime()) }
     var nowUtc by remember { mutableStateOf(System.currentTimeMillis()) }
     val cameraId = viewModel.auxiliaryReferenceCameraId()
-    val relation = relationships.filter { it.valid && it.source.deviceId == cameraId &&
-        it.source.opticalPathId == "secondary" && it.target == primary }.maxByOrNull { it.version }
+    val relation = remember(relationships, cameraId) { repository.auxiliaryRelationship(cameraId) }
     val calibrationKey = relation?.let { "${it.id}:${it.version}:${it.source}:${it.sourceParity}:${it.sourceIntrinsicsFingerprint}" }.orEmpty()
     val endpoint = if (opticsConfiguration?.primary?.mode == FovInstrumentMode.EYEPIECE)
         PointingOpticsEndpoint.EYEPIECE else PointingOpticsEndpoint.SENSOR
@@ -182,24 +185,13 @@ fun AuxiliaryPushToScreen(viewModel: CameraViewModel, target: SkyDirection?, tar
                 snapshotEpoch = currentMotion.epoch.takeIf { currentMotion.reliable && currentMotion.phase == MotionPhase.STILL &&
                     result.stability.motionUpperBoundDeg <= .02 }
                 verification.observeMotion(currentMotion.epoch, currentMotion.phase, SystemClock.elapsedRealtime())
-                val currentRelation = repository.relationshipFor(observation, primary)
-                val estimate = currentRelation?.estimate(observation, primary)
-                if (estimate == null || currentRelation != relation || expectedCalibration != calibrationKey) {
+                val estimate = repository.projectAuxiliary(result, relation)
+                if (estimate == null || relation == null || expectedCalibration != calibrationKey) {
                     verification.fail(ticket, SystemClock.elapsedRealtime(), "calibration_changed")
                     error = context.getString(R.string.wfa_push_calibrate); armed = false
                 } else {
-                    val instant = Instant.ofEpochMilli(observation.stamp.utcMidpointMs)
-                    val axis = CoordinateTransform.j2000ToTopocentric(EquatorialCoordinates(estimate.direction.raDeg,
-                        estimate.direction.decDeg), instant, observer, null)
-                    val goal = CoordinateTransform.j2000ToTopocentric(goalAt(instant, observer), instant, observer, null)
-                    val timingError = observation.stamp.clockUncertaintyMs * .0042 / 1000
-                    val proof = OpticalVerificationEvidence(observation.stamp.elapsedMidpointMs,
-                        observation.stamp.elapsedMidpointMs - observation.stamp.clockUncertaintyMs,
-                        observation.stamp.elapsedMidpointMs + observation.stamp.clockUncertaintyMs,
-                        axis.altitudeDeg, axis.azimuthDeg, goal.altitudeDeg, goal.azimuthDeg,
-                        estimate.uncertaintyDeg + result.stability.motionUpperBoundDeg + timingError + ephemerisMargin,
-                        expectedCalibration, true, true, result.stability.motionUpperBoundDeg,
-                        observation.stamp.clockUncertaintyMs.toDouble(), currentRelation.valid)
+                    val proof = auxiliaryPushEvidence(result, estimate, observer, expectedCalibration,
+                        relation.valid, ephemerisMargin) { goalAt(it, observer) }
                     if (verification.complete(ticket, proof, fieldFor(estimate, observer), SystemClock.elapsedRealtime())) {
                         lastRecoveryFixMs = proof.earliestObservedElapsedMs
                         snapshotEpoch = currentMotion.epoch; attempts = 0; failedField = null; repository.publish(observation, primary)
@@ -317,6 +309,13 @@ fun AuxiliaryPushToScreen(viewModel: CameraViewModel, target: SkyDirection?, tar
         recoveryAtEntry = eyepieceFixState(lastRecoveryFixMs, nowElapsed, fresh, visibleProof)
         showMissed = true
     }
+    var recoveryRequested by rememberSaveable { mutableStateOf(showRecoveryOnEntry) }
+    LaunchedEffect(foreground, recoveryRequested) {
+        if (foreground && recoveryRequested) {
+            recoveryRequested = false
+            openRecovery()
+        }
+    }
     if (showMissed) {
         // Sampling pauses in this panel. Describe the last reading, and expire it on the usual clock.
         val recoveryState = eyepieceFixState(lastRecoveryFixMs, nowElapsed,
@@ -393,15 +392,13 @@ fun AuxiliaryPushToScreen(viewModel: CameraViewModel, target: SkyDirection?, tar
                 }
                 TextButton(onClick = { showSite = true }) { Text(stringResource(R.string.wf_observer_site)) }
                 GuideDisplayOptions(displayPrefs)
-                Text(stringResource(R.string.wfa_exposure), color = textColor)
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    listOf(.5f, 1f, 2f).forEach { seconds -> FilterChip(
-                        kotlin.math.abs(exposureUs / 1_000_000f - seconds) < .01f,
-                        { cancelCapture(); viewModel.setGuideExposure(seconds * 1_000_000f, onlyIfIdle = true) },
-                        enabled = !solving && !guideInUse && !settingBusy && !auxiliaryBusy,
-                        label = { Text("${seconds}s") }, shape = MaterialTheme.shapes.small) }
-                }
-                Row { Checkbox(trackingSky, { cancelCapture(); trackingSky = it }); Text(stringResource(R.string.wfp_tracking), color = textColor) }
+                AuxiliaryPushSettings(exposureUs, trackingSky, enabled = !solving,
+                    onTrackingChange = { cancelCapture(); trackingSky = it },
+                    exposureEnabled = !guideInUse && !settingBusy && !auxiliaryBusy,
+                    onIdleExposure = {
+                        cancelCapture()
+                        viewModel.setGuideExposure(it, onlyIfIdle = true)
+                    })
                 Text(stringResource(R.string.wfa_push_policy), color = textColor, style = MaterialTheme.typography.bodySmall)
             } else {
                 Text(stringResource(R.string.wfa_push_source), color = textColor)
@@ -411,6 +408,13 @@ fun AuxiliaryPushToScreen(viewModel: CameraViewModel, target: SkyDirection?, tar
                     Text(stringResource(R.string.wfa_push_primary_axis), color = textColor)
                 }
                 sampleActions()
+                val setupActions = remember(site == null, relation == null) {
+                    buildSet {
+                        if (relation == null) add(CenteringIssue.CALIBRATION)
+                        if (site == null) add(CenteringIssue.SITE)
+                    }
+                }
+                centerControls(::cancelCapture, ::openRecovery, solving, setupActions)
             }
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         }

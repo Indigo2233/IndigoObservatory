@@ -30,6 +30,19 @@ class PhoneRemountCheckTest {
         assertEquals(other, listOf(other).remountForSelectedLens())
     }
 
+    @Test fun auxiliarySourcesCannotEnterPhoneRemountEvenWithMatchingObservations() {
+        val saved = pending()
+        val fresh = pair("3", 102.0)
+        for (source in listOf(OpticalIdentity("guide", "finder", "secondary"),
+                phone.copy(opticalPathId = "secondary"), phone.copy(deviceId = "guide"))) {
+            val other = saved.copy(source = source)
+            val matching = fresh.copy(camera = fresh.camera.copy(identity = source))
+            assertFalse(other.canCheckRemount())
+            assertNull(listOf(other).remountForSelectedLens())
+            assertThrows(IllegalArgumentException::class.java) { other.checkRemount(matching, 8900, field) }
+        }
+    }
+
     @Test fun independentEyepieceCheckUsesUnmodifiedAxisAndFieldErrorBudget() {
         val saved = pending()
         val fresh = pair("3", 102.0, .18)

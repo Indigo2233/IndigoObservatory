@@ -39,7 +39,8 @@ fun CalibrationWizardScreen(viewModel: CameraViewModel, onBack: () -> Unit,
     opticsConfiguration: PointingOpticsConfiguration? = null,
     initialSource: PointingCameraSource = PointingCameraSource.PHONE,
     onPlateSolve: () -> Unit = {}, onDeviceControl: (String) -> Unit = {}, onGuide: () -> Unit = {},
-    remountRelationId: String? = null, remountCameraId: String? = null) {
+    remountRelationId: String? = null, remountCameraId: String? = null,
+    initialCenteringSetup: CenteringSetup? = null) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val scroll = rememberScrollState()
@@ -73,7 +74,9 @@ fun CalibrationWizardScreen(viewModel: CameraViewModel, onBack: () -> Unit,
         PointingInstallation.valueOf(prefs.getString("pointing_installation_${if (selectedSource == PointingCameraSource.PHONE) "phone" else "secondary"}", "FIXED")!!)
     }.getOrDefault(PointingInstallation.FIXED)) }
     var locked by rememberSaveable { mutableStateOf(false) }
-    var mainCamera by rememberSaveable { mutableStateOf(remountEntry?.targetAcquisitionDeviceId != null) }
+    var mainCamera by rememberSaveable {
+        mutableStateOf(initialCenteringSetup?.mainCamera ?: (remountEntry?.targetAcquisitionDeviceId != null))
+    }
     var step by rememberSaveable { mutableStateOf(if (remountEntry != null) CalibrationStep.REMOUNT else CalibrationStep.SETUP) }
     var lensId by rememberSaveable { mutableStateOf(remountCameraId ?: prefs.getString("pointing_camera_lens_id", null)) }
     var checkingRelationId by rememberSaveable { mutableStateOf(remountEntry?.remountKey) }
@@ -82,7 +85,7 @@ fun CalibrationWizardScreen(viewModel: CameraViewModel, onBack: () -> Unit,
     var mirrored by rememberSaveable { mutableStateOf(remountEntry?.sourceParity == ImageParity.MIRRORED) }
     var tracking by rememberSaveable { mutableStateOf(false) }
     var centeringArcmin by rememberSaveable { mutableStateOf("5") }
-    var options by rememberSaveable { mutableStateOf(false) }
+    var options by rememberSaveable { mutableStateOf(initialCenteringSetup?.settings == true) }
     var details by rememberSaveable { mutableStateOf(false) }
     var showSource by rememberSaveable { mutableStateOf(false) }
     var showStars by rememberSaveable { mutableStateOf(false) }

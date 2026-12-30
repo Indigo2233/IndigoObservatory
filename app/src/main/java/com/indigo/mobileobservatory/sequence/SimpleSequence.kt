@@ -122,28 +122,18 @@ private fun deepSkyTarget(
             listOf(trigger)
         )
     }
-    val steps = buildList {
+    val steps = buildList<NinaNode> {
         if (targetScopedSetup) {
-            if (draft.guideBefore) add(bareInstruction(ids, "NINA.Sequencer.SequenceItem.Guider.StopGuiding"))
-            if (draft.slewBefore) add(slew(ids, sequenceTarget))
-            if (draft.centerBefore) {
-                add(
-                    if (draft.rotateBefore) {
-                        instruction(
-                            ids,
-                            "NINA.Sequencer.SequenceItem.Platesolving.CenterAndRotate",
-                            linkedMapOf(
-                                "PositionAngle" to NinaValue.Num(
-                                    sequenceTarget.positionAngleDeg,
-                                    sequenceTarget.positionAngleDeg % 1.0 == 0.0
-                                )
-                            )
-                        )
-                    } else {
-                        bareInstruction(ids, "NINA.Sequencer.SequenceItem.Platesolving.Center")
-                    }
-                )
+            // Auxiliary centering owns the first slew and any guide handoff. No earlier
+            // StopGuiding or independent blind slew may bypass its preflight.
+            if (!draft.auxiliaryCenter) {
+                if (draft.guideBefore) add(bareInstruction(ids, "NINA.Sequencer.SequenceItem.Guider.StopGuiding"))
+                if (draft.slewBefore) add(slew(ids, sequenceTarget))
+                if (sequenceTarget.mosaicPlanName != null) {
+                    forEach { it.fields[MOSAIC_PREPARATION] = NinaValue.Bool(false) }
+                }
             }
+            if (draft.centerBefore) add(centerStep(ids, draft, sequenceTarget))
             if (draft.autofocusBefore) {
                 add(bareInstruction(ids, "NINA.Sequencer.SequenceItem.Autofocus.RunAutofocus"))
             }
@@ -174,11 +164,25 @@ private fun deepSkyTarget(
     return target
 }
 
+private val SimpleSequenceDraft.auxiliaryCenter get() = centerBefore && centerPolicy.auxiliary
+
+private fun centerStep(ids: NinaIds, draft: SimpleSequenceDraft, target: SimpleSequenceTarget): NinaNode {
+    val step = if (draft.rotateBefore) {
+        instruction(ids, "NINA.Sequencer.SequenceItem.Platesolving.CenterAndRotate",
+            linkedMapOf("PositionAngle" to NinaValue.Num(target.positionAngleDeg, target.positionAngleDeg % 1.0 == 0.0)))
+    } else bareInstruction(ids, "NINA.Sequencer.SequenceItem.Platesolving.Center")
+    // Preserve conflicting input so dispatch rejects it instead of falling back to main + SYNC.
+    if (!step.setCenterPolicy(draft.centerPolicy)) {
+        step.fields[SequenceCenterPolicy.FIELD] = NinaValue.Text(draft.centerPolicy.wire)
+    }
+    return step
+}
+
 private fun startInstructions(ids: NinaIds, draft: SimpleSequenceDraft): List<NinaNode> = buildList {
     draft.coolToC?.let { add(coolCamera(ids, it)) }
     if (draft.targets.isEmpty()) {
-        if (draft.slewBefore) add(slew(ids, draft.asTarget()))
-        if (draft.centerBefore) add(bareInstruction(ids, "NINA.Sequencer.SequenceItem.Platesolving.Center"))
+        if (draft.slewBefore && !draft.auxiliaryCenter) add(slew(ids, draft.asTarget()))
+        if (draft.centerBefore) add(centerStep(ids, draft, draft.asTarget()))
         if (draft.guideBefore) add(bareInstruction(ids, "NINA.Sequencer.SequenceItem.Guider.StartGuiding"))
         if (draft.autofocusBefore) add(bareInstruction(ids, "NINA.Sequencer.SequenceItem.Autofocus.RunAutofocus"))
     }
@@ -455,8 +459,6 @@ private fun parseSimpleSequenceFromNina(root: NinaNode): SimpleSequenceDraft? {
     val primaryContainer = targetContainers.first()
     val primaryTarget = parsedTargets.first()
     val rows = primaryTarget.rows
-    if (rows.isEmpty()) return null
-
     val startItems = startArea?.childItems().orEmpty()
     val setupItems = startItems + primaryContainer.childItems()
     val endItems = endArea?.childItems().orEmpty()
@@ -466,6 +468,12 @@ private fun parseSimpleSequenceFromNina(root: NinaNode): SimpleSequenceDraft? {
     val slewBefore = setupItems.any { it.className == "SlewScopeToRaDec" }
     val rotateBefore = setupItems.any { it.className == "CenterAndRotate" }
     val centerBefore = rotateBefore || setupItems.any { it.className == "Center" }
+    if (rows.isEmpty() && !centerBefore) return null
+    val centerSteps = (startItems + targetContainers.flatMap { it.childItems() })
+        .filter { it.className == "Center" || it.className == "CenterAndRotate" }
+    val policies = centerSteps.map { it.centerPolicy() ?: return null }.distinct()
+    if (policies.size > 1 || (root.usesCenterPolicy() && (!centerBefore ||
+            centerSteps.size != parsedTargets.size || centerSteps.any(::sequenceNodeDisabled)))) return null
     val guideBefore = setupItems.any { it.className == "StartGuiding" }
     val autofocusBefore = setupItems.any { it.className == "RunAutofocus" }
     val ditherEvery = primaryContainer.collectionNodes("Triggers")
@@ -499,6 +507,7 @@ private fun parseSimpleSequenceFromNina(root: NinaNode): SimpleSequenceDraft? {
         coolToC = coolToC,
         slewBefore = slewBefore,
         centerBefore = centerBefore,
+        centerPolicy = policies.singleOrNull() ?: SequenceCenterPolicy.LEGACY,
         guideBefore = guideBefore,
         autofocusBefore = autofocusBefore,
         rotateBefore = rotateBefore,

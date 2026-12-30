@@ -29,6 +29,11 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.indigo.mobileobservatory.remote.shared.resources.*
 import com.indigo.mobileobservatory.sequence.NinaNode
+import com.indigo.mobileobservatory.sequence.centerPolicy
+import com.indigo.mobileobservatory.sequence.centerAction
+import com.indigo.mobileobservatory.sequence.findSequenceNode
+import com.indigo.mobileobservatory.sequence.setCenterPolicy
+import com.indigo.mobileobservatory.ui.screens.SequenceCenterFields
 import com.indigo.mobileobservatory.sequence.SEQUENCE_TIME_PROVIDER_IDS
 import com.indigo.mobileobservatory.sequence.SequenceEditField
 import com.indigo.mobileobservatory.sequence.SequenceSlot
@@ -163,6 +168,14 @@ private fun InstructionFields(
             }
         )
         EditableFieldGrid(node, visibleFields, actions, refreshKey, onValidationChange)
+    }
+    node.centerAction()?.let { action ->
+        if (action !== node) SequenceInlineNotice(stringResource(Res.string.sequence_center_drift))
+        SequenceCenterFields(action.centerPolicy(), action.className == "CenterAndRotate", actions.enabled) { value ->
+            if (actions.enabled) actions.onEdit { root ->
+                findSequenceNode(root, id)?.centerAction()?.setCenterPolicy(value) == true
+            }
+        }
     }
 }
 

@@ -325,6 +325,6 @@ private fun JSONObject.rustNumber(name: String, value: Double?) {
     )
 }
 
-private fun NinaNode.toRustJson(): JSONObject = JSONObject(toJson(indent = 0))
+private fun NinaNode.toRustJson(): JSONObject = runtimeJson()
 
 private fun JSONArray.toIntList(): List<Int> = List(length()) { getInt(it) }

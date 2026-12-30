@@ -80,6 +80,7 @@ import com.indigo.mobileobservatory.ui.components.formatDec
 import com.indigo.mobileobservatory.ui.components.formatRa
 import com.indigo.mobileobservatory.ui.model.ObservatoryActions
 import com.indigo.mobileobservatory.ui.model.ObservatorySessionUi
+import com.indigo.mobileobservatory.ui.model.confirmationTarget
 import com.indigo.mobileobservatory.ui.model.ObservatoryTargetUi
 import org.jetbrains.compose.resources.stringResource
 import kotlinx.coroutines.delay
@@ -209,7 +210,13 @@ private fun ObservatoryStarMapContent(
     var hudPointerActive by remember { mutableStateOf(false) }
     var gotoConfirmation by remember { mutableStateOf<ObservatoryTargetUi?>(null) }
     var syncConfirmation by remember { mutableStateOf<ObservatoryTargetUi?>(null) }
-    var precisionConfirmation by remember { mutableStateOf<ObservatoryTargetUi?>(null) }
+    val centerAuthority = listOf(sessionUiKey, mount.sessionId, mount.controlEpoch, state.canControl)
+    val mainRequest = rememberMainCenterRequest<ObservatoryTargetUi>(
+        listOf(centerAuthority, mount.canSetMainCenterSettings, state.camera.name),
+        selectedTarget?.takeIf { it.hasPosition }?.confirmationTarget(), state.canControl,
+        state.camera.connected, mount.connected, mount.canGoto, mount.canSync, mount.busy
+    )
+    val precisionConfirmation = mainRequest.target
     val initialTelescopes = remember(opticsPrefs) {
         UserOpticsCatalog.loadTelescopes(
             opticsPrefs.getString(UserOpticsCatalog.TELESCOPES_KEY, null)
@@ -555,7 +562,8 @@ private fun ObservatoryStarMapContent(
         editingFovState = if (result != null) StarMapFovUiState.READY else StarMapFovUiState.UNAVAILABLE
     }
     val rotator = state.equipment.rotator
-    val solvedPositionAngle = state.plateSolve.rotationDeg
+    // The finder has independent roll. Its angle cannot calibrate the main rotator.
+    val solvedPositionAngle = state.plateSolve.rotationDeg.takeIf { state.plateSolve.auxiliaryCamera == null }
     val sensorAngleSessionKey = sensorAngleAuthorityKey(state)
     val sensorAngleInput = sensorAngleUiInput(
         hasSelectedTarget = selectedTarget != null,
@@ -604,11 +612,15 @@ private fun ObservatoryStarMapContent(
             hostUnavailable = sensorAngleResult.unavailable && state.canControl
         )
     } else null
-    val precisionProgressText = mount.precisionGotoMessage?.takeIf {
-        mount.precisionGotoActive ||
-            (mount.precisionGotoPhase != null &&
-                !mount.precisionGotoPhase.equals("idle", ignoreCase = true))
+    val details = rememberCenterDetails(centerAuthority, mount.precisionGotoPhase,
+        mount.precisionGotoActive, mount.auxiliaryProgress?.id, includeMain = state.canControl)
+    val centering = rememberHostCentering(state, actions, selectedTarget, tolerance, onStart = details.open)
+    if (details.visible && state.canControl) {
+        if (mount.auxiliaryProgress != null) HostCenterProgress(state, actions, details.close)
+        else CenteringProgressDialog("", mount.precisionGotoActive, mount.precisionGotoMessage.orEmpty(),
+            mount.precisionGotoPhase == "FAILED", actions.mount::stopMountMotion, details.close, compact = true) {}
     }
+    val precisionProgressText = mount.precisionGotoMessage?.takeIf { details.available }
     val trainName = UserOpticsCatalog.combinationName(activeConfig, telescopes, eyepieces, activeSensors)
     val starMapCurrentLabel = stringResource(Res.string.wf_fov_mount_estimate)
     val starMapTargetLabel = stringResource(Res.string.star_map_fov_target)
@@ -639,22 +651,20 @@ private fun ObservatoryStarMapContent(
             zoomTarget = fovDialogVisible
         )
     }
-    LaunchedEffect(overlaysVisible, overlaysLocked, hudPointerActive, hudRevision, interaction, fovDialogVisible,
-        starMapTimeDialogVisible, showPicker, searchDialogVisible, showGlobalStop, showSiteDialog) {
-        if (!overlaysVisible || overlaysLocked || hudPointerActive || showGlobalStop ||
-            interaction.targetExpanded || interaction.panel != StarMapCornerPanel.NONE ||
-            fovDialogVisible || starMapTimeDialogVisible || showPicker || searchDialogVisible || showSiteDialog ||
-            gotoConfirmation != null || syncConfirmation != null || precisionConfirmation != null
+    val dialogsVisible = showPicker || searchDialogVisible || gotoConfirmation != null ||
+        syncConfirmation != null || precisionConfirmation != null || centering?.confirming == true ||
+        details.visible ||
+        fovDialogVisible || starMapTimeDialogVisible || showSiteDialog
+    LaunchedEffect(overlaysVisible, overlaysLocked, hudPointerActive, hudRevision, interaction,
+        dialogsVisible, showGlobalStop) {
+        if (!overlaysVisible || overlaysLocked || hudPointerActive || showGlobalStop || dialogsVisible ||
+            interaction.targetExpanded || interaction.panel != StarMapCornerPanel.NONE
         ) return@LaunchedEffect
         delay(4_000L)
-        if (!overlaysLocked && !hudPointerActive && !fovDialogVisible && !starMapTimeDialogVisible &&
-            !searchDialogVisible && !showPicker && !showSiteDialog &&
+        if (!overlaysLocked && !hudPointerActive && !dialogsVisible &&
             interaction.panel == StarMapCornerPanel.NONE && !interaction.targetExpanded
         ) overlaysVisible = false
     }
-    val dialogsVisible = showPicker || searchDialogVisible || gotoConfirmation != null ||
-        syncConfirmation != null || precisionConfirmation != null ||
-        fovDialogVisible || starMapTimeDialogVisible || showSiteDialog
     if (searchDialogVisible) {
         val searchResults = remember(catalog, searchQuery) {
             searchStarMapTargets(catalog, searchQuery)
@@ -726,44 +736,21 @@ private fun ObservatoryStarMapContent(
     }
 
     precisionConfirmation?.let { target ->
-        AlertDialog(
-            onDismissRequest = { precisionConfirmation = null },
-            title = { Text(stringResource(Res.string.confirm_precision_goto)) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(target.name)
-                    Text(target.coordinatesText())
-                    Text(
-                        "${stringResource(Res.string.precision_goto_tolerance)} ≤ " +
-                            "${StarMapPrecisionTolerance.format(tolerance)}′"
+        val ready = mainRequest.ready && centering?.mainAvailable == true
+        val initial = remember {
+            MainCenterSettings(5_000_000f, 30f, null, state.plateSolve.hints.focalLengthMm?.toFloat(), true)
+        }
+        MainCenterConfirmation(target.name, target.coordinatesText(), tolerance, initial,
+            sync = mount.canSync, enabled = ready, hostDefaultsOnly = !mount.canSetMainCenterSettings,
+            onConfirm = { settings ->
+                if (ready) mainRequest.consume(target) {
+                    actions.mount.startPrecisionGoto(
+                        target.name, target.raHours, target.decDegrees, target.frame, tolerance,
+                        settings.takeIf { mount.canSetMainCenterSettings }
                     )
                 }
             },
-            confirmButton = {
-                ObservatoryPrimaryButton(
-                    onClick = {
-                        precisionConfirmation = null
-                        if (canGoto && target.hasPosition) {
-                            actions.mount.startPrecisionGoto(
-                                name = target.name,
-                                raHours = target.raHours,
-                                decDegrees = target.decDegrees,
-                                frame = target.frame,
-                                toleranceArcmin = tolerance
-                            )
-                        }
-                    },
-                    enabled = canGoto && target.hasPosition
-                ) {
-                    Text(stringResource(Res.string.execute_goto))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { precisionConfirmation = null }) {
-                    Text(stringResource(Res.string.cancel))
-                }
-            }
-        )
+            onDismiss = mainRequest::dismiss)
     }
 
     StarMapPage(
@@ -822,7 +809,8 @@ private fun ObservatoryStarMapContent(
                                 .map { it.removePrefix("NAME ").trim() }
                                 .filter(String::isNotEmpty)
                                 .distinct(),
-                            frame = selection.frame
+                            frame = selection.frame,
+                            solarBody = com.indigo.mobileobservatory.ui.model.pointingSolarBody(selection.designations)
                         )
                         val nextInteraction = interaction.selectTarget()
                         selectedTarget = target
@@ -866,7 +854,8 @@ private fun ObservatoryStarMapContent(
             homeEnabled = canHome,
             moveEnabled = canManualMove,
             slewRate = slewRate,
-            precisionProgressText = precisionProgressText,
+            precisionProgressText = precisionProgressText ?: mount.auxiliaryProgress?.target?.name,
+            centering = centering,
             followAvailable = followAvailable,
             followMount = followMount,
             followPhone = followPhone,
@@ -913,13 +902,16 @@ private fun ObservatoryStarMapContent(
                 showSiteDialog = true
             },
             onOpenPushTo = {
-                selectedTarget?.let(actions.mount::selectTarget)
-                actions.navigation.openPushTo()
+                val target = selectedTarget
+                if (target == null) actions.navigation.openPushTo() else {
+                    actions.mount.selectTarget(target)
+                    actions.navigation.openPushToTarget(target)
+                }
             },
             onPushToTarget = selectedTarget?.let { target ->
                 {
                     actions.mount.selectTarget(target)
-                    actions.navigation.openPushTo()
+                    actions.navigation.openPushToTarget(target)
                 }
             },
             onOpenPreparation = {
@@ -948,8 +940,10 @@ private fun ObservatoryStarMapContent(
             onSync = {
                 if (canSyncSelected) syncConfirmation = selectedTarget
             },
+            onPrecisionDetails = details.open.takeIf { details.available },
+            onGlobalStopDetails = details.open.takeIf { mount.precisionGotoActive },
             onPrecisionGoto = {
-                if (canGotoSelected) precisionConfirmation = selectedTarget
+                if (canGotoSelected && centering?.mainAvailable == true) mainRequest.open(selectedTarget)
             },
             onUseCapture = {
                 actions.capture.setTargetName(selectedTarget?.name)
@@ -1250,7 +1244,7 @@ private fun ObservatoryStarMapContent(
                 focusRequest += 1
                 actions.mount.selectTarget(target)
                 showPicker = false
-                actions.navigation.openPushTo()
+                actions.navigation.openPushToTarget(target)
             },
             onSelect = { target ->
                 val nextInteraction = interaction.selectTarget()
@@ -1270,7 +1264,7 @@ private fun ObservatoryStarMapContent(
 }
 
 
-private fun ObservatoryTargetUi.coordinatesText(): String =
+internal fun ObservatoryTargetUi.coordinatesText(): String =
     if (!hasPosition) "—" else "${formatRa(raHours)}  ${formatDec(decDegrees)}  $frame"
 
 private fun mountConnectedWithPosition(

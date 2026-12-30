@@ -140,7 +140,7 @@ class StarMapPanelInteractionTest {
                         targetName = "M42", message = "Plate solving"),
                     selectedObservationTarget = StarMapTarget("M42", 5.5, -5.0, "J2000"),
                     onPrecisionDetails = { details++; open.value = true },
-                    onPrecisionGoto = { _, _ -> starts++ },
+                    onPrecisionGoto = { _, _, _ -> starts++ },
                     onGoto = { starts++ }, onStopMount = { stops++ }, onBack = {})
                 if (open.value) androidx.compose.material3.AlertDialog(
                     onDismissRequest = { open.value = false },

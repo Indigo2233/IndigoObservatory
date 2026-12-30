@@ -17,6 +17,12 @@ enum class PrecisionGotoPhase {
     FAILED
 }
 
+/** Only the immutable target is reusable. It carries no consent to move or write a mount model. */
+data class FailedMainPointing(
+    val name: String, val raHours: Double, val decDeg: Double, val frame: String,
+    val toleranceArcmin: Double, val solarBody: com.indigo.mobileobservatory.astro.PushSolarBody?
+)
+
 data class PrecisionGotoProgress(
     val phase: PrecisionGotoPhase = PrecisionGotoPhase.IDLE,
     val targetName: String = "",
@@ -25,7 +31,13 @@ data class PrecisionGotoProgress(
     val errorArcmin: Double? = null,
     val solvedRaHours: Double? = null,
     val solvedDecDeg: Double? = null,
-    val message: String = ""
+    val message: String = "",
+    val auxiliary: AuxiliaryCenterTask? = null,
+    val uncertaintyArcmin: Double? = null,
+    val ownerToken: String? = null,
+    val guideRestored: Boolean? = null,
+    val failedMain: FailedMainPointing? = null,
+    internal val motionGeneration: Long? = null
 ) {
     val isActive: Boolean
         get() = phase != PrecisionGotoPhase.IDLE &&

@@ -55,7 +55,8 @@ data class SimpleSequenceDraft(
     val endGoHome: Boolean = false,
     val endCloseCover: Boolean = false,
     val targets: List<SimpleSequenceTarget> = emptyList(),
-    val respectSiteHorizon: Boolean = false
+    val respectSiteHorizon: Boolean = false,
+    val centerPolicy: SequenceCenterPolicy = SequenceCenterPolicy.LEGACY
 ) {
     companion object
 }

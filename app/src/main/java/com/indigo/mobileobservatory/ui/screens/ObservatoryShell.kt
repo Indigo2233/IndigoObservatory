@@ -38,6 +38,7 @@ import com.indigo.mobileobservatory.astrometry.PlateSolveOptics
 import com.indigo.mobileobservatory.astrometry.SolvedFrameFraming
 import com.indigo.mobileobservatory.astrometry.SolvedFramingSource
 import com.indigo.mobileobservatory.astro.EquatorialEpoch
+import com.indigo.mobileobservatory.astro.FovInstrumentMode
 import com.indigo.mobileobservatory.astro.EquatorialCoordinates
 import com.indigo.mobileobservatory.camera.ConnectionState
 import com.indigo.mobileobservatory.remote.RemoteHostPhase
@@ -133,7 +134,11 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
     val stackDestination by viewModel.stacking.destination.collectAsStateWithPageLifecycle()
     val playerRequested by viewModel.showPlayer.collectAsStateWithPageLifecycle()
     val motion by viewModel.mountMotionState.collectAsStateWithPageLifecycle()
-    LaunchedEffect(motion.isActive) { if (motion.isActive) viewModel.pointingRepository.invalidateCurrentDirections() }
+    LaunchedEffect(motion.isActive) {
+        if (motion.isActive && viewModel.remoteClient.state.value.isRemoteActive) {
+            viewModel.pointingRepository.invalidateCurrentDirections()
+        }
+    }
     val primaryConnection by viewModel.connectionState.collectAsStateWithPageLifecycle()
     val auxiliaryConnection by viewModel.guideConnectionState.collectAsStateWithPageLifecycle()
     LaunchedEffect(viewModel, primaryConnection) {
@@ -443,6 +448,7 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
                                         redNightMode, open, back, select, chooseTarget, pushTo, openStack,
                                         useWebMap = useWebMap, setWebMap = { nativeMapRequested = !it },
                                         visitCamera = visitCamera,
+                                        openCenterPage = { destination, argument -> requestOpen(destination, argument, null) },
                                         openRemountCheck = { relationship, lens ->
                                             requestOpen(ObservatoryDestination.POINTING_SETUP, relationship, lens)
                                         },
@@ -706,6 +712,7 @@ private fun ObservatoryContent(
     chooseTarget: (StarMapTarget) -> Unit, pushTo: (StarMapTarget) -> Unit, openStack: (StackMode) -> Unit,
     useWebMap: Boolean, setWebMap: (Boolean) -> Unit,
     visitCamera: () -> Unit,
+    openCenterPage: (ObservatoryDestination, String?) -> Unit,
     openRemountCheck: (String, String) -> Unit,
     openSolar: (SolarTab) -> Unit,
     openPlateSolve: (String?, String?) -> Unit,
@@ -768,6 +775,19 @@ private fun ObservatoryContent(
             observation.stamp.utcMidpointMs, observation.stamp.utcMidpointMs, observation.uncertaintyDeg,
             true, observationId = observation.id, positionAngleDeg = pa)
     } }
+    val centerNavigation = CenteringNavigation(
+        calibrate = { eyepiece, settings ->
+            openCenterPage(ObservatoryDestination.AUXILIARY_CALIBRATION,
+                CenteringSetup.forCalibration(eyepiece, settings).name)
+        },
+        guide = { open(ObservatoryDestination.GUIDE) },
+        catalog = { open(ObservatoryDestination.PLATE_SOLVE) },
+        mount = { onDeviceControl("mount") },
+        push = { observed, missed ->
+            chooseTarget(observed)
+            openCenterPage(ObservatoryDestination.PUSH_TO_AUXILIARY, CenteringSetup.MISSED.takeIf { missed })
+        }
+    )
     val routeBindings = object : ObservatoryPageBindings {
         @Composable
         override fun workspace(route: ObservatoryResolvedRoute) {
@@ -786,6 +806,8 @@ private fun ObservatoryContent(
                     onOpenPushTo = { routeActions.openPushTo() },
                     onOpenHorizonProfile = { open(ObservatoryDestination.HORIZON_PROFILE) },
                     onTargetSelected = chooseTarget, onBack = back, pointingSources = pointingSources,
+                    preferAuxiliary = preferredPointingSource == FieldGuideSource.AUXILIARY,
+                    centerNavigation = centerNavigation,
                     solvedFraming = solvedFraming,
                     onReturnToCameraPreview = { select(ObservatoryWorkspace.CAPTURE) },
                     opticalPathIds = mapOf(com.indigo.mobileobservatory.astro.OpticsTrainId.PRIMARY to "primary",
@@ -904,6 +926,7 @@ private fun ObservatoryContent(
             if (route.page?.destination == ObservatoryDestination.AUXILIARY_CALIBRATION) {
                 CalibrationWizardScreen(viewModel = vm, onBack = onBack,
                     opticsConfiguration = opticsConfiguration, initialSource = PointingCameraSource.AUXILIARY,
+                    initialCenteringSetup = CenteringSetup.entries.find { it.name == route.page?.argument },
                     onPlateSolve = { open(ObservatoryDestination.PLATE_SOLVE) }, onDeviceControl = onDeviceControl,
                     onGuide = { open(ObservatoryDestination.GUIDE) })
             } else {
@@ -929,6 +952,7 @@ private fun ObservatoryContent(
                 if (checkStar != null || taskTarget == null) null else { star ->
                     checkStar = StarMapTarget(star.name, star.raHours, star.decDeg, "J2000")
                 }
+            val remote by vm.remoteClient.state.collectAsStateWithPageLifecycle()
             val legacyAuxiliary = route.page?.destination == ObservatoryDestination.PUSH_TO_AUXILIARY
             val available = rememberFieldGuideAvailability(vm, opticsConfiguration,
                 vm.primaryReferenceCameraId().takeIf { connection is ConnectionState.Connected },
@@ -949,9 +973,13 @@ private fun ObservatoryContent(
                 previousPreference = preference
             }
             val device = available.device(selected)
-            val lost = selectedDevice != null && selectedDevice != device
+            val centerProgress by vm.precisionGotoProgress.collectAsStateWithPageLifecycle()
+            val centering = centerProgress.isActive && centerProgress.auxiliary != null
+            val lost = selectedDevice != null && selectedDevice != device &&
+                !(selected == FieldGuideSource.AUXILIARY && centering)
             val source = if (lost) FieldGuideSource.PHONE else selected
-            LaunchedEffect(selected, device) {
+            LaunchedEffect(selected, device, centering) {
+                if (centering && selected == FieldGuideSource.AUXILIARY) return@LaunchedEffect
                 if (lost) {
                     lostSource = selected
                     selected = FieldGuideSource.PHONE
@@ -980,8 +1008,19 @@ private fun ObservatoryContent(
                 if (source != FieldGuideSource.MAIN) FieldMountControls(vm, chosen)
             }
             val offer = available.offer(source, preferredPointingSource)
+            val eyepiece = opticsConfiguration.primary.mode == FovInstrumentMode.EYEPIECE
+            var showInterruptedCenter by remember(centerProgress.auxiliary?.id) { mutableStateOf(false) }
+            if (showInterruptedCenter && rememberPageForeground()) {
+                AuxiliaryProgressDialog(vm, centerProgress, centerNavigation) { showInterruptedCenter = false }
+            }
             CompositionLocalProvider(LocalFieldGuideNotice provides {
                 val lostCamera = lostSource
+                // Losing the guide camera may return the manual guide to phone. Keep the running task
+                // or its disconnect result reachable without acquiring another camera.
+                if (source != FieldGuideSource.AUXILIARY && centerProgress.auxiliary?.phone == false &&
+                    (centering || lostCamera == FieldGuideSource.AUXILIARY)) {
+                    CenteringDetailsButton { showInterruptedCenter = true }
+                }
                 if (offer != null) TextButton(onClick = { chooseSource(offer) },
                     modifier = Modifier.testTag("field-guide-offer")) {
                     Text(stringResource(R.string.sse_source_use, stringResource(offer.label)))
@@ -997,11 +1036,19 @@ private fun ObservatoryContent(
                         mountControls = { reference -> FieldMountControls(vm, chosen, reference) },
                         blocker = available.mainIssue, onPlateSolve = { open(ObservatoryDestination.PLATE_SOLVE) },
                         returnTargetName = returnTargetName)
-                    FieldGuideSource.AUXILIARY -> AuxiliaryPushToScreen(vm, direction, chosen?.name.orEmpty(), guideBack,
-                        solarBody = chosen?.solarBody, onCalibration = { open(ObservatoryDestination.AUXILIARY_CALIBRATION) },
+                    FieldGuideSource.AUXILIARY -> if (remote.isRemoteActive) {
+                        RemoteAndroidPushTo(vm, chosen, guideBack, changeTarget, options, centerNavigation)
+                    } else AuxiliaryPushToScreen(vm, direction, chosen?.name.orEmpty(), guideBack,
+                        solarBody = chosen?.solarBody, onCalibration = { centerNavigation.calibrate(eyepiece, false) },
                         opticsConfiguration = opticsConfiguration, sourceOptions = options,
+                        showRecoveryOnEntry = route.page?.argument == CenteringSetup.MISSED,
+                        centerControls = { cancelSample, openRecovery, solving, setupActions ->
+                            AuxiliaryPushCenterActions(vm, chosen, centerNavigation, cancelSample, openRecovery,
+                                available.auxiliaryRepair, setupActions, eyepiece, solving)
+                        },
                         onTargetChanged = changeTarget, onCheckStar = checkWithStar, returnTargetName = returnTargetName)
                     FieldGuideSource.PHONE -> PushToScreen(onBack = guideBack, pointingRepository = vm.pointingRepository,
+                        phoneCenterVm = vm, initialTargetFrame = chosen?.frame ?: "J2000",
                         onRemountCheck = openRemountCheck,
                         calibrationPageOpen = route.navigation.allPages.any {
                             it.destination == ObservatoryDestination.POINTING_SETUP ||
@@ -1064,6 +1111,9 @@ private fun ObservatoryContent(
                         vm.captureTempFitsForPlateSolve(focalLengthMm = focal)
                     },
                     solver = virtual,
+                    auxiliaryCamera = (guideConnection as? ConnectionState.Connected)?.info?.name
+                        ?.takeUnless { remotePlateState.isRemoteActive },
+                    onSolveAuxiliary = vm::solveAuxiliaryFrame,
                     onSolved = vm::recordPlateSolveResult,
                     recordingsDir = vm.getRecordingsDir(),
                     capturesDir = vm.getCapturesDir(),

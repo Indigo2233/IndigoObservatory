@@ -1,5 +1,9 @@
 package com.indigo.mobileobservatory.pointing
 
+import com.indigo.mobileobservatory.domain.ObservatoryDomainNative
+import com.indigo.mobileobservatory.domain.callObservatoryDomain
+import org.json.JSONObject
+
 enum class MotionPhase {
     STILL,
     MOVING,
@@ -18,153 +22,77 @@ class MotionGate(
     private val minPushDeg: Double = 0.02,
     private val motionNoiseFloorDegPerSec: Double = 0.015
 ) {
-    var phase: MotionPhase = MotionPhase.STILL
+    // JNI layout in pointing_motion.rs. Android elapsed milliseconds and epochs are
+    // exactly representable here. Each instance owns its own buffer and no native handles.
+    private val state = doubleArrayOf(
+        moveOnDegPerSec, stillBelowDegPerSec, settleMs.toDouble(), minPushDeg, motionNoiseFloorDegPerSec,
+        MotionPhase.STILL.ordinal.toDouble(), 0.0, 1.0, 0.0, -1.0, -1.0, 0.0
+    )
+    @Volatile var phase = MotionPhase.STILL
+        private set
+    @Volatile var movedSinceCapture = false
+        private set
+    @Volatile var autoCaptureDue = true
+        private set
+    @Volatile var motionEpoch = 0L
+        private set
+    @Volatile var nextWakeAtMs: Long? = null
         private set
 
-    /** True after enough motion since the last capture attempt. */
-    var movedSinceCapture: Boolean = false
-        private set
-
-    /**
-     * A still window is waiting for a capture: first alignment, or after a push.
-     * Consumed by [consumeAutoCapture] so the UI cannot double-fire.
-     */
-    var autoCaptureDue: Boolean = true
-        private set
-    /** Every detectable movement invalidates a verification of the previous still window. */
-    var motionEpoch: Long = 0L
-        private set
-    val nextWakeAtMs: Long? get() = if (phase == MotionPhase.SETTLING && quietObserved) settleStartedMs + settleMs else null
-
-    private var lastTimestampMs: Long? = null
-    private var settleStartedMs: Long = 0L
-    private var pushAccumDeg: Double = 0.0
-    private var quietObserved = false
+    @Synchronized private fun step(op: Int, time: Long = 0, rate: Double = 0.0, flag: Boolean = false): Int {
+        val result = ObservatoryDomainNative.motionStep(op, state, time, rate, flag)
+        check(result >= 0) { "Invalid motion gate state" }
+        phase = MotionPhase.entries[state[5].toInt()]
+        movedSinceCapture = state[6] != 0.0
+        autoCaptureDue = state[7] != 0.0
+        motionEpoch = state[8].toLong()
+        nextWakeAtMs = if (state[10] < 0) null else state[10].toLong()
+        return result
+    }
 
     fun ingest(rateDegPerSec: Double, timestampMs: Long, measuredExcursion: Boolean = false): MotionPhase {
         require(rateDegPerSec.isFinite() && timestampMs >= 0)
-        if (lastTimestampMs != null && timestampMs < lastTimestampMs!!) return phase
-        val dtSec = lastTimestampMs?.let { (timestampMs - it) / 1000.0 } ?: 0.0
-        lastTimestampMs = timestampMs
-        val rate = kotlin.math.abs(rateDegPerSec)
-        if (dtSec in 0.001..1.0 && rate >= motionNoiseFloorDegPerSec) {
-            pushAccumDeg += kotlin.math.abs(rateDegPerSec) * dtSec
-            if (pushAccumDeg >= minPushDeg) movedSinceCapture = true
-        }
-
-        val moving = measuredExcursion || rate >= moveOnDegPerSec || (movedSinceCapture && rate >= motionNoiseFloorDegPerSec)
-        val quiet = rate < stillBelowDegPerSec && !moving
-        if (moving && phase != MotionPhase.MOVING) {
-            motionEpoch++
-            movedSinceCapture = true
-            autoCaptureDue = false
-        }
-
-        phase = when (phase) {
-            MotionPhase.STILL -> if (moving) MotionPhase.MOVING else MotionPhase.STILL
-            MotionPhase.MOVING -> {
-                if (quiet) {
-                    settleStartedMs = timestampMs
-                    quietObserved = true
-                    MotionPhase.SETTLING
-                } else {
-                    MotionPhase.MOVING
-                }
-            }
-            MotionPhase.SETTLING -> when {
-                moving -> MotionPhase.MOVING
-                quiet && !quietObserved -> {
-                    quietObserved = true
-                    settleStartedMs = timestampMs
-                    MotionPhase.SETTLING
-                }
-                quiet && timestampMs - settleStartedMs >= settleMs -> {
-                    if (movedSinceCapture) autoCaptureDue = true
-                    MotionPhase.STILL
-                }
-                else -> MotionPhase.SETTLING
-            }
-        }
+        step(0, timestampMs, rateDegPerSec, measuredExcursion)
         return phase
     }
 
-    /** A clock can finish settling without waiting for another sensor event. */
     fun tick(nowMs: Long): MotionPhase {
-        if (phase == MotionPhase.SETTLING && quietObserved && nowMs >= settleStartedMs + settleMs) {
-            phase = MotionPhase.STILL
-            if (movedSinceCapture) autoCaptureDue = true
-        }
+        step(1, nowMs)
         return phase
     }
 
-    /** Missing samples are not evidence of stillness. A new quiet sample is required. */
     fun invalidateForDiscontinuity(nowMs: Long) {
         require(nowMs >= 0)
-        motionEpoch++
-        movedSinceCapture = true
-        autoCaptureDue = false
-        phase = MotionPhase.SETTLING
-        quietObserved = false
-        settleStartedMs = nowMs
-        lastTimestampMs = null
-        pushAccumDeg = 0.0
+        step(2, nowMs)
     }
 
-    /** Atomically take the pending auto-capture. */
-    fun consumeAutoCapture(): Boolean {
-        if (phase != MotionPhase.STILL || !autoCaptureDue) return false
-        autoCaptureDue = false
-        return true
-    }
-
+    fun consumeAutoCapture(): Boolean = step(3) == 1
     fun notifyCaptureFinished(capturedMotionEpoch: Long = motionEpoch, success: Boolean = true) {
-        if (capturedMotionEpoch != motionEpoch) return
-        movedSinceCapture = false
-        pushAccumDeg = 0.0
-        autoCaptureDue = !success
+        step(4, capturedMotionEpoch, flag = success)
     }
-
-    fun requestVerification() { autoCaptureDue = true }
-
-    /** On-target and still: do not keep shooting. */
-    fun acknowledgeIdle() {
-        if (phase == MotionPhase.STILL) autoCaptureDue = false
-    }
+    fun requestVerification() { step(5) }
+    fun acknowledgeIdle() { step(6) }
 }
 
-/** For quick phone alignment, measure net rotation, including roll. Differentiating every
- * magnetic fusion correction at 50 Hz can keep a stationary scope marked as moving forever. */
 internal class QuickPushMotionSampler {
-    private var anchor: SkyPose? = null
-    private var window: SkyPose? = null
-    private var windowStartMs = 0L
+    // Current, anchor, and window poses (three column vectors each), window timestamp, output rate.
+    private val samples = DoubleArray(29).apply { this[27] = -1.0 }
 
-    fun clear() {
-        anchor = null
-        window = null
+    fun clear() { samples[27] = -1.0 }
+
+    private fun put(offset: Int, axis: SkyVector) {
+        samples[offset] = axis.x
+        samples[offset + 1] = axis.y
+        samples[offset + 2] = axis.z
     }
 
     fun observe(pose: SkyPose, elapsedMs: Long, gate: MotionGate) {
-        val origin = anchor
-        val previous = window
-        if (origin == null || previous == null) {
-            anchor = pose
-            window = pose
-            windowStartMs = elapsedMs
-            return
-        }
-        val dt = elapsedMs - windowStartMs
-        if (dt <= 0) return
-        // Check every sample against the same anchor. Even a slow monotonic push cannot
-        // disappear by falling below the noise allowance in each short time window.
-        val moved = rotationDistanceDeg(origin, pose) >= 0.02
-        if (!moved && dt < 200) return
-        val delta = rotationDistanceDeg(previous, pose)
-        val rate = if (delta < 0.005) 0.0 else delta * 1000.0 / dt
-        gate.ingest(rate, elapsedMs, measuredExcursion = moved)
-        if (moved) anchor = pose
-        window = pose
-        windowStartMs = elapsedMs
+        put(0, pose.right)
+        put(3, pose.up)
+        put(6, pose.forward)
+        val result = ObservatoryDomainNative.motionStep(7, samples, elapsedMs, 0.0, false)
+        check(result >= 0) { "Invalid pose sample" }
+        if (result != 0) gate.ingest(samples[28], elapsedMs, measuredExcursion = result == 2)
     }
 }
 
@@ -180,12 +108,11 @@ object PushToAutoSolve {
         cooldownMs: Long = 1_500L,
         verifiedForCurrentMotion: Boolean = false
     ): Boolean {
-        if (solving) return false
-        if (phase != MotionPhase.STILL) return false
-        if (!autoCaptureDue) return false
-        if (nowMs - lastSolveEndedMs < cooldownMs) return false
-        // Legacy plateSolved describes an older camera solution, not this movement's proof.
-        if (verifiedForCurrentMotion && onTarget) return false
-        return true
+        // alreadySolved may describe an older field. Use only proof for the current motion.
+        return callObservatoryDomain("pointing.motion", JSONObject()
+            .put("op", "autoSolve").put("still", phase == MotionPhase.STILL)
+            .put("due", autoCaptureDue).put("solving", solving)
+            .put("verified", verifiedForCurrentMotion).put("onTarget", onTarget)
+            .put("nowMs", nowMs).put("lastMs", lastSolveEndedMs).put("cooldown", cooldownMs)) as Boolean
     }
 }

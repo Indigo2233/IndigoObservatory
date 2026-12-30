@@ -10,6 +10,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -17,6 +18,202 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SequenceRuntimeHardwareMappingTest {
+    @Test
+    fun guideOnlyPlanRoundTripsAndDispatchesWithoutMainExposureOrImplicitSlew() = runTest {
+        val requested = SequenceCenterPolicy(SequenceCenterPath.AUX_TO_PRIMARY, null, true)
+        val draft = SimpleSequenceDraft("M42", 5.5, -5.0, emptyList(),
+            centerBefore = true, slewBefore = true, guideBefore = true, centerPolicy = requested)
+        val json = draft.toNinaSequence().toJson()
+        assertTrue("OpticalCenter" in json)
+        val parsed = parseNinaSequence(json)
+        assertEquals(requested, SimpleSequenceDraft.fromNina(parsed)?.centerPolicy)
+        assertEquals(0, parsed.plannedFrames())
+        assertFalse("SlewScopeToRaDec" in json)
+        val recording = RecordingSequenceHardware()
+        val calls = mutableListOf<SequenceCenterPolicy>()
+        val hardware = object : SequenceHardware by recording {
+            override suspend fun center(raHours: Double, decDeg: Double, policy: SequenceCenterPolicy) {
+                assertEquals(5.5, raHours, 1e-6)
+                assertEquals(-5.0, decDeg, 1e-6)
+                calls += policy
+            }
+            override fun guidingLocked() = true
+        }
+        val directory = Files.createTempDirectory("sequence-aux-only").toFile()
+        try {
+            val runtime = SequenceRuntime(directory, directory, this, hardware)
+            runtime.importUnsavedDocument(json)
+            assertTrue("OpticalCenter" in runtime.exportJson())
+            runtime.start()
+            val state = runtime.state.first { it.phase != SequencePhase.Running }
+            assertEquals(state.message, SequencePhase.Completed, state.phase)
+            assertEquals(0, state.framesDone)
+            assertEquals(listOf(requested), calls)
+            assertEquals(0, recording.centerCalls)
+            assertTrue("No second StartGuiding after a restored lock", recording.guideEnabled == null)
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun nestedParallelCenterBlocksExposureThroughFailureAndResume() = runTest {
+        val requested = SequenceCenterPolicy(SequenceCenterPath.AUX_VERIFY_PRIMARY, 4)
+        val draft = SimpleSequenceDraft("M42", 5.5, -5.0, emptyList())
+        val root = draft.toNinaSequence()
+        val start = root.childItems().first()
+        assertTrue(addSequenceNode(root, checkNotNull(start.id), "ParallelContainer"))
+        val parallel = start.childItems().single()
+        assertTrue(addSequenceNode(root, checkNotNull(parallel.id), "TakeExposure"))
+        assertTrue(addSequenceNode(root, checkNotNull(parallel.id), "SequentialContainer"))
+        val nested = parallel.childItems().last()
+        assertTrue(addSequenceNode(root, checkNotNull(nested.id), "Center"))
+        val center = nested.childItems().single()
+        center.fields["Inherited"] = NinaValue.Bool(true)
+        assertTrue(center.setCenterPolicy(requested))
+        val calls = mutableListOf<String>()
+        val hardware = object : SequenceHardware by RecordingSequenceHardware() {
+            override suspend fun center(raHours: Double, decDeg: Double, policy: SequenceCenterPolicy) {
+                assertEquals(requested, policy)
+                calls += "center"
+                if (calls.size == 1) throw DeviceUnavailable("sequence_center_handoff")
+            }
+            override suspend fun takeExposure(seconds: Double, gain: Int, offset: Int, destDir: File,
+                binning: Int, imageType: String): SessionFrame {
+                calls += "expose"
+                return SessionFrame("test.fits", null, seconds, null)
+            }
+        }
+        val directory = Files.createTempDirectory("sequence-aux-retry").toFile()
+        try {
+            val runtime = SequenceRuntime(directory, directory, this, hardware)
+            runtime.importUnsavedDocument(root.toJson())
+            runtime.start()
+            val paused = runtime.state.first { it.phase != SequencePhase.Running }
+            assertEquals("sequence_center_handoff", paused.message)
+            assertEquals(listOf("center"), calls)
+            runtime.resume()
+            val completed = runtime.state.first { it.phase != SequencePhase.Running }
+            assertEquals(completed.message, SequencePhase.Completed, completed.phase)
+            assertEquals(listOf("center", "center", "expose"), calls)
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun skippedFailedCenterBlocksOnlyItsOwnTargetEvenWithDuplicateTargetNames() = runTest {
+        checkSkippedCenter(inSetup = false)
+    }
+
+    @Test
+    fun unscopedSetupFailureStillBlocksImagingUntilASuccessfulCenter() = runTest {
+        checkSkippedCenter(inSetup = true)
+    }
+
+    private suspend fun TestScope.checkSkippedCenter(inSetup: Boolean) {
+        val root = SimpleSequenceDraft("Night", 1.0, 2.0,
+            listOf(SimpleExposureRow(null, 1.0, -1, -1, 1)),
+            targets = listOf(SimpleSequenceTarget("Panel", 1.0, 2.0), SimpleSequenceTarget("Panel", 3.0, 4.0)),
+            centerBefore = true, centerPolicy = SequenceCenterPolicy(SequenceCenterPath.AUX_ONLY, 3)
+        ).toNinaSequence()
+        val (first, second) = root.find("DeepSkyObjectContainer")
+        if (inSetup) {
+            // A start-area center without a DSO must protect the first exposure too.
+            val setup = first.find("Center").single()
+            setup.fields["RAHours"] = NinaValue.Num(1.0, true)
+            setup.fields["DecDegrees"] = NinaValue.Num(2.0, true)
+            val start = root.childItems().first()
+            assertTrue(relocateSequenceNode(root, checkNotNull(setup.id), checkNotNull(start.id), "Items", 0))
+        } else {
+            assertTrue(deleteSequenceNode(root, checkNotNull(second.find("Center").single().id)))
+        }
+        val blocked = first.find("TakeExposure").single().id
+        val allowed = second.find("TakeExposure").single().id
+        val hardware = object : SequenceHardware by RecordingSequenceHardware() {
+            override suspend fun center(raHours: Double, decDeg: Double, policy: SequenceCenterPolicy) {
+                if (raHours == 1.0) throw DeviceUnavailable("alignment unavailable")
+            }
+        }
+        val directory = Files.createTempDirectory("sequence-target-skip").toFile()
+        try {
+            val runtime = SequenceRuntime(directory, directory, this, hardware)
+            runtime.importUnsavedDocument(root.toJson())
+            runtime.start()
+            assertEquals("alignment unavailable", runtime.state.first { it.phase != SequencePhase.Running }.message)
+            runtime.skip()
+            val paused = runtime.state.first { it.phase != SequencePhase.Running && it.message != "alignment unavailable" }
+            assertEquals("sequence_center_failed", paused.message)
+            assertEquals(blocked, paused.currentNodeId)
+            runtime.resume()
+            assertEquals("sequence_center_failed", runtime.state.first { it.phase != SequencePhase.Running }.message)
+            assertTrue(runtime.frames.value.isEmpty())
+            runtime.skip()
+            val end = runtime.state.first { it.phase != SequencePhase.Running && it.currentNodeId != blocked }
+            assertEquals(end.message, SequencePhase.Completed, end.phase)
+            assertEquals("SKIPPED", end.nodeStatus[blocked])
+            assertEquals(listOf(allowed), runtime.frames.value.map { it.instructionId })
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun aGuideRunningBetweenMeasurementsStillNeedsRelockAfterCenterRetry() = runTest {
+        val directory = Files.createTempDirectory("sequence-relock").toFile()
+        var attempts = 0
+        var guideLocked = false
+        val hardware = object : SequenceHardware by RecordingSequenceHardware() {
+            override fun guidingActive() = attempts == 0 || guideLocked
+            override fun guidingLocked() = guideLocked
+            override suspend fun center(raHours: Double, decDeg: Double, policy: SequenceCenterPolicy) {
+                if (++attempts == 1) throw DeviceUnavailable("restore failed")
+            }
+        }
+        try {
+            val runtime = SequenceRuntime(directory, directory, this, hardware)
+            runtime.updateDraft(SimpleSequenceDraft("M42", 5.5, -5.0, listOf(SimpleExposureRow(null, 1.0, -1, -1, 1)),
+                centerBefore = true, centerPolicy = SequenceCenterPolicy(SequenceCenterPath.AUX_TO_PRIMARY, 5, true)))
+            runtime.start()
+            assertEquals("restore failed", runtime.state.first { it.phase != SequencePhase.Running }.message)
+            runtime.resume()
+            val waiting = runtime.state.first { it.phase != SequencePhase.Running }
+            assertEquals("guide lost", waiting.message)
+            assertEquals(0, waiting.framesDone)
+            guideLocked = true
+            runtime.resume()
+            assertEquals(SequencePhase.Completed, runtime.state.first { it.phase != SequencePhase.Running }.phase)
+            assertEquals(2, attempts)
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun malformedAndMisplacedCenterPolicyNeverBecomeSyncOrRotation() = runTest {
+        val recording = RecordingSequenceHardware()
+        val directory = Files.createTempDirectory("sequence-aux-invalid").toFile()
+        try {
+            val runtime = SequenceRuntime(directory, directory, this, recording)
+            for (name in listOf("Center", "SolveAndSync", "SolveAndRotate", "CenterAndRotate")) {
+                val node = SequenceCatalog.create(name)
+                node.fields[SequenceCenterPolicy.FIELD] = NinaValue.Text(
+                    if (name == "Center") "v42/NEW/1/KEEP" else "v1/AUX_ONLY/3/KEEP")
+                val result = runCatching { runtime.execute(node, name) }
+                assertEquals("sequence_center_invalid", result.exceptionOrNull()?.message)
+            }
+            assertEquals(0, recording.plateSolveCalls)
+            assertEquals(0, recording.centerCalls)
+            assertTrue(recording.rotatorAngles.isEmpty())
+            val legacy = SequenceCatalog.create("Center")
+            assertEquals(SequenceCenterPolicy.LEGACY, parseNinaSequence(legacy.toJson()).centerPolicy())
+            val broken = NinaNode("Indigo.Sequence.OpticalCenter", "42")
+            assertTrue(parseNinaSequence(broken.toJson()).centerPolicy() == null)
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
     @Test
     fun skipCancelsTheExposureBeforeRunningTheQueuedCommand() = runTest {
         val root = emptyAdvancedSequence("Parallel exposure")
@@ -135,6 +332,59 @@ class SequenceRuntimeHardwareMappingTest {
             assertEquals(1, recording.plateSolveCalls)
         } finally {
             directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun driftRunnerShapesRetainAuxiliaryIntentAndRejectMisplacedPolicyBeforeDispatch() = runTest {
+        val requested = SequenceCenterPolicy(SequenceCenterPath.AUX_ONLY, 3, true)
+        for (shape in listOf("container", "collection", "trigger", "runner", "array")) {
+            val root = SimpleSequenceDraft("M42", 5.5, -5.0,
+                listOf(SimpleExposureRow(null, 1.0, -1, -1, 2))).toNinaSequence()
+            val trigger = SequenceCatalog.create("CenterAfterDriftTrigger")
+            val runner = (trigger.fields.getValue("TriggerRunner") as NinaValue.Obj).node
+            val items = runner.fields.getValue("Items") as NinaValue.Collection
+            val action = runner.childItems().single()
+            when (shape) {
+                "trigger" -> trigger.fields[SequenceCenterPolicy.FIELD] = NinaValue.Text(requested.wire)
+                "runner" -> runner.fields[SequenceCenterPolicy.FIELD] = NinaValue.Text(requested.wire)
+                else -> {
+                    assertTrue(action.setCenterPolicy(requested))
+                    if (shape == "collection") trigger.fields["TriggerRunner"] = items
+                    if (shape == "array") trigger.fields["TriggerRunner"] = NinaValue.Array(items.values)
+                }
+            }
+            root.fields["Triggers"] = NinaValue.Collection("", null, listOf(NinaValue.Obj(trigger)))
+            val json = root.toJson()
+            assertTrue(parseNinaSequence(json).usesCenterPolicy())
+            val recording = RecordingSequenceHardware()
+            val calls = mutableListOf<SequenceCenterPolicy>()
+            val hardware = object : SequenceHardware by recording {
+                override suspend fun center(raHours: Double, decDeg: Double, policy: SequenceCenterPolicy) {
+                    calls += policy
+                }
+            }
+            val directory = Files.createTempDirectory("sequence-drift-policy").toFile()
+            try {
+                val runtime = SequenceRuntime(directory, directory, this, hardware)
+                runtime.importUnsavedDocument(json)
+                runtime.start()
+                val state = runtime.state.first { it.phase != SequencePhase.Running }
+                assertEquals(shape, 0, recording.centerCalls)
+                if (shape == "container" || shape == "collection") {
+                    assertEquals(shape, SequencePhase.Completed, state.phase)
+                    assertEquals(shape, 2, state.framesDone)
+                    assertEquals(shape, listOf(requested), calls)
+                } else {
+                    assertEquals(shape, SequencePhase.Failed, state.phase)
+                    assertEquals(shape, "sequence_center_invalid", state.message)
+                    assertEquals(shape, 0, state.framesDone)
+                    assertEquals(shape, 0, recording.plateSolveCalls)
+                    assertTrue(shape, calls.isEmpty())
+                }
+            } finally {
+                directory.deleteRecursively()
+            }
         }
     }
 
@@ -564,6 +814,96 @@ class SequenceRuntimeHardwareMappingTest {
         assertEquals(40.0, checkNotNull(dsoPositionAngle(advancedTargets.first())), 1e-9)
         assertTrue(advancedTargets.all { it.childItems().any { child -> child.className == "SequentialContainer" } })
         assertEquals(40.0, checkNotNull(advancedRuntime.mosaicPlan()).positionAngleDeg, 1e-9)
+    }
+
+    @Test
+    fun advancedMosaicRebuildKeepsPerCellPoliciesAndRequiresReviewForNewPanels() = runTest {
+        val directory = Files.createTempDirectory("sequence-mosaic-centering").toFile()
+        try {
+            val runtime = SequenceRuntime(directory, directory, this, RecordingSequenceHardware())
+            val first = SequenceCenterPolicy(SequenceCenterPath.AUX_ONLY, 3, true)
+            val second = SequenceCenterPolicy(SequenceCenterPath.AUX_VERIFY_PRIMARY, 4)
+            val a = SequenceMosaicPanel(1, 1, 1, 0.65, 41.2)
+            val b = SequenceMosaicPanel(2, 1, 2, 0.75, 41.2)
+            val plan = SequenceMosaicPlan("M31", 0.7, 41.2, 32.0, 1, 2, 15, panels = listOf(a, b))
+            fun panels(root: NinaNode) = root.childItems().first { it.className == "TargetAreaContainer" }.childItems()
+            fun center(panel: NinaNode) = panel.childItems().single { it.className == "Center" }
+            runtime.updateDraft(runtime.draft.value.copy(guideBefore = true))
+            runtime.addMosaic(plan, SequenceEditorMode.Advanced)
+            runtime.editSequence { root ->
+                val targets = panels(root)
+                center(targets[0]).setCenterPolicy(first) && center(targets[1]).setCenterPolicy(second)
+            }
+            runtime.importUnsavedDocument(runtime.exportJson())
+            runtime.addMosaic(plan.copy(columns = 3, panels = listOf(
+                b.copy(number = 1), a.copy(number = 2), SequenceMosaicPanel(3, 1, 3, 0.85, 41.2)
+            )), SequenceEditorMode.Advanced)
+            val saved = parseNinaSequence(runtime.exportJson())
+            val rebuilt = panels(saved)
+            assertEquals(listOf(second, first, null), rebuilt.map { center(it).centerPolicy() })
+            fun enabledSteps(panel: NinaNode) = panel.childItems().filterNot(::sequenceNodeDisabled).map { it.className }
+            assertTrue(rebuilt.take(2).all { panel ->
+                "SlewScopeToRaDec" !in enabledSteps(panel) && "StopGuiding" !in enabledSteps(panel)
+            })
+            assertTrue(saved.invalidCenterPolicyNode() === center(rebuilt.last()))
+            assertTrue(center(rebuilt.last()).setCenterPolicy(SequenceCenterPolicy.LEGACY))
+            assertTrue(saved.invalidCenterPolicyNode() == null)
+            assertEquals(listOf("StopGuiding", "SlewScopeToRaDec", "Center", "StartGuiding"),
+                enabledSteps(rebuilt.last()).take(4))
+            runtime.editSequence { root -> center(panels(root).last()).setCenterPolicy(first) }
+            assertEquals("Center", enabledSteps(panels(runtime.document.value!!).last()).first())
+            runtime.editSequence { root -> center(panels(root).last()).setCenterPolicy(SequenceCenterPolicy.LEGACY) }
+            assertEquals("SlewScopeToRaDec", enabledSteps(panels(runtime.document.value!!).last())[1])
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun legacyMosaicMatchesCoordinatesAndKeepsMixedRotationCustomRowsAndTriggers() = runTest {
+        val dir = Files.createTempDirectory("mosaic-custom").toFile()
+        try {
+            val runtime = SequenceRuntime(dir, dir, this, RecordingSequenceHardware())
+            val a = SequenceMosaicPanel(1, 1, 1, 2.0, 40.0)
+            val b = SequenceMosaicPanel(2, 1, 2, 3.0, 40.0)
+            val plan = SequenceMosaicPlan("Old", 2.5, 40.0, 30.0, 1, 2, 10, panels = listOf(a, b))
+            runtime.addMosaic(plan, SequenceEditorMode.Advanced)
+            fun panels() = runtime.document.value!!.childItems()[1].childItems()
+            val policy = SequenceCenterPolicy(SequenceCenterPath.AUX_ONLY, 3)
+            val ids = panels().map { it.id }
+            runtime.editSequence { root ->
+                val (left, right) = panels()
+                for (panel in panels()) {
+                    panel.fields.remove("MosaicRow")
+                    panel.fields.remove("MosaicColumn")
+                }
+                assertTrue(left.find("Center").single().setCenterPolicy(policy))
+                val rotate = SequenceCatalog.create("CenterAndRotate")
+                val steps = right.fields.getValue("Items") as NinaValue.Collection
+                right.fields["Items"] = steps.copy(values = steps.values.map {
+                    if ((it as NinaValue.Obj).node.className == "Center") NinaValue.Obj(rotate) else it
+                })
+                assertTrue(addSequenceNode(root, checkNotNull(left.id), "CenterAfterDriftTrigger"))
+                assertTrue(left.collectionNodes("Triggers").single().triggerInstructions().single().setCenterPolicy(policy))
+                putExpression(left.find("TakeExposure").single().fields, "ExposureTime", 71.0)
+                true
+            }
+            runtime.importUnsavedDocument(runtime.exportJson())
+            runtime.addMosaic(plan.copy(rotateWithRotator = true, traversal = "COLUMNS", columns = 3,
+                panels = listOf(b.copy(number = 1), a.copy(number = 2), SequenceMosaicPanel(3, 1, 3, 4.0, 40.0))),
+                SequenceEditorMode.Advanced)
+            val (right, left, added) = panels()
+            assertEquals(ids.reversed(), listOf(right.id, left.id))
+            assertEquals(1, right.find("CenterAndRotate").size)
+            assertEquals(listOf(policy, policy), left.find("Center").map { it.centerPolicy() })
+            assertEquals(71.0, expressionNumber(left.find("TakeExposure").single(), "ExposureTime")!!, 0.0)
+            assertTrue(left.find("CenterAndRotate").isEmpty())
+            assertTrue(added.find("Center").single().centerPolicy() == null)
+            runtime.undoEdit()
+            assertEquals(ids, panels().map { it.id })
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 
     @Test

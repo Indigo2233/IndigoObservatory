@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="finder_target_main">Center telescope</string>
+    <string name="finder_target_only">Center finder only</string>
+    <string name="finder_only">Guide camera → finder only</string>
+    <string name="finder_frame_label">Guide camera field</string>
+    <string name="finder_estimate">Estimated telescope axis · ±%1$s′</string>
+    <string name="finder_estimate_coords">J2000 · RA %1$s° Dec %2$s°</string>
+    <string name="finder_settings">Uses the guide camera exposure and finder optics.</string>
+    <string name="finder_switch">Try the guide camera</string>
+    <string name="finder_verify">Check with the main camera</string>
+    <string name="finder_verifying">Checking main frame…</string>
+    <string name="finder_verified">Main exposure · offset %1$s′</string>
+    <string name="finder_verify_failed">Main exposure did not confirm centering</string>
+</resources>

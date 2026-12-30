@@ -1,6 +1,7 @@
 package com.indigo.mobileobservatory.sequence
 
 import com.indigo.mobileobservatory.remote.shared.RemoteCommands
+import com.indigo.mobileobservatory.remote.shared.requiresCenterSupport
 import com.indigo.mobileobservatory.remote.shared.integer
 import com.indigo.mobileobservatory.remote.shared.str
 import com.indigo.mobileobservatory.sequence.catalog.SequenceCatalog
@@ -8,6 +9,45 @@ import kotlin.test.*
 
 class SequenceEditorDocumentTest {
     private fun doc() = SequenceEditorDocument(emptyAdvancedSequence("M42").editorJson(), 8)
+
+    @Test fun guidePathSurvivesAdvancedUndoRedoTemplateAndDriftTrigger() {
+        val editor = doc()
+        val start = editor.root.childItems().first().id!!
+        editor.edit { addSequenceNode(it, start, "Center") }
+        val step = editor.root.childItems().first().childItems().single().id!!
+        val policy = SequenceCenterPolicy(SequenceCenterPath.AUX_TO_PRIMARY, null, true)
+        editor.edit { findSequenceNode(it, step)!!.setCenterPolicy(policy) }
+        assertTrue("OpticalCenter" in editor.json)
+        assertEquals(policy, findSequenceNode(parseEditorNode(editor.json), step)!!.centerPolicy())
+        assertTrue(RemoteCommands.saveSequenceTemplate("sequence", "M42", editor.json, 8).requiresCenterSupport())
+        editor.undo()
+        assertEquals(SequenceCenterPolicy.LEGACY, findSequenceNode(editor.root, step)!!.centerPolicy())
+        editor.redo()
+        assertEquals(policy, findSequenceNode(editor.root, step)!!.centerPolicy())
+        val trigger = SequenceCatalog.create("CenterAfterDriftTrigger")
+        assertTrue(trigger.centerAction()!!.setCenterPolicy(policy))
+        val loaded = parseEditorNode(trigger.editorJson())
+        assertEquals(policy, loaded.centerAction()!!.centerPolicy())
+        assertEquals(listOf(policy.summary(true)), loaded.centerReview(true))
+        assertTrue(loaded.usesCenterPolicy())
+        assertTrue(sequenceParamSummary(loaded, true).contains(policy.summary(true)))
+    }
+
+    @Test fun directDriftCollectionKeepsItsShapeAndIsReviewedLikeAContainer() {
+        val trigger = SequenceCatalog.create("CenterAfterDriftTrigger")
+        val runner = (trigger.fields.getValue("TriggerRunner") as NinaValue.Obj).node
+        trigger.fields["TriggerRunner"] = runner.fields.getValue("Items")
+        val policy = SequenceCenterPolicy(SequenceCenterPath.AUX_ONLY, 3, true)
+        assertTrue(trigger.centerAction()!!.setCenterPolicy(policy))
+        val loaded = parseEditorNode(trigger.editorJson())
+        assertIs<NinaValue.Collection>(loaded.fields["TriggerRunner"])
+        assertEquals(policy, loaded.centerAction()!!.centerPolicy())
+        assertNull(loaded.invalidCenterPolicyNode())
+        assertEquals(listOf(policy.summary(false)), loaded.centerReview(false))
+        assertTrue(RemoteCommands.saveSequenceTemplate("set", "Drift", loaded.editorJson(), 8).requiresCenterSupport())
+        loaded.fields[SequenceCenterPolicy.FIELD] = NinaValue.Text(policy.wire)
+        assertSame(loaded, loaded.invalidCenterPolicyNode())
+    }
 
     @Test fun sharedTreePreservesUnknownPropertiesAndNestedReferencesAcrossUndo() {
         val source = emptyAdvancedSequence("M42")

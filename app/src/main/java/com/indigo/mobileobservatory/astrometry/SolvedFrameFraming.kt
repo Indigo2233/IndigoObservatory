@@ -9,7 +9,7 @@ import com.indigo.mobileobservatory.astro.SensorSpec
 import java.time.Instant
 import kotlin.math.round
 
-enum class SolvedFramingSource { CURRENT_FRAME, OFFLINE_IMAGE }
+enum class SolvedFramingSource { CURRENT_FRAME, OFFLINE_IMAGE, AUXILIARY }
 
 /** A photographic footprint. It has no authority to report live pointing or target arrival. */
 data class SolvedFrameFraming(
@@ -23,6 +23,7 @@ data class SolvedFrameFraming(
     val source: SolvedFramingSource = SolvedFramingSource.CURRENT_FRAME
 ) {
     fun updatedPrimaryOptics(configuration: PointingOpticsConfiguration): PointingOpticsConfiguration? {
+        if (source == SolvedFramingSource.AUXILIARY) return null
         val camera = sensor ?: return null
         val focal = focalLengthMm ?: return null
         val existing = configuration.cameras.firstOrNull { it.copy(id = "") == camera }

@@ -80,12 +80,16 @@ interface ObservatoryMountActions {
     fun scanMount() {}
     fun goto(name: String, raHours: Double, decDegrees: Double, frame: String) {}
     fun sync(name: String, raHours: Double, decDegrees: Double, frame: String) {}
+    fun startAuxiliaryCenter(
+        source: AuxiliaryPointingUi, target: ObservatoryTargetUi, secondaryOnly: Boolean, toleranceArcmin: Double?
+    ): Boolean = false
     fun startPrecisionGoto(
         name: String,
         raHours: Double,
         decDegrees: Double,
         frame: String,
-        toleranceArcmin: Double
+        toleranceArcmin: Double,
+        settings: com.indigo.mobileobservatory.ui.screens.MainCenterSettings? = null
     ) {}
     fun setTracking(enabled: Boolean) {}
     fun setTrackingRate(rate: String) {}
@@ -205,6 +209,7 @@ interface ObservatoryTaskActions {
             useMountHint = useMountHint
         )
     }
+    fun solveAuxiliary(revision: String) {}
     fun solveHostFile(
         fileId: String,
         focalLengthMm: Double? = null,
@@ -327,11 +332,15 @@ interface ObservatoryNavigationActions {
     fun openCapture() {}
     fun openMedia() {}
     fun openEquipment() {}
+    fun openMountControls() = openEquipment()
     fun openTools() {}
     fun openTargetLibrary() {}
     fun openPreparation() {}
     fun openPointingCalibration() {}
     fun openPushTo() {}
+    fun openPushToTarget(target: ObservatoryTargetUi, auxiliary: Boolean = false) {
+        openPushTo()
+    }
     fun openFindWithScope() = openPushTo()
     fun openPlateSolve() {}
     fun openPlateSolveCurrentFrame() = openPlateSolve()

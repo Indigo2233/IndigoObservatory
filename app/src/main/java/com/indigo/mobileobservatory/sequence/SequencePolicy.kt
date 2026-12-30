@@ -71,9 +71,13 @@ fun insertedInstructions(trigger: NinaNode, settings: SequenceSettings = Sequenc
     SequenceRustPolicy.insertedInstructions(trigger, settings)
 
 fun triggerRunnerItems(trigger: NinaNode): List<NinaNode> {
-    if (!SequenceRustPolicy.triggerRunner(trigger).present) return emptyList()
-    val runner = (trigger.fields["TriggerRunner"] as? NinaValue.Obj)?.node ?: return emptyList()
-    return runner.childItems()
+    require(!trigger.hasUnreadableTriggerRunner()) { "sequence_center_invalid" }
+    val runner = SequenceRustPolicy.triggerRunner(trigger)
+    val items = trigger.triggerInstructions()
+    require(runner.present == items.isNotEmpty() && runner.classNames == items.map { it.className }) {
+        "sequence_center_invalid"
+    }
+    return items
 }
 
 internal fun nextIsLight(next: NinaNode?): Boolean =

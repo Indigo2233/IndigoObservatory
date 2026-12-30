@@ -1,0 +1,12 @@
+<resources>
+    <string name="aux_center_unsafe">Check the mount position and alignment before trying again.</string>
+    <string name="aux_center_diverged">The pointing error grew. Check the alignment.</string>
+    <string name="aux_center_uncertain">Uncertainty is ±%1$.1f′. Check alignment or choose a wider field.</string>
+    <string name="aux_center_pause">Pausing guiding and checking alignment…</string>
+    <string name="aux_center_relock">Finding a new guide star…</string>
+    <string name="aux_center_limit">Still outside the requested range. Check alignment.</string>
+    <string name="aux_center_in_view">Expected in the eyepiece · estimated offset %1$.1f′ ± %2$.1f′</string>
+    <string name="aux_center_precise">Within tolerance · estimated main axis offset %1$.1f′ ± %2$.1f′</string>
+    <string name="aux_center_lost_guide">%1$s. Guiding did not resume. Select a guide star.</string>
+    <string name="aux_center_stop_unknown">Stop could not be confirmed. Check the mount and reconnect.</string>
+</resources>

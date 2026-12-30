@@ -61,7 +61,10 @@ data class PlateSolveSourceUi(
     val enabled: Boolean = true,
     val onChooseCurrentFrame: () -> Unit = {},
     val onOpenImageLibrary: () -> Unit = {},
-    val onOpenDeviceFile: () -> Unit = {}
+    val onOpenDeviceFile: () -> Unit = {},
+    val auxiliaryCamera: String? = null,
+    val auxiliarySelected: Boolean = false,
+    val onChooseAuxiliary: (() -> Unit)? = null
 )
 
 data class PlateSolveResultUi(
@@ -74,7 +77,9 @@ data class PlateSolveResultUi(
     val confidenceText: String? = null,
     val lines: List<SolveResultLineUi> = emptyList(),
     val log: String = "",
-    val framingAvailable: Boolean = false
+    val framingAvailable: Boolean = false,
+    val primaryEstimate: com.indigo.mobileobservatory.ui.model.PrimaryEstimateUi? = null,
+    val auxiliary: Boolean = false
 )
 
 data class PlateSolveDeviceHintsUi(

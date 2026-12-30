@@ -1,0 +1,19 @@
+<resources>
+    <string name="sequence_center_source">定位与居中</string>
+    <string name="sequence_center_acceptance">居中要求</string>
+    <string name="sequence_center_field">送入目镜</string>
+    <string name="sequence_center_allow_handoff">允许暂停并恢复导星</string>
+    <string name="sequence_center_rotate_hint">旋转需要主相机。</string>
+    <string name="sequence_center_invalid">请检查居中设置。</string>
+    <string name="sequence_center_unsupported">请更新主机后使用此居中方式。</string>
+    <string name="sequence_center_guide_camera">连接导星相机并检查光路。</string>
+    <string name="sequence_center_handoff">先停止导星再继续，或允许暂停导星后重新开始。</string>
+    <string name="sequence_center_eyepiece">请设置目镜并检查对准。</string>
+    <string name="sequence_center_main">请连接主相机。</string>
+    <string name="sequence_center_timeout">居中超时，请检查架台再重试。</string>
+    <string name="sequence_center_disconnected">设备已变化，请重新连接再试。</string>
+    <string name="sequence_center_failed">未完成居中，请在拍摄前检查对准。</string>
+    <string name="sequence_center_guide_lost">导星未恢复，请重新锁星后重试。</string>
+    <string name="sequence_center_verify_failed">主镜复核未通过，请检查对准。</string>
+    <string name="sequence_center_drift">主相机测量偏移，再按以下方式居中。</string>
+</resources>

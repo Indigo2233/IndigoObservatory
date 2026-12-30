@@ -153,6 +153,36 @@ class SolveCameraOpticsInstrumentedTest {
         assertEquals(206.265 * 3.76 * 256 / 100 / 3600, captureAndStop(), .00001)
     }
 
+    @Test fun finderAndMainUseDistinctFrameSourcesAndKeepTheMainOptics() {
+        compose.setContent {
+            MobileObservatoryTheme {
+                PlateSolveScreen(cameraInfo = camera.value, onCaptureCurrentFrame = { error("No implicit capture") },
+                    auxiliaryCamera = "Guide fixture", onSolveAuxiliary = { error("No implicit solve") },
+                    onSolved = { error("Must not publish a primary result") }, onBack = {})
+            }
+        }
+        compose.onNodeWithTag("plate-source-current-frame").performScrollTo().assertIsSelected()
+        compose.onNodeWithTag("plate-source-auxiliary").performScrollTo().performClick()
+        compose.onNodeWithTag("plate-selected-image").assertTextContains("Guide fixture", substring = true)
+        compose.onNodeWithTag("remote-plate-solve").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("plate-source-current-frame").performScrollTo().performClick()
+        compose.onNodeWithTag("plate-selected-image").assertTextContains("Test camera", substring = true)
+        assertEquals(100f, prefs.getFloat("plate_focal_length_mm", 0f))
+    }
+
+    @Test fun soleFinderIsPreselectedAndNeverReportsAnUnavailableMainCamera() {
+        compose.setContent {
+            MobileObservatoryTheme {
+                PlateSolveScreen(onCaptureCurrentFrame = { error("No main camera") },
+                    auxiliaryCamera = "Finder only", onSolveAuxiliary = { error("No implicit solve") }, onBack = {})
+            }
+        }
+        compose.onNodeWithTag("plate-source-current-frame").assertDoesNotExist()
+        compose.onNodeWithTag("plate-source-auxiliary").performScrollTo().assertIsSelected()
+        compose.onNodeWithTag("plate-selected-image").assertTextContains("Finder only", substring = true)
+        compose.onNodeWithTag("remote-plate-solve").performScrollTo().assertIsDisplayed()
+    }
+
     @Test fun currentFrameUsesTheConnectedCameraAndRetainsTheEnteredFocalLength() {
         compose.setContent { MobileObservatoryTheme {
             PlateSolveScreen(initialFile = image, autoSolve = true, cameraInfo = camera.value, onBack = {})

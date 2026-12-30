@@ -1,0 +1,13 @@
+<resources>
+    <string name="aux_camera_measure">Measure with guide camera</string>
+    <string name="aux_on_host">Complete this step on the host, then return here.</string>
+    <string name="aux_tracking">Mount tracking the sky</string>
+    <string name="aux_hold_still">Keep the telescope still for three exposures.</string>
+    <string name="aux_retake">Direction at exposure · Retake after moving</string>
+    <string name="aux_toward_left">Left %1$s°</string>
+    <string name="aux_toward_right">Right %1$s°</string>
+    <string name="aux_up">Up %1$s°</string>
+    <string name="aux_down">Down %1$s°</string>
+    <string name="aux_zenith">Near zenith · recheck after moving</string>
+    <string name="aux_legacy_host">Update the host to use a guide camera for pointing.</string>
+</resources>

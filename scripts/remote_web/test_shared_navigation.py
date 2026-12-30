@@ -76,14 +76,45 @@ class NavigationState(MockHostState):
         self.plate_sequence = 0
         self.plate_status = "IDLE"
         self.target_projections = 0
+        self.last_solve = ""
+        self.auxiliary_center: Optional[Dict[str, Any]] = None
+
+    def _end_control_locked(self) -> None:
+        super()._end_control_locked()
+        self.auxiliary_center = None
+        self.last_solve = ""
+        self.plate_sequence = 0
+        self.plate_status = "IDLE"
 
     def build_state_json(self, grant: Any, credential: Optional[str]) -> Dict[str, Any]:
-        body = super().build_state_json(grant, credential)
         with self.lock:
+            body = super().build_state_json(grant, credential)
             control = body.get("control") or {}
             if control.get("isController"):
                 camera = body.setdefault("camera", {})
-                camera["state"] = "Connected"
+                camera["state"] = "Disconnected" if self.auxiliary_revision else "Connected"
+                if self.auxiliary_revision:
+                    body["protocol"]["capabilities"].append("pointing.auxiliary")
+                    body["mount"]["auxiliary"] = {
+                        "camera": "Mock finder",
+                        "revision": self.auxiliary_revision,
+                        "primary": {"eyepiece": True, "handoff": False, "fieldDiameterDeg": 1.5},
+                        "secondary": {"eyepiece": False, "handoff": False},
+                    }
+                    if self.auxiliary_center:
+                        body["mount"]["precisionGoto"] = {
+                            "phase": "SUCCEEDED",
+                            "message": "Mock center finished",
+                            "auxiliary": {
+                                "id": "mock-task", "name": self.auxiliary_center["name"],
+                                "raHours": self.auxiliary_center["raHours"],
+                                "decDegrees": self.auxiliary_center["decDegrees"],
+                                "frame": self.auxiliary_center["frame"],
+                                "eyepiece": self.auxiliary_center["goal"] == "FIELD",
+                                "secondaryOnly": self.auxiliary_center["axis"] == "secondary",
+                                "handoff": self.auxiliary_center["handoff"], "errorArcmin": 1.75,
+                            },
+                        }
                 capture = body.setdefault("capture", {})
                 capture["targetName"] = self.target_name or None
                 if self.target_name:
@@ -108,27 +139,55 @@ class NavigationState(MockHostState):
                             "focalLengthMm": 420.0,
                             "binning": 1,
                             "fovHeightDeg": 2.1,
-                            "instrumentName": "Mock Camera IMX585",
+                            "instrumentName": "Mock finder" if self.last_solve.startswith("pointing.auxiliary.")
+                            else "Mock Camera IMX585",
                         },
                     }
+                    if self.last_solve.startswith("pointing.auxiliary."):
+                        solve = body["host"]["plateSolve"]
+                        solve["auxiliaryHints"] = solve.pop("hints")
+                    if self.last_solve == "pointing.auxiliary.solve":
+                        body["host"]["plateSolve"].update({
+                            "auxiliaryCamera": "Mock finder",
+                            "framing": {
+                                "frame": "J2000", "raHours": 5.588, "decDegrees": -5.39,
+                                "widthDeg": 3.2, "heightDeg": 2.1, "positionAngleDeg": 12.5,
+                            },
+                            "primaryEstimate": {
+                                "utcMs": 1800000000000, "raDeg": 83.98, "decDeg": -5.48,
+                                "uncertaintyDeg": 0.05,
+                            },
+                        })
+                    if self.last_solve == "pointing.auxiliary.push":
+                        body["host"]["plateSolve"].update({
+                            "auxiliaryCamera": "Mock finder",
+                            "pushSample": {
+                                "utcMs": 1800000000000, "altDeg": -0.75, "azDeg": 2.25,
+                                "separationDeg": 2.26, "uncertaintyDeg": 0.125,
+                            },
+                        })
         return body
 
     def handle_command(
         self, grant: Any, credential: Optional[str], payload: Dict[str, Any]
     ) -> Tuple[int, Dict[str, Any], bool]:
-        cmd_type = str(payload.get("type") or "")
-        status, resp, replayed = super().handle_command(grant, credential, payload)
-        if status == 200 and resp.get("ok"):
-            if cmd_type == "capture.target.set":
-                self.target_name = str(payload.get("name") or "")
-            elif cmd_type == "camera.solveCurrent":
-                self.plate_sequence += 1
-                self.plate_status = "READY"
-                resp["result"] = {
-                    "status": self.plate_status,
-                    "sequence": self.plate_sequence,
-                }
-        return status, resp, replayed
+        with self.lock:
+            cmd_type = str(payload.get("type") or "")
+            status, resp, replayed = super().handle_command(grant, credential, payload)
+            if status == 200 and resp.get("ok") and not replayed:
+                if cmd_type == "capture.target.set":
+                    self.target_name = str(payload.get("name") or "")
+                elif cmd_type == "mount.auxiliaryCenter.start":
+                    self.auxiliary_center = dict(payload)
+                elif cmd_type in ("camera.solveCurrent", "pointing.auxiliary.push", "pointing.auxiliary.solve"):
+                    self.last_solve = cmd_type
+                    self.plate_sequence += 1
+                    self.plate_status = "READY"
+                    resp["result"] = {
+                        "status": self.plate_status,
+                        "sequence": self.plate_sequence,
+                    }
+            return status, resp, replayed
 
     def star_map_geometry(self, request: Dict[str, Any]) -> Dict[str, Any]:
         operation = request.get("operation")
@@ -216,7 +275,9 @@ class NavigationHost(MockRemoteHost):
                 if path != "/api/v1/star-map/fov":
                     super().do_POST()
                     return
-                raw = self._read_body()
+                raw = self._read_body(8192)
+                if raw is None:
+                    return
                 grant = host.state.touch_session(self._session_id())
                 if grant is None:
                     self._send_json(401, {"ok": False, "message": "unauthorized"})
@@ -423,6 +484,49 @@ def _all_command_types(host: MockRemoteHost) -> List[str]:
     return [item.command_type for item in host.state.snapshot_commands(since_seq=0)]
 
 
+def check_main_confirmation(page: PageSession, host: NavigationHost, artifacts: pathlib.Path) -> None:
+    """Real user gestures only. Verify both the cancellation boundary and Host payload."""
+    center = ("Point & center", "指向并居中")
+    confirm = ("Start point & center", "开始指向并居中")
+    field_names = (
+        ("Exposure (s)", "单张曝光（秒）"),
+        ("Gain (blank: current setting)", "增益（留空使用当前值）"),
+        ("Focal length (mm)", "焦距（毫米）"),
+        ("Search radius", "搜索半径"),
+    )
+    seq = host.state.last_command_seq()
+    trigger = tap(page, center, scroll=True)
+    find(page, confirm, scroll=True)
+    find(page, ("5.0",))
+    tap(page, ("Cancel", "取消"))
+    time.sleep(0.35)
+    assert not host.state.snapshot_commands(since_seq=seq), "Cancel must not dispatch a command"
+    page.screenshot(artifacts / "main-cancelled.png")
+    # Compose's dismissed AX dialog may linger until the next pointer event.
+    trigger = page.find_actionable_target(center, exact=True) or trigger
+    page.click(trigger.x, trigger.y)
+    find(page, confirm)
+    time.sleep(0.4)
+    # Compose Wasm does not always merge the visible label into the AX textbox.
+    from test_star_map_preferences import _replace_field_text
+    for index, (labels, value) in enumerate(zip(field_names, ("3.5", "86", "510", "16"))):
+        _replace_field_text(page, labels, value, dialog_title=("Confirm point & center", "确认指向并居中"), ordinal=index)
+    page.screenshot(artifacts / "main-edited.png")
+    assert not host.state.snapshot_commands(since_seq=seq), "Editing must not move or configure devices"
+    tap(page, confirm)
+    move = command_since(host, seq, "mount.precisionGoto.start")
+    assert move.ok, move
+    request = move.payload
+    assert request["name"] == "Orion Nebula" and request["frame"] == "J2000", request
+    assert math.isclose(request["raHours"], 5.588) and math.isclose(request["decDegrees"], -5.391), request
+    assert request["settings"] == {
+        "exposureUs": 3_500_000, "gain": 86, "focal": 510, "searchRadius": 16, "blindFallback": True,
+    }, request
+    assert [x.command_type for x in host.state.snapshot_commands(since_seq=seq)] == ["mount.precisionGoto.start"]
+    (artifacts / "main-command.json").write_text(json.dumps(request, indent=2), encoding="utf-8")
+    print("PASS main center cancellation and explicit camera settings")
+
+
 def run(dist_dir: pathlib.Path, artifacts: pathlib.Path, chrome: Optional[str],
         stellarium_dir: Optional[pathlib.Path]) -> None:
     validate_production_dist(dist_dir)
@@ -431,6 +535,12 @@ def run(dist_dir: pathlib.Path, artifacts: pathlib.Path, chrome: Optional[str],
     if stellarium_dir is not None and stellarium_dir.is_dir():
         host_kwargs["stellarium_dir"] = stellarium_dir
 
+    for main_only in (True, False):
+        _run_navigation(dist_dir, artifacts, chrome, host_kwargs, main_only=main_only)
+
+
+def _run_navigation(dist_dir: pathlib.Path, artifacts: pathlib.Path, chrome: Optional[str],
+                    host_kwargs: Dict[str, Any], *, main_only: bool) -> None:
     with NavigationHost(dist_dir, **host_kwargs) as host, ChromeBrowser(
         chrome_path=chrome, headless=True, viewport=(1280, 900)
     ) as browser:
@@ -473,6 +583,11 @@ def run(dist_dir: pathlib.Path, artifacts: pathlib.Path, chrome: Optional[str],
             ensure_star_map_controls(page)
             find(page, LABELS_PREPARATION, timeout=12.0, exact=True)
             find(page, ORION, timeout=12.0, exact=False, scroll=True)
+
+            if main_only:
+                check_main_confirmation(page, host, artifacts)
+                _assert_no_browser_errors(page, "main_confirmation")
+                return
 
             # 2. Preparation and push-to use the shared route stack.
             tap(page, LABELS_PREPARATION, exact=True)
@@ -567,10 +682,67 @@ def run(dist_dir: pathlib.Path, artifacts: pathlib.Path, chrome: Optional[str],
                 if kind.startswith("mount.") and kind != "mount.readSite"
             ]
             assert not forbidden, f"navigation flow issued mount commands: {forbidden}"
+
+            # 6. Upgrade the mock Host in place. No primary camera and no browser sensors.
+            # Reopen after the Host has projected the guide camera so the source default is tested.
+            host.state.auxiliary_revision = "optical-revision-1"
+            polls = host.state.state_poll_count(role="control")
+            wait_until(lambda: host.state.state_poll_count(role="control") >= polls + 2,
+                       timeout=8.0, description="receive guide-only Host projection")
+            tap(page, LABELS_PREPARATION, exact=True)
+            tap(page, ("Plate solve", "图像解析"), scroll=True)
+            find(page, ("Mock finder",), exact=False, scroll=True)
+            seq = host.state.last_command_seq()
+            tap(page, ("Capture and solve", "拍摄并解析"), scroll=True)
+            auxiliary_solve = command_since(host, seq, "pointing.auxiliary.solve")
+            assert auxiliary_solve.ok and auxiliary_solve.payload.get("revision") == "optical-revision-1"
+            find(page, ("Estimated telescope axis", "推算主镜轴"), exact=False, scroll=True)
+            tap(page, ("Open in star map", "在星图中查看"), scroll=True)
+            find(page, ("Guide camera · Mock finder", "导星相机 · Mock finder"), exact=False, scroll=True)
+            tap(page, LABELS_BACK, scroll=True)
+            tap(page, LABELS_BACK, scroll=True)
+            tap(page, LABELS_FIND_WITH_SCOPE, exact=True, scroll=True)
+            find(page, ("Mock finder",), scroll=True)
+            seq = host.state.last_command_seq()
+            tap(page, ("Measure with guide camera", "用导星相机定位"), scroll=True)
+            push = command_since(host, seq, "pointing.auxiliary.push")
+            assert push.ok and push.payload.get("revision") == "optical-revision-1", push
+            find(page, ("2.25°",), exact=False, scroll=True)
+            center = ("Point & center", "指向并居中")
+            confirm = ("Start point & center", "开始指向并居中")
+            center_button = tap(page, center, scroll=True)
+            find(page, confirm, scroll=True)
+            host.state.auxiliary_revision = "optical-revision-2"
+            changed = ("Setup changed.", "条件已变化")
+            find(page, changed, exact=False, scroll=True)
+            # A real click on the stale confirmation must have no effect.
+            withdrawn = find(page, confirm)
+            page.click(withdrawn.x, withdrawn.y)
+            time.sleep(0.4)
+            find(page, changed, exact=False)
+            tap(page, ("Cancel", "取消"), scroll=True)
+            # Chromium can retain the dismissed Compose dialog's AX subtree until the
+            # next gesture. Reuse only the measured trigger, never a confirmation.
+            time.sleep(0.4)
+            page.screenshot(artifacts / "guide-confirmation-dismissed.png")
+            assert not host.state.snapshot_commands(since_seq=seq, command_types=("mount.auxiliaryCenter.start",))
+            trigger = page.find_actionable_target(center, exact=True) or center_button
+            page.click(trigger.x, trigger.y)
+            wait_until(lambda: not page.find_target(changed, exact=False) and _enabled(page, confirm, True),
+                       timeout=8.0, description="fresh confirmation after reviewing the updated setup")
+            tap(page, confirm, scroll=True)
+            move = command_since(host, seq, "mount.auxiliaryCenter.start")
+            assert move.ok and move.payload.get("revision") == "optical-revision-2", move
+            assert move.payload.get("confirmed") is True and move.payload.get("handoff") is False, move
+            assert move.payload.get("axis") == "primary" and move.payload.get("goal") == "FIELD", move
+            assert move.payload.get("name") == "Orion Nebula", move
+            find(page, ("Mock center finished",), scroll=True)
+            commands = [item.command_type for item in host.state.snapshot_commands(since_seq=seq)]
+            assert commands == ["pointing.auxiliary.push", "mount.auxiliaryCenter.start"], commands
             _assert_no_browser_errors(page, "shared_navigation")
             print(
                 "PASS shared target library, preparation, push-to measurement, "
-                "site read, control revocation/reclaim and return path"
+                "site read, control revocation/reclaim, guide-only push-to, stale and valid confirmations"
             )
         except Exception:
             page.screenshot(artifacts / "shared-navigation-failure.png")

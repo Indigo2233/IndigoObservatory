@@ -8,6 +8,13 @@ import android.provider.OpenableColumns
 import com.indigo.mobileobservatory.astrometry.PlateSolveResult
 import com.indigo.mobileobservatory.astrometry.FitsSolveHints
 import com.indigo.mobileobservatory.astrometry.RemotePlateSolveOutcome
+import com.indigo.mobileobservatory.astro.PushSolarBody
+import com.indigo.mobileobservatory.ui.viewmodel.AuxiliaryCenterOffer
+import com.indigo.mobileobservatory.remote.shared.AUXILIARY_POINTING
+import com.indigo.mobileobservatory.remote.shared.parseAuxiliaryPointing
+import com.indigo.mobileobservatory.remote.shared.parseAuxiliaryProgress
+import com.indigo.mobileobservatory.remote.shared.parseAuxiliaryPush
+import com.indigo.mobileobservatory.remote.shared.parsePrimaryEstimate
 import com.indigo.mobileobservatory.astrometry.SolvedImageWcs
 import com.indigo.mobileobservatory.media.ExternalMediaImportError
 import com.indigo.mobileobservatory.mount.MountDirection
@@ -296,6 +303,8 @@ class RemoteClientController(
                 else -> 8_000
             }
             val response = withContext(Dispatchers.IO) {
+                command.requireSequenceSupport(_state.value.capabilities, _state.value.sequence.centerPolicy != null)
+                requireCurrentPointingCommand(current, command)
                 current.executeResponse(command, readTimeoutMs)
             }
             _commandFeedback.value = RemoteCommandFeedback(
@@ -321,7 +330,8 @@ class RemoteClientController(
      * so a released or disconnected UI cannot keep the mount moving past the
      * Host's 1.5-second lease.
      */
-    fun startMountManualMove(direction: MountDirection, durationMs: Int = MANUAL_LEASE_MS) {
+    fun startMountManualMove(direction: MountDirection, durationMs: Int = MANUAL_LEASE_MS,
+        token: String = "android-${UUID.randomUUID()}") {
         val current = session ?: return
         val status = _state.value
         if (status.phase != RemoteClientPhase.CONNECTED) return
@@ -334,7 +344,6 @@ class RemoteClientController(
         }
         stopSolarManualMove()
         stopMountManualMove()
-        val token = "android-${UUID.randomUUID()}"
         synchronized(manualLock) {
             manualRenewJob?.cancel()
             manualOwnerToken = token
@@ -371,8 +380,9 @@ class RemoteClientController(
         }
     }
 
-    fun stopMountManualMove() {
+    fun stopMountManualMove(expectedToken: String? = null) {
         val token = synchronized(manualLock) {
+            if (expectedToken != null && manualOwnerToken != expectedToken) return
             manualRenewJob?.cancel()
             manualRenewJob = null
             manualOwnerToken.also { manualOwnerToken = null }
@@ -489,7 +499,11 @@ class RemoteClientController(
         publishFeedback: Boolean
     ): String {
         try {
-            val message = withContext(Dispatchers.IO) { current.execute(command) }
+            val message = withContext(Dispatchers.IO) {
+                command.requireSequenceSupport(_state.value.capabilities, _state.value.sequence.centerPolicy != null)
+                requireCurrentPointingCommand(current, command)
+                current.execute(command)
+            }
             if (publishFeedback) {
                 _commandFeedback.value = RemoteCommandFeedback(true, commandType(command), message)
             }
@@ -928,8 +942,8 @@ class RemoteClientController(
      * into the same media cache used by the file browser.
      */
     suspend fun captureTempFitsForPlateSolve(command: RemoteCommand.CaptureTempFitsForPlateSolve): File {
-        val current = session ?: error("未连接 Host")
-        if (!_state.value.isRemoteActive) error("未连接 Host")
+        val grant = plateGrant()
+        val current = grant.first
         val response = executeJsonAndWait(command)
         val sequence = response.optJSONObject("result")?.optLong("sequence", 0L) ?: 0L
         if (sequence <= 0L) error("Host returned no capture sequence")
@@ -938,17 +952,8 @@ class RemoteClientController(
             ?: 0f
         val timeoutMs = ((exposureUs / 1_000f).toLong().coerceIn(0L, 3_600_000L) + 60_000L)
             .coerceIn(120_000L, 3_660_000L)
-        val snapshot = withTimeout(timeoutMs) {
-            _state.first { state ->
-                (state.solveCapture.sequence >= sequence &&
-                    state.solveCapture.status != "IDLE" &&
-                    state.solveCapture.status != "RUNNING") ||
-                    state.phase == RemoteClientPhase.ERROR ||
-                    state.phase == RemoteClientPhase.STOPPED
-            }
-        }
-        if (snapshot.phase == RemoteClientPhase.ERROR || snapshot.phase == RemoteClientPhase.STOPPED) {
-            error(snapshot.message ?: "Host 连接已断开")
+        val snapshot = awaitSolveState(grant, timeoutMs, sequence, { it.solveCapture.sequence }) { state ->
+            state.solveCapture.status !in setOf("IDLE", "RUNNING")
         }
         val result = snapshot.solveCapture
         if (result.status != "READY") error(result.message ?: "FITS capture failed")
@@ -964,9 +969,12 @@ class RemoteClientController(
             modifiedMs = result.modifiedMs
         )
         return downloadMutex(entry.id).withLock {
-            downloadFileLocked(current, entry, cacheTarget(entry), prune = true).getOrElse { failure ->
+            check(plateGrant() == grant && _state.value.solveCapture.sequence == sequence) { "FITS capture was superseded" }
+            val file = downloadFileLocked(current, entry, cacheTarget(entry), prune = true).getOrElse { failure ->
                 error(failure.message?.takeIf(String::isNotBlank) ?: "FITS download failed")
             }
+            check(plateGrant() == grant && _state.value.solveCapture.sequence == sequence) { "FITS capture was superseded" }
+            file
         }
     }
 
@@ -977,8 +985,8 @@ class RemoteClientController(
     suspend fun captureAndSolvePolarSample(
         request: RemotePolarSolveRequest
     ): RemotePolarSolveOutcome {
-        val current = session ?: error("未连接 Host")
-        if (!_state.value.isRemoteActive) error("未连接 Host")
+        val grant = plateGrant()
+        val current = grant.first
         val response = executeJsonAndWait(RemoteCommand.CapturePolarSolve(
             exposureUs = request.exposureUs,
             focalLengthMm = request.focalLengthMm.toFloat(),
@@ -991,19 +999,10 @@ class RemoteClientController(
         if (sequence <= 0L) error("Host returned no polar solve sequence")
         val timeoutMs = ((request.exposureUs / 1_000f).toLong().coerceIn(0L, 3_600_000L) + 90_000L)
             .coerceIn(120_000L, 3_660_000L)
-        val snapshot = withTimeout(timeoutMs) {
-            _state.first { state ->
-                (state.host.polarSolve.sequence >= sequence &&
-                    state.host.polarSolve.status in setOf("READY", "FAILED", "CANCELLED")) ||
-                    state.phase == RemoteClientPhase.ERROR ||
-                    state.phase == RemoteClientPhase.STOPPED
-            }
-        }
-        if (snapshot.phase == RemoteClientPhase.ERROR || snapshot.phase == RemoteClientPhase.STOPPED) {
-            error(snapshot.message ?: "Host 连接已断开")
+        val snapshot = awaitSolveState(grant, timeoutMs, sequence, { it.host.polarSolve.sequence }) { state ->
+            state.host.polarSolve.status in setOf("READY", "FAILED", "CANCELLED")
         }
         val telemetry = snapshot.host.polarSolve
-        if (telemetry.sequence < sequence) error("Host returned a stale polar solve")
         val result = PlateSolveResult(
             success = telemetry.status == "READY",
             message = telemetry.message ?: when (telemetry.status) {
@@ -1039,6 +1038,7 @@ class RemoteClientController(
                 modifiedMs = telemetry.previewModifiedMs
             )
             previewFile = downloadMutex(entry.id).withLock {
+                check(plateGrant() == grant && _state.value.host.polarSolve.sequence == sequence) { "Host polar solve was superseded" }
                 downloadFileLocked(current, entry, cacheTarget(entry), prune = true).getOrNull()
             }
         }
@@ -1055,6 +1055,7 @@ class RemoteClientController(
                 } else parsed
             }
         } else null
+        check(plateGrant() == grant && _state.value.host.polarSolve.sequence == sequence) { "Host polar solve was superseded" }
         return RemotePolarSolveOutcome(
             result = if (wcs == null) result else result.copy(imageWcs = wcs),
             capturedAtUtcMs = telemetry.capturedAtUtcMs ?: System.currentTimeMillis(),
@@ -1070,6 +1071,7 @@ class RemoteClientController(
         searchRadiusDeg: Double = 30.0,
         blindFallback: Boolean = false
     ): RemotePlateSolveOutcome {
+        val grant = plateGrant()
         val response = executeJsonAndWait(RemoteCommand.PlateSolveHostFile(
             fileId = fileId,
             focalLengthMm = focalLengthMm?.toFloat(),
@@ -1078,7 +1080,7 @@ class RemoteClientController(
             searchRadiusDeg = searchRadiusDeg,
             blindFallback = blindFallback
         ))
-        return awaitPlateSolveOutcome(response, PLATE_SOLVE_TIMEOUT_MS)
+        return awaitPlateSolveOutcome(grant, response, PLATE_SOLVE_TIMEOUT_MS)
     }
 
     suspend fun captureAndSolveRemoteCurrentFrame(
@@ -1092,6 +1094,7 @@ class RemoteClientController(
         preferFullFrame: Boolean = true,
         restoreQhySettings: Boolean = true
     ): RemotePlateSolveOutcome {
+        val grant = plateGrant()
         val response = executeJsonAndWait(RemoteCommand.CaptureAndSolveCurrentFrame(
             exposureUs = exposureUs,
             gain = gain,
@@ -1106,28 +1109,115 @@ class RemoteClientController(
         val exposureMs = (exposureUs ?: _state.value.camera.exposureUs.takeIf { it > 0f } ?: 0f) / 1_000f
         val timeoutMs = (exposureMs.toLong().coerceIn(0L, 3_600_000L) + 180_000L)
             .coerceIn(180_000L, 3_840_000L)
-        return awaitPlateSolveOutcome(response, timeoutMs)
+        return awaitPlateSolveOutcome(grant, response, timeoutMs)
     }
 
-    private suspend fun awaitPlateSolveOutcome(
-        response: JSONObject,
-        timeoutMs: Long
-    ): RemotePlateSolveOutcome {
-        val sequence = response.optJSONObject("result")?.optLong("sequence", 0L) ?: 0L
-        if (sequence <= 0L) error("Host returned no plate-solve sequence")
+    private fun requireCurrentPointingCommand(current: RemoteClientHttpSession, command: RemoteCommand) {
+        if (command is RemoteCommand.StartPrecisionGoto && command.settings != null) {
+            check(session === current && RemoteCapability.MAIN_CENTER_SETTINGS.wireName in _state.value.capabilities) {
+                "Host cannot accept precision GOTO settings"
+            }
+        }
+        val revision = when (command) {
+            is RemoteCommand.StartAuxiliaryCenter -> command.revision
+            is RemoteCommand.SolveAuxiliary -> command.revision
+            is RemoteCommand.PushAuxiliary -> command.revision
+            else -> return
+        }
+        check(session === current && auxiliaryAccess()?.revision == revision) { "Pointing setup changed" }
+    }
+
+    private fun auxiliaryAccess() = _state.value.run {
+        mount.auxiliary.takeIf {
+            phase == RemoteClientPhase.CONNECTED && isController && role == RemoteSessionRole.CONTROL &&
+                AUXILIARY_POINTING in capabilities
+        }
+    }
+
+    fun auxiliaryCenterOffer(secondaryOnly: Boolean): AuxiliaryCenterOffer? {
+        val current = auxiliaryAccess() ?: return null
+        val offer = (if (secondaryOnly) current.secondary else current.primary) ?: return null
+        return AuxiliaryCenterOffer(current.camera, offer.eyepiece, offer.fieldDiameterDeg, offer.handoff,
+            offer.temporaryExposureUs, offer.issue, offer.residualArcmin, secondaryOnly = secondaryOnly,
+            remoteRevision = current.revision)
+    }
+
+    fun startAuxiliaryCenter(
+        offer: AuxiliaryCenterOffer, name: String, raHours: Double, decDeg: Double, frame: String,
+        toleranceArcmin: Double?, solarBody: PushSolarBody?
+    ): Boolean {
+        val revision = offer.remoteRevision ?: return false
+        if (offer.problem != null || offer != auxiliaryCenterOffer(offer.secondaryOnly) ||
+            (toleranceArcmin == null && !offer.eyepiece)) return false
+        submit(RemoteCommand.StartAuxiliaryCenter(revision, name, raHours, decDeg, frame,
+            solarBody, offer.secondaryOnly, toleranceArcmin, offer.handoff))
+        return true
+    }
+
+    fun auxiliarySolveCamera(): String? =
+        auxiliaryAccess()?.camera?.takeIf { "plate.solve" in _state.value.capabilities }
+
+    suspend fun solveAuxiliaryFrame(): RemotePlateSolveOutcome {
+        val current = checkNotNull(auxiliaryAccess())
+        val grant = plateGrant()
+        val response = executeJsonAndWait(RemoteCommand.SolveAuxiliary(current.revision))
+        return awaitPlateSolveOutcome(grant, response, PLATE_SOLVE_TIMEOUT_MS, current.camera)
+    }
+
+    suspend fun pushAuxiliary(
+        revision: String, raHours: Double, decDegrees: Double, frame: String, solarBody: PushSolarBody?, tracking: Boolean
+    ): Long {
+        check(auxiliaryAccess()?.revision == revision)
+        return executeJsonAndWait(RemoteCommand.PushAuxiliary(revision, raHours, decDegrees, frame, solarBody, tracking))
+            .getJSONObject("result").getLong("sequence").also { check(it > 0) }
+    }
+
+    private fun plateGrant(): Pair<RemoteClientHttpSession, Long> {
+        val state = _state.value
+        check(state.phase == RemoteClientPhase.CONNECTED && state.isController) { "Control required" }
+        return checkNotNull(session) to state.controlEpoch
+    }
+
+    private suspend fun awaitSolveState(
+        grant: Pair<RemoteClientHttpSession, Long>,
+        timeoutMs: Long,
+        sequence: Long,
+        sequenceOf: (RemoteClientState) -> Long,
+        finished: (RemoteClientState) -> Boolean
+    ): RemoteClientState {
+        val (expected, epoch) = grant
+        fun owns(state: RemoteClientState) = expected === session && state.controlEpoch == epoch &&
+            state.isController && state.phase == RemoteClientPhase.CONNECTED
         val snapshot = withTimeout(timeoutMs) {
             _state.first { state ->
-                (state.host.plateSolve.sequence >= sequence &&
-                    state.host.plateSolve.status in setOf("READY", "FAILED", "CANCELLED")) ||
-                    state.phase == RemoteClientPhase.ERROR ||
-                    state.phase == RemoteClientPhase.STOPPED
+                !owns(state) || sequenceOf(state) > sequence || (sequenceOf(state) == sequence && finished(state))
             }
         }
         if (snapshot.phase == RemoteClientPhase.ERROR || snapshot.phase == RemoteClientPhase.STOPPED) {
             error(snapshot.message ?: "Host 连接已断开")
         }
+        val latest = _state.value
+        check(owns(snapshot) && owns(latest) && sequenceOf(snapshot) == sequence && sequenceOf(latest) == sequence) {
+            "Host plate solve was superseded"
+        }
+        return snapshot
+    }
+
+    private suspend fun awaitPlateSolveOutcome(
+        grant: Pair<RemoteClientHttpSession, Long>,
+        response: JSONObject,
+        timeoutMs: Long,
+        auxiliaryCamera: String? = null
+    ): RemotePlateSolveOutcome {
+        val sequence = response.optJSONObject("result")?.optLong("sequence", 0L) ?: 0L
+        if (sequence <= 0L) error("Host returned no plate-solve sequence")
+        val snapshot = awaitSolveState(grant, timeoutMs, sequence, { it.host.plateSolve.sequence }) { state ->
+            state.host.plateSolve.status in setOf("READY", "FAILED", "CANCELLED")
+        }
         val telemetry = snapshot.host.plateSolve
-        if (telemetry.sequence < sequence) error("Host returned a stale plate-solve result")
+        check(telemetry.auxiliaryCamera == auxiliaryCamera && telemetry.pushSample == null) {
+            "Host plate solve was superseded"
+        }
         val result = PlateSolveResult(
             success = telemetry.status == "READY",
             message = telemetry.message ?: when (telemetry.status) {
@@ -1171,6 +1261,7 @@ class RemoteClientController(
         }
         return RemotePlateSolveOutcome(
             result = if (wcs == null) result else result.copy(imageWcs = wcs),
+            remoteEstimate = telemetry.primaryEstimate.takeIf { auxiliaryCamera != null },
             hints = hints
         )
     }
@@ -1688,6 +1779,9 @@ class RemoteClientController(
         is RemoteCommand.MoveMountRaBy -> "mount.ra.move"
         RemoteCommand.StopMountRaMove -> "mount.ra.stop"
         RemoteCommand.EnsureMountTracking -> "mount.tracking.ensure"
+        is RemoteCommand.StartAuxiliaryCenter -> "mount.auxiliaryCenter.start"
+        is RemoteCommand.SolveAuxiliary -> "pointing.auxiliary.solve"
+        is RemoteCommand.PushAuxiliary -> "pointing.auxiliary.push"
         is RemoteCommand.StartPrecisionGoto -> "mount.precisionGoto.start"
         is RemoteCommand.CaptureTempFitsForPlateSolve -> "camera.solveFits.capture"
         is RemoteCommand.CancelPolar, is RemoteCommand.PolarWorkflow -> "polar.workflow"
@@ -2129,8 +2223,10 @@ internal class RemoteClientHttpSession private constructor(
         val envelope = RemoteCommandCodec.encode(command)
             .put("commandId", "android-" + UUID.randomUUID().toString())
             .toString()
+        val grant = controlCredential
         var lastFailure: IOException? = null
         repeat(2) { attempt ->
+            check(grant == controlCredential) { "control authority changed" }
             try {
                 val connection = URL(baseUrl, "api/v1/command").openConnection() as HttpURLConnection
                 connection.requestMethod = "POST"
@@ -2142,7 +2238,7 @@ internal class RemoteClientHttpSession private constructor(
                 connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
                 connection.setRequestProperty("Cookie", cookie)
                 connection.setRequestProperty("Connection", "close")
-                connection.addControlHeaders()
+                connection.addControlHeaders(grant)
                 val body = envelope.toByteArray(Charsets.UTF_8)
                 connection.setFixedLengthStreamingMode(body.size)
                 return try {
@@ -2293,7 +2389,7 @@ internal class RemoteClientHttpSession private constructor(
             }
         }
 
-        private fun parseState(body: String): RemoteClientSnapshot {
+        internal fun parseState(body: String): RemoteClientSnapshot {
             val root = runCatching { JSONObject(body) }
                 .getOrElse { throw RemoteClientHttpException(200, "Host returned invalid JSON", false) }
             if (!root.optBoolean("ok", true)) {
@@ -2325,6 +2421,8 @@ internal class RemoteClientHttpSession private constructor(
             val solveCapture = root.optJSONObject("solveCapture")
 
             val capabilities = protocol?.optJSONArray("capabilities").strings().toSet()
+            val privateAccess = role == RemoteSessionRole.CONTROL && control?.optBoolean("isController") == true
+            val auxiliaryAccess = privateAccess && AUXILIARY_POINTING in capabilities
 
             val gainObject = camera?.optJSONObject("gainCapability")
             val gain = gainObject?.let { g ->
@@ -2398,6 +2496,11 @@ internal class RemoteClientHttpSession private constructor(
                 )
             }
 
+            // Absent means pre-policy Host. An explicit null or unknown policy
+            // locks only the sequence editor, never the telemetry/STOP channel.
+            val centerPolicy = if (sequence?.has("centerPolicy") == true) {
+                (sequence.opt("centerPolicy") as? String)?.let(com.indigo.mobileobservatory.sequence.SequenceCenterPolicy::parse)
+            } else com.indigo.mobileobservatory.sequence.SequenceCenterPolicy.LEGACY
             val sequenceRows = sequence?.optJSONArray("rows").objects().map { row ->
                 RemoteSequenceRowTelemetry(
                     exposureSeconds = row.optDouble("exposureSeconds", 0.0),
@@ -2484,7 +2587,10 @@ internal class RemoteClientHttpSession private constructor(
                     virtualDecBacklashMs = host?.optInt("virtualDecBacklashMs", 1800) ?: 1800,
                     solarScan = parseSolarScan(host?.optJSONObject("solarScan")),
                     polarSolve = parsePolarSolve(host?.optJSONObject("polarSolve")),
-                    plateSolve = parsePlateSolve(host?.optJSONObject("plateSolve"))
+                    plateSolve = parsePlateSolve(host?.optJSONObject("plateSolve")?.takeIf {
+                        privateAccess && (auxiliaryAccess ||
+                            (!it.has("auxiliaryCamera") && !it.has("primaryEstimate") && !it.has("pushSample")))
+                    })
                 ),
                 camera = RemoteCameraTelemetry(
                     state = camera?.optString("state")?.takeIf(String::isNotBlank),
@@ -2607,6 +2713,11 @@ internal class RemoteClientHttpSession private constructor(
                             label = device.optString("label").takeIf(String::isNotBlank) ?: address
                         )
                     },
+                    auxiliary = if (auxiliaryAccess) mount?.optJSONObject("auxiliary")?.let {
+                        parseAuxiliaryPointing(it.toString())
+                    } else null,
+                    auxiliaryProgress = if (auxiliaryAccess) mount?.optJSONObject("precisionGoto")
+                        ?.optJSONObject("auxiliary")?.let { parseAuxiliaryProgress(it.toString()) } else null,
                     precisionGoto = parsePrecisionGoto(mount?.optJSONObject("precisionGoto")),
                     capabilities = mountCaps,
                     canSolarSweep = mount?.optBoolean("canSolarSweep", false) ?: false
@@ -2676,8 +2787,8 @@ internal class RemoteClientHttpSession private constructor(
                     framesDone = sequence?.optInt("framesDone", 0) ?: 0,
                     plannedFrames = sequence?.optIntOrNull("plannedFrames"),
                     mode = sequence?.optString("mode")?.takeIf(String::isNotBlank),
-                    revision = sequence?.optIntOrNull("revision")?.takeIf { it > 0 },
-                    locked = sequence?.optBoolean("locked", false) ?: false,
+                    revision = sequence?.optIntOrNull("revision")?.takeIf { it > 0 && centerPolicy != null },
+                    locked = centerPolicy == null || sequence?.optBoolean("locked", false) == true,
                     requiresSkip = sequence?.optBoolean("requiresSkip", false) ?: false,
                     title = sequence?.optString("title")?.takeIf(String::isNotBlank),
                     planTitle = sequence?.optString("planTitle")?.takeIf(String::isNotBlank),
@@ -2691,6 +2802,7 @@ internal class RemoteClientHttpSession private constructor(
                     coolToC = sequence?.optDoubleOrNull("coolToC"),
                     slewBefore = sequence?.optBoolean("slewBefore", false) ?: false,
                     centerBefore = sequence?.optBoolean("centerBefore", false) ?: false,
+                    centerPolicy = centerPolicy,
                     guideBefore = sequence?.optBoolean("guideBefore", false) ?: false,
                     autofocusBefore = sequence?.optBoolean("autofocusBefore", false) ?: false,
                     rotateBefore = sequence?.optBoolean("rotateBefore", false) ?: false,
@@ -3073,7 +3185,8 @@ private fun parsePlateSolve(obj: JSONObject?): RemotePlateSolveTelemetry {
             }
         }
     }.orEmpty()
-    val hints = obj.optJSONObject("hints")?.let { value ->
+    val auxiliaryCamera = obj.optStringOrNull("auxiliaryCamera")
+    val hints = obj.optJSONObject(if (auxiliaryCamera == null) "hints" else "auxiliaryHints")?.let { value ->
         RemoteSolveHintsTelemetry(
             width = value.optInt("width", 0).coerceAtLeast(0),
             height = value.optInt("height", 0).coerceAtLeast(0),
@@ -3086,6 +3199,9 @@ private fun parsePlateSolve(obj: JSONObject?): RemotePlateSolveTelemetry {
         )
     } ?: RemoteSolveHintsTelemetry()
     return RemotePlateSolveTelemetry(
+        auxiliaryCamera = auxiliaryCamera,
+        primaryEstimate = obj.optJSONObject("primaryEstimate")?.let { parsePrimaryEstimate(it.toString()) },
+        pushSample = obj.optJSONObject("pushSample")?.let { parseAuxiliaryPush(it.toString()) },
         sequence = obj.optLong("sequence", 0L).coerceAtLeast(0L),
         status = obj.optString("status").takeIf(String::isNotBlank)?.uppercase() ?: "IDLE",
         message = obj.optStringOrNull("message")?.takeIf(String::isNotBlank),

@@ -1,6 +1,12 @@
 package com.indigo.mobileobservatory.remote
 
 import com.indigo.mobileobservatory.sequence.NinaNode
+import com.indigo.mobileobservatory.sequence.SequenceCenterPath
+import com.indigo.mobileobservatory.sequence.SequenceCenterPolicy
+import com.indigo.mobileobservatory.sequence.toNinaSequence
+import com.indigo.mobileobservatory.sequence.toJson
+import com.indigo.mobileobservatory.sequence.setCenterPolicy
+import com.indigo.mobileobservatory.ui.viewmodel.remoteSequenceConfigureCommand
 import com.indigo.mobileobservatory.sequence.NinaValue
 import com.indigo.mobileobservatory.sequence.SequenceEditorMode
 import com.indigo.mobileobservatory.sequence.SequenceHardware
@@ -27,6 +33,87 @@ import org.junit.rules.TemporaryFolder
 class RemoteSequenceRevisionTest {
     @get:Rule val temporary = TemporaryFolder()
     private val draft = SimpleSequenceDraft("M42", 5.59, -5.4, listOf(SimpleExposureRow(null, 30.0, 12, 3, 20)))
+
+    @Test fun oldClientsAndHostsCannotDowngradeAnExplicitCenterRequest() {
+        val policy = SequenceCenterPolicy(SequenceCenterPath.AUX_ONLY, 3, true)
+        val plan = draft.copy(centerBefore = true, centerPolicy = policy, rows = emptyList())
+        val versions = RemoteSequenceRevision()
+        val review = versions.current(plan, SequenceEditorMode.Simple, 0, null)
+        fun checkCommand(command: RemoteCommand) = validateRemoteSequenceCommand(
+            command, review, SequenceEditorMode.Simple, false, false, false, false
+        )
+        val cmd = remoteSequenceConfigureCommand(plan, review.revision)
+        assertTrue(cmd.rows.isEmpty())
+        val encoded = RemoteCommandCodec.encode(cmd)
+        assertEquals("sequence.configure.center", encoded.getString("type"))
+        assertTrue(runCatching { RemoteCommandCodec.parse(encoded.put("type", "sequence.configure").toString()) }.isFailure)
+        val missing = RemoteCommandCodec.encode(cmd).apply { remove("centerPolicy") }
+        assertTrue(runCatching { RemoteCommandCodec.parse(missing.toString()) }.isFailure)
+        assertEquals(cmd, RemoteCommandCodec.parse(RemoteCommandCodec.encode(cmd).toString()))
+        val invalid = RemoteCommandCodec.encode(cmd).put("centerPolicy", "v1/PRIMARY/1/HANDOFF")
+        assertTrue(runCatching { RemoteCommandCodec.parse(invalid.toString()) }.isFailure)
+        assertTrue(runCatching { checkCommand(cmd.copy(centerPolicy = null)) }.isFailure)
+        checkCommand(cmd)
+        val start = RemoteCommand.StartSequence(expectedRevision = review.revision)
+        assertTrue(runCatching { checkCommand(start) }.isFailure)
+        val confirmed = start.copy(centerPolicyReviewed = true)
+        checkCommand(RemoteCommandCodec.parse(RemoteCommandCodec.encode(confirmed).toString()))
+        val root = plan.toNinaSequence()
+        val advanced = versions.current(plan, SequenceEditorMode.Advanced, 0, root)
+        assertTrue(advanced.requiresCenterReview)
+        assertTrue(advanced.zh.contains(policy.summary(true)))
+        for (command in listOf(cmd, RemoteCommand.SetSequenceDocument(root.toJson(), review.revision),
+            RemoteCommand.SaveSequenceTemplate("sequence", "M42", root.toJson(), review.revision))) {
+            assertTrue(runCatching { command.requireSequenceSupport(emptySet()) }.isFailure)
+            command.requireSequenceSupport(setOf(SequenceCenterPolicy.CAPABILITY))
+        }
+    }
+
+    @Test fun advancedEditsMustAcknowledgeExistingPolicyAndMosaicsKeepEveryStep() {
+        val policy = SequenceCenterPolicy(SequenceCenterPath.AUX_ONLY, 3, true)
+        val root = draft.toNinaSequence()
+        root.fields["Items"] = NinaValue.Collection("", null, List(64) { index ->
+            val center = NinaNode("Center", "step-$index")
+            center.setCenterPolicy(policy)
+            center.fields["Name"] = NinaValue.Text("panel-$index")
+            NinaValue.Obj(center)
+        })
+        val plan = RemoteSequenceRevision().current(draft, SequenceEditorMode.Advanced, 1, root)
+        assertTrue(plan.requiresCenterReview && plan.complete)
+        assertTrue(plan.zh.contains("panel-63") && plan.en.contains("panel-63"))
+        fun validate(command: RemoteCommand) = validateRemoteSequenceCommand(
+            RemoteCommandCodec.parse(RemoteCommandCodec.encode(command).toString()),
+            plan, SequenceEditorMode.Advanced, false, false, false, false
+        )
+        val stripped = draft.toNinaSequence().toJson()
+        val set = RemoteCommand.SetSequenceDocument(stripped, plan.revision)
+        val save = RemoteCommand.SaveSequenceTemplate("sequence", "M42", stripped, plan.revision, apply = true)
+        for (legacy in listOf(set, save)) {
+            assertEquals("sequence_review_required", runCatching { validate(legacy) }.exceptionOrNull()?.message)
+        }
+        validate(set.copy(centerPolicyReviewed = true))
+        validate(save.copy(centerPolicyReviewed = true))
+        validate(save.copy(apply = false))
+        validate(RemoteCommand.StartSequence(expectedRevision = plan.revision, centerPolicyReviewed = true))
+    }
+
+    @Test fun collectionRunnerRequiresCompatibleHostAndExplicitReview() {
+        val policy = SequenceCenterPolicy(SequenceCenterPath.AUX_ONLY, 3, true)
+        val root = draft.toNinaSequence()
+        val trigger = NinaNode("CenterAfterDriftTrigger", "drift")
+        val center = NinaNode("Center", "center")
+        assertTrue(center.setCenterPolicy(policy))
+        trigger.fields["TriggerRunner"] = NinaValue.Collection("", null, listOf(NinaValue.Obj(center)))
+        root.fields["Triggers"] = NinaValue.Collection("", null, listOf(NinaValue.Obj(trigger)))
+        val versions = RemoteSequenceRevision()
+        val plan = versions.current(draft, SequenceEditorMode.Advanced, 1, root)
+        assertTrue(plan.complete && plan.requiresCenterReview)
+        assertTrue(plan.en.contains(policy.summary(false)))
+        val upload = RemoteCommand.SetSequenceDocument(root.toJson(), plan.revision)
+        assertTrue(runCatching { upload.requireSequenceSupport(emptySet()) }.isFailure)
+        trigger.fields[SequenceCenterPolicy.FIELD] = NinaValue.Text(policy.wire)
+        assertFalse(versions.current(draft, SequenceEditorMode.Advanced, 2, root).complete)
+    }
 
     @Test fun pollsShareRevisionAndEveryActualEditInvalidatesConfirmation() {
         val versions = RemoteSequenceRevision()
@@ -166,6 +253,56 @@ class RemoteSequenceRevisionTest {
         validateRemoteSequenceCommand(RemoteCommand.LoadSequenceTemplate("sequence", "M42", applyRevision = 5), review, SequenceEditorMode.Advanced, false, false, false, false)
     }
 
+    @Test fun takeoverDuringSessionScanBlocksEvenCommandsWithoutRevision() = runBlocking {
+        // Change ownership from the actual directory scan, without racing a timer.
+        val sessions = object : File(temporary.newFolder().absolutePath) {
+            var onScan: (() -> Unit)? = null
+            override fun listFiles(): Array<File>? {
+                val action = onScan
+                onScan = null
+                action?.invoke()
+                return super.listFiles()
+            }
+        }
+        val runtime = SequenceRuntime(temporary.newFolder(), sessions, this, VirtualSequenceHardware())
+        val revisions = RemoteSequenceRevision()
+        val revision = revisions.current(runtime).revision
+        val authority = RemoteControlAuthority()
+        val role = RemoteSessionRole.CONTROL
+        for (command in listOf(
+            RemoteCommand.ConfigureSequence("M31", 0.71, 41.27, 60.0, 100, 5, expectedRevision = revision),
+            RemoteCommand.StartSequence(expectedRevision = revision),
+            RemoteCommand.ResumeSequence, RemoteCommand.SkipSequence
+        )) {
+            val first = authority.claim("A", role, "first", takeover = true)
+            sessions.onScan = { authority.claim("B", role, "next", takeover = true) }
+            val error = runCatching {
+                validateRemoteSequenceRuntimeCommand(command, runtime, revisions,
+                    checkControl = { authority.isActive("A", first.credential) }, autofocusBusy = { false })
+            }.exceptionOrNull()
+            assertEquals("control authority changed", error?.message)
+        }
+        var busy = false
+        sessions.onScan = { busy = true }
+        val error = runCatching {
+            validateRemoteSequenceRuntimeCommand(RemoteCommand.StartSequence(expectedRevision = revision),
+                runtime, revisions, checkControl = { true }, autofocusBusy = { busy })
+        }.exceptionOrNull()
+        assertEquals("autofocus_busy", error?.message)
+    }
+
+    @Test fun revokedTemplateSaveCannotReplaceActiveDocumentAfterDiskWrite() = runBlocking {
+        val runtime = SequenceRuntime(temporary.newFolder(), temporary.newFolder(), this, VirtualSequenceHardware())
+        val saved = RemoteCommand.SaveSequenceTemplate("sequence", "M42", draft.toNinaSequence().toJson(), 1, apply = true)
+        val before = runtime.generation.value
+        val error = runCatching { runtime.saveRemoteTemplate(saved) { runtime.generation.value == before } }.exceptionOrNull()
+        assertEquals("control authority changed", error?.message)
+        assertNull(runtime.document.value)
+        assertEquals(SequenceEditorMode.Simple, runtime.mode.value)
+        assertEquals("M42", runtime.saveRemoteTemplate(saved) { true })
+        assertNotNull(runtime.document.value)
+    }
+
     @Test fun coldStartRecoverableInterruptedSessionBlocksConfigureAndStart() = runBlocking {
         val virtual = VirtualSequenceHardware()
         val issuedSecond = CompletableDeferred<Unit>()
@@ -211,7 +348,8 @@ class RemoteSequenceRevisionTest {
                 command = RemoteCommand.ConfigureSequence("M31", 0.71, 41.27, 60.0, 100, 5, expectedRevision = initialRevision),
                 runtime = coldStart,
                 revisions = revisions,
-                autofocusBusy = false
+                checkControl = { true },
+                autofocusBusy = { false }
             )
         }.exceptionOrNull()
         assertEquals("sequence_interrupted", configureErr?.message)
@@ -223,7 +361,8 @@ class RemoteSequenceRevisionTest {
                 command = RemoteCommand.StartSequence(confirmRestart = true, expectedRevision = recoveredRevision),
                 runtime = coldStart,
                 revisions = revisions,
-                autofocusBusy = false
+                checkControl = { true },
+                autofocusBusy = { false }
             )
         }.exceptionOrNull()
         assertEquals("sequence_interrupted", startErr?.message)
@@ -235,7 +374,8 @@ class RemoteSequenceRevisionTest {
             command = RemoteCommand.ConfigureSequence("M31", 0.71, 41.27, 60.0, 100, 5, expectedRevision = clearedRevision),
             runtime = coldStart,
             revisions = revisions,
-            autofocusBusy = false
+            checkControl = { true },
+            autofocusBusy = { false }
         )
     }
 
@@ -253,7 +393,8 @@ class RemoteSequenceRevisionTest {
                 command = RemoteCommand.StartSequence(expectedRevision = initialRevision),
                 runtime = coldStart,
                 revisions = revisions,
-                autofocusBusy = false
+                checkControl = { true },
+                autofocusBusy = { false }
             )
         }.exceptionOrNull()
         assertEquals("sequence_interrupted", error?.message)

@@ -38,6 +38,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -116,81 +117,83 @@ private fun androidx.compose.foundation.layout.ColumnScope.SharedPlateSolveConte
                     modifier = Modifier.fillMaxWidth().padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    SharedSolveMountHint(
-                        coordinates = state.mountCoordinates,
-                        useMountHint = state.useMountHint,
-                        editable = state.mountHintEditable,
-                        onMountHintChange = actions.onMountHintChange
-                    )
-                    SolveOpticsFields(
-                        focalLengthText = state.optics.focalLengthText,
-                        onFocalLengthChange = state.optics.onFocalLengthChange,
-                        selectedSensorId = state.optics.selectedSensorId,
-                        onSensorSelected = state.optics.onSensorSelected,
-                        pixelSizeText = state.optics.pixelSizeText,
-                        onPixelSizeChange = state.optics.onPixelSizeChange,
-                        sensors = state.optics.sensors,
-                        computedFovHeightDeg = state.optics.computedFovHeightDeg,
-                        enabled = state.optics.enabled,
-                        automaticSensor = state.optics.automaticSensor
-                    )
-                    if (state.searchRadiusText != null || state.showBlindFallback) {
-                        val radiusInvalid = state.searchRadiusText != null &&
-                            parsePlateSolveSearchRadiusDeg(state.searchRadiusText) == null
-                        var optionsExpanded by rememberSaveable { mutableStateOf(false) }
-                        val expanded = optionsExpanded || radiusInvalid
-                        val radiusSummary = state.searchRadiusText?.trim()?.takeIf(String::isNotBlank)?.let { "${it}°" }
-                        val blindSummary = if (state.showBlindFallback && state.blindFallback) {
-                            stringResource(Res.string.observatory_solve_blind)
-                        } else null
-                        val summary = listOfNotNull(radiusSummary, blindSummary).joinToString(" · ")
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { optionsExpanded = !expanded }
-                                .padding(vertical = 4.dp)
-                                .testTag("plate-solve-options-toggle"),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    stringResource(Res.string.plate_solve_options),
-                                    style = MaterialTheme.typography.titleSmall
-                                )
-                                if (summary.isNotBlank()) {
+                    if (!state.source.auxiliarySelected) {
+                        SharedSolveMountHint(
+                            coordinates = state.mountCoordinates,
+                            useMountHint = state.useMountHint,
+                            editable = state.mountHintEditable,
+                            onMountHintChange = actions.onMountHintChange
+                        )
+                        SolveOpticsFields(
+                            focalLengthText = state.optics.focalLengthText,
+                            onFocalLengthChange = state.optics.onFocalLengthChange,
+                            selectedSensorId = state.optics.selectedSensorId,
+                            onSensorSelected = state.optics.onSensorSelected,
+                            pixelSizeText = state.optics.pixelSizeText,
+                            onPixelSizeChange = state.optics.onPixelSizeChange,
+                            sensors = state.optics.sensors,
+                            computedFovHeightDeg = state.optics.computedFovHeightDeg,
+                            enabled = state.optics.enabled,
+                            automaticSensor = state.optics.automaticSensor
+                        )
+                        if (state.searchRadiusText != null || state.showBlindFallback) {
+                            val radiusInvalid = state.searchRadiusText != null &&
+                                parsePlateSolveSearchRadiusDeg(state.searchRadiusText) == null
+                            var optionsExpanded by rememberSaveable { mutableStateOf(false) }
+                            val expanded = optionsExpanded || radiusInvalid
+                            val radiusSummary = state.searchRadiusText?.trim()?.takeIf(String::isNotBlank)?.let { "${it}°" }
+                            val blindSummary = if (state.showBlindFallback && state.blindFallback) {
+                                stringResource(Res.string.observatory_solve_blind)
+                            } else null
+                            val summary = listOfNotNull(radiusSummary, blindSummary).joinToString(" · ")
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { optionsExpanded = !expanded }
+                                    .padding(vertical = 4.dp)
+                                    .testTag("plate-solve-options-toggle"),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(Modifier.weight(1f)) {
                                     Text(
-                                        summary,
-                                        fontSize = 12.sp,
-                                        color = MaterialTheme.colorScheme.outline
+                                        stringResource(Res.string.plate_solve_options),
+                                        style = MaterialTheme.typography.titleSmall
+                                    )
+                                    if (summary.isNotBlank()) {
+                                        Text(
+                                            summary,
+                                            fontSize = 12.sp,
+                                            color = MaterialTheme.colorScheme.outline
+                                        )
+                                    }
+                                }
+                                Icon(
+                                    if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                    contentDescription = null
+                                )
+                            }
+                            if (expanded) {
+                                if (state.searchRadiusText != null) {
+                                    OutlinedTextField(
+                                        value = state.searchRadiusText,
+                                        onValueChange = actions.onSearchRadiusChange,
+                                        label = { Text(stringResource(Res.string.observatory_solve_radius)) },
+                                        singleLine = true,
+                                        isError = radiusInvalid,
+                                        enabled = state.mountHintEditable,
+                                        modifier = Modifier.fillMaxWidth().testTag("plate-solve-search-radius")
                                     )
                                 }
-                            }
-                            Icon(
-                                if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                                contentDescription = null
-                            )
-                        }
-                        if (expanded) {
-                            if (state.searchRadiusText != null) {
-                                OutlinedTextField(
-                                    value = state.searchRadiusText,
-                                    onValueChange = actions.onSearchRadiusChange,
-                                    label = { Text(stringResource(Res.string.observatory_solve_radius)) },
-                                    singleLine = true,
-                                    isError = radiusInvalid,
-                                    enabled = state.mountHintEditable,
-                                    modifier = Modifier.fillMaxWidth().testTag("plate-solve-search-radius")
-                                )
-                            }
-                            if (state.showBlindFallback) {
-                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                                    Text(stringResource(Res.string.observatory_solve_blind), Modifier.weight(1f))
-                                    Switch(
-                                        checked = state.blindFallback,
-                                        onCheckedChange = actions.onBlindFallbackChange,
-                                        enabled = state.mountHintEditable,
-                                        modifier = Modifier.testTag("plate-solve-blind-fallback")
-                                    )
+                                if (state.showBlindFallback) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                                        Text(stringResource(Res.string.observatory_solve_blind), Modifier.weight(1f))
+                                        Switch(
+                                            checked = state.blindFallback,
+                                            onCheckedChange = actions.onBlindFallbackChange,
+                                            enabled = state.mountHintEditable,
+                                            modifier = Modifier.testTag("plate-solve-blind-fallback")
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -272,9 +275,9 @@ internal fun SharedPlateSolveSourceCard(source: PlateSolveSourceUi) {
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                if (source.supportsCurrentFrame) {
+                if (source.supportsCurrentFrame && (source.currentFrameAvailable || source.auxiliaryCamera == null)) {
                     FilterChip(
-                        selected = source.mode == PlateSolveSourceMode.CURRENT_FRAME,
+                        selected = source.mode == PlateSolveSourceMode.CURRENT_FRAME && !source.auxiliarySelected,
                         onClick = source.onChooseCurrentFrame,
                         enabled = source.enabled && source.currentFrameAvailable,
                         leadingIcon = {
@@ -283,12 +286,23 @@ internal fun SharedPlateSolveSourceCard(source: PlateSolveSourceUi) {
                         label = {
                             Text(
                                 stringResource(
-                                    if (source.hostBacked) Res.string.remote_plate_solve_current_host
+                                    if (source.auxiliaryCamera != null) Res.string.aux_center_main
+                                    else if (source.hostBacked) Res.string.remote_plate_solve_current_host
                                     else Res.string.plate_source_current_frame
                                 )
                             )
                         },
                         modifier = Modifier.testTag("plate-source-current-frame"),
+                        shape = MaterialTheme.shapes.small
+                    )
+                }
+                if (source.onChooseAuxiliary != null && (source.auxiliaryCamera != null || source.auxiliarySelected)) {
+                    FilterChip(
+                        selected = source.auxiliarySelected,
+                        onClick = source.onChooseAuxiliary,
+                        enabled = source.enabled && source.auxiliaryCamera != null,
+                        label = { Text(stringResource(Res.string.aux_center_guide)) },
+                        modifier = Modifier.testTag("plate-source-auxiliary"),
                         shape = MaterialTheme.shapes.small
                     )
                 }
@@ -321,7 +335,7 @@ internal fun SharedPlateSolveSourceCard(source: PlateSolveSourceUi) {
             }
             val selectedText = when (source.mode) {
                 PlateSolveSourceMode.CURRENT_FRAME -> {
-                    val cameraName = source.currentFrameLabel?.takeIf(String::isNotBlank)
+                    val cameraName = if (source.auxiliarySelected) source.auxiliaryCamera else source.currentFrameLabel?.takeIf(String::isNotBlank)
                     when {
                         cameraName != null -> stringResource(Res.string.plate_source_current_frame_camera, cameraName)
                         source.hostBacked -> stringResource(Res.string.remote_plate_solve_current_host)
@@ -337,14 +351,16 @@ internal fun SharedPlateSolveSourceCard(source: PlateSolveSourceUi) {
                 fontSize = 12.sp,
                 modifier = Modifier.testTag("plate-selected-image")
             )
-            if (source.mode == PlateSolveSourceMode.CURRENT_FRAME && !source.currentFrameAvailable) {
+            val unavailable = if (source.auxiliarySelected) source.auxiliaryCamera == null else !source.currentFrameAvailable
+            if (source.mode == PlateSolveSourceMode.CURRENT_FRAME && unavailable) {
                 Text(
                     stringResource(Res.string.plate_source_current_frame_unavailable),
                     color = MaterialTheme.colorScheme.outline,
                     fontSize = 12.sp
                 )
             }
-            source.hintText?.takeIf(String::isNotBlank)?.let {
+            if (source.auxiliarySelected) Text(stringResource(Res.string.finder_settings), style = MaterialTheme.typography.bodySmall)
+            else source.hintText?.takeIf(String::isNotBlank)?.let {
                 Text(it, color = MaterialTheme.colorScheme.outline, fontSize = 12.sp)
             }
             if (source.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -556,6 +572,18 @@ internal fun SharedSolveResultCard(
                     stringResource(Res.string.elapsed_seconds, elapsedSecondsText),
                     fontSize = 12.sp
                 )
+            }
+        }
+        if (result.auxiliary) {
+            Text(stringResource(Res.string.finder_frame_label), style = MaterialTheme.typography.titleSmall)
+            result.primaryEstimate?.let {
+                var expanded by remember(it) { mutableStateOf(false) }
+                TextButton(onClick = { expanded = !expanded }, modifier = Modifier.testTag("plate-primary-estimate")) {
+                    Text(stringResource(Res.string.finder_estimate, formatDecimal(it.uncertaintyDeg * 60.0, 2)))
+                    Text(if (expanded) " ▴" else " ▾")
+                }
+                if (expanded) Text(stringResource(Res.string.finder_estimate_coords, formatDecimal(it.raDeg, 4),
+                    formatDecimal(it.decDeg, 4)), style = MaterialTheme.typography.bodySmall)
             }
         }
         result.lines.forEach { line ->

@@ -61,8 +61,8 @@ object HandEyeCalibrationJson {
         require(v.length() == 3)
         return SkyVector(v.getDouble(0), v.getDouble(1), v.getDouble(2))
     }
-    private fun pose(v: SkyPose) = JSONArray(listOf(vector(v.right), vector(v.up), vector(v.forward)))
-    private fun pose(v: JSONArray): SkyPose {
+    internal fun pose(v: SkyPose) = JSONArray(listOf(vector(v.right), vector(v.up), vector(v.forward)))
+    internal fun pose(v: JSONArray): SkyPose {
         require(v.length() == 3)
         return SkyPose(vector(v.getJSONArray(0)), vector(v.getJSONArray(1)), vector(v.getJSONArray(2)))
     }

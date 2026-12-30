@@ -1,6 +1,7 @@
 package com.indigo.mobileobservatory.pointing
 
 import com.indigo.mobileobservatory.astro.ObserverSite
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -148,6 +149,63 @@ class HandEyeCalibrationTest {
         }
         rejected { fit(inputs.dropLast(1) + last.copy(site = site.copy(latitudeDeg = 30.0))) }
         assertFalse(model.invalidated("Phone moved in its holder").appliesTo(last.observation))
+    }
+
+    private fun oldHandEyes() =
+        requireNotNull(javaClass.getResourceAsStream("/pointing/hand-eye-schema1-before-rust.json"))
+            .bufferedReader().use { JSONArray(it.readText()) }
+
+    @Test fun damagedRegistryEntryCannotEraseAnotherPhoneOrRestoreAnInvalidatedModel() {
+        val files = oldHandEyes()
+        val first = files.getJSONObject(0)
+        val other = files.getJSONObject(1)
+        fun registry(vararg records: JSONObject) = JSONObject().put("schema", 1)
+            .put("handEyes", JSONArray(records.toList()))
+        fun read(vararg records: JSONObject) = CalibrationJson.decodeHandEyes(registry(*records))
+        val bad = JSONObject(first.toString()).put("uncertaintyDeg", 0.0)
+        val removed = JSONObject(first.toString()).put("invalidReason", "reinstalled")
+        val missing = JSONObject(first.toString()).also { it.remove("invalidReason") }
+        assertTrue(CalibrationJson.decodeHandEyes(registry(other).put("schema", 2)).isEmpty())
+        assertTrue(CalibrationJson.decodeHandEyes(JSONObject().put("handEyes", files)).isEmpty())
+        assertTrue(CalibrationJson.decodeHandEyes(registry(other).put("handEyes",
+            JSONArray().put(other).put(100, JSONObject.NULL))).isEmpty())
+        assertEquals(2, read(first, other).size)
+        assertFalse(read(removed).single().valid)
+        val damagedEvidence = JSONObject(first.toString()).also {
+            it.getJSONArray("training").getJSONObject(0).getJSONObject("observation").remove("identity")
+        }
+        for (record in listOf(missing, bad, removed, damagedEvidence)) {
+            assertEquals(19L, read(first, record, other).single().version)
+        }
+        assertEquals(19L, read(bad, other).single().version)
+        assertEquals(19L, read(missing, other).single().version)
+    }
+
+    @Test fun kotlinSchemaOneFilesStillRefitWithoutSharingAcrossPhones() {
+        // Frozen JSON from 0f08e86b's Kotlin fitter and original TT table. Both
+        // 2026 sets predate the 2 s offset correction. Never generate them with the reader.
+        val files = oldHandEyes()
+        val mirrored = HandEyeCalibrationJson.decode(files.getJSONObject(0))
+        val normal = HandEyeCalibrationJson.decode(files.getJSONObject(1))
+        assertEquals(18L, mirrored.version)
+        assertEquals(19L, normal.version)
+        assertEquals(ImageParity.MIRRORED, mirrored.geometry.parity)
+        assertEquals(ImageParity.NORMAL, normal.geometry.parity)
+        assertEquals(mirrored.id, normal.id)
+        assertNotEquals(mirrored.source.deviceId, normal.source.deviceId)
+        for (model in listOf(mirrored, normal)) {
+            val restored = HandEyeCalibrationJson.decode(JSONObject(HandEyeCalibrationJson.encode(model).toString()))
+            assertEquals(model.version, restored.version)
+            assertEquals(model.trainingSamples, restored.trainingSamples)
+            assertEquals(model.validationSample, restored.validationSample)
+            val exposure = model.validationSample.observation
+            assertTrue(restored.appliesTo(exposure))
+            val other = if (model === mirrored) normal else mirrored
+            assertFalse(restored.appliesTo(exposure.copy(identity = model.source.copy(deviceId = other.source.deviceId))))
+            assertFalse(restored.appliesTo(exposure.copy(geometry = other.geometry)))
+        }
+        val mixed = files.getJSONObject(0).put("validation", files.getJSONObject(1).getJSONObject("validation"))
+        rejected { HandEyeCalibrationJson.decode(mixed) }
     }
 
     @Test fun persistenceRefitsOriginalEvidenceAndRejectsClaimedMatricesOrResiduals() {

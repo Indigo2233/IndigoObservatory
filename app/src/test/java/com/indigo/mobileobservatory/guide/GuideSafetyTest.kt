@@ -10,6 +10,21 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class GuideSafetyTest {
+    @Test fun refusedOrReplacedCalibrationDoesNotGrantSequenceCleanupOwnership() = runTest {
+        val runner = GuideTaskRunner(this, { _, _ -> fail() }, { fail() })
+        val first = checkNotNull(runner.launchedTask { assertTrue(runner.launch { awaitCancellation() }) })
+        assertNull(runner.launchedTask { assertFalse(runner.launch { fail() }) })
+        assertTrue(runner.ownsTask(first))
+        first.cancelAndJoin()
+        assertNull(runner.launchedTask { /* calibration preflight rejected */ })
+        val replacement = checkNotNull(runner.launchedTask { assertTrue(runner.launch { awaitCancellation() }) })
+        if (runner.ownsTask(first)) runner.cancel()
+        runCurrent()
+        assertTrue(replacement.isActive)
+        assertTrue(runner.ownsTask(replacement))
+        replacement.cancelAndJoin()
+    }
+
     @Test fun cancellingAnRaPulseStopsItAndPreventsTheQueuedDecPulse() = runTest {
         val actions = mutableListOf<String>()
         val runner = GuideTaskRunner(this, { direction, durationMs -> actions += "start-$direction"; assertTrue(durationMs in 1..5000) }, {
@@ -56,6 +71,35 @@ class GuideSafetyTest {
         buffer.startRun()
         buffer.delivered(1, 12, 2000, run)
         assertNull(buffer.processed(1, 12, stars, run)); assertNull(buffer.latest)
+    }
+
+    @Test fun relockNeedsANewSelectionAndThreeDistinctConsecutiveSettledMeasurements() {
+        val star = GuideStar(50f, 60f, 10f, 100f, 2f)
+        GuideModule().use { module ->
+            val relock = GuideRelock(module, 1000, true, 500, .2f, .2f)
+            var solved = 0
+            fun observe(sequence: Long, stars: List<GuideStar> = listOf(star), error: Float = 0f) =
+                relock.accept(GuideMeasurement(sequence, sequence * 500, stars)) { _, primary, _ ->
+                    solved++
+                    assertEquals(star, primary)
+                    GuideSolution(error, 0f, GuideCorrection(error, 0f, 0, 0, null, null))
+                }
+            assertNull(observe(2)) // Pre-slew boundary.
+            assertNull(observe(3, listOf(star.copy(saturated = true))))
+            assertNull(observe(4)) // Auto-select, never a lock by itself.
+            assertEquals(0, solved)
+            assertNull(observe(5))
+            assertNull(observe(5))
+            assertNull(observe(6))
+            assertEquals(2, solved)
+            assertNull(observe(7, emptyList()))
+            assertNull(observe(8))
+            assertNull(observe(9))
+            assertNull(observe(10, error = 3f))
+            assertNull(observe(11))
+            assertNull(observe(12))
+            assertEquals(star, observe(13))
+        }
     }
 
     @Test fun smallWellConditionedCalibrationRatesAreValid() {

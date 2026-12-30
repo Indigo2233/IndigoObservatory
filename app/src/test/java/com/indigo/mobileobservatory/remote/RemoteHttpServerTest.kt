@@ -423,6 +423,9 @@ class RemoteHttpServerTest {
             writeText("file-content")
         }
         val repository = RemoteFileRepository(captures, null)
+        val authority = RemoteControlAuthority()
+        val revokeOnOpen = java.util.concurrent.atomic.AtomicBoolean(false)
+        val failOnOpen = java.util.concurrent.atomic.AtomicBoolean(false)
         val host = object : RemoteHostPort, RemoteFilePort {
             override fun statusJson(context: RemoteRequestContext, clients: Int): String =
                 JSONObject()
@@ -444,6 +447,8 @@ class RemoteHttpServerTest {
             ): String = RemoteFileRepository.pageJson(repository.list(scope, offset, limit, query))
 
             override fun openRemoteFile(context: RemoteRequestContext, id: String): RemoteFileDownload? {
+                if (revokeOnOpen.get()) authority.revoke()
+                if (failOnOpen.get()) error("PRIVATE-DEVICE-ERROR")
                 val entry = repository.find(id) ?: return null
                 return RemoteFileDownload(entry.file, RemoteFileRepository.mimeType(entry.kind), entry.name)
             }
@@ -453,6 +458,7 @@ class RemoteHttpServerTest {
             RemoteCredentials("control-token", "view-token"),
             host,
             "<!doctype html><title>remote</title>",
+            controlAuthority = authority,
             renderPreview = { source, frame, authorized ->
                 check(authorized())
                 check(source.name == "shot.jpg")
@@ -559,6 +565,24 @@ class RemoteHttpServerTest {
                     headers = mapOf("X-Indigo-Control" to credential)
                 ).first
             )
+
+            failOnOpen.set(true)
+            val error = request("$base/api/v1/files/$id", cookie = controlCookie,
+                headers = mapOf("X-Indigo-Control" to credential))
+            assertEquals(500, error.first)
+            assertFalse(error.second.body.contains("PRIVATE-DEVICE-ERROR"))
+            failOnOpen.set(false)
+            val newTicket = request("$base/api/v1/files/$id/ticket", method = "POST",
+                cookie = controlCookie, body = "{}", headers = mapOf("X-Indigo-Control" to credential))
+            assertEquals(200, newTicket.first)
+            revokeOnOpen.set(true)
+            val denied = request(base + JSONObject(newTicket.second.body).getString("url"), cookie = controlCookie)
+            assertEquals(409, denied.first)
+            assertFalse(denied.second.body.contains("file-content"))
+            fun legacyClaim() = request("$base/api/v1/control", method = "POST", cookie = controlCookie,
+                body = """{"action":"claim"}""").first
+            assertEquals(200, legacyClaim())
+            assertEquals(409, legacyClaim())
         } finally {
             server.stop()
             root.deleteRecursively()
@@ -1354,6 +1378,7 @@ class RemoteHttpServerTest {
             assertFalse(viewerJson.getJSONObject("camera").has("serialNumber"))
             assertFalse(viewerJson.getJSONObject("camera").has("nativeReadoutModes"))
             assertFalse(viewerJson.getJSONObject("mount").has("site"))
+            assertFalse(viewerJson.getJSONObject("guide").has("status"))
             assertFalse(viewerJson.getJSONObject("guide").has("totalRmsPx"))
             assertFalse(viewerJson.getJSONObject("guide").has("stars"))
             assertFalse(viewerJson.getJSONObject("guide").has("filterParameters"))
@@ -1364,6 +1389,7 @@ class RemoteHttpServerTest {
             assertFalse(viewerJson.getJSONObject("sequence").has("templates"))
             assertFalse(viewerJson.getJSONObject("stack").has("target"))
             assertFalse(viewerJson.getJSONObject("capture").has("targetName"))
+            assertFalse(viewerJson.has("solveCapture"))
             assertEquals(0, viewerJson.getJSONObject("devices").length())
             val wheel = viewerJson.getJSONObject("accessories").getJSONObject("filterWheel")
             assertTrue(wheel.getBoolean("connected"))
@@ -1384,6 +1410,7 @@ class RemoteHttpServerTest {
             assertEquals("control", passiveJson.getString("role"))
             assertFalse(passiveJson.getJSONObject("control").getBoolean("isController"))
             assertFalse(passive.second.body.contains("SECRET"))
+            assertFalse(passiveJson.has("solveCapture"))
             assertFalse(passive.second.body.contains(passiveControlId))
             assertEquals(403, request("$base/api/v1/frame/guide.jpg", cookie = controlCookie).first)
 
@@ -1406,6 +1433,7 @@ class RemoteHttpServerTest {
             val activeJson = JSONObject(activeBody)
             assertTrue(activeJson.getJSONObject("control").getBoolean("isController"))
             assertEquals(13L, activeJson.getJSONObject("frames").getLong("guide"))
+            assertEquals("f-secret", activeJson.getJSONObject("solveCapture").getString("fileId"))
             val guide = request(
                 "$base/api/v1/frame/guide.jpg",
                 cookie = controlCookie,

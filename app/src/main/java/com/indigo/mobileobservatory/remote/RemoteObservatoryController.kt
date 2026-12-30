@@ -190,8 +190,7 @@ class RemoteObservatoryController internal constructor(
         val entry: RemoteFileRepository.Entry? = null
     )
     private val solveCaptureSequence = AtomicLong()
-    @Volatile private var solveCapture = SolveCaptureState()
-    private var solveCaptureJob: Job? = null
+    private val solveCaptures = RemotePlateSolveSlot<SolveCaptureState>(scope, "FITS capture already running")
     private data class PolarSolveState(
         val axis: JSONObject? = null,
         val point: Int = 0,
@@ -213,7 +212,11 @@ class RemoteObservatoryController internal constructor(
     @Volatile private var polarSolve = PolarSolveState()
     private var polarSolveJob: Job? = null
     private var polarOwner: Long? = null
+    private val auxiliaryProjection = RemoteAuxiliaryProjection(context, viewModel)
     private data class PlateSolveState(
+        val auxiliaryCamera: String? = null,
+        val primaryEstimate: JSONObject? = null,
+        val pushSample: JSONObject? = null,
         val framing: JSONObject? = null,
         val sequence: Long = 0L,
         val status: String = "IDLE",
@@ -223,8 +226,7 @@ class RemoteObservatoryController internal constructor(
         val wcsHeader: Map<String, String> = emptyMap()
     )
     private val plateSolveSequence = AtomicLong()
-    @Volatile private var plateSolve = PlateSolveState()
-    private var plateSolveJob: Job? = null
+    private val plateSolves = RemotePlateSolveSlot<PlateSolveState>(scope)
     private var startupFailure: String? = null
     private var closed = false
 
@@ -298,6 +300,8 @@ class RemoteObservatoryController internal constructor(
     internal fun onServiceStopRequested() {
         liveBroadcast.stop()
         polarSolveJob?.cancel()
+        plateSolves.release()
+        solveCaptures.release()
         releaseMountLease()
         releaseSolarManualLease()
         _state.update { it.copy(phase = RemoteHostPhase.STOPPING) }
@@ -306,16 +310,13 @@ class RemoteObservatoryController internal constructor(
     internal fun onServiceStopped() {
         releaseMountLease()
         releaseSolarManualLease()
-        solveCaptureJob?.cancel()
-        solveCaptureJob = null
-        solveCapture = SolveCaptureState()
+        solveCaptures.release()
         polarSolveJob?.cancel()
         polarSolveJob = null
         polarSolve = PolarSolveState()
         polarSamples.clear()
-        plateSolveJob?.cancel()
-        plateSolveJob = null
-        plateSolve = PlateSolveState()
+        plateSolves.release()
+        auxiliaryProjection.clear()
         frameJobs.toList().forEach(Job::cancel)
         frameJobs.clear()
         networkJob?.cancel()
@@ -594,6 +595,10 @@ class RemoteObservatoryController internal constructor(
             .put("solvedRaHours", precisionGoto.solvedRaHours ?: JSONObject.NULL)
             .put("solvedDecDeg", precisionGoto.solvedDecDeg ?: JSONObject.NULL)
             .put("message", precisionGoto.message))
+        if (role == RemoteSessionRole.CONTROL && context.control.isController) {
+            mountObject.put("auxiliary", auxiliaryProjection.state(context))
+            mountObject.getJSONObject("precisionGoto").put("auxiliary", precisionGoto.auxiliaryProjection())
+        }
         viewModel.mountCoordinates.value?.let {
             mountObject.put("raHours", it.raHours).put("decDegrees", it.decDeg)
         }
@@ -941,6 +946,7 @@ class RemoteObservatoryController internal constructor(
             .put("coolToC", draft.coolToC ?: JSONObject.NULL)
             .put("slewBefore", draft.slewBefore)
             .put("centerBefore", draft.centerBefore)
+            .putOpt("centerPolicy", review?.let { draft.centerPolicy.wire })
             .put("guideBefore", draft.guideBefore)
             .put("autofocusBefore", draft.autofocusBefore)
             .put("rotateBefore", draft.rotateBefore)
@@ -1075,7 +1081,7 @@ class RemoteObservatoryController internal constructor(
             .put("expiresAt", context.control.expiresAtMs?.let { Instant.ofEpochMilli(it).toString() }
                 ?: JSONObject.NULL)
             .put("epoch", context.control.epoch)
-        val solve = solveCapture
+        val solve = solveCaptures.state(context) ?: SolveCaptureState()
         val solveCaptureObject = JSONObject()
             .put("sequence", solve.sequence)
             .put("status", solve.status)
@@ -1092,7 +1098,9 @@ class RemoteObservatoryController internal constructor(
             }
         val solarScanObject = solarScanJson(viewModel.solarScanViewModel)
         val polarSolveObject = polarSolveJson()
-        val plateSolveObject = plateSolveJson()
+        val plateSolveObject = if (context.role == RemoteSessionRole.CONTROL && context.control.isController) {
+            plateSolveJson(context)
+        } else JSONObject()
 
         return JSONObject()
             .put("ok", true)
@@ -1272,7 +1280,8 @@ class RemoteObservatoryController internal constructor(
                 command = command,
                 runtime = viewModel.sequenceRuntime,
                 revisions = sequenceRevision,
-                autofocusBusy = viewModel.sequenceStartBlockedByAutofocus()
+                checkControl = request.checkControl,
+                autofocusBusy = viewModel::sequenceStartBlockedByAutofocus
             )
         }
         when (command) {
@@ -1492,8 +1501,7 @@ class RemoteObservatoryController internal constructor(
                 result = JSONObject().put("revision", sequenceRevision.current(viewModel.sequenceRuntime).revision)
             }
             is RemoteCommand.SaveSequenceTemplate -> {
-                check(request.checkControl()) { "control authority changed" }
-                val savedName = saveSequenceTemplate(command)
+                val savedName = viewModel.sequenceRuntime.saveRemoteTemplate(command, request.checkControl)
                 result = JSONObject()
                     .put("revision", sequenceRevision.current(viewModel.sequenceRuntime).revision)
                     .put("name", savedName)
@@ -1503,11 +1511,11 @@ class RemoteObservatoryController internal constructor(
                     ?: error("unsupported sequence template kind")
                 val runtime = viewModel.sequenceRuntime
                 val json = runtime.readTemplateLibraryEntry(kind, command.name)
+                check(request.checkControl()) { "control authority changed" }
                 if (command.applyRevision == null) {
                     result = JSONObject().put("json", json)
                 } else {
                     require(kind == SequenceTemplateKind.SEQUENCE) { "not a complete sequence" }
-                    check(request.checkControl()) { "control authority changed" }
                     runtime.importUnsavedDocument(json)
                 }
             }
@@ -1995,6 +2003,13 @@ class RemoteObservatoryController internal constructor(
                 }
                 viewModel.ensureMountTracking()
             }
+            is RemoteCommand.StartAuxiliaryCenter -> auxiliaryProjection.start(request, command)
+            is RemoteCommand.SolveAuxiliary -> {
+                result = startAuxiliarySolve(request, auxiliaryProjection.solve(request, command.revision, null))
+            }
+            is RemoteCommand.PushAuxiliary -> {
+                result = startAuxiliarySolve(request, auxiliaryProjection.solve(request, command.revision, command))
+            }
             is RemoteCommand.StartPrecisionGoto -> {
                 requireCamera()
                 require(viewModel.mountConnectionState.value == MountConnectionState.Connected) {
@@ -2005,7 +2020,8 @@ class RemoteObservatoryController internal constructor(
                     raHours = command.raHours,
                     decDeg = command.decDegrees,
                     frame = command.frame,
-                    toleranceArcmin = command.toleranceArcmin
+                    toleranceArcmin = command.toleranceArcmin,
+                    settings = command.settings
                 )
                 check(started) {
                     viewModel.precisionGotoProgress.value.message.ifBlank { "precision GOTO rejected" }
@@ -2013,47 +2029,21 @@ class RemoteObservatoryController internal constructor(
             }
             is RemoteCommand.CaptureTempFitsForPlateSolve -> {
                 requireCamera()
-                check(solveCapture.status != "RUNNING") { "FITS capture already running" }
                 val sequence = solveCaptureSequence.incrementAndGet()
-                solveCapture = SolveCaptureState(sequence = sequence, status = "RUNNING")
-                val job = scope.launch {
-                    try {
-                        val file = viewModel.captureTempFitsForPlateSolve(
-                            requestedExposureUs = command.exposureUs,
-                            requestedGain = command.gain,
-                            focalLengthMm = command.focalLengthMm,
-                            preferFullFrame = command.preferFullFrame,
-                            restoreQhySettings = command.restoreQhySettings
-                        ) ?: error("FITS capture failed: ${viewModel.statusMessage.value.ifBlank { "no frame" }}")
-                        val entry = fileRepository.registerTransient(file, scope = "solve")
-                            ?: error("captured FITS is unavailable")
-                        if (solveCapture.sequence == sequence) {
-                            solveCapture = SolveCaptureState(
-                                sequence = sequence,
-                                status = "READY",
-                                entry = entry
-                            )
-                        }
-                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                        if (solveCapture.sequence == sequence) {
-                            solveCapture = SolveCaptureState(
-                                sequence = sequence,
-                                status = "FAILED",
-                                message = "FITS capture cancelled"
-                            )
-                        }
-                        throw cancelled
-                    } catch (failure: Throwable) {
-                        if (solveCapture.sequence == sequence) {
-                            solveCapture = SolveCaptureState(
-                                sequence = sequence,
-                                status = "FAILED",
-                                message = failure.message ?: "FITS capture failed"
-                            )
-                        }
-                    }
-                }
-                solveCaptureJob = job
+                val initial = SolveCaptureState(sequence = sequence, status = "RUNNING")
+                solveCaptures.start(request, initial, replace = false, solve = {
+                    val file = viewModel.captureTempFitsForPlateSolve(
+                        requestedExposureUs = command.exposureUs,
+                        requestedGain = command.gain,
+                        focalLengthMm = command.focalLengthMm,
+                        preferFullFrame = command.preferFullFrame,
+                        restoreQhySettings = command.restoreQhySettings
+                    ) ?: error("FITS capture failed")
+                    initial.copy(status = "READY", entry = fileRepository.registerSolveCapture(request, file))
+                }, onFailure = { error ->
+                    initial.copy(status = "FAILED", message = if (error is kotlinx.coroutines.CancellationException)
+                        "FITS capture cancelled" else "FITS capture failed")
+                })
                 result = JSONObject().put("sequence", sequence)
             }
             is RemoteCommand.CancelPolar -> {
@@ -2074,11 +2064,11 @@ class RemoteObservatoryController internal constructor(
                 result = startPolarCaptureSolve(command, request)
             }
             is RemoteCommand.PlateSolveHostFile -> {
-                result = startHostFilePlateSolve(command)
+                result = startHostFilePlateSolve(request, command)
             }
             is RemoteCommand.CaptureAndSolveCurrentFrame -> {
                 requireCamera()
-                result = startCurrentFramePlateSolve(command)
+                result = startCurrentFramePlateSolve(request, command)
             }
             is RemoteCommand.SetAutoExposureMode -> {
                 requireCamera()
@@ -2294,7 +2284,7 @@ class RemoteObservatoryController internal constructor(
         require(!runtime.running() && !runtime.locked.value) { "sequence is running or locked" }
         require(runtime.mode.value == SequenceEditorMode.Simple) { "not a simple sequence" }
         val draft = runtime.draft.value
-        val rows: List<SimpleExposureRow> = if (command.rows.isNotEmpty()) {
+        val rows: List<SimpleExposureRow> = if (command.fullDraft || command.rows.isNotEmpty()) {
             command.rows.map { row ->
                 SimpleExposureRow(
                     filterName = row.filterName,
@@ -2336,6 +2326,7 @@ class RemoteObservatoryController internal constructor(
                 coolToC = command.coolToC,
                 slewBefore = command.slewBefore,
                 centerBefore = command.centerBefore,
+                centerPolicy = command.centerPolicy ?: com.indigo.mobileobservatory.sequence.SequenceCenterPolicy.LEGACY,
                 guideBefore = command.guideBefore,
                 autofocusBefore = command.autofocusBefore,
                 rotateBefore = command.rotateBefore,
@@ -2398,20 +2389,6 @@ class RemoteObservatoryController internal constructor(
         val runtime = viewModel.sequenceRuntime
         require(!runtime.running() && !runtime.locked.value) { "sequence is running or locked" }
         runtime.importUnsavedDocument(command.json)
-    }
-
-    private fun saveSequenceTemplate(command: RemoteCommand.SaveSequenceTemplate): String {
-        val kind = SequenceTemplateKind.fromWire(command.kind)
-            ?: error("unsupported sequence template kind")
-        if (command.apply) {
-            require(kind == SequenceTemplateKind.SEQUENCE) { "not a complete sequence" }
-        }
-        val runtime = viewModel.sequenceRuntime
-        val savedName = runtime.saveTemplateLibraryEntry(kind, command.name, command.json)
-        if (command.apply) {
-            runtime.importUnsavedDocument(command.json)
-        }
-        return savedName
     }
 
     private fun startSolarReconstruction(command: RemoteCommand.SolarReconstruct) {
@@ -2577,11 +2554,11 @@ class RemoteObservatoryController internal constructor(
                     polarSolve = PolarSolveState(
                         sequence = sequence,
                         status = "FAILED",
-                        message = failure.message ?: "Polar capture failed",
+                        message = "Polar capture failed",
                         result = PlateSolveResult(
                             success = false,
-                            message = failure.message ?: "Polar capture failed",
-                            log = failure.stackTraceToString()
+                            message = "Polar capture failed",
+                            log = ""
                         ),
                         capturedAtUtcMs = System.currentTimeMillis()
                     )
@@ -2592,117 +2569,80 @@ class RemoteObservatoryController internal constructor(
         return JSONObject().put("sequence", sequence)
     }
 
-    private fun startHostFilePlateSolve(command: RemoteCommand.PlateSolveHostFile): JSONObject {
-        val previous = plateSolveJob
-        previous?.cancel()
-        val sequence = plateSolveSequence.incrementAndGet()
-        plateSolve = PlateSolveState(
-            sequence = sequence,
-            status = "SOLVING",
-            message = "Solving Host image"
-        )
-        val job = scope.launch {
-            previous?.join()
-            if (plateSolve.sequence != sequence) return@launch
-            try {
-                val entry = fileRepository.find(command.fileId) ?: error("file not found")
-                check(entry.file.isFile) { "file not found" }
-                check(entry.kind.uppercase() in setOf("FIT", "FITS", "JPG", "JPEG", "PNG")) {
-                    "unsupported plate-solve image format"
-                }
-                val outcome = viewModel.solveHostFileForRemote(
-                    file = entry.file,
-                    focalLengthMm = command.focalLengthMm?.toDouble(),
-                    pixelSizeUm = command.pixelSizeUm?.toDouble(),
-                    useMountHint = command.useMountHint,
-                    searchRadiusDeg = command.searchRadiusDeg,
-                    blindFallback = command.blindFallback
-                )
-                publishPlateSolveOutcome(sequence, outcome)
-            } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                if (plateSolve.sequence == sequence) {
-                    plateSolve = plateSolve.copy(
-                        status = "CANCELLED",
-                        message = "Plate solve cancelled"
-                    )
-                }
-                throw cancelled
-            } catch (failure: Throwable) {
-                publishPlateSolveFailure(sequence, failure)
+    private fun startHostFilePlateSolve(request: RemoteRequestContext, command: RemoteCommand.PlateSolveHostFile) =
+        startPlateSolve(request, "Solving Host image") {
+            val entry = fileRepository.find(command.fileId) ?: error("file not found")
+            check(entry.file.isFile) { "file not found" }
+            check(entry.kind.uppercase() in setOf("FIT", "FITS", "JPG", "JPEG", "PNG")) {
+                "unsupported plate-solve image format"
             }
+            viewModel.solveHostFileForRemote(
+                file = entry.file,
+                focalLengthMm = command.focalLengthMm?.toDouble(),
+                pixelSizeUm = command.pixelSizeUm?.toDouble(),
+                useMountHint = command.useMountHint,
+                searchRadiusDeg = command.searchRadiusDeg,
+                blindFallback = command.blindFallback
+            ) to null
         }
-        plateSolveJob = job
-        return JSONObject().put("sequence", sequence)
+
+    private fun startCurrentFramePlateSolve(
+        request: RemoteRequestContext, command: RemoteCommand.CaptureAndSolveCurrentFrame
+    ) = startPlateSolve(request, "Capturing and solving current frame") {
+        viewModel.captureAndSolveCurrentFrameForRemote(
+            exposureUs = command.exposureUs,
+            gain = command.gain,
+            focalLengthMm = command.focalLengthMm?.toDouble(),
+            pixelSizeUm = command.pixelSizeUm?.toDouble(),
+            useMountHint = command.useMountHint,
+            searchRadiusDeg = command.searchRadiusDeg,
+            blindFallback = command.blindFallback,
+            preferFullFrame = command.preferFullFrame,
+            restoreQhySettings = command.restoreQhySettings
+        ) to null
     }
 
-    private fun startCurrentFramePlateSolve(command: RemoteCommand.CaptureAndSolveCurrentFrame): JSONObject {
-        val previous = plateSolveJob
-        previous?.cancel()
+    private fun startAuxiliarySolve(request: RemoteRequestContext, source: AuxiliarySolve) =
+        startPlateSolve(request, null, source.camera, source.capture)
+
+    private fun startPlateSolve(
+        request: RemoteRequestContext,
+        message: String?,
+        auxiliaryCamera: String? = null,
+        capture: suspend () -> Pair<RemotePlateSolveOutcome, JSONObject?>
+    ): JSONObject {
         val sequence = plateSolveSequence.incrementAndGet()
-        plateSolve = PlateSolveState(
-            sequence = sequence,
-            status = "SOLVING",
-            message = "Capturing and solving current frame"
+        val initial = PlateSolveState(
+            sequence = sequence, status = "SOLVING", message = message, auxiliaryCamera = auxiliaryCamera
         )
-        val job = scope.launch {
-            previous?.join()
-            if (plateSolve.sequence != sequence) return@launch
-            try {
-                val outcome = viewModel.captureAndSolveCurrentFrameForRemote(
-                    exposureUs = command.exposureUs,
-                    gain = command.gain,
-                    focalLengthMm = command.focalLengthMm?.toDouble(),
-                    pixelSizeUm = command.pixelSizeUm?.toDouble(),
-                    useMountHint = command.useMountHint,
-                    searchRadiusDeg = command.searchRadiusDeg,
-                    blindFallback = command.blindFallback,
-                    preferFullFrame = command.preferFullFrame,
-                    restoreQhySettings = command.restoreQhySettings
+        plateSolves.start(
+            request, initial, replace = auxiliaryCamera == null,
+            solve = {
+                val (outcome, push) = capture()
+                val solved = outcome.result
+                initial.copy(
+                    primaryEstimate = outcome.primaryEstimate?.projection(),
+                    pushSample = push,
+                    status = if (solved.success) "READY" else "FAILED",
+                    message = solved.message.takeIf { !solved.success },
+                    result = solved,
+                    hints = outcome.hints,
+                    framing = outcome.solvedFramingJson(),
+                    wcsHeader = solved.imageWcs?.header.orEmpty()
                 )
-                publishPlateSolveOutcome(sequence, outcome)
-            } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                if (plateSolve.sequence == sequence) {
-                    plateSolve = plateSolve.copy(
-                        status = "CANCELLED",
-                        message = "Plate solve cancelled"
-                    )
+            },
+            onFailure = { failure ->
+                if (failure is kotlinx.coroutines.CancellationException) {
+                    initial.copy(status = "CANCELLED", message = "Plate solve cancelled")
+                } else {
+                    initial.copy(status = "FAILED", message = "Plate solve failed")
                 }
-                throw cancelled
-            } catch (failure: Throwable) {
-                publishPlateSolveFailure(sequence, failure)
+            },
+            onAccepted = { state ->
+                if (auxiliaryCamera == null && state.result?.success == true) viewModel.recordPlateSolveResult(state.result)
             }
-        }
-        plateSolveJob = job
+        )
         return JSONObject().put("sequence", sequence)
-    }
-
-    private fun publishPlateSolveOutcome(sequence: Long, outcome: RemotePlateSolveOutcome) {
-        if (plateSolve.sequence != sequence) return
-        val solved = outcome.result
-        if (solved.success) viewModel.recordPlateSolveResult(solved)
-        plateSolve = PlateSolveState(
-            sequence = sequence,
-            status = if (solved.success) "READY" else "FAILED",
-            message = solved.message.takeIf { !solved.success },
-            result = solved,
-            hints = outcome.hints,
-            framing = outcome.solvedFramingJson(),
-            wcsHeader = solved.imageWcs?.header.orEmpty()
-        )
-    }
-
-    private fun publishPlateSolveFailure(sequence: Long, failure: Throwable) {
-        if (plateSolve.sequence != sequence) return
-        plateSolve = PlateSolveState(
-            sequence = sequence,
-            status = "FAILED",
-            message = failure.message ?: "Plate solve failed",
-            result = PlateSolveResult(
-                success = false,
-                message = failure.message ?: "Plate solve failed",
-                log = failure.stackTraceToString()
-            )
-        )
     }
 
     private fun connectAccessory(command: RemoteCommand.ConnectAccessory) {
@@ -3166,6 +3106,9 @@ class RemoteObservatoryController internal constructor(
         val webAssets = AndroidRemoteWebAssetStore(context).takeIf { it.hasIndex() }
         controlAuthority.onLeaseLost = { _, epoch ->
             scope.launch {
+                auxiliaryProjection.clear(epoch)
+                plateSolves.release(epoch)
+                solveCaptures.release(epoch)
                 mountLease.stop(epoch = epoch)
                 solarWatchdog.stop(epoch = epoch)
                 if (polarOwner == epoch) polarSolveJob?.cancel()
@@ -3414,8 +3357,8 @@ class RemoteObservatoryController internal constructor(
         releaseSolarManualLease()
         polarSolveJob?.cancel()
         polarSolveJob = null
-        plateSolveJob?.cancel()
-        plateSolveJob = null
+        plateSolves.release()
+        solveCaptures.release()
         stop()
         if (_state.value.phase == RemoteHostPhase.ERROR) {
             onServiceStopped()
@@ -3720,7 +3663,8 @@ class RemoteObservatoryController internal constructor(
             .put("matchedStars", solved?.matchedStars ?: 0)
             .put("rmsResidualDeg", solved?.rmsResidualDeg ?: JSONObject.NULL)
             .put("confidence", solved?.confidence ?: JSONObject.NULL)
-            .put("log", solved?.log.orEmpty().take(64_000))
+            // Solver logs may contain file paths and exception traces. Keep diagnostics on the Host.
+            .put("log", "")
             .put("axis", snapshot.axis ?: JSONObject.NULL)
             .put("point", snapshot.point)
             .put("workflow", snapshot.workflow)
@@ -3736,8 +3680,8 @@ class RemoteObservatoryController internal constructor(
             .put("previewModifiedMs", preview?.modifiedMs ?: 0L)
     }
 
-    private fun plateSolveJson(): JSONObject {
-        val snapshot = plateSolve
+    private fun plateSolveJson(context: RemoteRequestContext): JSONObject {
+        val snapshot = plateSolves.state(context) ?: PlateSolveState()
         val solved = snapshot.result
         val hints = snapshot.hints
         val wcsHeader = JSONObject()
@@ -3754,6 +3698,9 @@ class RemoteObservatoryController internal constructor(
             .put("instrumentName", hints?.instrumentName ?: JSONObject.NULL)
             .put("exposureStartedAt", hints?.exposureStartedAt?.toString() ?: JSONObject.NULL)
         return JSONObject()
+            .put("auxiliaryCamera", snapshot.auxiliaryCamera)
+            .put("primaryEstimate", snapshot.primaryEstimate)
+            .put("pushSample", snapshot.pushSample)
             .put("framing", snapshot.framing ?: JSONObject.NULL)
             .put("sequence", snapshot.sequence)
             .put("status", snapshot.status)
@@ -3774,8 +3721,10 @@ class RemoteObservatoryController internal constructor(
             .put("imageWidth", solved?.imageWcs?.width ?: 0)
             .put("imageHeight", solved?.imageWcs?.height ?: 0)
             .put("wcsHeader", wcsHeader)
-            .put("hints", hintsObject)
-            .put("log", solved?.log.orEmpty().take(64_000))
+            // Legacy clients also prefill main optics from hints. Never send finder values there.
+            .put(if (snapshot.auxiliaryCamera == null) "hints" else "auxiliaryHints", hintsObject)
+            // Solver logs may contain file paths and exception traces. Keep diagnostics on the Host.
+            .put("log", "")
     }
 
     private fun generateCredentials(): RemoteCredentials {

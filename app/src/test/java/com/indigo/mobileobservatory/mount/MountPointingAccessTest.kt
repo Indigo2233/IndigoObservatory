@@ -8,6 +8,30 @@ import org.junit.Test
 import java.time.Instant
 
 class MountPointingAccessTest {
+    @Test fun failedPhysicalStopBlocksAllWritesButNotQueriesOrStopsUntilARealReconnect() {
+        val access = MountPointingAccess()
+        val capabilities = PointingMountCapabilities(readCoordinates = true, goto = true, sync = true, manualMove = true)
+        access.connected(capabilities, "ONSTEP")
+        val connection = access.revision.value.connection
+        access.markStopUnconfirmed(connection)
+        access.setAccessMode(MountAccessMode.READ_ONLY)
+        access.setAccessMode(MountAccessMode.READ_WRITE)
+        access.connected(capabilities, "ONSTEP")
+        assertTrue(access.stopUnconfirmed())
+        assertTrue(access.capabilities.value.readCoordinates)
+        assertFalse(access.capabilities.value.goto || access.capabilities.value.manualMove || access.capabilities.value.sync)
+        assertThrows(IllegalStateException::class.java) { access.requireWritable() }
+        assertThrows(IllegalStateException::class.java) { access.requireWireAllowed(":MS#".toByteArray()) }
+        access.requireWireAllowed(":GR#".toByteArray())
+        access.requireWireAllowed(":Q#".toByteArray())
+        access.disconnected()
+        access.connected(capabilities, "ONSTEP")
+        access.markStopUnconfirmed(connection) // late completion from the old controller
+        assertFalse(access.stopUnconfirmed())
+        assertEquals(capabilities, access.capabilities.value)
+        access.requireWritable()
+    }
+
     @Test fun readOnlyDowngradesWritesIndependentlyAndRetainsActualReadCapabilities() {
         val access = MountPointingAccess()
         val raw = PointingMountCapabilities(readCoordinates = true, goto = true, sync = false, tracking = true,

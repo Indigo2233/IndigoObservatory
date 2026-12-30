@@ -299,8 +299,11 @@ internal class AndroidMountActions(
     override fun sync(name: String, raHours: Double, decDegrees: Double, frame: String) {
         if (current().canSync && canWrite { it.sync }) vm.syncMountToTarget(name, raHours, decDegrees, frame)
     }
-    override fun startPrecisionGoto(name: String, raHours: Double, decDegrees: Double, frame: String, toleranceArcmin: Double) {
-        if (current().canGoto && canWrite { it.goto }) vm.startPrecisionGoto(name, raHours, decDegrees, frame, toleranceArcmin)
+    override fun startPrecisionGoto(name: String, raHours: Double, decDegrees: Double, frame: String,
+        toleranceArcmin: Double, settings: MainCenterSettings?) {
+        if (current().canGoto && canWrite { it.goto }) {
+            vm.startPrecisionGoto(name, raHours, decDegrees, frame, toleranceArcmin, settings = settings)
+        }
     }
     override fun selectTarget(target: ObservatoryTargetUi) { if (authorized()) vm.setTargetName(target.name) }
     override fun setTracking(enabled: Boolean) { if (current().canTrack && canWrite { it.tracking }) vm.setMountTracking(enabled) }
@@ -325,18 +328,18 @@ internal class AndroidMountActions(
         if (!current().canStartManualMove || !canWrite { it.manualMove }) return
         if (remote && "mount.manualLease" !in vm.remoteClient.state.value.capabilities) return
         held = move
-        if (remote) vm.remoteClient.startMountManualMove(move) else {
-            // Use the token-bound local runner so a route switch cannot redirect the release to a new mount.
-            val token = "mount-page-${UUID.randomUUID()}"
-            ownerToken = token
-            vm.startRemoteMountManualMove(move, token)
-        }
+        val token = "mount-page-${UUID.randomUUID()}"
+        ownerToken = token
+        if (remote) vm.remoteClient.startMountManualMove(move, token = token)
+        else vm.startRemoteMountManualMove(move, token)
     }
     override fun stopManualMove(direction: String) { if (held?.name == direction) stopManualMove() }
     override fun stopManualMove() {
         if (held == null) return
         held = null
-        if (remote) vm.remoteClient.stopMountManualMove() else ownerToken?.let(vm::releaseRemoteMountManualMove)
+        ownerToken?.let { token ->
+            if (remote) vm.remoteClient.stopMountManualMove(token) else vm.releaseRemoteMountManualMove(token)
+        }
         ownerToken = null
     }
     override fun readMountCoordinates() {

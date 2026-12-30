@@ -358,7 +358,9 @@ class LiveBroadcastState:
                 return self._frame_result(400, None, LIVE_CODE_INVALID_SOURCE)
             source = str(source_values[0]).strip().lower()
             public_sources = LIVE_SOURCE_MODES[self.config.source_mode][0]
-            if source not in ("main", "stack") or source not in public_sources:
+            if source not in ("main", "stack"):
+                return self._frame_result(400, None, LIVE_CODE_INVALID_SOURCE)
+            if source not in public_sources:
                 return self._frame_result(403, source, LIVE_CODE_FORBIDDEN_SOURCE)
             if self.status == "PAUSED":
                 return self._frame_result(409, source, LIVE_CODE_PAUSED)
@@ -527,10 +529,7 @@ class LiveBroadcastState:
                 "objectType": self.config.object_type,
                 "distance": self.config.distance,
                 "description": self.config.description,
-                "frames": {
-                    "main": frame_json("main"),
-                    "stack": frame_json("stack"),
-                },
+                "frames": {source: frame_json(source) for source in public_sources},
             },
             "showViewerCount": self.config.show_viewer_count,
             "showStackStats": self.config.show_stack_stats,

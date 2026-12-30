@@ -6,6 +6,31 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class SolveParityContractTest {
+    @Test fun previousPushNeverAppearsAsANewSolveAndNewPrimaryAppearsImmediately() {
+        val push = com.indigo.mobileobservatory.ui.model.ObservatoryPlateSolveUi(
+            sequence = 41, status = "READY", auxiliaryCamera = "finder",
+            pushSample = com.indigo.mobileobservatory.ui.model.AuxiliaryPushSampleUi(3, 1.0, 2.0, 2.5, 0.1))
+        assertFalse(push.matchesPlateSource(null, true, "finder"))
+        assertFalse(push.matchesPlateSource(null, false, "finder"))
+        val guide = push.copy(sequence = 42, pushSample = null)
+        assertTrue(guide.matchesPlateSource(41, true, "finder"))
+        assertFalse(guide.matchesPlateSource(41, false, "finder"))
+        assertFalse(guide.matchesPlateSource(41, true, "other"))
+        val primary = guide.copy(sequence = 43, auxiliaryCamera = null)
+        assertTrue(primary.matchesPlateSource(42, false, "finder"))
+        assertFalse(primary.matchesPlateSource(43, false, null))
+        assertFalse(primary.matchesPlateSource(42, true, null))
+    }
+
+    @Test fun mainCenterSettingsRejectMissingOrNonFiniteInput() {
+        val settings = MainCenterSettings(5_000_000f, 30f, null, 600f, true)
+        assertTrue(settings.valid)
+        assertFalse(settings.copy(focal = null).valid)
+        assertFalse(settings.copy(exposureUs = Float.POSITIVE_INFINITY).valid)
+        assertFalse(settings.copy(gain = Float.NaN).valid)
+        assertFalse(settings.copy(searchRadius = 181f).valid)
+    }
+
     @Test
     fun plateSolveRunGateKeepsControlSourceAndParameterChecks() {
         assertFalse(plateSolveRunEnabled(canControl = false, hasSource = true))

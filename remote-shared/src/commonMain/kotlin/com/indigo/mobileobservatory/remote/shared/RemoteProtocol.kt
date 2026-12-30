@@ -162,7 +162,7 @@ internal fun parseStateResponse(body: String): RemoteSnapshot {
         camera = parseCamera(cameraObject, captureObject, activeController),
         planet = if (activeController)
             parsePlanetPanel(root.obj("planetTracking")) else null,
-        mount = parseMount(mountObject),
+        mount = parseMount(mountObject, activeController && AUXILIARY_POINTING in capabilities),
         focuser = parseFocuser(focuserObject),
         guide = if (activeController)
             parseGuide(guideObject) else RemoteGuideInfo(),
@@ -195,7 +195,10 @@ internal fun parseStateResponse(body: String): RemoteSnapshot {
             message = solveCaptureObject?.nonEmptyString("message")
         ),
         polarSolve = parsePolarSolve(polarSolveObject),
-        plateSolve = parsePlateSolve(plateSolveObject),
+        plateSolve = parsePlateSolve(plateSolveObject?.takeIf {
+            activeController && (AUXILIARY_POINTING in capabilities ||
+                (!it.hasValue("auxiliaryCamera") && !it.hasValue("primaryEstimate") && !it.hasValue("pushSample")))
+        }),
         solarScan = parseSolarScan(solarScanObject, mountObject?.bool("canSolarSweep") == true),
         accessories = parseAccessories(accessoriesObject),
         devices = parseDevices(root.obj("devices")),
@@ -356,7 +359,7 @@ private fun parseCamera(camera: JsonObject?, capture: JsonObject?, activeControl
     )
 }
 
-private fun parseMount(mount: JsonObject?): RemoteMountInfo {
+private fun parseMount(mount: JsonObject?, auxiliaryAccess: Boolean): RemoteMountInfo {
     val caps = mount?.obj("capabilities")
     val site = mount?.obj("site")
     val precisionGoto = mount?.obj("precisionGoto")
@@ -386,6 +389,8 @@ private fun parseMount(mount: JsonObject?): RemoteMountInfo {
         focusPosition = mount?.integer("focusPosition") ?: 0,
         focusMoving = mount?.bool("focusMoving") ?: false,
         timeEpochMillis = mount?.long("timeEpochMillis"),
+        auxiliary = if (auxiliaryAccess) mount?.obj("auxiliary")?.pointingProjection() else null,
+        auxiliaryProgress = if (auxiliaryAccess) precisionGoto?.obj("auxiliary")?.auxiliaryProgress() else null,
         details = parseRemoteMountDetails(mount)
     )
 }
@@ -503,22 +508,24 @@ private fun parseSequence(sequence: JsonObject?, activeController: Boolean): Rem
     val rows = sequence?.arr("rows")
     val targets = sequence?.arr("targets")
     val firstRow = rows?.firstOrNull() as? JsonObject
+    val unknownPolicy = sequence != null && "centerPolicy" in sequence &&
+        sequence.str("centerPolicy")?.let(com.indigo.mobileobservatory.sequence.SequenceCenterPolicy::parse) == null
     return RemoteSequenceInfo(
         treeEditor = sequence?.bool("treeEditor") == true,
         runNodeId = sequence?.str("runNodeId"),
         nodeStatus = sequence?.obj("nodeStatus")?.mapValues { (_, value) ->
             (value as? JsonPrimitive)?.contentOrNull.orEmpty()
         }.orEmpty(),
-        revision = sequence?.integer("revision"),
+        revision = sequence?.integer("revision")?.takeUnless { unknownPolicy },
         planTitle = sequence?.str("planTitle").orEmpty(),
         overviewZh = sequence?.str("overviewZh").orEmpty(),
         overviewEn = sequence?.str("overviewEn").orEmpty(),
-        overviewComplete = sequence?.bool("overviewComplete") == true,
+        overviewComplete = !unknownPolicy && sequence?.bool("overviewComplete") == true,
         phase = sequence?.str("phase") ?: "idle",
         message = sequence?.nonEmptyString("message"),
         framesDone = sequence?.integer("framesDone") ?: 0,
         plannedFrames = sequence?.integer("plannedFrames"),
-        locked = sequence?.bool("locked") ?: false,
+        locked = unknownPolicy || sequence?.bool("locked") == true,
         requiresSkip = sequence?.bool("requiresSkip") ?: false,
         title = sequence?.str("title") ?: "",
         raHours = sequence?.dbl("raHours") ?: 0.0,
@@ -731,6 +738,9 @@ internal fun JsonObject.exposureFrame(): com.indigo.mobileobservatory.ui.model.O
 private fun parsePlateSolve(solve: JsonObject?): RemotePlateSolveInfo {
     val hints = solve?.obj("hints")
     return RemotePlateSolveInfo(
+        auxiliaryCamera = solve?.nonEmptyString("auxiliaryCamera"),
+        pushSample = solve?.obj("pushSample")?.pushSample(),
+        primaryEstimate = solve?.obj("primaryEstimate")?.primaryEstimate(),
         framing = solve?.obj("framing")?.exposureFrame()?.takeIf { solve.str("status") == "READY" },
         sequence = solve?.long("sequence") ?: 0L,
         status = solve?.str("status") ?: "IDLE",

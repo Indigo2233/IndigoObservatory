@@ -1,0 +1,9 @@
+<resources>
+    <string name="phone_center_eye">手机 → 主镜目镜</string>
+    <string name="phone_center_scope">手机 → 主镜</string>
+    <string name="phone_center_locked">手机已锁紧，对准后未移位</string>
+    <string name="phone_center_recheck">检查对准后电动居中</string>
+    <string name="phone_center_mirror">重做镜面标定后电动居中</string>
+    <string name="phone_center_foreground">请保持手机推镜页打开。离开此页会停止本次转向。</string>
+    <string name="phone_center_change_target">如需更换目标，请先停止居中。</string>
+</resources>

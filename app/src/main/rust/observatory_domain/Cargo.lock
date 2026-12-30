@@ -12,6 +12,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "astroeph"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ea44a088562b25a304173f171128fa4c6f2f535d7a4a273b0a72bff2e25b9679"
+
+[[package]]
 name = "bytes"
 version = "1.12.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -105,6 +111,7 @@ checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 name = "observatory_domain"
 version = "0.1.0"
 dependencies = [
+ "astroeph",
  "jni",
  "regex",
  "serde_json",

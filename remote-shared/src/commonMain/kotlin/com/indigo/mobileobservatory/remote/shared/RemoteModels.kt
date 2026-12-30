@@ -174,7 +174,9 @@ data class RemoteMountInfo(
     val focusPosition: Int = 0,
     val focusMoving: Boolean = false,
     val timeEpochMillis: Long? = null,
-    val details: RemoteMountDetails = RemoteMountDetails()
+    val details: RemoteMountDetails = RemoteMountDetails(),
+    val auxiliary: com.indigo.mobileobservatory.ui.model.AuxiliaryPointingUi? = null,
+    val auxiliaryProgress: com.indigo.mobileobservatory.ui.model.AuxiliaryProgressUi? = null
 ) {
     val connected: Boolean get() = state.equals("Connected", ignoreCase = true)
     val moving: Boolean get() = motion != "idle" && motion.isNotBlank()
@@ -428,6 +430,9 @@ data class RemotePolarSolveInfo(
 )
 
 data class RemotePlateSolveInfo(
+    val auxiliaryCamera: String? = null,
+    val pushSample: com.indigo.mobileobservatory.ui.model.AuxiliaryPushSampleUi? = null,
+    val primaryEstimate: com.indigo.mobileobservatory.ui.model.PrimaryEstimateUi? = null,
     val framing: com.indigo.mobileobservatory.ui.model.ObservatoryExposureFrame? = null,
     val sequence: Long = 0L,
     val status: String = "IDLE",
@@ -677,6 +682,7 @@ data class RemoteUiState(
     val solarManualDirection: String? = null,
     val connectedAtMs: Long? = null,
     val iris: RemoteIrisUiState = RemoteIrisUiState(),
+    val pointingForeground: Boolean = true,
 ) {
     val connected: Boolean get() = phase == RemoteConnectionPhase.CONNECTED || phase == RemoteConnectionPhase.RECONNECTING
     val canControl: Boolean get() = phase == RemoteConnectionPhase.CONNECTED && role == RemoteWorkspaceRole.CONTROL && isController

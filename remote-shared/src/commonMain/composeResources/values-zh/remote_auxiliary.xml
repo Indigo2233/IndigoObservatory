@@ -1,0 +1,13 @@
+<resources>
+    <string name="aux_camera_measure">用导星相机定位</string>
+    <string name="aux_on_host">请在主机上完成这一步，再回到这里。</string>
+    <string name="aux_tracking">架台正在跟踪星空</string>
+    <string name="aux_hold_still">请稳住镜筒，连续拍摄三张。</string>
+    <string name="aux_retake">方向以曝光时为准，推镜后请重新拍摄</string>
+    <string name="aux_toward_left">向左 %1$s°</string>
+    <string name="aux_toward_right">向右 %1$s°</string>
+    <string name="aux_up">抬高 %1$s°</string>
+    <string name="aux_down">压低 %1$s°</string>
+    <string name="aux_zenith">接近天顶，移动后请重新拍摄</string>
+    <string name="aux_legacy_host">更新主机后即可使用导星相机定位。</string>
+</resources>

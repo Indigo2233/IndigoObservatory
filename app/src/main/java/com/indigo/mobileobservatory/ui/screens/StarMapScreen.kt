@@ -375,7 +375,8 @@ fun StarMapScreen(
     initialSequencePlan: SequenceMosaicPlan? = null,
     onGoto: (StarMapTarget) -> Unit,
     onSync: (StarMapTarget) -> Unit = {},
-    onPrecisionGoto: (StarMapTarget, Double) -> Unit = { _, _ -> },
+    onPrecisionGoto: (StarMapTarget, Double, MainCenterSettings?) -> Unit = { _, _, _ -> },
+    hostDefaultsOnly: Boolean = false,
     onAddToSequence: (SequenceMosaicPlan, SequenceEditorMode) -> Unit = { _, _ -> },
     onAddSelectedToSequence: ((StarMapTarget) -> Unit)? = null,
     showAddToSequence: Boolean = false,
@@ -404,12 +405,15 @@ fun StarMapScreen(
     onGoHome: () -> Unit = {},
     onUseTargetLibrary: (() -> Unit)? = null,
     redNightMode: Boolean = false,
+    centering: CenteringEntry? = null,
+    mainCenterRevision: Any? = null,
     onBack: () -> Unit
 ) {
     var webView by remember { mutableStateOf<WebView?>(null) }
     val foreground = rememberPageForeground()
     val solvedFieldLabel = stringResource(
-        if (solvedFraming?.source == SolvedFramingSource.OFFLINE_IMAGE) R.string.solved_framing_offline_frame
+        if (solvedFraming?.source == SolvedFramingSource.AUXILIARY) R.string.finder_frame
+        else if (solvedFraming?.source == SolvedFramingSource.OFFLINE_IMAGE) R.string.solved_framing_offline_frame
         else R.string.solved_framing_frame
     )
     LaunchedEffect(webView, foreground) {
@@ -440,7 +444,10 @@ fun StarMapScreen(
     var engineState by remember { mutableStateOf<StarMapEngineState>(StarMapEngineState.Loading) }
     var gotoConfirmation by remember { mutableStateOf<StarMapTarget?>(null) }
     var syncConfirmation by remember { mutableStateOf<StarMapTarget?>(null) }
-    var precisionConfirmation by remember { mutableStateOf<StarMapTarget?>(null) }
+    val mainRequest = rememberMainCenterRequest<StarMapTarget>(mainCenterRevision, selectedTarget?.confirmationTarget(),
+        foreground, centering?.mainAvailable != false, mountConnected, mountPointingCapabilities.goto,
+        mountPointingCapabilities.sync, mountBusy)
+    val precisionConfirmation = mainRequest.target
     var atmosphereVisible by remember { mutableStateOf(false) }
     var overlaysVisible by rememberSaveable { mutableStateOf(true) }
     var overlaysLocked by rememberSaveable { mutableStateOf(false) }
@@ -569,7 +576,7 @@ fun StarMapScreen(
     LaunchedEffect(mountConnected, mountPointingCapabilities) {
         if (!mountConnected || !mountPointingCapabilities.goto) {
             gotoConfirmation = null
-            precisionConfirmation = null
+            mainRequest.dismiss()
         }
         if (!mountConnected || !mountPointingCapabilities.sync) syncConfirmation = null
         if (!mountConnected || !mountPointingCapabilities.home) confirmHome = false
@@ -1278,7 +1285,7 @@ fun StarMapScreen(
         when {
             gotoConfirmation != null -> gotoConfirmation = null
             syncConfirmation != null -> syncConfirmation = null
-            precisionConfirmation != null -> precisionConfirmation = null
+            precisionConfirmation != null -> mainRequest.dismiss()
             sequenceImportPlan != null -> sequenceImportPlan = null
             confirmHome -> confirmHome = false
             searchDialogVisible -> searchDialogVisible = false
@@ -1373,6 +1380,7 @@ fun StarMapScreen(
         gotoConfirmation,
         syncConfirmation,
         precisionConfirmation,
+        centering?.confirming,
         precisionGotoProgress.isActive,
         searchDialogVisible,
         cornerPanel,
@@ -1388,7 +1396,7 @@ fun StarMapScreen(
             sequenceImportPlan != null ||
             gotoConfirmation != null ||
             syncConfirmation != null ||
-            precisionConfirmation != null ||
+            precisionConfirmation != null || centering?.confirming == true ||
             precisionGotoProgress.isActive ||
             searchDialogVisible ||
             cornerPanel != StarMapCornerPanel.NONE ||
@@ -1406,7 +1414,7 @@ fun StarMapScreen(
             interaction.targetExpanded || interaction.panel != StarMapCornerPanel.NONE ||
             sequenceImportPlan != null || gotoConfirmation != null || syncConfirmation != null || precisionConfirmation != null ||
             searchDialogVisible || fovDialogVisible || confirmHome || starMapTimeDialogVisible ||
-            precisionGotoProgress.isActive) return@LaunchedEffect
+            precisionGotoProgress.isActive || centering?.confirming == true) return@LaunchedEffect
         overlaysVisible = false
         interaction = interaction.copy(targetCardVisible = false, targetExpanded = false)
     }
@@ -1732,6 +1740,7 @@ fun StarMapScreen(
         precisionGotoProgress.phase == PrecisionGotoPhase.FAILED
     val precisionProgressText = if (precisionProgressVisible) {
         buildString {
+            precisionGotoProgress.auxiliary?.let { append(it.name).append(" · ") }
             append(precisionGotoProgress.message)
             precisionGotoProgress.errorArcmin?.takeIf {
                 precisionGotoProgress.phase == PrecisionGotoPhase.CORRECTING ||
@@ -1837,6 +1846,8 @@ fun StarMapScreen(
                 moveEnabled = moveEnabled,
                 slewRate = mountSlewRate,
                 precisionProgressText = precisionProgressText,
+                centering = centering,
+                hasCenterCapture = precisionGotoProgress.auxiliary == null,
                 followAvailable = currentFollowSource.showCurrent && resolvedObserverSite != null,
                 followMount = followMount,
                 followPhone = followPhone,
@@ -1933,7 +1944,7 @@ fun StarMapScreen(
                 onPrecisionGoto = {
                     selectedTarget?.let { target ->
                         overlaysVisible = true
-                        precisionConfirmation = target
+                        mainRequest.open(target)
                     }
                 },
                 onSlewRateChange = onSlewRateChange,
@@ -2147,11 +2158,15 @@ fun StarMapScreen(
             targetName = target.name,
             coordinates = target.coordinatesText(),
             toleranceArcmin = currentPrecisionToleranceArcmin(),
-            onConfirm = {
-                precisionConfirmation = null
-                if (canGoto) onPrecisionGoto(target, currentPrecisionToleranceArcmin())
+            enabled = mainRequest.ready,
+            sync = mountPointingCapabilities.sync,
+            hostDefaultsOnly = hostDefaultsOnly,
+            onConfirm = { settings ->
+                mainRequest.consume(target) {
+                    onPrecisionGoto(target, currentPrecisionToleranceArcmin(), settings)
+                }
             },
-            onDismiss = { precisionConfirmation = null }
+            onDismiss = { mainRequest.dismiss() }
         )
     }
 
@@ -2332,4 +2347,3 @@ fun StarMapScreen(
         )
     }
 }
-

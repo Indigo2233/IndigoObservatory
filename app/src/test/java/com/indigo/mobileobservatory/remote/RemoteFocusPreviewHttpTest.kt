@@ -182,7 +182,9 @@ class RemoteFocusPreviewHttpTest {
                 assertEquals("attempt $attempt", 500, response.first)
                 val json = JSONObject(response.second.body)
                 assertFalse(json.getBoolean("ok"))
-                assertTrue(response.second.body.contains("focus decoder failed"))
+                assertEquals("remote request failed", json.getString("message"))
+                assertFalse(response.second.body.contains("focus decoder failed"))
+                assertEquals(setOf("ok", "message"), json.keys().asSequence().toSet())
             }
         } finally {
             server.stop()

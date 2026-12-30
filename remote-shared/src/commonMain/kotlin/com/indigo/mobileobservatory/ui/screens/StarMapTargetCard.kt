@@ -69,6 +69,7 @@ fun StarMapTargetCard(
     detailsContent: (@Composable ColumnScope.() -> Unit)? = null,
     progressContent: (@Composable ColumnScope.() -> Unit)? = null,
     detailsFooterContent: (@Composable ColumnScope.() -> Unit)? = null,
+    centering: CenteringEntry? = null,
     modifier: Modifier = Modifier
 ) {
     val expandDescription = stringResource(Res.string.expand_target_details)
@@ -152,19 +153,8 @@ fun StarMapTargetCard(
                     }
                 }
                 if (supportsGoto) {
-                    ObservatorySecondaryButton(
-                        enabled = canGoto,
-                        onClick = onPrecisionGoto,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            stringResource(Res.string.precision_goto_label),
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                    PointAndCenterButton(centering, canGoto, onPrecisionGoto,
+                        Modifier.fillMaxWidth(), showDetails = showDetails, fillButton = true)
                 }
             }
             if (onUseCapture != null) {
@@ -207,7 +197,9 @@ fun StarMapTargetCard(
                     color = MaterialTheme.colorScheme.outline
                 )
             }
-            if (!mountConnected && (showDetails || showConnectMountHint)) {
+            if (!supportsGoto && centering?.auxiliary?.issue?.isMountIssue == true) {
+                CenteringMountRepair(centering)
+            } else if (!mountConnected && (showDetails || showConnectMountHint)) {
                 Text(
                     stringResource(Res.string.connect_mount_for_goto),
                     style = MaterialTheme.typography.bodySmall,

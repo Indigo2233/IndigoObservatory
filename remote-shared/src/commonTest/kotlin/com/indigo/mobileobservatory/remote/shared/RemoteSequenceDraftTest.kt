@@ -1,6 +1,8 @@
 package com.indigo.mobileobservatory.remote.shared
 
 import com.indigo.mobileobservatory.sequence.SimpleExposureRow
+import com.indigo.mobileobservatory.sequence.SequenceCenterPath
+import com.indigo.mobileobservatory.sequence.SequenceCenterPolicy
 import com.indigo.mobileobservatory.sequence.SimpleSequenceDraft
 import com.indigo.mobileobservatory.sequence.SimpleSequenceTarget
 import com.indigo.mobileobservatory.ui.screens.validForUpload
@@ -31,6 +33,32 @@ class RemoteSequenceDraftTest {
             SimpleSequenceTarget("panel 2", 2.0, -5.0)
         )
     )
+
+    @Test fun webSequenceCenteringPreservesExplicitIntentAndRejectsUnknownPaths() {
+        val policy = SequenceCenterPolicy(SequenceCenterPath.AUX_TO_PRIMARY, null, true)
+        val plan = draft.copy(centerPolicy = policy, rotateBefore = false, slewBefore = false)
+        val command = encodeSimpleDraft(plan)
+        assertEquals(plan, parseSimpleDraft(command))
+        assertEquals("sequence.configure.center", command.str("type"))
+        assertTrue(command.requiresCenterSupport())
+        // An untyped document must not pass as a legacy sequence on an older host.
+        assertTrue(RemoteCommands.writeSequenceDocument("{}", 7).requiresCenterSupport())
+        assertTrue(RemoteCommands.saveSequenceTemplate("set", "N", "{}", 7).requiresCenterSupport())
+        assertFalse(encodeSimpleDraft(draft).requiresCenterSupport())
+        assertNull(parseSimpleDraft(Json.parseToJsonElement(
+            command.toString().replace("AUX_TO_PRIMARY", "UNKNOWN")
+        ).jsonObject))
+        val onlyCenter = plan.copy(rows = emptyList())
+        assertTrue(onlyCenter.validForUpload())
+        assertEquals(onlyCenter, parseSimpleDraft(encodeSimpleDraft(onlyCenter)))
+        assertFalse("exposureSeconds" in encodeSimpleDraft(onlyCenter))
+        val mainOnly = onlyCenter.copy(centerPolicy = draft.centerPolicy)
+        assertTrue(mainOnly.validForUpload())
+        assertEquals(mainOnly, parseSimpleDraft(encodeSimpleDraft(mainOnly)))
+        assertFalse("exposureSeconds" in encodeSimpleDraft(mainOnly))
+        val start = RemoteCommands.startSequence(expectedRevision = 2, centerPolicyReviewed = true)
+        assertEquals(true, start.bool("centerPolicyReviewed"))
+    }
 
     @Test fun fullDraftRoundTripPreservesMosaicAndAllExposureGroupsWithoutStarting() {
         val command = encodeSimpleDraft(draft)
@@ -82,7 +110,7 @@ class RemoteSequenceDraftTest {
             """{"title":"M42","raHours":0,"decDegrees":0,"rows":[{"count":2}]}"""
         ).jsonObject
         assertNull(parseSimpleDraft(malformed))
-        assertFalse(draft.copy(rows = emptyList()).validForUpload())
+        assertFalse(draft.copy(rows = emptyList(), centerBefore = false).validForUpload())
         assertFalse(draft.copy(rows = List(65) { draft.rows.first() }).validForUpload())
         assertFalse(draft.copy(rows = listOf(draft.rows.first().copy(exposureSeconds = Double.NaN))).validForUpload())
         assertFalse(draft.copy(raHours = 26.0).validForUpload())

@@ -6,7 +6,10 @@ import kotlin.math.abs
 data class MountTrackingState(
     val enabled: Boolean? = null,
     val rate: MountTrackingRate? = null
-)
+) {
+    val confirmedRate get() = rate?.takeIf { enabled == true && it != MountTrackingRate.OFF }
+    val isSidereal get() = confirmedRate == MountTrackingRate.SIDEREAL
+}
 
 internal object MountTrackingCodec {
     fun onStep(status: String, frequencyHz: Double? = null): MountTrackingState {

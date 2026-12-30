@@ -1,0 +1,5 @@
+<resources>
+    <string name="phone_center_changed">Check phone mounting, camera access and location, then retry.</string>
+    <string name="phone_center_unusable">Hold still with the sky in view, then measure again.</string>
+    <string name="phone_center_alignment">Phone alignment is uncertain. Check the bracket and realign.</string>
+</resources>

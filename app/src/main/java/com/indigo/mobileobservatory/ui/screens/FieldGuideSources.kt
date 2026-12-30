@@ -22,6 +22,7 @@ import com.indigo.mobileobservatory.astro.FovInstrumentMode
 import com.indigo.mobileobservatory.astrometry.D50Manager
 import com.indigo.mobileobservatory.pointing.OpticalIdentity
 import com.indigo.mobileobservatory.ui.viewmodel.CameraViewModel
+import com.indigo.mobileobservatory.ui.model.CenteringIssue
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -31,7 +32,7 @@ internal enum class FieldGuideSource(val label: Int) {
 }
 
 internal data class FieldGuideAvailability(val mainId: String?, val mainIssue: String?,
-    val auxiliaryId: String?, val auxiliaryIssue: String?) {
+    val auxiliaryId: String?, val auxiliaryIssue: String?, val auxiliaryRepair: CenteringIssue? = null) {
     fun device(source: FieldGuideSource) = when (source) {
         FieldGuideSource.MAIN -> mainId
         FieldGuideSource.AUXILIARY -> auxiliaryId
@@ -62,7 +63,14 @@ internal data class FieldGuideAvailability(val mainId: String?, val mainIssue: S
 internal fun rememberFieldGuideAvailability(vm: CameraViewModel, optics: PointingOpticsConfiguration,
     mainId: String?, auxiliaryId: String?): FieldGuideAvailability {
     val disconnected = stringResource(R.string.sse_source_disconnected)
+    val remote by vm.remoteClient.state.collectAsStateWithPageLifecycle()
+    if (remote.isRemoteActive) {
+        val guide = vm.remoteClient.auxiliarySolveCamera()
+        return FieldGuideAvailability(mainId, if (mainId == null) disconnected else null,
+            guide, if (guide == null) disconnected else null)
+    }
     val mainIssue = if (mainId == null) disconnected else rememberMainPushBlocker(vm)
+    var auxiliaryRepair: CenteringIssue? = null
     val auxIssue = if (auxiliaryId == null) disconnected else {
         val context = LocalContext.current
         val foreground = rememberPageForeground()
@@ -101,9 +109,19 @@ internal fun rememberFieldGuideAvailability(vm: CameraViewModel, optics: Pointin
             primaryField == null -> R.string.wf_push_field_unknown
             else -> null
         }
+        // Site and pairing already have dedicated actions inside the manual guide.
+        auxiliaryRepair = when (reason) {
+            R.string.sse_source_guiding -> CenteringIssue.GUIDING
+            R.string.wfa_choose_raw -> CenteringIssue.RAW
+            R.string.wfa_resume_auxiliary -> CenteringIssue.PREVIEW
+            R.string.wfa_exposure_range -> CenteringIssue.EXPOSURE
+            R.string.precision_goto_need_d50 -> CenteringIssue.DATABASE
+            R.string.wfc_source_optics, R.string.wf_push_field_unknown -> CenteringIssue.OPTICS
+            else -> null
+        }
         reason?.let { stringResource(it) }
     }
-    return FieldGuideAvailability(mainId, mainIssue, auxiliaryId, auxIssue)
+    return FieldGuideAvailability(mainId, mainIssue, auxiliaryId, auxIssue, auxiliaryRepair)
 }
 
 internal val LocalFieldGuideNotice = compositionLocalOf<@Composable () -> Unit> { {} }

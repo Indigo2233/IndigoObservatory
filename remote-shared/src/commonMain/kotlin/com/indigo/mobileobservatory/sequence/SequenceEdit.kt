@@ -178,6 +178,14 @@ fun sequenceIsTimeInstruction(node: NinaNode): Boolean =
     node.className == "TimeCondition" || node.className == "WaitForTime"
 
 fun sequenceParamSummary(node: NinaNode, chinese: Boolean): String {
+    val params = baseParamSummary(node, chinese)
+    val action = node.centerAction() ?: return params
+    if (SequenceCenterPolicy.FIELD !in action.fields) return params
+    val policy = action.centerPolicy()?.summary(chinese) ?: if (chinese) "请检查居中设置" else "Check centering"
+    return listOf(policy, params).filter(String::isNotBlank).joinToString(" · ")
+}
+
+private fun baseParamSummary(node: NinaNode, chinese: Boolean): String {
     if (sequenceIsTimeInstruction(node)) return sequenceTimeInstructionSummary(node, chinese)
     if (node.className == "DeepSkyObjectContainer") {
         val parts = ArrayList<String>()
@@ -403,8 +411,7 @@ fun resetSequenceProgress(root: NinaNode, id: String): Boolean {
         listOf("Items", "Conditions", "Triggers").forEach { field ->
             current.collectionNodes(field).forEach { reset(it) }
         }
-        val runner = (current.fields["TriggerRunner"] as? NinaValue.Obj)?.node
-        if (runner != null) reset(runner)
+        current.triggerRunnerNodes().forEach(::reset)
     }
     reset(node)
     return true
@@ -588,6 +595,10 @@ fun sequenceSlotField(slot: SequenceSlot): String = when (slot) {
     SequenceSlot.Item -> "Items"
 }
 
+/** Assign fresh IDs only to new children, never to an existing panel being moved. */
+fun copySequenceChild(incoming: NinaNode, parentId: String): NinaNode =
+    cloneNode(incoming, HashMap()).apply { fields["Parent"] = NinaValue.Ref(parentId) }
+
 fun insertSequenceSnippet(root: NinaNode, parentId: String, incoming: NinaNode, field: String? = null): Boolean {
     val parent = findSequenceNode(root, parentId) ?: return false
     val spec = SequenceCatalog.specByClass(incoming.className)
@@ -602,8 +613,7 @@ fun insertSequenceSnippet(root: NinaNode, parentId: String, incoming: NinaNode, 
         else -> SequenceSlot.Item
     }
     if (!sequenceAcceptsSlot(parent, slot)) return false
-    val copy = cloneNode(incoming, HashMap())
-    copy.fields["Parent"] = NinaValue.Ref(parentId)
+    val copy = copySequenceChild(incoming, parentId)
     val collection = ensureCollection(parent, slotField, slot)
     parent.fields[slotField] = collection.copy(values = collection.values + NinaValue.Obj(copy))
     return true

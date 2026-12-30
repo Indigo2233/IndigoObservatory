@@ -845,10 +845,10 @@ window.addEventListener('blur', () => stop('blur'));
                 # 3) start -> 2x renew -> stop
                 for idx, payload in enumerate(
                     [
-                        {"commandId": "c1", "type": "mount.manual.start", "ownerToken": "t1", "direction": "NORTH", "durationMs": 1200},
-                        {"commandId": "c2", "type": "mount.manual.renew", "ownerToken": "t1", "durationMs": 1200},
-                        {"commandId": "c3", "type": "mount.manual.renew", "ownerToken": "t1", "durationMs": 1200},
-                        {"commandId": "c4", "type": "mount.manual.stop", "ownerToken": "t1"},
+                        {"commandId": "manual-c1", "type": "mount.manual.start", "ownerToken": "mock-hold-1", "direction": "NORTH", "durationMs": 1200},
+                        {"commandId": "manual-c2", "type": "mount.manual.renew", "ownerToken": "mock-hold-1", "durationMs": 1200},
+                        {"commandId": "manual-c3", "type": "mount.manual.renew", "ownerToken": "mock-hold-1", "durationMs": 1200},
+                        {"commandId": "manual-c4", "type": "mount.manual.stop", "ownerToken": "mock-hold-1"},
                     ]
                 ):
                     st, _, body = _http_request(

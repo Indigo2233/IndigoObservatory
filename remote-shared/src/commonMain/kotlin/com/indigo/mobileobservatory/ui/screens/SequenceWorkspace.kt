@@ -375,6 +375,13 @@ private fun ColumnScope.SequenceWorkspaceContent(
     val canEdit = currentGuard.editableFor(state)
     val libraryAllowed = state.canControl && !active && !interrupted && !state.locked && !state.requiresSkip
     val offlineEdits = state.showsOfflineDraftNotice()
+    val message = sequenceCenterMessage(state.message)
+    val chineseReview = sequenceUsesChinese()
+    val centering = remember(advanced, state.advanced?.root, state.advanced?.generation, state.draft, chineseReview) {
+        if (advanced) state.advanced?.root?.centerReview(chineseReview).orEmpty()
+        else listOfNotNull(state.draft?.takeIf { it.centerBefore && it.centerPolicy != SequenceCenterPolicy.LEGACY }
+            ?.centerPolicy?.summary(chineseReview))
+    }
     val chartColor = if (state.redNightMode) Color(0xFFE53935) else MaterialTheme.colorScheme.primary
     LaunchedEffect(
         state.mode, state.revision, state.advancedSupported,
@@ -395,13 +402,13 @@ private fun ColumnScope.SequenceWorkspaceContent(
         if (!libraryAllowed) showLibrary = false
     }
 
-    fun handleStart(confirmRestartFlag: Boolean) {
+    fun handleStart(confirmRestartFlag: Boolean, reviewed: Boolean = false) {
         val guard = state.actionGuard()
         if (!guard.startableFor(state)) {
             pending = null
             return
         }
-        if (state.confirmStart && !confirmRestartFlag) {
+        if ((state.confirmStart || centering.isNotEmpty()) && !confirmRestartFlag && !reviewed) {
             pending = PendingSequenceAction.StartReview(guard)
             return
         }
@@ -493,7 +500,7 @@ private fun ColumnScope.SequenceWorkspaceContent(
         ) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    state.message?.takeIf(String::isNotBlank) ?: stringResource(Res.string.sequence_interrupted),
+                    message?.takeIf(String::isNotBlank) ?: stringResource(Res.string.sequence_interrupted),
                     style = MaterialTheme.typography.bodySmall
                 )
                 if (state.unconfirmedExposure) {
@@ -518,7 +525,7 @@ private fun ColumnScope.SequenceWorkspaceContent(
                 if (isNotEmpty()) append(" · ")
                 append("${state.framesDone}/$total")
             }
-            state.message?.takeIf(String::isNotBlank)?.let {
+            message?.takeIf(String::isNotBlank)?.let {
                 if (isNotEmpty()) append(" · ")
                 append(it)
             }
@@ -556,7 +563,7 @@ private fun ColumnScope.SequenceWorkspaceContent(
             val summary = listOfNotNull(
                 phaseText.takeIf { kind != SequencePhaseKind.Idle },
                 state.statusTitle.takeIf(String::isNotBlank),
-                state.message?.takeIf(String::isNotBlank)
+                message?.takeIf(String::isNotBlank)
             ).joinToString(" · ")
             if (summary.isNotBlank()) {
                 Text(
@@ -837,7 +844,8 @@ private fun ColumnScope.SequenceWorkspaceContent(
                         ) {
                             if (title.isNotBlank()) Text(title, style = MaterialTheme.typography.titleMedium)
                             state.plannedFrames?.let { Text(stringResource(Res.string.seq_planned_frames, it)) }
-                            Text(overview)
+                            if (overview.isNotBlank()) Text(overview)
+                            if (!advanced || overview.isBlank()) centering.forEach { Text(it) }
                             Text(stringResource(Res.string.sequence_start_hint))
                         }
                     },
@@ -845,7 +853,7 @@ private fun ColumnScope.SequenceWorkspaceContent(
                         ObservatoryPrimaryButton(enabled = item.guard.startableFor(state), onClick = {
                             val guard = item.guard
                             pending = null
-                            if (guard.startableFor(state)) actions.start(false, guard)
+                            if (guard.startableFor(state)) handleStart(false, reviewed = true)
                         }) { Text(stringResource(Res.string.sequence_start)) }
                     },
                     dismissButton = {
@@ -873,7 +881,7 @@ private fun ColumnScope.SequenceWorkspaceContent(
                 }
             )
             is PendingSequenceAction.ReviewIssues -> {
-                val chinese = stringResource(Res.string.sequence_tree_zh) == "true"
+                val chinese = sequenceUsesChinese()
                 val missingFilterWheel = !state.hardware.filterWheelConnected &&
                     item.issues.any { it.className == "SwitchFilter" }
                 AlertDialog(
@@ -1361,7 +1369,7 @@ fun SequenceAdvancedEditorHost(
         )
     }
 
-    val chinese = stringResource(Res.string.sequence_tree_zh) == "true"
+    val chinese = sequenceUsesChinese()
     BoxWithConstraints(modifier) {
         val landscape = maxWidth > maxHeight
         SharedSequenceAdvancedEditor(
