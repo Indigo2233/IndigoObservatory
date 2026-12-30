@@ -28,7 +28,13 @@ internal class RemotePlateSolveSlot<S>(
     // that job would let the next grant race the first camera's cleanup.
     private val acquisition = Mutex()
 
-    fun state(epoch: Long): S? = current?.takeIf { it.epoch == epoch }?.state
+    // All sessions observe the global epoch, including viewers and passive control tabs.
+    fun state(request: RemoteRequestContext): S? {
+        val entry = current ?: return null
+        if (request.role != RemoteSessionRole.CONTROL || !request.control.isController) return null
+        if (entry.epoch != request.control.epoch || !request.checkControl()) return null
+        return entry.state
+    }
 
     fun release(epoch: Long? = null) {
         if (epoch != null && current?.epoch != epoch) return

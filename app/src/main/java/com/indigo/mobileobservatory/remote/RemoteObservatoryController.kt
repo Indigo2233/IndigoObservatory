@@ -1081,7 +1081,7 @@ class RemoteObservatoryController internal constructor(
             .put("expiresAt", context.control.expiresAtMs?.let { Instant.ofEpochMilli(it).toString() }
                 ?: JSONObject.NULL)
             .put("epoch", context.control.epoch)
-        val solve = solveCaptures.state(context.control.epoch) ?: SolveCaptureState()
+        val solve = solveCaptures.state(context) ?: SolveCaptureState()
         val solveCaptureObject = JSONObject()
             .put("sequence", solve.sequence)
             .put("status", solve.status)
@@ -1099,7 +1099,7 @@ class RemoteObservatoryController internal constructor(
         val solarScanObject = solarScanJson(viewModel.solarScanViewModel)
         val polarSolveObject = polarSolveJson()
         val plateSolveObject = if (context.role == RemoteSessionRole.CONTROL && context.control.isController) {
-            plateSolveJson(context.control.epoch)
+            plateSolveJson(context)
         } else JSONObject()
 
         return JSONObject()
@@ -3680,8 +3680,8 @@ class RemoteObservatoryController internal constructor(
             .put("previewModifiedMs", preview?.modifiedMs ?: 0L)
     }
 
-    private fun plateSolveJson(epoch: Long): JSONObject {
-        val snapshot = plateSolves.state(epoch) ?: PlateSolveState()
+    private fun plateSolveJson(context: RemoteRequestContext): JSONObject {
+        val snapshot = plateSolves.state(context) ?: PlateSolveState()
         val solved = snapshot.result
         val hints = snapshot.hints
         val wcsHeader = JSONObject()

@@ -49,6 +49,37 @@ class RemoteAuxiliaryPointingTest {
         }
     }
 
+    @Test fun solveTelemetryRequiresTheActiveOwnerEvenWhenAllSessionsSeeTheSameEpoch() = kotlinx.coroutines.runBlocking {
+        val authority = RemoteControlAuthority(clock = { 0L })
+        val control = RemoteSessionRole.CONTROL
+        fun request(id: String, role: RemoteSessionRole, credential: String? = null) = RemoteRequestContext(
+            id, role, RemoteClientKind.WEB, authority.observe(id, role, credential),
+            checkControl = { authority.isActive(id, credential) }
+        )
+        val grant = authority.claim("first", control, "tab")
+        val owner = request("first", control, grant.credential)
+        val viewer = request("viewer", RemoteSessionRole.VIEW)
+        val passive = request("first", control) // Same cookie, no control header.
+        val slot = RemotePlateSolveSlot<String>(this)
+        slot.start(owner, "RUNNING", false, solve = { "private.fits" }, onFailure = { "FAILED" })
+        fun assertPrivate(expected: String) {
+            assertEquals(expected, slot.state(owner))
+            for (other in listOf(viewer, passive, owner.copy(role = RemoteSessionRole.VIEW))) {
+                assertEquals(owner.control.epoch, other.control.epoch)
+                assertNull(slot.state(other))
+            }
+        }
+        assertPrivate("RUNNING")
+        kotlinx.coroutines.yield()
+        assertPrivate("private.fits")
+
+        val next = authority.claim("second", control, "next", takeover = true)
+        assertTrue(next.granted)
+        // The old entry can still exist until the Host processes its lease-lost callback.
+        assertNull(slot.state(owner))
+        assertNull(slot.state(request("second", control, next.credential)))
+    }
+
     @Test fun takeoverCancelsCaptureAndSuppressesLateResultsEvenBeforeLossNotification() = kotlinx.coroutines.runBlocking {
         val slot = RemotePlateSolveSlot<String>(this)
         val published = mutableListOf<String>()
@@ -69,7 +100,7 @@ class RemoteAuxiliaryPointingTest {
         }, onFailure = { "failed" }, onAccepted = { published += it })
         entered.await()
         epoch++
-        assertNull(slot.state(epoch))
+        assertNull(slot.state(grant(epoch)))
         slot.release(10)
         val done = kotlinx.coroutines.CompletableDeferred<Unit>()
         slot.start(grant(epoch), "second", false, solve = {
@@ -84,7 +115,7 @@ class RemoteAuxiliaryPointingTest {
         slot.release(11)
         kotlinx.coroutines.yield()
         assertEquals(listOf("accepted"), published)
-        assertEquals("accepted", slot.state(epoch))
+        assertEquals("accepted", slot.state(grant(epoch)))
     }
 
     @Test fun multipleTakeoversCannotBypassTheFirstCameraCleanup() = kotlinx.coroutines.runBlocking {
@@ -110,7 +141,7 @@ class RemoteAuxiliaryPointingTest {
             assertFalse(acquired.isCompleted)
         } finally { release.complete(Unit) }
         kotlinx.coroutines.withTimeout(2_000) { acquired.await() }
-        assertEquals("ok", slot.state(epoch))
+        assertEquals("ok", slot.state(grant(epoch)))
     }
 
     @Test fun lostCaptureIsDiscardedBeforeTransientRegistration() = kotlinx.coroutines.runBlocking {

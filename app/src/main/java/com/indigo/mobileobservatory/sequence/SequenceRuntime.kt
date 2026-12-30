@@ -260,7 +260,9 @@ class SequenceRuntime(
         }
     }
     private var guidingWanted = false
-    private var centerPending = false
+    // Optical steps run under opticalPathMutex. Use the actual target container, including
+    // the target inherited by trigger runners. null means no unambiguous target.
+    private val pendingCenters = mutableSetOf<NinaNode?>()
 
     fun setMode(mode: SequenceEditorMode) {
         if (running()) return
@@ -769,7 +771,7 @@ class SequenceRuntime(
         _frames.value = emptyList()
         _autofocus.value = emptyList()
         guidingWanted = false
-        centerPending = false
+        pendingCenters.clear()
         runSettings = settings.copy(
             ditherPixels = if (_mode.value == SequenceEditorMode.Simple) {
                 _draft.value.ditherPixels.coerceAtLeast(0.0)
@@ -1051,14 +1053,16 @@ class SequenceRuntime(
     }
 
     private suspend fun executeHardware(instruction: NinaNode, className: String) {
-        if (SequenceCenterPolicy.FIELD in instruction.fields) centerPending = true
         val policy = instruction.centerPolicy() ?: throw DeviceUnavailable("sequence_center_invalid")
         val trigger = currentCoroutineContext()[SequenceTriggerTarget]
         val dso = if (trigger != null) trigger.dso else targetContainer(instruction)
         val target = instructionCoordinates(instruction, dso)
         when (className) {
             "TakeExposure" -> {
-                if (centerPending) throw DeviceUnavailable("sequence_center_failed")
+                // Only a known, different target can proceed without a new successful center.
+                if (pendingCenters.isNotEmpty() && (dso == null || null in pendingCenters || dso in pendingCenters)) {
+                    throw DeviceUnavailable("sequence_center_failed")
+                }
                 val bin = (instruction.fields["Binning"] as? NinaValue.Obj)?.node
                 val x = bin?.intField("X") ?: 1
                 if (x < 1 || (bin?.intField("Y") ?: x) != x) throw DeviceUnavailable("Square binning required")
@@ -1115,6 +1119,7 @@ class SequenceRuntime(
                 hardware.slew(equatorial.first, equatorial.second)
             }
             "Center", "CenterAndRotate" -> {
+                if (SequenceCenterPolicy.FIELD in instruction.fields) pendingCenters.add(dso)
                 val coordinates = target ?: throw DeviceUnavailable("target coordinates")
                 if (policy == SequenceCenterPolicy.LEGACY) {
                     hardware.center(coordinates.first, coordinates.second)
@@ -1125,7 +1130,8 @@ class SequenceRuntime(
                     hardware.center(coordinates.first, coordinates.second, policy)
                     if (policy.auxiliary && hardware.guidingActive()) guidingWanted = true
                 }
-                centerPending = false
+                pendingCenters.remove(dso)
+                pendingCenters.remove(null) // A successful center also resolves an unscoped setup failure.
                 if (className == "CenterAndRotate") {
                     awaitDispatch(instruction)
                     rotateIfAvailable(instructionPositionAngle(instruction, dso))

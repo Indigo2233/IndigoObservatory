@@ -10,6 +10,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -95,6 +96,63 @@ class SequenceRuntimeHardwareMappingTest {
             val completed = runtime.state.first { it.phase != SequencePhase.Running }
             assertEquals(completed.message, SequencePhase.Completed, completed.phase)
             assertEquals(listOf("center", "center", "expose"), calls)
+        } finally {
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun skippedFailedCenterBlocksOnlyItsOwnTargetEvenWithDuplicateTargetNames() = runTest {
+        checkSkippedCenter(inSetup = false)
+    }
+
+    @Test
+    fun unscopedSetupFailureStillBlocksImagingUntilASuccessfulCenter() = runTest {
+        checkSkippedCenter(inSetup = true)
+    }
+
+    private suspend fun TestScope.checkSkippedCenter(inSetup: Boolean) {
+        val root = SimpleSequenceDraft("Night", 1.0, 2.0,
+            listOf(SimpleExposureRow(null, 1.0, -1, -1, 1)),
+            targets = listOf(SimpleSequenceTarget("Panel", 1.0, 2.0), SimpleSequenceTarget("Panel", 3.0, 4.0)),
+            centerBefore = true, centerPolicy = SequenceCenterPolicy(SequenceCenterPath.AUX_ONLY, 3)
+        ).toNinaSequence()
+        val (first, second) = root.find("DeepSkyObjectContainer")
+        if (inSetup) {
+            // A start-area center without a DSO must protect the first exposure too.
+            val setup = first.find("Center").single()
+            setup.fields["RAHours"] = NinaValue.Num(1.0, true)
+            setup.fields["DecDegrees"] = NinaValue.Num(2.0, true)
+            val start = root.childItems().first()
+            assertTrue(relocateSequenceNode(root, checkNotNull(setup.id), checkNotNull(start.id), "Items", 0))
+        } else {
+            assertTrue(deleteSequenceNode(root, checkNotNull(second.find("Center").single().id)))
+        }
+        val blocked = first.find("TakeExposure").single().id
+        val allowed = second.find("TakeExposure").single().id
+        val hardware = object : SequenceHardware by RecordingSequenceHardware() {
+            override suspend fun center(raHours: Double, decDeg: Double, policy: SequenceCenterPolicy) {
+                if (raHours == 1.0) throw DeviceUnavailable("alignment unavailable")
+            }
+        }
+        val directory = Files.createTempDirectory("sequence-target-skip").toFile()
+        try {
+            val runtime = SequenceRuntime(directory, directory, this, hardware)
+            runtime.importUnsavedDocument(root.toJson())
+            runtime.start()
+            assertEquals("alignment unavailable", runtime.state.first { it.phase != SequencePhase.Running }.message)
+            runtime.skip()
+            val paused = runtime.state.first { it.phase != SequencePhase.Running && it.message != "alignment unavailable" }
+            assertEquals("sequence_center_failed", paused.message)
+            assertEquals(blocked, paused.currentNodeId)
+            runtime.resume()
+            assertEquals("sequence_center_failed", runtime.state.first { it.phase != SequencePhase.Running }.message)
+            assertTrue(runtime.frames.value.isEmpty())
+            runtime.skip()
+            val end = runtime.state.first { it.phase != SequencePhase.Running && it.currentNodeId != blocked }
+            assertEquals(end.message, SequencePhase.Completed, end.phase)
+            assertEquals("SKIPPED", end.nodeStatus[blocked])
+            assertEquals(listOf(allowed), runtime.frames.value.map { it.instructionId })
         } finally {
             directory.deleteRecursively()
         }

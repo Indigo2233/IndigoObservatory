@@ -1389,6 +1389,7 @@ class RemoteHttpServerTest {
             assertFalse(viewerJson.getJSONObject("sequence").has("templates"))
             assertFalse(viewerJson.getJSONObject("stack").has("target"))
             assertFalse(viewerJson.getJSONObject("capture").has("targetName"))
+            assertFalse(viewerJson.has("solveCapture"))
             assertEquals(0, viewerJson.getJSONObject("devices").length())
             val wheel = viewerJson.getJSONObject("accessories").getJSONObject("filterWheel")
             assertTrue(wheel.getBoolean("connected"))
@@ -1409,6 +1410,7 @@ class RemoteHttpServerTest {
             assertEquals("control", passiveJson.getString("role"))
             assertFalse(passiveJson.getJSONObject("control").getBoolean("isController"))
             assertFalse(passive.second.body.contains("SECRET"))
+            assertFalse(passiveJson.has("solveCapture"))
             assertFalse(passive.second.body.contains(passiveControlId))
             assertEquals(403, request("$base/api/v1/frame/guide.jpg", cookie = controlCookie).first)
 
@@ -1431,6 +1433,7 @@ class RemoteHttpServerTest {
             val activeJson = JSONObject(activeBody)
             assertTrue(activeJson.getJSONObject("control").getBoolean("isController"))
             assertEquals(13L, activeJson.getJSONObject("frames").getLong("guide"))
+            assertEquals("f-secret", activeJson.getJSONObject("solveCapture").getString("fileId"))
             val guide = request(
                 "$base/api/v1/frame/guide.jpg",
                 cookie = controlCookie,

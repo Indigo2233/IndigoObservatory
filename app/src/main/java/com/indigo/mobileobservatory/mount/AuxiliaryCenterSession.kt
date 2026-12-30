@@ -57,6 +57,8 @@ internal class AuxiliaryCenterSession(
 ) {
     val request = FieldMountRequest(FieldMountAction.OFFSET_CENTER, revision,
         movingTarget = task.solarBody?.let { FieldMountMovingTarget(it, site) })
+    // Keep the original task for exact sequence verification. Only the 24h alias is valid outside [0, 24).
+    private val targetRaHours = if (task.raHours == 24.0) 0.0 else task.raHours
     private val observations = mutableSetOf<String>()
     private var lastSidereal = false
     private var installation: Pair<String, Long?>? = null
@@ -69,7 +71,7 @@ internal class AuxiliaryCenterSession(
         require(!task.secondaryOnly || (!task.eyepiece && !task.phone && task.toleranceArcmin != null))
         require(!task.phone || !task.handoff)
         require(task.id.isNotBlank() && task.name.isNotBlank())
-        require(task.raHours in 0.0..24.0 && task.decDeg in -90.0..90.0)
+        require(targetRaHours >= 0.0 && targetRaHours < 24.0 && task.decDeg in -90.0..90.0)
         require(EquatorialEpoch.isJ2000(task.frame) || task.frame.equals("JNOW", ignoreCase = true))
         require(if (task.toleranceArcmin == null) task.eyepiece && eyepieceFovDeg != null &&
             eyepieceFovDeg > 0 && eyepieceFovDeg < 180
@@ -78,7 +80,7 @@ internal class AuxiliaryCenterSession(
 
     fun targetAt(utcMs: Long): MountCoordinates {
         request.movingTarget?.let { return it.at(utcMs) }
-        val (ra, dec) = EquatorialEpoch.toJnowHours(task.raHours, task.decDeg, task.frame, Instant.ofEpochMilli(utcMs))
+        val (ra, dec) = EquatorialEpoch.toJnowHours(targetRaHours, task.decDeg, task.frame, Instant.ofEpochMilli(utcMs))
         return MountCoordinates(ra, dec)
     }
 

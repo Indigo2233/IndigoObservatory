@@ -45,6 +45,22 @@ class AuxiliaryCenterSessionTest {
     private suspend fun AuxiliaryCenterSession.acquireStable(state: MountTrackingState) =
         acquire(state, "changed") { state }
 
+    @Test fun rightAscensionWrapsOnlyAt24HoursWithoutChangingTheSequenceIntent() {
+        fun session(ra: Double, frame: String) = newSession(goal.copy(raHours = ra, frame = frame)) {
+            error("No exposure needed")
+        }
+        for (frame in listOf("JNOW", "J2000")) {
+            val wrapped = session(24.0, frame)
+            assertEquals(24.0, wrapped.task.raHours, 0.0)
+            val target = wrapped.targetAt(stamp.utcMidpointMs)
+            assertEquals(session(0.0, frame).targetAt(stamp.utcMidpointMs), target)
+            assertTrue(target.raHours >= 0.0 && target.raHours < 24.0)
+            for (bad in listOf(-0.001, Math.nextUp(24.0), Double.NaN, Double.POSITIVE_INFINITY)) {
+                assertThrows(IllegalArgumentException::class.java) { session(bad, frame) }
+            }
+        }
+    }
+
     @Test fun axisUsesTheInstalledGuideAndPreservesMeasurementIdentity() {
         val sample = measurement("new")
         val observation = sample.observation
