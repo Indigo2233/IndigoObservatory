@@ -1,5 +1,7 @@
 # 方案与文档索引
 
+**简体中文** | [English](en/INDEX.md) · [项目首页](../README.md)
+
 本页只维护当前设计、实施计划和验收入口。已完成批次、历史回归和已被新方案替代的长文放在
 [`archive/`](archive/README.md)。
 
