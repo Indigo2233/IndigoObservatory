@@ -64,7 +64,9 @@ internal data class UvcRequest(
     val ae: Int = 0,
     val gain: Int? = null,
     val exposurePlan: UvcExposurePlan? = null,
-    val rgb24: Boolean = false
+    val rgb24: Boolean = false,
+    val guide: Boolean = false,
+    val warmRestart: Boolean = false
 ) {
     val exposureUs get() = exposurePlan?.hardwareUs
 }
@@ -73,10 +75,11 @@ internal fun interface UvcStream {
     suspend fun run(request: UvcRequest, generation: Long, callback: UvcPreviewCallback): String
 }
 
-internal fun usbStream(open: () -> UsbDeviceConnection?) = UvcStream { request, generation, callback ->
+internal fun usbStream(attachment: UvcAttachment, open: () -> UsbDeviceConnection?) = UvcStream { request, generation, callback ->
     // Permission and attachment selection are owned by the camera manager. Recheck
     // permission and reopen the same attachment on every stream configuration.
     UvcReader.shared.run(
+        path = attachment.path,
         authorize = { if (callback.cancelled()) "Stopped" else null },
         open = open,
         close = UsbDeviceConnection::close,
@@ -85,7 +88,8 @@ internal fun usbStream(open: () -> UsbDeviceConnection?) = UvcStream { request, 
         val fd = connection.fileDescriptor
         if (fd < 0) "Invalid USB descriptor" else UvcNative.preview(
             fd, callback, request.modeId, request.ae, request.exposureUs ?: -1L,
-            request.gain ?: -1, generation, request.exposurePlan?.experimental == true, request.rgb24
+            request.gain ?: -1, generation, request.exposurePlan?.experimental == true, request.rgb24,
+            request.guide, request.warmRestart
         )
     }
 }

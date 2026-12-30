@@ -27,7 +27,8 @@ internal class UvcBurst(
     private val width: Int,
     private val height: Int,
     private val transfer: Int,
-    private val api: UvcBurstApi
+    private val api: UvcBurstApi,
+    firstFrameComplete: Boolean = false
 ) {
     init {
         require(required in 2..120 && width in 1..4096 && height in 1..3072)
@@ -35,7 +36,9 @@ internal class UvcBurst(
 
     private val sum = ByteArray(width * height * Float.SIZE_BYTES)
     private val seen = LongArray(121)
-    private var accepted = -1
+    // Only a verified physical guide restart enforces a full exposure before
+    // the first USB frame. Its first image can serve as both baseline and input.
+    private var accepted = if (firstFrameComplete) -2 else -1
     private var startedNs: Long? = null
 
     fun accept(pixels: ByteArray, receivedNs: Long, single: Boolean = false): ByteArray? {
@@ -50,7 +53,7 @@ internal class UvcBurst(
             startedNs = receivedNs
         }
         when (api.add(sum, seen, accepted, pixels, width, height, transfer)) {
-            1 -> accepted++
+            1 -> accepted = if (accepted == -2) 1 else accepted + 1
             0 -> return null
             else -> error("Invalid USB exposure input")
         }

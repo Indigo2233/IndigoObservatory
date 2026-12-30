@@ -8,7 +8,7 @@ use super::{
 };
 use std::slice;
 
-const MAX_FRAMES: usize = 120;
+pub(crate) const MAX_FRAMES: usize = 120;
 const HISTORY: usize = MAX_FRAMES + 1; // Include the discarded startup image.
 const MAX_REQUEST_US: i64 = 30_000_000;
 const MAX_BUDGET_MS: i64 = 60_000;
@@ -37,6 +37,48 @@ pub extern "C" fn uvc_diag_exposure_plan(
     interval_100ns: i64,
     budget_ms: i64,
 ) -> UvcExposurePlan {
+    exposure_plan(
+        requested_us,
+        min_us,
+        max_us,
+        step_us,
+        interval_100ns,
+        budget_ms,
+        false,
+    )
+}
+
+/// Guide captures have a delivery deadline relative to the requested total.
+/// Use the fewest whole exposures and round each to the next writable step.
+#[unsafe(no_mangle)]
+pub extern "C" fn uvc_guide_exposure_plan(
+    requested_us: i64,
+    min_us: i64,
+    max_us: i64,
+    step_us: i64,
+    interval_100ns: i64,
+    budget_ms: i64,
+) -> UvcExposurePlan {
+    exposure_plan(
+        requested_us,
+        min_us,
+        max_us,
+        step_us,
+        interval_100ns,
+        budget_ms,
+        true,
+    )
+}
+
+fn exposure_plan(
+    requested_us: i64,
+    min_us: i64,
+    max_us: i64,
+    step_us: i64,
+    interval_100ns: i64,
+    budget_ms: i64,
+    guide: bool,
+) -> UvcExposurePlan {
     let control = |us| {
         (EXPOSURE_UNIT_US..=i64::from(u32::MAX) * EXPOSURE_UNIT_US).contains(&us)
             && us % EXPOSURE_UNIT_US == 0
@@ -63,7 +105,13 @@ pub extern "C" fn uvc_diag_exposure_plan(
     let maximum = min_us + available * quantum;
     // Count against the maximum so a native setting rounded down stays one frame.
     let frames = 1 + (requested_us - 1) / maximum;
-    let hardware_us = min_us + nearest_steps(requested_us - min_us, quantum, available) * quantum;
+    let steps = if guide && frames > 1 {
+        let per_frame = (requested_us + frames - 1) / frames;
+        ((per_frame - min_us).max(0) + quantum - 1) / quantum
+    } else {
+        nearest_steps(requested_us - min_us, quantum, available)
+    };
+    let hardware_us = min_us + steps * quantum;
     let over_interval = uvc_diag_fits(hardware_us, interval_100ns as u32) == 0;
     if (step_us == -1 && (frames > 1 || over_interval))
         || uvc_diag_preview_long_valid(hardware_us) == 0
@@ -176,7 +224,7 @@ pub unsafe extern "C" fn uvc_diag_burst_add(
         || pixel_count != width as usize * height as usize
         || sum_len != pixel_count * 4
         || seen_len != HISTORY
-        || !(-1..MAX_FRAMES as i32).contains(&accepted)
+        || !(-2..MAX_FRAMES as i32).contains(&accepted)
         || sum.is_null()
         || seen.is_null()
         || pixels.is_null()
@@ -191,7 +239,9 @@ pub unsafe extern "C" fn uvc_diag_burst_add(
     let history = unsafe { slice::from_raw_parts_mut(seen, seen_len) };
     let samples = unsafe { slice::from_raw_parts_mut(sum.cast::<[u8; 4]>(), pixel_count) };
     let input = unsafe { slice::from_raw_parts(pixels, pixel_count) };
-    let next = (accepted + 1) as usize;
+    // -1 records the usual discarded baseline. After an already-verified
+    // guide restart (-2), the first complete frame is both baseline and input.
+    let next = (accepted + 1).max(0) as usize;
     if history[..next].contains(&0) || history[next..].iter().any(|&entry| entry != 0) {
         return INVALID;
     }
@@ -209,12 +259,15 @@ pub unsafe extern "C" fn uvc_diag_burst_add(
     if history[..next].contains(&fingerprint) {
         return 0;
     }
-    if accepted >= 0 {
+    if accepted != -1 {
         for (sample, &value) in samples.iter_mut().zip(input) {
             *sample = (f32::from_le_bytes(*sample) + linear[value as usize]).to_le_bytes();
         }
     }
     history[next] = fingerprint;
+    if accepted == -2 {
+        history[1] = fingerprint;
+    }
     1
 }
 
@@ -616,6 +669,18 @@ mod tests {
             unsafe { uvc_diag_burst_finish_chunk(std::ptr::null_mut(), 4, 2) },
             0
         );
+    }
+
+    #[test]
+    fn verified_restart_includes_first_complete_frame_and_rejects_repeats() {
+        let mut sum = [0; 4];
+        let mut seen = [0; HISTORY];
+        assert_eq!(add(&mut sum, &mut seen, -2, &[23], 1, 1), 1);
+        assert_eq!(add(&mut sum, &mut seen, -2, &[45], 1, 1), INVALID);
+        assert_eq!(add(&mut sum, &mut seen, 1, &[23], 1, 1), 0);
+        assert_eq!(add(&mut sum, &mut seen, 1, &[45], 1, 1), 1);
+        assert_eq!(finish(&mut sum, 2), 1);
+        assert_eq!(&sum[..2], &[68, 68]);
     }
 
     #[test]

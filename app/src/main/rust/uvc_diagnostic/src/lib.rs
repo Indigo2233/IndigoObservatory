@@ -7,6 +7,8 @@ mod burst;
 pub use burst::*;
 mod controls;
 pub use controls::*;
+mod guide;
+pub use guide::*;
 
 // Keep in sync with cpp/uvc/uvc_diagnostic.h.
 const MONO8: u32 = 1;
@@ -72,6 +74,37 @@ pub extern "C" fn uvc_diag_interval(min: u32, max: u32, step: u32, default: u32)
     let lower = target - (target - min) % step;
     if let Some(upper) = lower.checked_add(step)
         && lower < FPS_30
+        && upper <= max
+        && upper - target < target - lower
+    {
+        return upper;
+    }
+    lower
+}
+
+/// Prefer near-30 fps descriptors, then resolution and compressed transport
+/// to leave bandwidth for the other camera. Never round the negotiated ticks.
+#[unsafe(no_mangle)]
+pub extern "C" fn uvc_preview_score(format: u32, width: u32, height: u32, interval: u32) -> u64 {
+    if uvc_diag_score(format, width, height, interval) == u64::MAX {
+        return u64::MAX;
+    }
+    let distance = interval.abs_diff(FPS_30);
+    (u64::from(distance > FPS_30 / 100) << 52)
+        | (u64::from(4096 * 3072 - width * height) << 28)
+        | (u64::from(if format == MJPEG { 0 } else { format }) << 26)
+        | u64::from(distance)
+}
+
+/// Continuous interval range. Keep the advertised default for an unknown step.
+#[unsafe(no_mangle)]
+pub extern "C" fn uvc_preview_interval(min: u32, max: u32, step: u32, default: u32) -> u32 {
+    if min == 0 || min >= max || step == 0 {
+        return uvc_diag_interval(min, max, step, default);
+    }
+    let target = FPS_30.clamp(min, max);
+    let lower = target - (target - min) % step;
+    if let Some(upper) = lower.checked_add(step)
         && upper <= max
         && upper - target < target - lower
     {

@@ -13,6 +13,7 @@ public:
 
     // Return an error on any unconfirmed request. Keep is observation-only.
     std::string apply();
+    bool warmRestart() const { return warmRestart_; }
     std::string verify();
     std::string confirm() const;
     bool publish(const std::string& modeId) const;
@@ -25,6 +26,7 @@ private:
     Observer& observer_;
     ControlInfo ae_, exposure_, gain_;
     int32_t targetAe_ = 0;
+    bool warmRestart_ = false;
     std::string results_;
 
     void query();

@@ -314,14 +314,28 @@ pub extern "C" fn uvc_diag_timeout_ns(interval: u32) -> i64 {
     (6 * SECOND_NS).max(5 * i64::from(interval) * NS_PER_TICK + SECOND_NS)
 }
 
+/// Require one hardware period. A setting within the negotiated interval
+/// or an unknown integration uses the descriptor period (exposure_us = -1).
+#[unsafe(no_mangle)]
+pub extern "C" fn uvc_capture_wait_ns(interval: u32, exposure_us: i64) -> i64 {
+    if !valid_interval(interval)
+        || (exposure_us != -1 && uvc_diag_preview_long_valid(exposure_us) == 0)
+    {
+        return -1;
+    }
+    (i64::from(interval) * NS_PER_TICK).max(exposure_us * 1_000)
+}
+
 /// Allow the device to slow down without assuming it will. The existing
 /// freshness check also requires two advancing frames before acceptance.
 #[unsafe(no_mangle)]
 pub extern "C" fn uvc_diag_preview_long_wait_ns(interval: u32, exposure_us: i64) -> i64 {
-    if !valid_interval(interval) || uvc_diag_preview_long_valid(exposure_us) == 0 {
-        return -1;
+    let period = uvc_capture_wait_ns(interval, exposure_us);
+    if exposure_us < 0 || period < 0 {
+        -1
+    } else {
+        3 * period
     }
-    3 * (i64::from(interval) * NS_PER_TICK).max(exposure_us * 1_000)
 }
 
 /// Allow the startup drain and first capture even if the camera slows down.
@@ -349,6 +363,50 @@ pub extern "C" fn uvc_diag_fresh(
     frame_ns: i64,
     seq: u32,
 ) -> i32 {
+    fresh(
+        epoch_ns,
+        wait_ns,
+        discarded >= 2 || wait_ns == 0,
+        previous_ns,
+        previous_seq,
+        frame_ns,
+        seq,
+    )
+}
+
+/// Enforce timestamps and sequence without the two extra cold-start frames.
+#[unsafe(no_mangle)]
+pub extern "C" fn uvc_capture_fresh(
+    epoch_ns: i64,
+    wait_ns: i64,
+    previous_ns: i64,
+    previous_seq: u32,
+    frame_ns: i64,
+    seq: u32,
+) -> i32 {
+    if wait_ns <= 0 {
+        return INVALID;
+    }
+    fresh(
+        epoch_ns,
+        wait_ns,
+        true,
+        previous_ns,
+        previous_seq,
+        frame_ns,
+        seq,
+    )
+}
+
+fn fresh(
+    epoch_ns: i64,
+    wait_ns: i64,
+    drained: bool,
+    previous_ns: i64,
+    previous_seq: u32,
+    frame_ns: i64,
+    seq: u32,
+) -> i32 {
     if epoch_ns < 0 || wait_ns < 0 || previous_ns < -1 || frame_ns < epoch_ns {
         return INVALID;
     }
@@ -357,7 +415,7 @@ pub extern "C" fn uvc_diag_fresh(
     {
         return INVALID;
     }
-    i32::from(wait_ns == 0 || (discarded >= 2 && frame_ns - epoch_ns >= wait_ns))
+    i32::from(drained && frame_ns - epoch_ns >= wait_ns)
 }
 
 /// In-session hint for exact byte repeats. Padding, metadata or JPEG encoding

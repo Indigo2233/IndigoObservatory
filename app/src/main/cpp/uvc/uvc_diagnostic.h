@@ -19,6 +19,11 @@ uint64_t uvc_diag_score(uint32_t format, uint32_t width, uint32_t height,
 uint32_t uvc_diag_interval(uint32_t min_100ns, uint32_t max_100ns,
                            uint32_t step_100ns, uint32_t default_100ns);
 
+// Main and auxiliary cameras share the same preview mode preferences.
+uint64_t uvc_preview_score(uint32_t format, uint32_t width, uint32_t height, uint32_t interval_100ns);
+uint32_t uvc_preview_interval(uint32_t min_100ns, uint32_t max_100ns,
+                              uint32_t step_100ns, uint32_t default_100ns);
+
 // Opt-in experiment only. Choose the longest supported advertised period
 // first, then use the ordinary format and geometry preferences. The returned
 // interval is a real streaming descriptor value, independent of integration.
@@ -77,12 +82,17 @@ int32_t uvc_diag_preview_long_valid(int64_t exposure_us);
 int64_t uvc_diag_preview_long_wait_ns(uint32_t interval_100ns, int64_t exposure_us);
 int64_t uvc_diag_preview_long_timeout_ns(uint32_t interval_100ns, int64_t exposure_us);
 // Use one monotonic clock. Pass previous_ns = -1 on the first frame.
-// A zero wait skips the two-frame drain for unchanged M1 diagnostics.
+// A zero wait checks only sequence and timestamps, including a primary baseline.
 // 1 accepts, 0 drains (count and update previous), -1 rejects stale or
 // invalid input (do not count or update previous).
 int32_t uvc_diag_fresh(int64_t epoch_ns, int64_t wait_ns, uint32_t discarded,
                        int64_t previous_ns, uint32_t previous_seq,
                        int64_t frame_ns, uint32_t seq);
+// Primary capture or verified guide restart. Use -1 for the negotiated period
+// when no longer manual exposure was requested. Epoch is STREAMON.
+int64_t uvc_capture_wait_ns(uint32_t interval_100ns, int64_t exposure_us);
+int32_t uvc_capture_fresh(int64_t epoch_ns, int64_t wait_ns, int64_t previous_ns, uint32_t previous_seq,
+                          int64_t frame_ns, uint32_t seq);
 // In-session byte repeat hint only. The buffer must cover length bytes.
 uint64_t uvc_diag_fingerprint(const uint8_t *data, size_t length);
 // Host receipt cadence only. The first frame has no preceding interval.
@@ -111,13 +121,22 @@ typedef struct {
 } UvcExposurePlan;
 UvcExposurePlan uvc_diag_exposure_plan(int64_t requested_us, int64_t min_us, int64_t max_us,
                                         int64_t step_us, int64_t interval_100ns, int64_t budget_ms);
+UvcExposurePlan uvc_guide_exposure_plan(int64_t requested_us, int64_t min_us, int64_t max_us,
+                                         int64_t step_us, int64_t interval_100ns, int64_t budget_ms);
+int64_t uvc_guide_prime_us(int64_t hardware_us, int64_t period_ns);
+// Returns null on success, otherwise a static ASCII reason.
+const char *uvc_guide_reuse_blocker(int64_t exposure_us, int64_t hardware_us, int32_t frames,
+                                    int64_t period_ns, int64_t since_raw_ns, int64_t since_output_ns,
+                                    int64_t since_first_raw_ns, int64_t prior_period_ns,
+                                    int64_t since_start_ns, int64_t prior_startup_ns);
 // Input luma is one byte per pixel. Transfer is bTransferCharacteristics plus
 // bit 8 for limited range. Output is a disjoint little-endian MONO16 plane.
 int32_t uvc_diag_linear_frame(const uint8_t *pixels, size_t count, uint8_t *out,
                               int32_t width, int32_t height, int32_t transfer);
 // Borrowed disjoint buffers for one burst. Initialize the float sum (4 bytes
 // per pixel) and 121 history entries to zero. Pass accepted = -1 once to record
-// a discarded baseline, then 0..119.
+// a discarded baseline, then 0..119. On a verified guide restart only, pass
+// -2 to include that frame, then 1..119.
 // Returns 1 for success, 0 for a repeat, or -1 for invalid input.
 int32_t uvc_diag_burst_add(uint8_t *sum, size_t sum_len, int64_t *seen, size_t seen_len,
                            int32_t accepted, const uint8_t *pixels, size_t pixel_count,

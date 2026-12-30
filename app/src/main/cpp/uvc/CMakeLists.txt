@@ -41,7 +41,7 @@ add_custom_command(OUTPUT "${archive}"
             --target-dir "${CMAKE_CURRENT_BINARY_DIR}/rust"
     WORKING_DIRECTORY "${rust}"
     DEPENDS "${rust}/Cargo.toml" "${rust}/Cargo.lock" "${rust}/src/lib.rs" "${rust}/src/controls.rs"
-            "${rust}/src/burst.rs"
+            "${rust}/src/burst.rs" "${rust}/src/guide.rs"
     VERBATIM)
 add_custom_target(uvc_diagnostic_rust DEPENDS "${archive}")
 add_dependencies(indigo_uvc_jni uvc_diagnostic_rust)

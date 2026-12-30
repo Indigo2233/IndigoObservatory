@@ -1,10 +1,11 @@
 package com.indigo.mobileobservatory.camera.uvc
 
 import android.hardware.usb.UsbConstants
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
@@ -19,29 +20,31 @@ internal fun hasUvcPair(interfaces: List<UsbInterfaceInfo>): Boolean {
     }
 }
 
-/** A single lease covers the permission dialogs, worker and final FD close, even across rotation. */
+/** A reader holds its own USB path through native teardown and final FD close. */
 internal class UvcReader(private val io: CoroutineDispatcher = Dispatchers.IO) {
     companion object {
-        // The diagnostic activity and regular preview share one native USB backend.
         val shared = UvcReader()
     }
 
-    private val lease = Mutex()
+    private val closing = ConcurrentHashMap<String, CompletableDeferred<Unit>>()
 
-    /** Switching the main camera can precede the old reader's last USB poll and FD close.
-     * Wait briefly for teardown. The diagnostic remains fail-fast while any reader is active.
+    /** A reconnect can precede the previous reader's last poll. Only wait on the same
+     * device, and keep the diagnostic fail-fast.
      */
     suspend fun <T : Any> run(
         authorize: suspend () -> String?,
         open: () -> T?,
         close: (T) -> Unit,
         waitForClose: Boolean = false,
+        path: String = "",
         read: (T) -> String
     ): String {
-        val owner = Any()
+        val done = CompletableDeferred<Unit>()
         try {
-            if (!lease.tryLock(owner)) {
-                if (!waitForClose || withTimeoutOrNull(2_000) { lease.lock(owner) } == null) {
+            val previous = closing.putIfAbsent(path, done)
+            if (previous != null) {
+                if (!waitForClose || withTimeoutOrNull(2_000) { previous.await() } == null ||
+                    closing.putIfAbsent(path, done) != null) {
                     return "Camera already in use"
                 }
             }
@@ -57,7 +60,8 @@ internal class UvcReader(private val io: CoroutineDispatcher = Dispatchers.IO) {
                 }
             }
         } finally {
-            if (lease.holdsLock(owner)) lease.unlock(owner)
+            closing.remove(path, done)
+            done.complete(Unit)
         }
     }
 }

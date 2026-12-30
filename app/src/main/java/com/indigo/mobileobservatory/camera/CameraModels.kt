@@ -47,7 +47,9 @@ data class CameraInfo(
     val pixelSizeUm: Float? = null,
     // Offset from the geometric center in unbinned capture pixels.
     val opticalCenterOffsetX: Double = 0.0,
-    val opticalCenterOffsetY: Double = 0.0
+    val opticalCenterOffsetY: Double = 0.0,
+    // Distinguish optical configurations without changing the device key for camera defaults.
+    val referenceSuffix: String = ""
 ) {
     val opticalCenterX: Double get() = sensorWidth / 2.0 + opticalCenterOffsetX
     val opticalCenterY: Double get() = sensorHeight / 2.0 + opticalCenterOffsetY

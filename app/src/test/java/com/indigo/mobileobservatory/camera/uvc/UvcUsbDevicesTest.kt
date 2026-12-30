@@ -1,5 +1,12 @@
 package com.indigo.mobileobservatory.camera.uvc
 
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -10,6 +17,61 @@ class UvcUsbDevicesTest {
     private val first = UvcAttachment("/dev/bus/usb/001/002", 2, 0x05E3, 0xF12B)
     private val twin = first.copy(path = "/dev/bus/usb/001/003", id = 3)
     private val other = first.copy(vid = 0x0C45, pid = 0x6366)
+
+    @Test fun reservationsFollowUsbPathsAndIgnoreStaleReleases() {
+        val main = Any()
+        val guide = Any()
+        val next = Any()
+        try {
+            assertTrue(first.claim(main))
+            assertTrue(twin.claim(guide))
+            assertFalse(first.claim(guide))
+            assertFalse(other.claim(next))
+            first.release(main)
+            assertTrue(other.claim(next))
+            first.release(main)
+            assertFalse(first.claim(main))
+            assertFalse(twin.claim(main))
+        } finally {
+            first.release(main)
+            first.release(guide)
+            twin.release(guide)
+            twin.release(main)
+            other.release(next)
+        }
+    }
+
+    @Test fun distinctDevicesStreamTogetherButReconnectWaitsForItsOwnDescriptor() = runBlocking {
+        val reader = UvcReader()
+        val entered = CompletableDeferred<Unit>()
+        val finish = CountDownLatch(1)
+        val closed = CompletableDeferred<Int>()
+        val main = launch {
+            reader.run({ null }, { 3 }, { closed.complete(it) }, path = first.path) {
+                entered.complete(Unit)
+                check(finish.await(5, TimeUnit.SECONDS))
+                "stopped"
+            }
+        }
+        try {
+            withTimeout(5_000) { entered.await() }
+            assertEquals("guide", reader.run({ null }, { 4 }, {}, path = twin.path) { "guide" })
+            main.cancel()
+            assertFalse(closed.isCompleted)
+            assertEquals("Camera already in use", reader.run({ null }, { 5 }, {}, path = first.path) { "unexpected" })
+            val next = launch(start = CoroutineStart.UNDISPATCHED) {
+                assertEquals("new", reader.run({ null }, { check(closed.isCompleted); 6 }, {},
+                    waitForClose = true, path = first.path) { "new" })
+            }
+            assertFalse(next.isCompleted)
+            finish.countDown()
+            next.join()
+            assertEquals(3, closed.await())
+        } finally {
+            finish.countDown()
+            main.join()
+        }
+    }
 
     @Test fun identicalCamerasSurviveReorderedScansButDetachExpiresOnlyThatPickerKey() {
         val index = UvcDeviceIndex()

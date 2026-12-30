@@ -118,17 +118,44 @@ Java_com_indigo_mobileobservatory_camera_uvc_UvcNative_brightness(
     return env->NewStringUTF(message);
 }
 
-extern "C" JNIEXPORT jlongArray JNICALL
-Java_com_indigo_mobileobservatory_camera_uvc_UvcNative_exposurePlan(
-    JNIEnv* env, jobject, jlong requestedUs, jlong minUs, jlong maxUs, jlong stepUs,
-    jlong interval100ns, jlong budgetMs) {
-    const auto plan = uvc_diag_exposure_plan(requestedUs, minUs, maxUs, stepUs, interval100ns, budgetMs);
+static jlongArray planResult(JNIEnv* env, const UvcExposurePlan& plan) {
     if (!plan.frames) return nullptr;
     auto result = env->NewLongArray(4);
     if (!result) return nullptr;
     const jlong data[]{plan.hardware_us, plan.frames, plan.over_interval, plan.applied_us};
     env->SetLongArrayRegion(result, 0, 4, data);
     return env->ExceptionCheck() ? nullptr : result;
+}
+
+extern "C" JNIEXPORT jlongArray JNICALL
+Java_com_indigo_mobileobservatory_camera_uvc_UvcNative_exposurePlan(
+    JNIEnv* env, jobject, jlong requestedUs, jlong minUs, jlong maxUs, jlong stepUs,
+    jlong interval100ns, jlong budgetMs) {
+    return planResult(env, uvc_diag_exposure_plan(requestedUs, minUs, maxUs, stepUs, interval100ns, budgetMs));
+}
+
+extern "C" JNIEXPORT jlongArray JNICALL
+Java_com_indigo_mobileobservatory_camera_uvc_UvcNative_guideExposurePlan(
+    JNIEnv* env, jobject, jlong requestedUs, jlong minUs, jlong maxUs, jlong stepUs,
+    jlong interval100ns, jlong budgetMs) {
+    return planResult(env, uvc_guide_exposure_plan(requestedUs, minUs, maxUs, stepUs, interval100ns, budgetMs));
+}
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_indigo_mobileobservatory_camera_uvc_UvcNative_guidePrimeUs(
+    JNIEnv*, jobject, jlong hardwareUs, jlong periodNs) {
+    return uvc_guide_prime_us(hardwareUs, periodNs);
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_indigo_mobileobservatory_camera_uvc_UvcNative_guideReuseBlocker(
+    JNIEnv* env, jobject, jlong exposureUs, jlong hardwareUs, jint frames, jlong periodNs,
+    jlong sinceRawNs, jlong sinceOutputNs, jlong sinceFirstRawNs, jlong priorPeriodNs,
+    jlong sinceStartNs, jlong priorStartupNs) {
+    const auto reason = uvc_guide_reuse_blocker(exposureUs, hardwareUs, frames, periodNs,
+                                               sinceRawNs, sinceOutputNs, sinceFirstRawNs, priorPeriodNs,
+                                               sinceStartNs, priorStartupNs);
+    return reason ? env->NewStringUTF(reason) : nullptr;
 }
 
 extern "C" JNIEXPORT jbyteArray JNICALL
@@ -168,7 +195,7 @@ Java_com_indigo_mobileobservatory_camera_uvc_UvcNative_burstAdd(
     const auto result = output ? uvc_diag_burst_add(
         reinterpret_cast<uint8_t*>(output), bytes, reinterpret_cast<int64_t*>(history), entries,
         accepted, reinterpret_cast<const uint8_t*>(input), count, width, height, transfer) : -1;
-    if (output) env->ReleaseByteArrayElements(sum, output, result == 1 && accepted >= 0 ? 0 : JNI_ABORT);
+    if (output) env->ReleaseByteArrayElements(sum, output, result == 1 && accepted != -1 ? 0 : JNI_ABORT);
     if (history) env->ReleaseLongArrayElements(seen, history, result == 1 ? 0 : JNI_ABORT);
     env->ReleaseByteArrayElements(pixels, input, JNI_ABORT);
     return result;
@@ -218,7 +245,8 @@ Java_com_indigo_mobileobservatory_camera_uvc_UvcNative_luma(
 }
 
 static jstring stream(JNIEnv* env, jint fd, jobject callback, jstring modeId, jint ae,
-                      jlong exposureUs, jint gain, jlong session, jboolean experimental, bool preview, bool rgb24) {
+                      jlong exposureUs, jint gain, jlong session, jboolean experimental, bool preview, bool rgb24,
+                      bool guide = false, bool warmRestart = false) {
     auto type = env->GetObjectClass(callback);
     if (!type) return nullptr;
     Callbacks observer(env, callback, type, preview);
@@ -231,7 +259,8 @@ static jstring stream(JNIEnv* env, jint fd, jobject callback, jstring modeId, ji
             return env->NewStringUTF("Invalid mode ID");
         env->GetStringUTFRegion(modeId, 0, env->GetStringLength(modeId), token);
         if (env->ExceptionCheck()) return nullptr;
-        const indigo::uvc::Request request{token, ae, exposureUs, gain, session, experimental == JNI_TRUE, preview, rgb24};
+        const indigo::uvc::Request request{token, ae, exposureUs, gain, session, experimental == JNI_TRUE,
+                                            preview, rgb24, guide, warmRestart};
         auto result = indigo::uvc::run(fd, observer, request);
         return env->ExceptionCheck() ? nullptr : env->NewStringUTF(result.c_str());
     } catch (const std::bad_alloc&) {
@@ -249,6 +278,8 @@ Java_com_indigo_mobileobservatory_camera_uvc_UvcNative_run(
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_indigo_mobileobservatory_camera_uvc_UvcNative_preview(
     JNIEnv* env, jobject, jint fd, jobject callback, jstring modeId, jint ae,
-    jlong exposureUs, jint gain, jlong session, jboolean experimental, jboolean rgb24) {
-    return stream(env, fd, callback, modeId, ae, exposureUs, gain, session, experimental, true, rgb24 == JNI_TRUE);
+    jlong exposureUs, jint gain, jlong session, jboolean experimental, jboolean rgb24,
+    jboolean guide, jboolean warmRestart) {
+    return stream(env, fd, callback, modeId, ae, exposureUs, gain, session, experimental, true,
+                  rgb24 == JNI_TRUE, guide == JNI_TRUE, warmRestart == JNI_TRUE);
 }

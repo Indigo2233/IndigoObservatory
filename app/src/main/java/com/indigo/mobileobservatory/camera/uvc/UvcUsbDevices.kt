@@ -2,6 +2,7 @@ package com.indigo.mobileobservatory.camera.uvc
 
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
+import com.indigo.mobileobservatory.camera.CameraSdkLease
 import java.util.Locale
 import java.util.UUID
 
@@ -16,6 +17,10 @@ internal fun UsbDevice.isUvc() = (0 until configurationCount).any { index ->
 
 internal data class UvcAttachment(val path: String, val id: Int, val vid: Int, val pid: Int) {
     val model get() = "%04X:%04X".format(Locale.ROOT, vid, pid)
+
+    // The path is exclusive for the lifetime of a connection, including gaps between streams.
+    fun claim(owner: Any) = CameraSdkLease.process.claim("uvc:$path", owner)
+    fun release(owner: Any) = CameraSdkLease.process.release("uvc:$path", owner)
 
     /** Never persist a USB path or mistake VID/PID, anonymous or duplicate serials for identity. */
     fun cameraIdentity(serial: String?, peerSerials: List<String?>): String {
