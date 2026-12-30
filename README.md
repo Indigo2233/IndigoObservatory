@@ -1,12 +1,14 @@
 # 靛空台（Indigo Observatory）
 
-简体中文 | [English](README.en.md)
+**简体中文** | [English](docs/en/README.md)
 
 [![Android CI](https://github.com/Indigo2233/IndigoObservatory/actions/workflows/android-ci.yml/badge.svg)](https://github.com/Indigo2233/IndigoObservatory/actions/workflows/android-ci.yml)
 [![Android Nightly](https://github.com/Indigo2233/IndigoObservatory/actions/workflows/android-nightly.yml/badge.svg)](https://github.com/Indigo2233/IndigoObservatory/actions/workflows/android-nightly.yml)
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](LICENSE)
 
 靛空台是一款在 Android 手机 / 平板上运行的天文设备控制应用。相机、赤道仪、导星与配件各自独立连接，可单独使用，也可组成完整的观测与拍摄台。
+
+[下载最新版](https://github.com/Indigo2233/IndigoObservatory/releases/latest) · [虚拟观测](docs/VIRTUAL_OBSERVATION.md) · [文档索引](docs/README.md)
 
 仓库名为 `IndigoObservatory`。Android 包名仍为 `com.indigo.mobileobservatory`，用于兼容现有安装升级。
 
@@ -131,14 +133,16 @@ SDK、星表、图像和其他第三方组件继续适用各自的许可证与�
 
 更细的实现约束以 `AGENTS.md` 为准。
 
-## 用户交流
+<a name="用户交流"></a>
+<a name="支持与赞赏"></a>
 
-靛空台用户群：**1135390658**。扫描二维码加入，反馈问题或交流使用经验。安全问题请按 [`SECURITY.md`](SECURITY.md) 私密报告。
+## 用户交流与支持
 
-<img src="docs/assets/qq-group.png" width="360" alt="靛空台用户群二维码（群号 1135390658）">
+**QQ 用户群**　[1135390658](https://qm.qq.com/q/Y3pDX5oIyA) · 欢迎交流观测经验、反馈问题。安全漏洞请按[安全政策](SECURITY.md)私密报告。
 
-## 支持与赞赏
+**微信赞赏**　靛空台免费开源。欢迎支持 Indigo 持续维护，赞赏完全自愿，不影响任何功能或使用权。
 
-本项目免费开源，所有功能均可正常使用。赞赏纯属自愿，与软件功能及使用权无关。如果靛空台对你的观测有帮助，欢迎通过微信赞赏码支持作者持续维护。
-
-<img src="docs/assets/donate-wechat.png" width="260" alt="Indigo 的微信赞赏码">
+<p align="center">
+  <a href="docs/assets/qq-group.png"><img src="docs/assets/community-qq.svg" width="332" alt="用 QQ 扫码加入靛空台用户群 1135390658，点击查看原图"></a>
+  <a href="docs/assets/donate-wechat.png"><img src="docs/assets/support-wechat.svg" width="332" alt="用微信扫码赞赏 Indigo，点击查看原图"></a>
+</p>
