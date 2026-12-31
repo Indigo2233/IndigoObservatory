@@ -91,7 +91,6 @@ import java.text.NumberFormat
 import java.time.Instant
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicLong
-import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CompletableDeferred
@@ -111,6 +110,11 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
+
+// Retain only the original session and epoch for writes deferred by polling or backlash.
+// A new claim by the same client must not revive an old move or settings change.
+internal fun RemoteControlAuthority.focuserMotionGuard(sessionId: String, epoch: Long): () -> Boolean =
+    com.indigo.mobileobservatory.accessories.focuser.RemoteFocuserGrant(epoch) { isEpochActive(sessionId, epoch) }
 
 class RemoteObservatoryController internal constructor(
     private val context: Context,
@@ -142,8 +146,14 @@ class RemoteObservatoryController internal constructor(
         IrisTools(context = context.applicationContext)
     }
 
+    private val inspection = lazy {
+        com.indigo.mobileobservatory.quality.StarInspectionService(CoroutineScope(scope.coroutineContext + Dispatchers.Default),
+            com.indigo.mobileobservatory.quality.InspectionSources(viewModel, fileRepository))
+    }
+    private val inspectionService by inspection
+
     private val fileRepository by lazy {
-        RemoteFileRepository(viewModel.getCapturesDir(), viewModel.getRecordingsDir()) {
+        RemoteFileRepository(viewModel.getCapturesDir(), viewModel.getRecordingsDir(), viewModel::initializedSequenceRuntime) {
             listOfNotNull(
                 viewModel.getActiveRecordingFile(),
                 viewModel.getActiveSequenceSessionDirectory()
@@ -151,21 +161,14 @@ class RemoteObservatoryController internal constructor(
         }
     }
 
-    private val mainFrame = AtomicReference<EncodedRemoteFrame?>()
-    private val stackFrame = AtomicReference<EncodedRemoteFrame?>()
-    private val guideFrame = AtomicReference<EncodedRemoteFrame?>()
-    private val mainSequence = AtomicLong()
-    private val stackSequence = AtomicLong()
+    // Only live stacks can enter public Live or a viewer's preview.
+    internal val stackBroadcastSource get() = viewModel.stacking.livePreview
     private val guideHistoryCache = GuideHistoryCache()
     private val guideProfileCache = GuideProfileCache()
     private val stackRoi = RemoteStackRoi()
-    private val guideSequence = AtomicLong()
-    private val latestMain = RemoteLatestFrameSlot<LatestRemoteFrame>()
-    private val latestStack = RemoteLatestFrameSlot<LatestRemoteFrame>()
-    private val latestGuide = RemoteLatestFrameSlot<LatestRemoteFrame>()
+    private val frameSequence = AtomicLong()
     private val frameDemand = RemoteFrameDemandTracker(clock = SystemClock::elapsedRealtime)
-    private val frameEncodeGate = RemoteFrameEncodeGate(clock = SystemClock::elapsedRealtime)
-
+    @Volatile private var channels = emptyMap<String, RemoteFrameChannel<*>>()
     @Volatile private var clients = 0
     @Volatile private var power = RemotePowerSnapshot()
     @Volatile private var localUiVisible = true
@@ -260,8 +263,14 @@ class RemoteObservatoryController internal constructor(
             }
     }
 
+    // Binding a socket can outlive cancellation. Only the main thread may adopt
+    // a candidate or retire a generation, and it never waits for a pending bind.
+    private val serviceGeneration = AtomicLong()
+
     internal suspend fun onServiceStarted(useHotspot: Boolean) {
-        if (_state.value.phase == RemoteHostPhase.RUNNING) return
+        val generation = serviceGeneration.get()
+        fun starting() = generation == serviceGeneration.get() && _state.value.phase == RemoteHostPhase.STARTING
+        if (!starting()) return
         try {
             if (SequenceFeature.ENABLED) {
                 try {
@@ -274,30 +283,61 @@ class RemoteObservatoryController internal constructor(
                     // Keep hosting available; mutating sequence commands fail closed if a manifest is corrupt.
                 }
             }
-            credentials = generateCredentials()
-            startServer()
-            startNetworkMonitor()
-            startFramePipelines()
-            if (useHotspot) withContext(Dispatchers.Main.immediate) { startLocalOnlyHotspot() }
-            refreshAddresses()
-            _state.update {
-                it.copy(
-                    phase = RemoteHostPhase.RUNNING,
-                    useHotspot = useHotspot,
-                    message = if (useHotspot) "Starting offline hotspot" else null
-                )
+            val tokens = generateCredentials()
+            val gateway = RemoteIrisGateway(
+                host = this,
+                scope = scope,
+                monotonicMillis = SystemClock::elapsedRealtime,
+                wallClockMillis = System::currentTimeMillis,
+            )
+            var pending: RemoteHttpServer? = null
+            var adopted = false
+            try {
+                val candidate = startServer(tokens, gateway, ::starting)
+                pending = candidate
+                withContext(Dispatchers.Main.immediate) {
+                    if (!starting()) return@withContext
+                    server = candidate
+                    credentials = tokens
+                    irisGateway = gateway
+                    adopted = true
+                    installServerCallbacks()
+                    liveBroadcast.attachPort(candidate.listeningPort)
+                    startNetworkMonitor()
+                    startFramePipelines()
+                    if (useHotspot) startLocalOnlyHotspot()
+                    _state.update {
+                        it.copy(
+                            phase = RemoteHostPhase.RUNNING,
+                            useHotspot = useHotspot,
+                            message = if (useHotspot) "Starting offline hotspot" else null
+                        )
+                    }
+                    updatePreviewRenderRate()
+                }
+            } finally {
+                if (!adopted) {
+                    runCatching { pending?.stop() }
+                    gateway.close()
+                }
             }
-            updatePreviewRenderRate()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (failure: Throwable) {
-            startupFailure = failure.message ?: "remote server failed"
-            _state.update {
-                it.copy(phase = RemoteHostPhase.ERROR, message = startupFailure)
+            withContext(Dispatchers.Main.immediate) {
+                if (!starting()) return@withContext
+                startupFailure = failure.message ?: "remote server failed"
+                _state.update {
+                    it.copy(phase = RemoteHostPhase.ERROR, message = startupFailure)
+                }
+                RemoteObservatoryService.stop(context)
             }
-            RemoteObservatoryService.stop(context)
         }
     }
 
     internal fun onServiceStopRequested() {
+        serviceGeneration.incrementAndGet()
+        controlAuthority.revoke()
         liveBroadcast.stop()
         polarSolveJob?.cancel()
         plateSolves.release()
@@ -308,6 +348,8 @@ class RemoteObservatoryController internal constructor(
     }
 
     internal fun onServiceStopped() {
+        serviceGeneration.incrementAndGet()
+        channels = emptyMap()
         releaseMountLease()
         releaseSolarManualLease()
         solveCaptures.release()
@@ -317,6 +359,7 @@ class RemoteObservatoryController internal constructor(
         polarSamples.clear()
         plateSolves.release()
         auxiliaryProjection.clear()
+        if (inspection.isInitialized()) inspectionService.discard()
         frameJobs.toList().forEach(Job::cancel)
         frameJobs.clear()
         networkJob?.cancel()
@@ -326,17 +369,13 @@ class RemoteObservatoryController internal constructor(
         irisGateway?.close()
         irisGateway = null
         irisActionBroker.clear()
-        controlAuthority.onLeaseLost = null
         controlAuthority.clear()
+        controlAuthority.onLeaseLost = null
         hotspotReservation?.close()
         hotspotReservation = null
         credentials = null
         clients = 0
         frameDemand.clear()
-        frameEncodeGate.clear()
-        latestMain.clear()
-        latestStack.clear()
-        latestGuide.clear()
         liveBroadcast.setOnDemandChanged(null)
         liveBroadcast.stop()
         liveBroadcast.attachPort(null)
@@ -374,27 +413,28 @@ class RemoteObservatoryController internal constructor(
         updatePreviewRenderRate()
     }
 
-    override fun frame(kind: String): EncodedRemoteFrame? = when (kind) {
-        "main" -> mainFrame.get()
-        "stack" -> stackFrame.get()
-        "guide" -> guideFrame.get()
-        else -> null
+    override fun frame(kind: String): EncodedRemoteFrame? {
+        val channel = channels[kind] ?: return null
+        // A disconnect may already be visible while the collector finishes encoding.
+        val cached = when (kind) {
+            "main" -> if (viewModel.hostPreviewFrame.value == null) null else channel.frame(viewModel.hostPreviewEpoch)
+            "guide" -> if (viewModel.hostGuideFrame.value == null) null else channel.frame(viewModel.hostGuideEpoch)
+            "stack" -> {
+                val live = viewModel.stacking.live.state.value
+                if (stackBroadcastSource.value == null || live.phase == LiveStackPhase.RESET_REQUIRED) null
+                else channel.frame(live.generation)
+            }
+            else -> null
+        }
+        return cached?.takeIf { channels[kind] === channel }
     }
 
     override fun frameRequested(kind: String) {
         if (!RemoteFrameEncodingPolicy.isFrameKind(kind)) return
         val activated = frameDemand.record(kind)
         updatePreviewRenderRate()
-        if (activated) {
-            val latest = when (kind) {
-                "main" -> latestMain.get()
-                "stack" -> latestStack.get()
-                else -> latestGuide.get()
-            }
-            latest?.let { encodeLatest(kind, it) }
-        }
+        if (activated) encodeLatest(kind)
     }
-
     override fun execute(context: RemoteRequestContext, command: RemoteCommandEnvelope): String {
         if (context.role != RemoteSessionRole.CONTROL) {
             return RemoteCommandCodec.failure("control session required")
@@ -923,7 +963,11 @@ class RemoteObservatoryController internal constructor(
             sequenceRevision.current(draft, sequenceMode, sequence.generation.value, sequence.document.value)
         } else null
         val firstRow = draft.rows.firstOrNull()
+        val archive = if (review != null && SequenceFeature.ENABLED && context.checkControl()) sequence.localArchive() else null
         val sequenceObject = JSONObject()
+            .putOpt("history", archive?.let {
+                JSONObject().put("run", it.runId).put("count", it.frames.size).put("revision", it.revision)
+            })
             .put("phase", sequenceState.phase.name.lowercase())
             .put("message", sequenceState.message ?: JSONObject.NULL)
             .put("framesDone", sequenceState.framesDone)
@@ -1009,9 +1053,12 @@ class RemoteObservatoryController internal constructor(
                 .put("loopExposures", target.loopExposures)
                 .put("loopCount", target.loopCount)
         }))
-        sequenceObject.put("templates", JSONArray(sequence.templateNames()))
-            .put("setTemplates", JSONArray(sequence.setTemplateNames()))
-            .put("savedTargets", JSONArray(sequence.savedTargetNames()))
+        if (review != null && context.checkControl()) {
+            val catalog = sequence.templateCatalogForStatus(context.control.epoch)
+            sequenceObject.put("templates", JSONArray(catalog.templates))
+                .put("setTemplates", JSONArray(catalog.setTemplates))
+                .put("savedTargets", JSONArray(catalog.savedTargets))
+        }
 
         val stackObject = JSONObject()
             .apply {
@@ -1038,9 +1085,9 @@ class RemoteObservatoryController internal constructor(
         val powerObject = remotePowerSnapshotJson(power)
 
         val frames = JSONObject()
-            .put("main", mainFrame.get()?.sequence ?: 0L)
-            .put("stack", stackFrame.get()?.sequence ?: 0L)
-            .put("guide", guideFrame.get()?.sequence ?: 0L)
+            .put("main", frame("main")?.sequence ?: 0L)
+            .put("stack", frame("stack")?.sequence ?: 0L)
+            .put("guide", frame("guide")?.sequence ?: 0L)
             .put("preferred", if (stack.accepted > 0 && stack.phase in setOf(
                     LiveStackPhase.RUNNING, LiveStackPhase.PAUSING, LiveStackPhase.PAUSED
                 )) "stack" else "main")
@@ -1069,7 +1116,7 @@ class RemoteObservatoryController internal constructor(
             .put("minimumClientVersion", REMOTE_MINIMUM_CLIENT_PROTOCOL_VERSION)
             .put("capabilities", JSONArray(
                 RemoteCapability.entries
-                    .filter { it != RemoteCapability.SEQUENCE_SIMPLE || SequenceFeature.ENABLED }
+                    .filter { SequenceFeature.ENABLED || it != RemoteCapability.SEQUENCE_SIMPLE && it != RemoteCapability.SEQUENCE_HISTORY }
                     .map(RemoteCapability::wireName)
             ))
         val client = JSONObject()
@@ -1169,9 +1216,11 @@ class RemoteObservatoryController internal constructor(
         }
         if (scope?.trim()?.equals("trash", ignoreCase = true) == true) {
             val page = fileRepository.listTrash(offset, limit, query)
+            require(context.checkControl())
             return RemoteFileRepository.trashPageJson(page)
         }
         val page = fileRepository.list(scope, offset, limit, query)
+        require(context.checkControl())
         return RemoteFileRepository.pageJson(page)
     }
 
@@ -1379,14 +1428,8 @@ class RemoteObservatoryController internal constructor(
                 viewModel.startWarmUp(command.durationMinutes)
             }
             RemoteCommand.StopCoolingRamp -> viewModel.stopRamp()
-            is RemoteCommand.MoveFocuserRelative -> {
-                requireFocuser()
-                viewModel.eafMoveRelative(command.steps)
-            }
-            is RemoteCommand.MoveFocuserAbsolute -> {
-                requireFocuser()
-                viewModel.eafMoveTo(command.position)
-            }
+            is RemoteCommand.MoveFocuserRelative -> viewModel.eafMoveRelative(command.steps, focuserGrant(request))
+            is RemoteCommand.MoveFocuserAbsolute -> viewModel.eafMoveTo(command.position, focuserGrant(request))
             RemoteCommand.StopFocuser -> viewModel.eafHalt()
             is RemoteCommand.Goto -> {
                 require(viewModel.mountConnectionState.value == MountConnectionState.Connected) {
@@ -2168,13 +2211,13 @@ class RemoteObservatoryController internal constructor(
                 fileRepository.invalidate()
             }
             is RemoteCommand.StartAutofocus -> {
-                requireFocuser()
+                requireIdleFocuser()
                 viewModel.startStandaloneAutofocus(AutofocusSettings(
                     exposureSeconds = command.exposureSeconds,
                     stepSize = command.stepSize,
                     offsetSteps = command.offsetSteps,
                     framesPerPosition = command.framesPerPosition
-                ))
+                ), recordField = command.recordField)
             }
             RemoteCommand.StopAutofocus -> viewModel.stopStandaloneAutofocus()
             is RemoteCommand.ConfigurePlanetTracking -> {
@@ -2188,30 +2231,13 @@ class RemoteObservatoryController internal constructor(
                 )
             }
             RemoteCommand.ArmPlanetTracking -> viewModel.armPlanetTracking()
-            RemoteCommand.SetFocuserZero -> {
-                requireFocuser()
-                viewModel.eafSetZero()
-            }
-            is RemoteCommand.SetFocuserDirection -> {
-                requireFocuser()
-                viewModel.eafSetDirection(command.direction)
-            }
-            is RemoteCommand.SetFocuserFineStep -> {
-                requireFocuser()
-                viewModel.eafSetFineStep(command.step)
-            }
-            is RemoteCommand.SetFocuserCoarseStep -> {
-                requireFocuser()
-                viewModel.eafSetCoarseStep(command.step)
-            }
-            is RemoteCommand.SetFocuserMaxStep -> {
-                requireFocuser()
-                viewModel.eafSetMaxStep(command.step)
-            }
-            is RemoteCommand.SetFocuserBacklash -> {
-                requireFocuser()
-                viewModel.eafSetBacklash(command.steps, command.direction)
-            }
+            RemoteCommand.SetFocuserZero -> viewModel.eafSetZero(focuserGrant(request))
+            is RemoteCommand.SetFocuserDirection -> viewModel.eafSetDirection(command.direction, focuserGrant(request))
+            is RemoteCommand.SetFocuserFineStep -> viewModel.eafSetFineStep(command.step, focuserGrant(request))
+            is RemoteCommand.SetFocuserCoarseStep -> viewModel.eafSetCoarseStep(command.step, focuserGrant(request))
+            is RemoteCommand.SetFocuserMaxStep -> viewModel.eafSetMaxStep(command.step, focuserGrant(request))
+            is RemoteCommand.SetFocuserBacklash ->
+                viewModel.eafSetBacklash(command.steps, command.direction, focuserGrant(request))
             is RemoteCommand.SaveCameraDefaults -> {
                 requireCamera()
                 val settings = CameraDefaults(
@@ -2237,7 +2263,6 @@ class RemoteObservatoryController internal constructor(
                 result = cameraDefaultsJson(deferred.await())
             }
             is RemoteCommand.SaveFocuserDefaults -> {
-                requireFocuser()
                 var failure: Throwable? = null
                 viewModel.saveFocuserDefaults(
                     FocuserDefaults(
@@ -2248,6 +2273,7 @@ class RemoteObservatoryController internal constructor(
                         backlashSteps = command.backlashSteps,
                         backlashDirection = command.backlashDirection
                     ),
+                    grant = focuserGrant(request),
                     onSaved = {},
                     onFailure = { failure = it }
                 )
@@ -3099,12 +3125,15 @@ class RemoteObservatoryController internal constructor(
     override fun cancelIrisAction(ownerScope: String, proposalId: String): RemoteIrisActionHttpResult =
         irisActionBroker.cancel(ownerScope, proposalId)
 
-    private fun startServer() {
-        val legacyPage = runCatching {
-            context.assets.open("remote/index.html").bufferedReader().use { it.readText() }
-        }.getOrElse { "<!doctype html><meta charset=utf-8><title>Indigo Observatory</title>" }
-        val webAssets = AndroidRemoteWebAssetStore(context).takeIf { it.hasIndex() }
+    private fun installServerCallbacks() {
         controlAuthority.onLeaseLost = { _, epoch ->
+            // Only enqueue the token. The adapter checks it against the last
+            // physical move under its own transport lock, outside this monitor.
+            viewModel.releaseRemoteFocusMotion(epoch)
+            // The authority invokes this callback under its monitor. Staging a stack checks
+            // that same grant under the stack lock, so cleanup must never acquire it inline.
+            // Grant checks already fail synchronously. Never discard a newer owner's work.
+            if (inspection.isInitialized()) scope.launch(Dispatchers.IO) { inspectionService.discard(epoch) }
             scope.launch {
                 auxiliaryProjection.clear(epoch)
                 plateSolves.release(epoch)
@@ -3118,20 +3147,24 @@ class RemoteObservatoryController internal constructor(
         liveBroadcast.setOnDemandChanged { active ->
             updatePreviewRenderRate()
             if (active) {
-                latestMain.get()?.let { encodeLatest("main", it) }
-                latestStack.get()?.let { encodeLatest("stack", it) }
+                encodeLatest("main")
+                encodeLatest("stack")
             }
         }
-        val tokens = checkNotNull(credentials)
-        val gateway = RemoteIrisGateway(
-            host = this,
-            scope = scope,
-            monotonicMillis = { android.os.SystemClock.elapsedRealtime() },
-            wallClockMillis = System::currentTimeMillis,
-        )
-        irisGateway = gateway
+    }
+
+    private fun startServer(
+        tokens: RemoteCredentials,
+        gateway: RemoteIrisGateway,
+        starting: () -> Boolean
+    ): RemoteHttpServer {
+        val legacyPage = runCatching {
+            context.assets.open("remote/index.html").bufferedReader().use { it.readText() }
+        }.getOrElse { "<!doctype html><meta charset=utf-8><title>Indigo Observatory</title>" }
+        val webAssets = AndroidRemoteWebAssetStore(context).takeIf { it.hasIndex() }
         var lastFailure: Throwable? = null
         for (port in PORT_START..PORT_END) {
+            if (!starting()) throw CancellationException("Remote service stopped")
             val candidate = RemoteHttpServer(
                 port = port,
                 credentials = tokens,
@@ -3143,19 +3176,25 @@ class RemoteObservatoryController internal constructor(
                 liveStackStats = { liveStackStats() },
                 irisGateway = gateway,
                 irisActionPort = this,
+                inspect = { context, query ->
+                    if (query["action"] in setOf("history", "preview", "cover")) {
+                        viewModel.sequenceRuntime.inspectHistory(context, query, fileRepository.completedSequences)
+                    } else inspectionService.remoteResponse(context, query)
+                },
+                review = { context, payload ->
+                    runBlocking {
+                        inspectionService.reviews.handle(payload, context.control.epoch, context.checkControl)
+                    }
+                },
             )
             try {
                 candidate.start(5_000, false)
-                server = candidate
-                liveBroadcast.attachPort(candidate.listeningPort)
-                return
+                return candidate
             } catch (failure: Throwable) {
                 lastFailure = failure
                 candidate.stop()
             }
         }
-        gateway.close()
-        if (irisGateway === gateway) irisGateway = null
         throw IllegalStateException("no remote port is available", lastFailure)
     }
 
@@ -3202,88 +3241,28 @@ class RemoteObservatoryController internal constructor(
         }
     }
 
-    private fun startFramePipelines() {
-        frameJobs += scope.launch(Dispatchers.Default) {
-            viewModel.capturePreviewFrame.collect { frame ->
-                if (frame != null) {
-                    // Assign one monotonic sequence per rendered frame so the
-                    // preview encode and a later Live demand encode share it.
-                    val latest = LatestRemoteFrame(frame.bitmap, mainSequence.incrementAndGet())
-                    latestMain.set(latest)
-                    encodeIfVisible("main", latest.bitmap, latest.sequence)
+    internal fun startFramePipelines() {
+        check(frameJobs.isEmpty())
+        // Each service gets a fresh set. A cancelled collector may still resume
+        // after shutdown, but can never fill a subsequent service's slots.
+        val feeds = mutableMapOf<String, RemoteFrameChannel<*>>()
+        fun <T : Any> collect(kind: String, source: StateFlow<T?>, epoch: () -> Long, bitmap: (T) -> Bitmap) {
+            val channel = RemoteFrameChannel<T>(kind, SystemClock::elapsedRealtime)
+            feeds[kind] = channel
+            frameJobs += scope.launch(Dispatchers.Default) {
+                channel.collect(source, epoch, { frameEncodingPlan(kind) }, frameSequence::incrementAndGet) {
+                    RemoteJpegEncoder.encode(bitmap(it))
                 }
             }
         }
-        frameJobs += scope.launch(Dispatchers.Default) {
-            viewModel.stacking.preview.collect { bitmap ->
-                if (bitmap == null) {
-                    latestStack.clear()
-                    stackFrame.set(null)
-                } else {
-                    val latest = LatestRemoteFrame(bitmap, stackSequence.incrementAndGet())
-                    latestStack.set(latest)
-                    encodeIfVisible("stack", latest.bitmap, latest.sequence)
-                }
-            }
-        }
-        frameJobs += scope.launch(Dispatchers.Default) {
-            viewModel.guideDisplayFrame.collect { frame ->
-                if (frame != null) {
-                    val latest = LatestRemoteFrame(frame.bitmap, guideSequence.incrementAndGet())
-                    latestGuide.set(latest)
-                    encodeIfVisible("guide", latest.bitmap, latest.sequence)
-                }
-            }
-        }
+        collect("main", viewModel.hostPreviewFrame, { viewModel.hostPreviewEpoch }) { it.bitmap }
+        collect("stack", stackBroadcastSource, { viewModel.stacking.live.state.value.generation }) { it }
+        collect("guide", viewModel.hostGuideFrame, { viewModel.hostGuideEpoch }) { it.bitmap }
+        channels = feeds
     }
 
-    private fun encodeIfVisible(kind: String, bitmap: Bitmap, sequence: Long) {
-        val plan = frameEncodingPlan(kind)
-        if (!frameEncodeGate.tryStart(kind, plan)) return
-        val now = System.currentTimeMillis()
-        try {
-            runCatching { RemoteJpegEncoder.encode(bitmap) }
-                .onSuccess { bytes ->
-                    if (bytes.isNotEmpty()) {
-                        publishRemoteFrameIfNewer(frameSlot(kind), sequence, now, bytes)
-                    }
-                }
-        } finally {
-            frameEncodeGate.finish(kind)
-        }
-    }
-
-    private fun encodeLatest(kind: String, latest: LatestRemoteFrame) {
-        val slot = latestSlot(kind)
-        val snapshot = slot.snapshot() ?: return
-        if (snapshot.value !== latest) return
-        scope.launch(Dispatchers.Default) {
-            if (!slot.isCurrent(snapshot)) return@launch
-            val plan = frameEncodingPlan(kind)
-            if (!frameEncodeGate.tryStart(kind, plan)) return@launch
-            val now = System.currentTimeMillis()
-            try {
-                runCatching { RemoteJpegEncoder.encode(latest.bitmap) }
-                    .onSuccess { bytes ->
-                        publishEncodedFrameIfLatest(
-                            slot,
-                            snapshot,
-                            frameSlot(kind),
-                            latest.sequence,
-                            now,
-                            bytes
-                        )
-                    }
-            } finally {
-                frameEncodeGate.finish(kind)
-            }
-        }
-    }
-
-    private fun latestSlot(kind: String): RemoteLatestFrameSlot<LatestRemoteFrame> = when (kind) {
-        "main" -> latestMain
-        "stack" -> latestStack
-        else -> latestGuide
+    private fun encodeLatest(kind: String) {
+        channels[kind]?.request()
     }
 
     private fun frameEncodingPlan(kind: String): RemoteFrameEncodingPlan =
@@ -3292,12 +3271,6 @@ class RemoteObservatoryController internal constructor(
             previewDemand = frameDemand.isActive(kind),
             liveDemand = liveBroadcast.needsFrameEncoding(kind)
         )
-
-    private fun frameSlot(kind: String): AtomicReference<EncodedRemoteFrame?> = when (kind) {
-        "main" -> mainFrame
-        "stack" -> stackFrame
-        else -> guideFrame
-    }
 
     private fun startLocalOnlyHotspot() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -3414,6 +3387,16 @@ class RemoteObservatoryController internal constructor(
 
     private fun requireVirtualObservatory(): com.indigo.mobileobservatory.simulation.VirtualObservatorySession =
         viewModel.virtualObservation.value ?: error("virtual observation is not active")
+
+    private fun focuserGrant(request: RemoteRequestContext): () -> Boolean {
+        requireIdleFocuser()
+        return controlAuthority.focuserMotionGuard(request.sessionId, request.control.epoch)
+    }
+
+    private fun requireIdleFocuser() {
+        requireFocuser()
+        check(!viewModel.autofocusProgress.value.running) { "autofocus busy" }
+    }
 
     private fun requireFocuser() {
         require(viewModel.eafConnected.value) { "focuser is not connected" }
@@ -3739,11 +3722,6 @@ class RemoteObservatoryController internal constructor(
 
     private fun encodeUrl(value: String): String =
         java.net.URLEncoder.encode(value, Charsets.UTF_8.name())
-
-    private data class LatestRemoteFrame(
-        val bitmap: Bitmap,
-        val sequence: Long
-    )
 
     private data class SolarManualLease(
         val owner: String,

@@ -76,6 +76,22 @@ class PrecisionGotoStopCrashInstrumentedTest {
         assertFalse(activity.isFinishing || activity.isDestroyed)
     }
 
+    @Test fun globalStopHaltsManualFocuser() {
+        val session = requireNotNull(vm.virtualObservation.value)
+        val focus = session.focuser
+        compose.waitUntil(10_000) { vm.eafConnected.value }
+        compose.runOnUiThread {
+            check(!vm.remoteClient.state.value.isRemoteActive && vm.virtualObservation.value === session)
+            val target = if (focus.currentPosition.value < 30_000) 50_000 else 1_000
+            vm.eafMoveTo(target)
+            assertTrue(focus.isMoving.value)
+            // Do not wait for the mirrored moving flag to reach the UI.
+            vm.stopMountMotion()
+            assertFalse(focus.isMoving.value)
+            assertNotEquals(target, focus.currentPosition.value)
+        }
+    }
+
     private fun beginCentering() {
         compose.runOnIdle {
             val position = requireNotNull(vm.mountCoordinates.value)

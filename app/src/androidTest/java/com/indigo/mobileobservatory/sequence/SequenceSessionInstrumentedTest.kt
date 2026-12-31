@@ -57,7 +57,9 @@ class SequenceSessionInstrumentedTest {
             val restored = runtime(this)
             assertTrue(restored.restoreInterruptedSession())
             assertFalse(restored.running())
-            assertEquals(interrupted.listFiles()!!.count { it.extension == "fits" }, restored.frames.value.size)
+            assertEquals(interrupted.listFiles()!!.count { it.extension == "fits" }, restored.frames.value.count { it.available })
+            assertFalse(restored.frames.value.single { it.name == "missing.fits" }.available)
+            assertEquals(null, restored.remainingDraft.value)
             val recovered = restored.frames.value.single { it.name == last.getString("name") }
             assertEquals(last.getDouble("exposureSeconds"), recovered.exposureSeconds, 0.000001)
             assertEquals(last.getString("filter"), recovered.filter)

@@ -17,42 +17,64 @@ enum class ExclusiveAccessResult {
 object MediaUsageRegistry {
     const val SHARE_GRACE_MS = 15L * 60L * 1000L
 
-    private val leases = mutableMapOf<String, Int>()
-    private val locks = mutableMapOf<String, ReentrantLock>()
+    // Retain the entry *before* touching its lock, including when waiting for an exclusive move.
+    // The last waiter, owner or lease releases it. A long sequence must not retain every path.
+    private class Entry(val key: String) {
+        val lock = ReentrantLock()
+        var references = 0 // guarded by entries
+        var leases = 0     // guarded by lock
+    }
+
+    private val entries = mutableMapOf<String, Entry>()
+    private fun retain(key: String) = synchronized(entries) {
+        entries.getOrPut(key) { Entry(key) }.also { it.references++ }
+    }
+
+    private fun release(entry: Entry) {
+        synchronized(entries) {
+            if (--entry.references == 0) entries.remove(entry.key)
+        }
+    }
+
+    private inline fun <T> withEntry(file: File, action: (Entry) -> T): T {
+        val entry = retain(identity(file))
+        return try {
+            action(entry)
+        } finally {
+            release(entry)
+        }
+    }
+
     private val releaseExecutor = Executors.newSingleThreadScheduledExecutor { runnable ->
         Thread(runnable, "media-share-lease-release").apply { isDaemon = true }
     }
 
-    fun acquire(file: File, waitForExclusive: Boolean = true): AutoCloseable {
-        val key = identity(file)
-        val lock = lock(key)
-        if (waitForExclusive) lock.lock()
-        else check(lock.tryLock()) { "Media path is being changed." }
+    fun acquire(file: File, waitForExclusive: Boolean = true): AutoCloseable = withEntry(file) { entry ->
+        if (waitForExclusive) entry.lock.lock()
+        else check(entry.lock.tryLock()) { "Media path is being changed." }
         try {
-            return registerLease(file, key, lock)
+            registerLease(file, entry)
         } finally {
-            lock.unlock()
+            entry.lock.unlock()
         }
     }
 
-    internal fun acquireInterruptibly(file: File, checkActive: () -> Unit): AutoCloseable {
-        val key = identity(file)
-        val lock = lock(key)
-        lock.lockInterruptibly()
+    internal fun acquireInterruptibly(file: File, checkActive: () -> Unit): AutoCloseable = withEntry(file) { entry ->
+        entry.lock.lockInterruptibly()
         try {
             checkActive()
-            return registerLease(file, key, lock)
+            registerLease(file, entry)
         } finally {
-            lock.unlock()
+            entry.lock.unlock()
         }
     }
 
-    private fun registerLease(file: File, key: String, lock: ReentrantLock): AutoCloseable {
+    private fun registerLease(file: File, entry: Entry): AutoCloseable {
         require(file.exists()) { "Media path is no longer available." }
-        synchronized(leases) {
-            leases[key] = leases.getOrDefault(key, 0) + 1
-        }
-        return Lease(key, lock)
+        val lease = Lease(entry)
+        synchronized(entries) { entry.references++ }
+        entry.leases++
+        return lease
     }
 
     fun acquire(files: Collection<File>, waitForExclusive: Boolean = true): AutoCloseable {
@@ -76,55 +98,56 @@ object MediaUsageRegistry {
         )
     }
 
-    fun isInUse(file: File): Boolean {
-        val key = identity(file)
-        val lock = lock(key)
-        lock.lock()
-        return try {
-            hasUsage(key)
+    fun isInUse(file: File): Boolean = withEntry(file) { entry ->
+        entry.lock.lock()
+        try {
+            hasUsage(entry)
         } finally {
-            lock.unlock()
+            entry.lock.unlock()
         }
     }
 
     fun withExclusiveAccess(
         file: File,
         action: () -> Boolean
-    ): ExclusiveAccessResult {
-        val key = identity(file)
-        val lock = lock(key)
-        lock.lock()
-        return try {
+    ): ExclusiveAccessResult = withEntry(file) { entry ->
+        entry.lock.lock()
+        try {
             when {
-                hasUsage(key) -> ExclusiveAccessResult.BUSY
+                hasUsage(entry) -> ExclusiveAccessResult.BUSY
                 action() -> ExclusiveAccessResult.SUCCESS
                 else -> ExclusiveAccessResult.FAILED
             }
         } finally {
-            lock.unlock()
+            entry.lock.unlock()
         }
     }
 
     internal fun withExclusiveMedia(files: Collection<File>, action: () -> Boolean): Boolean {
         val keys = files.map(::identity).distinct().sorted()
-        val acquired = mutableListOf<ReentrantLock>()
+        val acquired = ArrayList<Entry>(keys.size)
         return try {
             for (key in keys) {
-                val lock = lock(key)
-                if (!lock.tryLock()) return false
-                acquired += lock
-                if (hasUsage(key)) return false
+                val entry = retain(key)
+                if (!entry.lock.tryLock()) {
+                    release(entry)
+                    return false
+                }
+                acquired += entry
+                if (hasUsage(entry)) return false
             }
             action()
         } finally {
-            acquired.asReversed().forEach { it.unlock() }
+            acquired.asReversed().forEach {
+                it.lock.unlock()
+                release(it)
+            }
         }
     }
 
-    private fun hasUsage(key: String): Boolean {
-        synchronized(leases) {
-            if (leases.getOrDefault(key, 0) > 0) return true
-        }
+    private fun hasUsage(entry: Entry): Boolean {
+        if (entry.leases > 0) return true
+        val key = entry.key
         val descriptors = File("/proc/self/fd").listFiles() ?: return false
         return descriptors.any { descriptor ->
             val target = runCatching {
@@ -135,28 +158,20 @@ object MediaUsageRegistry {
         }
     }
 
-    private fun lock(key: String): ReentrantLock =
-        synchronized(locks) { locks.getOrPut(key, ::ReentrantLock) }
-
     private fun identity(file: File): String =
         runCatching { file.canonicalPath }.getOrDefault(file.absolutePath)
 
-    private class Lease(
-        private val key: String,
-        private val lock: ReentrantLock
-    ) : AutoCloseable {
+    private class Lease(private val entry: Entry) : AutoCloseable {
         private val closed = AtomicBoolean()
 
         override fun close() {
             if (!closed.compareAndSet(false, true)) return
-            lock.lock()
+            entry.lock.lock()
             try {
-                synchronized(leases) {
-                    val count = leases.getOrDefault(key, 0)
-                    if (count <= 1) leases.remove(key) else leases[key] = count - 1
-                }
+                entry.leases--
             } finally {
-                lock.unlock()
+                entry.lock.unlock()
+                release(entry)
             }
         }
     }

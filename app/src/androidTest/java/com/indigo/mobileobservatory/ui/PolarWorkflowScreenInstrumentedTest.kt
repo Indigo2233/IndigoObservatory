@@ -412,8 +412,12 @@ class PolarWorkflowScreenInstrumentedTest {
         screenshot("-optics")
         compose.onNodeWithTag("solve-focal").performTextClearance()
         compose.onNodeWithTag("solve-focal").performTextInput("528")
-        compose.onNodeWithTag("polar-parameters-toggle").performScrollTo().performClick()
-        compose.onNodeWithTag("polar-parameters-toggle").performClick()
+        // Collapsing a focused editor changes the viewport on API 26. Verify both
+        // transitions and bring the toggle back into view before the second tap.
+        compose.onNodeWithTag("solve-focal").assertTextContains("528")
+        compose.onNodeWithTag("polar-parameters-toggle").performScrollTo().assertIsDisplayed().performClick()
+        compose.onNodeWithTag("solve-focal").assertDoesNotExist()
+        compose.onNodeWithTag("polar-parameters-toggle").performScrollTo().assertIsDisplayed().performClick()
         compose.onNodeWithTag("solve-focal").performScrollTo().assertTextContains("528")
     }
 

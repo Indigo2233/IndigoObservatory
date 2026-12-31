@@ -54,7 +54,13 @@ class GuideSequencePageSharingTest {
         assertTrue(page.contains("SimpleEditor("))
         assertTrue(page.contains("SharedSequenceAdvancedEditor("))
         assertTrue(page.contains("SequenceAdvancedEditorHost("))
-        assertTrue(page.contains("SequenceFrameHistory("))
+        val sequencePage = page.substringAfter("fun SequencePage(").substringBefore("private fun ColumnScope.SequenceWorkspaceContent(")
+        assertTrue(sequencePage.contains("state.visibleCaptureHistory()"))
+        assertTrue(sequencePage.contains("SequenceFrameHistory("))
+        assertTrue(sequencePage.contains("source = history"))
+        val workspace = page.substringAfter("private fun ColumnScope.SequenceWorkspaceContent(")
+        assertTrue(workspace.contains("SequenceProgressSummary("))
+        assertFalse(sequencePage.contains("state.frames."))
         assertTrue(page.contains("SequenceDeviceStatusCard("))
         assertTrue(page.contains("if (!state.canControl)"))
         listOf("SimpleEditor(", "SharedSequenceAdvancedEditor(", "SequenceFrameHistory(", "SequenceDeviceStatusCard(")
@@ -121,19 +127,18 @@ class GuideSequencePageSharingTest {
 
     @Test
     fun dedicatedGuideAndSequenceResourcesHaveEnglishAndChineseCopies() {
-        val en = File(
-            "../remote-shared/src/commonMain/composeResources/values/guide_sequence_parity.xml"
-        )
-        val zh = File(
-            "../remote-shared/src/commonMain/composeResources/values-zh/guide_sequence_parity.xml"
-        )
-        assertTrue(en.isFile)
-        assertTrue(zh.isFile)
+        val resources = File("../remote-shared/src/commonMain/composeResources")
         val pattern = Regex("name=\"([A-Za-z0-9_]+)\"")
-        assertEqualsSet(
-            pattern.findAll(en.readText()).map { it.groupValues[1] }.toSet(),
-            pattern.findAll(zh.readText()).map { it.groupValues[1] }.toSet()
-        )
+        for (file in listOf("guide_sequence_parity.xml", "sequence_capture_history.xml")) {
+            val en = File(resources, "values/$file")
+            val zh = File(resources, "values-zh/$file")
+            assertTrue(en.isFile)
+            assertTrue(zh.isFile)
+            assertEqualsSet(
+                pattern.findAll(en.readText()).map { it.groupValues[1] }.toSet(),
+                pattern.findAll(zh.readText()).map { it.groupValues[1] }.toSet()
+            )
+        }
     }
 
     private fun assertEqualsSet(expected: Set<String>, actual: Set<String>) {

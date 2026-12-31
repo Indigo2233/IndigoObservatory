@@ -1,5 +1,7 @@
 use serde_json::{Value, json};
 
+mod hfr;
+
 const CONTAINERS: &[&str] = &[
     "SequenceRootContainer",
     "StartAreaContainer",
@@ -223,6 +225,7 @@ fn trigger_plan(input: &Value) -> Result<Value, String> {
     let mut unknown = Vec::new();
     let mut unsupported = Vec::new();
     let mut due = Vec::new();
+    let mut hfr_updates = Vec::new();
     for (index, entry) in entries.iter().enumerate() {
         let trigger = entry
             .get("node")
@@ -244,6 +247,27 @@ fn trigger_plan(input: &Value) -> Result<Value, String> {
         }
         if node_has_unsupported_expression(trigger) {
             unsupported.push(index);
+            continue;
+        }
+        if class_name == "AutofocusAfterHFRIncreaseTrigger" {
+            let Some(settings) = hfr::Settings::parse(trigger) else {
+                unsupported.push(index);
+                continue;
+            };
+            if moment == "before"
+                && next_is_light(next)
+                && let Some(sample) = entry.get("hfrSample")
+                && let Some(update) =
+                    settings.observe(sample, signal_string(&signals, "filterName"))
+            {
+                hfr_updates.push(json!({
+                    "index": index, "windows": update.windows,
+                    "pending": update.pending, "source": update.source,
+                }));
+                if update.source.is_some() {
+                    due.push(index);
+                }
+            }
             continue;
         }
         if moment == "before" {
@@ -268,6 +292,7 @@ fn trigger_plan(input: &Value) -> Result<Value, String> {
         "unknown": unknown,
         "unsupportedExpression": unsupported,
         "due": due,
+        "hfrUpdates": hfr_updates,
     }))
 }
 
@@ -648,16 +673,6 @@ fn should_trigger_before(
                 signal_string(signals, "filterAtAutofocus"),
             ) {
                 (Some(now), Some(then)) => now != then,
-                _ => false,
-            }
-        }
-        "AutofocusAfterHFRIncreaseTrigger" => {
-            let percent = expression_number(trigger, "Amount").unwrap_or(5.0);
-            match (
-                signal_number(signals, "lastHfr"),
-                signal_number(signals, "hfrAtAutofocus"),
-            ) {
-                (Some(now), Some(base)) if base > 0.0 => now >= base * (1.0 + percent / 100.0),
                 _ => false,
             }
         }

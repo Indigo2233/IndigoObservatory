@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run all 15 production Wasm strict-CSP Chromium regression groups."""
+"""Run all 16 production Wasm strict-CSP Chromium regression groups."""
 
 from __future__ import annotations
 
@@ -42,6 +42,7 @@ GROUPS: Sequence[BrowserGroup] = (
         artifacts_option="--artifacts-dir",
     ),
     BrowserGroup("media_frames", "test_media_frames.py"),
+    BrowserGroup("star_quality", "test_star_quality.py"),
     BrowserGroup(
         "capture_panel",
         "test_capture_panel.py",

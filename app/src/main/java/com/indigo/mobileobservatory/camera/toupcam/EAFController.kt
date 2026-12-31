@@ -6,7 +6,10 @@ import android.hardware.usb.UsbDeviceConnection
 import android.hardware.usb.UsbManager
 import android.os.Build
 import android.os.SystemClock
+import com.indigo.mobileobservatory.accessories.focuser.FocuserCommandQueue
+import com.indigo.mobileobservatory.accessories.focuser.FocuserCommandQueue.Kind
 import com.indigo.mobileobservatory.util.FileLogger
+import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -46,6 +49,8 @@ class EAFController internal constructor(
         private const val MOVE_LOG_INTERVAL_MS = 5_000L
     }
 
+    private val commands = FocuserCommandQueue(scope, this)
+    val connectionId get() = commands.connectionId
     private val _isConnected = MutableStateFlow(false)
     val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
 
@@ -68,7 +73,8 @@ class EAFController internal constructor(
         val target: Int,
         var finalTarget: Int,
         val initialPosition: Int,
-        val startedAt: Long
+        val startedAt: Long,
+        val current: () -> Boolean
     ) {
         var lastProgressAt = startedAt
         var nextLogAt = startedAt
@@ -167,6 +173,7 @@ class EAFController internal constructor(
         _temperature.value = aaf.read(ToupcamJni.AAF_GETTEMP)?.let { it / 10f }
         _isMoving.value = moving == true
         _eafInfo.value = EAFInfo(modelName, 0, maxStep, maxStep, stepSize, fineStep, coarseStep, direction)
+        commands.connected()
         _isConnected.value = true
         FileLogger.i(TAG, "Connected $usbIdentity model=$modelName position=$position deviceMoving=$moving " +
             "configuredMaxStep=$configuredMax maxStepLimit=$maxStepLimit movementRange=0..$maxStep " +
@@ -182,6 +189,7 @@ class EAFController internal constructor(
 
     @Synchronized
     fun close() {
+        commands.disconnected()
         pollingJob?.cancel()
         pollingJob = null
         if (sdkOpened) {
@@ -212,8 +220,12 @@ class EAFController internal constructor(
         _commandFailed.value = false
     }
 
-    @Synchronized
-    fun moveTo(position: Int) {
+    fun moveTo(position: Int, current: () -> Boolean = { true }) {
+        _commandFailed.value = false
+        commands.submit(Kind.MOVE, allowed = current) { moveToLocked(position, it) }
+    }
+
+    private fun moveToLocked(position: Int, valid: () -> Boolean) {
         if (!_isConnected.value) {
             FileLogger.w(TAG, "Move skipped reason=disconnected requested=$position")
             return
@@ -246,94 +258,112 @@ class EAFController internal constructor(
                 (clamped.toLong() + info.backlashSteps).coerceAtMost(info.maxPosition.toLong()).toInt()
             else -> clamped
         }
-        startMove(target, clamped)
+        startMove(target, clamped, valid)
     }
 
-    private fun startMove(target: Int, finalTarget: Int) {
+    private fun startMove(target: Int, finalTarget: Int, current: () -> Boolean) {
         if (target != finalTarget) FileLogger.i(TAG, "Backlash move target=$target finalTarget=$finalTarget")
-        if (aaf.write(ToupcamJni.AAF_SETPOSITION, target)) {
-            move = Move(target, finalTarget, _currentPosition.value, elapsedRealtime())
+        val hid = gsAafHid
+        if (!current()) return
+        val sent = if (hid == null) aaf.write(ToupcamJni.AAF_SETPOSITION, target)
+            else hid.protocol.moveTo(target, current) >= 0
+        if (sent) {
+            commands.motionSent(current)
+            move = Move(target, finalTarget, _currentPosition.value, elapsedRealtime(), current)
             _isMoving.value = true
-        } else {
+        } else if (current()) {
             _commandFailed.value = true
             FileLogger.w(TAG, "Move rejected target=$target finalTarget=$finalTarget position=${_currentPosition.value}")
         }
     }
 
-    @Synchronized
-    fun moveRelative(steps: Int) {
-        FileLogger.i(TAG, "Relative move requested steps=$steps position=${_currentPosition.value} connected=${_isConnected.value}")
-        if (!_isConnected.value) return
-        val target = _currentPosition.value.toLong() + steps
-        moveTo(target.coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt())
-    }
-
-    @Synchronized
-    fun halt() {
-        if (!_isConnected.value) return
-        FileLogger.i(TAG, "Halt requested position=${_currentPosition.value} target=${move?.target}")
-        move?.let { it.finalTarget = it.target }
-        _commandFailed.value = !aaf.write(ToupcamJni.AAF_HALT, 0)
-        if (!_commandFailed.value) {
-            move = null
-            _isMoving.value = false
+    fun moveRelative(steps: Int, current: () -> Boolean = { true }) {
+        _commandFailed.value = false
+        commands.submit(Kind.MOVE, allowed = current) { valid ->
+            val target = _currentPosition.value.toLong() + steps
+            moveToLocked(target.coerceIn(Int.MIN_VALUE.toLong(), Int.MAX_VALUE.toLong()).toInt(), valid)
         }
     }
 
-    @Synchronized
-    fun setZero() {
-        if (!_isConnected.value) return
-        if (aaf.write(ToupcamJni.AAF_SETZERO, 0)) {
-            if (gsAafHid == null) _currentPosition.value = 0
-            else aaf.readPosition()?.let { _currentPosition.value = it }
+    fun halt(expectedConnection: UUID? = null) = enqueueStop(Kind.HALT, expectedConnection)
+    internal fun releaseRemoteMotion(epoch: Long) = enqueueStop(Kind.Released(epoch), null)
+
+    private fun enqueueStop(kind: Kind, expectedConnection: UUID?) {
+        if (expectedConnection != null && expectedConnection != connectionId) return
+        if (kind == Kind.HALT) _commandFailed.value = false
+        commands.submit(kind, expectedConnection) {
+            FileLogger.i(TAG, "Halt requested position=${_currentPosition.value} target=${move?.target}")
+            move?.let { it.finalTarget = it.target }
+            _commandFailed.value = !aaf.write(ToupcamJni.AAF_HALT, 0)
+            if (!_commandFailed.value) {
+                move = null
+                _isMoving.value = false
+            }
         }
     }
 
-    @Synchronized
-    fun setDirection(dir: Int) {
-        val info = _eafInfo.value ?: return
-        if (aaf.write(ToupcamJni.AAF_SETDIRECTION, dir)) {
-            _eafInfo.value = info.copy(direction = dir)
-        }
+    // The GS-AAF checks idle over HID before changing a register. Recheck the grant
+    // after that blocking read as well as before each write in a multi-step setting.
+    private fun writeSetting(action: Int, value: Int, current: () -> Boolean): Boolean {
+        if (!current()) return false
+        val hid = gsAafHid ?: return aaf.write(action, value)
+        return hid.protocol.command(action, value, null, current) >= 0
     }
 
-    @Synchronized
-    fun setFineStep(step: Int) {
-        val info = _eafInfo.value ?: return
-        val clamped = step.coerceAtLeast(1)
-        if (aaf.write(ToupcamJni.AAF_SETFINE, clamped)) {
-            val coarse = coarseStepFor(clamped)
-            val coarseApplied = aaf.write(ToupcamJni.AAF_SETCOARSE, coarse)
-            _eafInfo.value = info.copy(fineStep = clamped, coarseStep = if (coarseApplied) coarse else info.coarseStep)
+    fun setZero(grant: (() -> Boolean)? = null) =
+        commands.submit(Kind.SETTING, allowed = grant) { current ->
+            if (!_isConnected.value) return@submit
+            if (writeSetting(ToupcamJni.AAF_SETZERO, 0, current)) {
+                if (gsAafHid == null) _currentPosition.value = 0
+                else aaf.readPosition()?.let { _currentPosition.value = it }
+            }
         }
-    }
 
-    @Synchronized
-    fun setCoarseStep(step: Int) {
-        val info = _eafInfo.value ?: return
-        val coarseStep = step.coerceAtLeast(1)
-        if (aaf.write(ToupcamJni.AAF_SETCOARSE, coarseStep)) {
-            _eafInfo.value = info.copy(coarseStep = coarseStep)
+    fun setDirection(dir: Int, grant: (() -> Boolean)? = null) =
+        commands.submit(Kind.SETTING, allowed = grant) { current ->
+            val info = _eafInfo.value ?: return@submit
+            if (writeSetting(ToupcamJni.AAF_SETDIRECTION, dir, current)) {
+                _eafInfo.value = info.copy(direction = dir)
+            }
         }
-    }
 
-    @Synchronized
-    fun setMaxStep(maxStep: Int) {
-        val info = _eafInfo.value ?: return
-        val clamped = maxStep.coerceIn(1, maxStepLimit ?: Int.MAX_VALUE)
-        if (aaf.write(ToupcamJni.AAF_SETMAXSTEP, clamped)) {
-            val readback = aaf.read(ToupcamJni.AAF_GETMAXSTEP)
-            val effective = (readback ?: info.maxStep).coerceIn(0, maxStepLimit ?: Int.MAX_VALUE)
-            _eafInfo.value = info.copy(maxStep = effective, maxPosition = effective)
-            FileLogger.i(TAG, "Max step requested=$clamped readback=$readback effective=$effective")
+    fun setFineStep(step: Int, grant: (() -> Boolean)? = null) =
+        commands.submit(Kind.SETTING, allowed = grant) { current ->
+            val info = _eafInfo.value ?: return@submit
+            val clamped = step.coerceAtLeast(1)
+            if (writeSetting(ToupcamJni.AAF_SETFINE, clamped, current)) {
+                val coarse = coarseStepFor(clamped)
+                val coarseApplied = writeSetting(ToupcamJni.AAF_SETCOARSE, coarse, current)
+                _eafInfo.value = info.copy(fineStep = clamped, coarseStep = if (coarseApplied) coarse else info.coarseStep)
+            }
         }
-    }
 
-    @Synchronized
-    fun setBacklash(steps: Int, direction: Int) {
-        val info = _eafInfo.value ?: return
-        _eafInfo.value = info.copy(backlashSteps = steps.coerceAtLeast(0), backlashDirection = direction)
-    }
+    fun setCoarseStep(step: Int, grant: (() -> Boolean)? = null) =
+        commands.submit(Kind.SETTING, allowed = grant) { current ->
+            val info = _eafInfo.value ?: return@submit
+            val coarseStep = step.coerceAtLeast(1)
+            if (writeSetting(ToupcamJni.AAF_SETCOARSE, coarseStep, current)) {
+                _eafInfo.value = info.copy(coarseStep = coarseStep)
+            }
+        }
+
+    fun setMaxStep(maxStep: Int, grant: (() -> Boolean)? = null) =
+        commands.submit(Kind.SETTING, allowed = grant) { current ->
+            val info = _eafInfo.value ?: return@submit
+            val clamped = maxStep.coerceIn(1, maxStepLimit ?: Int.MAX_VALUE)
+            if (writeSetting(ToupcamJni.AAF_SETMAXSTEP, clamped, current)) {
+                val readback = aaf.read(ToupcamJni.AAF_GETMAXSTEP)
+                val effective = (readback ?: info.maxStep).coerceIn(0, maxStepLimit ?: Int.MAX_VALUE)
+                _eafInfo.value = info.copy(maxStep = effective, maxPosition = effective)
+                FileLogger.i(TAG, "Max step requested=$clamped readback=$readback effective=$effective")
+            }
+        }
+
+    fun setBacklash(steps: Int, direction: Int, grant: (() -> Boolean)? = null) =
+        commands.submit(Kind.SETTING, allowed = grant) {
+            val info = _eafInfo.value ?: return@submit
+            _eafInfo.value = info.copy(backlashSteps = steps.coerceAtLeast(0), backlashDirection = direction)
+        }
 
     private fun coarseStepFor(fine: Int): Int = fine.coerceAtMost(Int.MAX_VALUE / 5) * 5
 
@@ -381,7 +411,7 @@ class EAFController internal constructor(
                     FileLogger.i(TAG, "Move reached target=${pending.target} position=$position elapsedMs=$elapsed")
                 } else {
                     FileLogger.i(TAG, "Backlash target reached position=$position nextTarget=${pending.finalTarget} elapsedMs=$elapsed")
-                    startMove(pending.finalTarget, pending.finalTarget)
+                    startMove(pending.finalTarget, pending.finalTarget, pending.current)
                 }
             } else if (now - pending.lastProgressAt >= MOVE_SETTLE_MS) {
                 move = null
@@ -399,6 +429,7 @@ class EAFController internal constructor(
             FileLogger.i(TAG, "Motion status deviceMoving=$moving readPosition=$position")
         }
         _isMoving.value = moving == true || move != null
+        if (moving == false && move == null) commands.observedIdle()
         aaf.read(ToupcamJni.AAF_GETTEMP, logFailure = false)?.let { _temperature.value = it / 10f }
     }
 

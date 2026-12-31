@@ -5,6 +5,7 @@ mod astro;
 mod autofocus;
 mod blind_solver;
 mod computation;
+mod focus_field;
 mod gemini;
 mod horizon;
 mod mount_protocol;
@@ -18,6 +19,8 @@ mod polar;
 mod push_ephemeris;
 mod sequence;
 mod skywatcher;
+mod star_quality;
+mod star_review;
 mod widefield;
 mod zwo_eaf;
 
@@ -111,6 +114,11 @@ fn dispatch(operation: &str, input: &Value) -> Result<Value, String> {
         "skyWatcher.isLowSpeedContinuous" => skywatcher::is_low_speed_continuous(input),
         "skyWatcher.needsInitialize" => skywatcher::needs_initialize(input),
         "sequence.evaluate" => sequence::dispatch(input),
+        "starQuality.measureFits" => star_quality::measure_fits(input),
+        "starQuality.cancel" => star_quality::cancel(input),
+        "starQuality.layout" => star_quality::layout(input),
+        "starQuality.review" => star_review::review(input),
+        "starQuality.focusField" => focus_field::focus_field(input),
         "horizon.parseHrz" => horizon::parse_hrz(input),
         "horizon.formatHrz" => horizon::format_hrz(input),
         "horizon.sampleProfile" => horizon::sample_profile(input),

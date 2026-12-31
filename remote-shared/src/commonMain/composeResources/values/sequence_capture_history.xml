@@ -1,0 +1,22 @@
+<resources>
+    <string name="seq_history_open">View capture history, %1$d frames</string>
+    <string name="seq_history_title">Capture history</string>
+    <string name="seq_history_interrupted">Interrupted capture · Read only</string>
+    <string name="seq_history_frame">Frame %1$d</string>
+    <string name="seq_history_chart">HFR · %1$d–%2$d</string>
+    <string name="seq_history_filter_none">No filter</string>
+    <string name="seq_history_valid_stars">%1$d valid stars</string>
+    <string name="seq_history_legacy">Legacy single star</string>
+    <string name="seq_history_unmeasured">Unmeasured</string>
+    <string name="seq_history_pending">Pending</string>
+    <string name="seq_history_few">Too few stars</string>
+    <string name="seq_history_unsupported">Unavailable</string>
+    <string name="seq_history_timeout">Timed out</string>
+    <string name="seq_history_cancelled">Cancelled</string>
+    <string name="seq_history_failed">Measurement failed</string>
+    <string name="seq_history_simulated">Simulated</string>
+    <string name="seq_history_missed">Too late for autofocus</string>
+    <string name="seq_history_missing">Original unavailable</string>
+    <string name="seq_history_preview_failed">Could not read the original.</string>
+    <string name="seq_history_load_failed">Could not load capture history.</string>
+</resources>

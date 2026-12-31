@@ -8,6 +8,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 
+internal fun RemoteUiState.activeSequenceHistory(): SequenceArchiveInfo? {
+    val host = snapshot ?: return null
+    if (!canControl || !pointingForeground || !host.control.isController || !host.supports("sequence.history")) return null
+    return host.sequence.archive
+}
+
 // Keep telemetry intact for transport, reconnect checks and lease management.
 // Compare before mapping device lists, targets and UI strings, even on Wasm's UI thread.
 internal fun RemoteUiState.workspaceInput(): RemoteUiState = copy(
@@ -15,6 +21,9 @@ internal fun RemoteUiState.workspaceInput(): RemoteUiState = copy(
         serverTime = null,
         control = snapshot.control.copy(expiresAt = null),
         guide = snapshot.guide.copy(visuals = null),
+        // The progress summary needs the run and count. Only the open list observes late measurements.
+        sequence = if (snapshot.sequence.archive == null) snapshot.sequence else
+            snapshot.sequence.copy(archive = activeSequenceHistory()?.copy(revision = 0L)),
         frames = RemoteFramesInfo()
     ),
     lastUpdatedAtMs = null,

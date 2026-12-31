@@ -148,7 +148,8 @@ object StillFitsMetadata {
     const val FITS_BLOCK_BYTES = 2880
     const val FITS_CARD_BYTES = 80
 
-    private val rowSummaryCache = ConcurrentHashMap<String, String>()
+    private data class RowSummary(val revision: String, val text: String)
+    private val rowSummaryCache = ConcurrentHashMap<String, RowSummary>()
 
     fun fitsHeaderSidecar(file: File): File = File(file.parentFile, "${file.name}.fits.hdr")
     fun captureJsonSidecar(file: File): File = File(file.parentFile, "${file.name}.capture.json")
@@ -192,7 +193,7 @@ object StillFitsMetadata {
             parsed.forEach { (k, v) -> put("fits.$k", v) }
         }
         writeBytesAtomically(captureJsonSidecar(imageFile), json.toString(2).toByteArray(Charsets.UTF_8))
-        rowSummaryCache.remove(cacheKey(imageFile))
+        rowSummaryCache.remove(imageFile.absolutePath)
         return hdrFile
     }
 
@@ -285,7 +286,7 @@ object StillFitsMetadata {
             }
             if (destFitsFile.exists()) destFitsFile.delete()
             check(tempFits.renameTo(destFitsFile)) { "Failed to commit FITS file ${destFitsFile.name}" }
-            rowSummaryCache.remove(cacheKey(destFitsFile))
+            rowSummaryCache.remove(destFitsFile.absolutePath)
             return destFitsFile
         } finally {
             if (tempFits.exists()) tempFits.delete()
@@ -341,9 +342,11 @@ object StillFitsMetadata {
         if (!file.isFile) return null
         val ext = file.extension.lowercase()
         if (ext !in setOf("fit", "fits", "jpg", "jpeg", "png")) return null
-        val key = cacheKey(file)
-        rowSummaryCache[key]?.let { return it.ifEmpty { null } }
+        val key = file.absolutePath
+        val revision = summaryRevision(file) ?: return null
+        rowSummaryCache[key]?.takeIf { it.revision == revision }?.let { return it.text.ifEmpty { null } }
 
+        var synthesizedHeader = false
         val summary = runCatching {
             val cards = when {
                 ext in setOf("fit", "fits") -> FitsHeaderParser.read(file).cards
@@ -367,7 +370,7 @@ object StillFitsMetadata {
                     val hdrBytes = encodeFitsHeaderBlock(synthesized)
                     val hdrFile = fitsHeaderSidecar(file)
                     if (file.parentFile?.canWrite() == true && !hdrFile.exists()) {
-                        runCatching { writeBytesAtomically(hdrFile, hdrBytes) }
+                        synthesizedHeader = runCatching { writeBytesAtomically(hdrFile, hdrBytes) }.isSuccess
                     }
                     parseCardsFromLines(synthesized)
                 }
@@ -375,7 +378,12 @@ object StillFitsMetadata {
             formatCompactListSummary(cards)
         }.getOrDefault("")
 
-        rowSummaryCache[key] = summary
+        // Do not publish a mixed header if the file changed during the read. A synthesized
+        // raster sidecar is a new input as well. Read that sidecar on the next lookup.
+        val after = summaryRevision(file) ?: return null
+        if (revision != after) {
+            if (!synthesizedHeader || after.substringBefore(':') != revision) return null
+        } else rowSummaryCache[key] = RowSummary(revision, summary)
         return summary.ifEmpty { null }
     }
 
@@ -485,7 +493,6 @@ object StillFitsMetadata {
         }
         val allLines = cardLinesWithoutEnd + fitsEndCard()
         val cards = parseCardsFromLines(cardLinesWithoutEnd)
-        rowSummaryCache[cacheKey(target)] = formatCompactListSummary(cards)
         return StillFitsInspection(
             cards = cards,
             headerLines = allLines,
@@ -754,7 +761,7 @@ object StillFitsMetadata {
         if (w != null && h != null && w > 0 && h > 0) {
             val depth = if (bitpix != null) " ${bitpix}bit" else ""
             val color = when {
-                planes == 3 || !cards["BAYERPAT"].isNullOrBlank() -> " RGB"
+                planes == 3 || cards["BAYERPAT"]?.trim()?.let { it.isNotEmpty() && !it.equals("MONO", true) } == true -> " RGB"
                 else -> " Mono"
             }
             parts += "${w}×${h}$depth$color"
@@ -1213,5 +1220,11 @@ object StillFitsMetadata {
         }
     }
 
-    private fun cacheKey(file: File): String = "${file.absolutePath}:${file.length()}:${file.lastModified()}"
+    private fun summaryRevision(file: File): String? {
+        val image = file.mediaRevision() ?: return null
+        if (file.extension.lowercase() in setOf("fit", "fits")) return image
+        val header = fitsHeaderSidecar(file)
+        if (!header.exists()) return image
+        return image + ":" + (header.mediaRevision() ?: return null)
+    }
 }

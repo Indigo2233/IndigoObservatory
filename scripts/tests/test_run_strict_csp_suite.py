@@ -18,7 +18,7 @@ import run_strict_csp_suite as suite  # noqa: E402
 
 
 class StrictCspSuiteTest(unittest.TestCase):
-    def test_suite_contains_exact_fifteen_groups(self):
+    def test_suite_contains_exact_sixteen_groups(self):
         names = [group.name for group in suite.GROUPS]
         self.assertEqual(
             names,
@@ -26,6 +26,7 @@ class StrictCspSuiteTest(unittest.TestCase):
                 "mount",
                 "portrait",
                 "media_frames",
+                "star_quality",
                 "capture_panel",
                 "media_upload",
                 "observing_tools",
@@ -40,8 +41,8 @@ class StrictCspSuiteTest(unittest.TestCase):
                 "star_map_preferences",
             ],
         )
-        self.assertEqual(len(names), 15)
-        self.assertEqual(len(set(names)), 15)
+        self.assertEqual(len(names), 16)
+        self.assertEqual(len(set(names)), 16)
         for group in suite.GROUPS:
             script = REPO_ROOT / "scripts" / "remote_web" / group.script
             self.assertTrue(script.is_file(), f"missing {script}")
@@ -90,6 +91,7 @@ class StrictCspSuiteTest(unittest.TestCase):
         self.assertNotIn("--artifacts-dir", polar)
         for name, script in (
             ("live_public", "test_live_public.py"),
+            ("star_quality", "test_star_quality.py"),
             ("star_map_preferences", "test_star_map_preferences.py"),
         ):
             command = suite.build_command(
@@ -107,13 +109,13 @@ class StrictCspSuiteTest(unittest.TestCase):
                 str(artifacts / name),
             )
 
-    def test_list_prints_fifteen_groups(self):
+    def test_list_prints_sixteen_groups(self):
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
             code = suite.main(["--list"])
         self.assertEqual(code, 0)
         lines = [line for line in output.getvalue().splitlines() if line.strip()]
-        self.assertEqual(len(lines), 15)
+        self.assertEqual(len(lines), 16)
         self.assertTrue(any(line.startswith("portrait:") for line in lines))
         self.assertTrue(any("--safety" in line for line in lines))
         self.assertTrue(any(line.startswith("live_public:") for line in lines))
@@ -215,13 +217,13 @@ class StrictCspSuiteTest(unittest.TestCase):
             "playwright==1.58.0",
             "pillow==12.3.0",
             "python -m playwright install --with-deps webkit",
-            "Run all 15 strict-CSP browser groups",
+            "Run all 16 strict-CSP browser groups",
             "Run Playwright WebKit strict-CSP smoke",
         ]
         for token in required_tokens:
             self.assertIn(token, workflow)
         self.assertNotIn(" --group ", workflow)
-        chromium = workflow.index("Run all 15 strict-CSP browser groups")
+        chromium = workflow.index("Run all 16 strict-CSP browser groups")
         webkit_install = workflow.index(
             "Install Playwright WebKit with Linux dependencies"
         )

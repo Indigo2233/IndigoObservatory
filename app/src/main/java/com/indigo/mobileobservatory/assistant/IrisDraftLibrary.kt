@@ -100,6 +100,7 @@ internal class IrisDraftLibrary(context: Context) : IrisDraftStore {
             record.put("pending", true)
             writeIndex(record)
             destination.writeSequenceJson(content)
+            SavedSequences.changed()
         }
         entry.put("signature", signature)
         record.remove("pending")

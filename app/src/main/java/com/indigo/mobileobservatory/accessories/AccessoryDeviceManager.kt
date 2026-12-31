@@ -150,7 +150,9 @@ class AccessoryDeviceManager(context: Context) {
     private var connectingFocuserDeviceId: Int? = null
     private var serialAutoJob: Job? = null
     private var focuserConnectJob: Job? = null
-    private var focuserConnectGeneration = 0
+    // Only invalidates in-flight connection attempts. A permission prompt leaves the existing
+    // focuser connected. Active sweeps and optical signatures use focuserController.connectionId.
+    @Volatile private var focuserConnectGeneration = 0
     private var coverConnectJob: Job? = null
     private var rotatorConnectJob: Job? = null
     private var powerBoxConnectJob: Job? = null
@@ -634,18 +636,18 @@ class AccessoryDeviceManager(context: Context) {
         focuserConnectJob = scope.launch {
             try {
                 val connected = try {
-                    oasisFocuser.open(appContext, device)
+                    oasisFocuser.open(appContext, device) { isActive && focuserConnectGeneration == generation }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (error: Throwable) {
                     FileLogger.e(TAG, "Oasis focuser connection crashed", error)
-                    false
+                    null
                 }
                 if (!isActive || focuserConnectGeneration != generation) {
-                    if (connected) oasisFocuser.close()
+                    if (connected != null) oasisFocuser.disconnect(connected)
                     return@launch
                 }
-                if (connected) {
+                if (connected != null && oasisFocuser.connectionId == connected) {
                     focuserController.useOasis()
                     _activeFocuserDeviceId.value = device.deviceId
                 } else {

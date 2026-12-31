@@ -51,6 +51,9 @@ class VirtualSequenceHardwareTest {
                     assertEquals(if (index < 3) "L" else "Ha", header["FILTER"])
                     assertEquals(if (index < 3) 30.0 else 60.0, header.doubleValue("EXPOSURE")!!, 0.00001)
                     assertEquals("LIGHT", header["IMAGETYP"])
+                    val row = manifest.getJSONArray("frames").getJSONObject(index)
+                    assertEquals("simulated", row.getString("measurement"))
+                    assertEquals(36, row.getInt("starCount"))
                 }
                 val status = hardware.status.value
                 assertEquals(draft.raHours, status.raHours, 0.0001)
@@ -89,7 +92,9 @@ class VirtualSequenceHardwareTest {
             assertTrue(header.contains("IMAGETYP= 'DARK'"))
             assertTrue(header.contains("FILTER  = 'Ha'"))
             assertTrue(header.contains("XBINNING=                    2"))
-            assertEquals(36, frame.starCount)
+            assertEquals(null, frame.starCount)
+            assertEquals(null, frame.hfr)
+            assertEquals("simulated", frame.measurement)
             assertEquals("Ha", frame.filter)
         } finally {
             output.deleteRecursively()

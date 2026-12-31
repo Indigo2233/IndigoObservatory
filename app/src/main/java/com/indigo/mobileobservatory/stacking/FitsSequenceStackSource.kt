@@ -28,11 +28,10 @@ internal interface OfflineStackSource : BufferedPlanetaryFrameSource {
     fun calibrationMetadata(): Map<String, String>
 }
 
-internal fun File.isFitsImage(): Boolean = extension.equals("fit", true) || extension.equals("fits", true)
+internal fun File.isFitsImage(): Boolean = extension.equals("fit", true) ||
+    extension.equals("fits", true) || extension.equals("fts", true)
 
-internal fun fitsSequenceMembers(directory: File): List<File> = directory.listFiles().orEmpty()
-    .filter { it.isFitsImage() && MediaLibrary.describe(it) != null }
-    .sortedWith(compareBy<File> { it.name.lowercase() }.thenBy { it.name })
+internal fun fitsSequenceMembers(directory: File): List<File> = MediaLibrary.fitsRecordingMembers(directory)
 
 internal fun previewFitsFrame(file: File, checkCancelled: () -> Unit = {}): Bitmap =
     MediaImageEditing.previewFitsFrame(file, checkCancelled)
@@ -46,9 +45,15 @@ internal class FitsSequenceStackSource(
     region: PixelRoi?,
     softwareBin: Int,
     target: StackTarget,
-    override val calibration: CalibrationSelection = CalibrationSelection(),
+    override val calibration: CalibrationSelection,
+    private val draftLease: FitsDraftLease?,
     private val checkCancelled: () -> Unit
 ) : OfflineStackSource {
+    constructor(file: File, frames: List<File>, identity: String, algorithm: DemosaicAlgorithm,
+                region: PixelRoi?, softwareBin: Int, target: StackTarget,
+                calibration: CalibrationSelection = CalibrationSelection(), checkCancelled: () -> Unit) :
+        this(file, frames, identity, algorithm, region, softwareBin, target, calibration, null, checkCancelled)
+
     private val layout = FitsSensorReader.Layout(FitsHeaderParser.read(frames.first()))
     private val reader = FitsSensorReader(layout, checkCancelled)
     private val correction = CalibrationSelection.Workspace()
@@ -75,8 +80,12 @@ internal class FitsSequenceStackSource(
     }
     override fun readFrameInto(index: Long, destination: FloatArray) = decode(index, destination, false)
     override fun readLuminanceInto(index: Long, destination: FloatArray) = decode(index, destination, true)
-    override fun exposureSeconds(index: Long): Double =
-        if (index == lastIndex) lastExposure else FitsSensorReader.exposure(FitsHeaderParser.read(frames[index.toInt()]))
+    override fun exposureSeconds(index: Long): Double {
+        draftLease?.verify(index.toInt())
+        return if (index == lastIndex) lastExposure else FitsSensorReader.exposure(FitsHeaderParser.read(frames[index.toInt()]))
+    }
+
+    fun verifyDraft() { draftLease?.verifyAll(checkCancelled) }
 
     private fun decode(index: Long, destination: FloatArray, luminance: Boolean): LinearImage {
         require(index in 0 until frameCount)
@@ -84,13 +93,17 @@ internal class FitsSequenceStackSource(
         require(width >= 12 && height >= 12 && StackArrayLimits.fits(width, height, count) &&
             destination.size.toLong() == width.toLong() * height * count) { "processing_size" }
         checkCancelled()
+        draftLease?.verify(index.toInt())
         RandomAccessFile(frames[index.toInt()], "r").use { input ->
             val header = FitsHeaderParser.read(input)
             val frame = FitsSensorReader.Layout(header)
-            require(frame == layout) { "stack_fits_layout" }
+            // The tracking window can move across a planetary recording. Its pixels
+            // are stackable without masters, but cannot share a fixed calibration.
+            require(frame == layout || plan.target == StackTarget.PLANETARY && !calibration.enabled &&
+                frame.copy(subframe = layout.subframe) == layout) { "stack_fits_layout" }
             require(frame.dataBytes <= input.length() - header.dataOffset) { "stack_fits_invalid" }
             val capture = if (calibration.enabled) {
-                FitsCalibrationInput.validateLight(header, layout.geometry, calibration).also {
+                FitsCalibrationInput.validateLight(header, frame, calibration).also {
                     unknownSettings += calibration.unknownWarnings(layout.geometry, it)
                 }
             } else null
@@ -143,6 +156,7 @@ internal class FitsSequenceStackSource(
             lastIndex = index
             lastExposure = FitsSensorReader.exposure(header)
         }
+        draftLease?.verify(index.toInt())
         return LinearImage(width, height, count, destination)
     }
 
@@ -154,5 +168,7 @@ internal class FitsSequenceStackSource(
         "calibrationUnknownSettings" to JSONArray(unknownSettings.toList()).toString()
     )
 
-    override fun close() { demosaic.release(); correction.release() }
+    override fun close() {
+        try { demosaic.release(); correction.release() } finally { draftLease?.close() }
+    }
 }

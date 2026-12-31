@@ -10,9 +10,58 @@ import kotlinx.coroutines.flow.onEach
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class RemoteWorkspaceProjectionTest {
+    @Test
+    fun historyRevisionsRefreshOnlyTheListWhileRunAndCountStillReachTheWorkspace() {
+        val host = RemoteSnapshot(
+            role = RemoteWorkspaceRole.CONTROL, capabilities = setOf("sequence.history"),
+            control = RemoteControlInfo(held = true, isController = true, epoch = 8),
+            sequence = RemoteSequenceInfo(phase = "running", revision = 7)
+        )
+        fun state(run: String, count: Int, revision: Long) = RemoteUiState(
+            phase = RemoteConnectionPhase.CONNECTED, role = host.role, isController = true,
+            snapshot = host.copy(sequence = host.sequence.copy(archive = SequenceArchiveInfo(run, count, revision)))
+        )
+        val source = MutableStateFlow(state("first", 36, 1))
+        val scope = CoroutineScope(Dispatchers.Unconfined)
+        var mappings = 0
+        val revisions = mutableListOf<Long?>()
+        val workspace = source.selectRemote(RemoteUiState::workspaceInput).onEach { mappings++ }.launchIn(scope)
+        val history = source.selectRemote(RemoteUiState::activeSequenceHistory)
+            .onEach { revisions.add(it?.revision) }.launchIn(scope)
+        try {
+            source.value = state("first", 36, 2)
+            source.value = state("first", 36, 3)
+            assertEquals(1, mappings)
+            assertEquals(listOf<Long?>(1L, 2L, 3L), revisions)
+            assertEquals(7, source.value.workspaceInput().snapshot?.sequence?.revision)
+            source.value = state("first", 37, 4)
+            assertEquals(2, mappings)
+            source.value = state("second", 37, 1)
+            assertEquals(3, mappings)
+            assertEquals("second", source.value.workspaceInput().snapshot?.sequence?.archive?.run)
+            val current = source.value
+            val snapshot = requireNotNull(current.snapshot)
+            listOf(
+                current.copy(pointingForeground = false), current.copy(isController = false),
+                current.copy(phase = RemoteConnectionPhase.RECONNECTING),
+                current.copy(snapshot = snapshot.copy(capabilities = emptySet())),
+                current.copy(snapshot = snapshot.copy(control = snapshot.control.copy(isController = false)))
+            ).forEach {
+                assertNull(it.workspaceInput().snapshot?.sequence?.archive)
+                assertNull(it.activeSequenceHistory())
+            }
+            source.value = current.copy(isController = false)
+            assertNull(revisions.last())
+        } finally {
+            workspace.cancel()
+            history.cancel()
+        }
+    }
+
     @Test
     fun pollingHeartbeatAndPreviewMetadataDoNotRebuildTheWorkspace() {
         val snapshot = RemoteSnapshot(

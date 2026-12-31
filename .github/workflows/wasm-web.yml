@@ -55,6 +55,7 @@ jobs:
         run: |
           python -B scripts/tests/test_verify_remote_web_bundle.py
           python -B scripts/tests/test_run_strict_csp_suite.py
+          python -B scripts/tests/test_star_quality_fixture.py
 
       - name: Compile Kotlin/Wasm and build production distribution
         run: >-
@@ -117,7 +118,7 @@ jobs:
           retention-days: 7
 
   browser-strict-csp:
-    name: Strict CSP Chromium (15 groups) and WebKit smoke
+    name: Strict CSP Chromium (16 groups) and WebKit smoke
     needs: build-and-unit
     runs-on: ubuntu-22.04
     timeout-minutes: 45
@@ -164,7 +165,7 @@ jobs:
           python --version
           "$CHROME_PATH" --version
 
-      - name: Run all 15 strict-CSP browser groups
+      - name: Run all 16 strict-CSP browser groups
         env:
           CHROME_PATH: ${{ steps.setup-chrome.outputs.chrome-path }}
           PYTHONUNBUFFERED: "1"

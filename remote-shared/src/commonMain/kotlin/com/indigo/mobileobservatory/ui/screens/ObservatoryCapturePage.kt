@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Usb
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -65,6 +66,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -74,6 +76,8 @@ import androidx.compose.ui.zIndex
 import com.indigo.mobileobservatory.camera.ObservatoryExposureFormat
 import com.indigo.mobileobservatory.camera.Roi
 import com.indigo.mobileobservatory.mount.MountSlewRate
+import com.indigo.mobileobservatory.quality.InspectionSource
+import com.indigo.mobileobservatory.quality.LocalStarWorkspace
 import com.indigo.mobileobservatory.remote.shared.remoteEpochMillis
 import com.indigo.mobileobservatory.remote.shared.resources.*
 import com.indigo.mobileobservatory.ui.components.CameraCfaDialog
@@ -82,6 +86,7 @@ import com.indigo.mobileobservatory.ui.components.CameraPreviewTools
 import com.indigo.mobileobservatory.ui.components.CameraPreviewToolsAvailability
 import com.indigo.mobileobservatory.ui.components.CaptureControlPanelHost
 import com.indigo.mobileobservatory.ui.components.CaptureMountPad
+import com.indigo.mobileobservatory.ui.components.CapturePreviewFrame
 import com.indigo.mobileobservatory.ui.components.CapturePreviewLayout
 import com.indigo.mobileobservatory.ui.components.ControlPanel
 import com.indigo.mobileobservatory.ui.components.ControlPanelSection
@@ -609,20 +614,33 @@ fun ObservatoryCapturePage(
     Column(modifier.fillMaxSize()) {
         if (camera.simulated && portrait && connected) {
             Surface(color = MaterialTheme.colorScheme.tertiaryContainer) {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        stringResource(Res.string.observatory_sim_camera_badge),
-                        modifier = Modifier.weight(1f),
-                        style = MaterialTheme.typography.labelMedium
-                    )
-                    TextButton(
-                        enabled = writable,
-                        onClick = actions.equipment::stopSimulatedCamera
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    // Leave room for the complete no-save warning at large font scales.
+                    // Use the same exit icon as landscape, with its own touch target.
+                    val compactExit = maxWidth < 300.dp * LocalDensity.current.fontScale
+                    val exit = stringResource(Res.string.observatory_sim_camera_stop)
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(stringResource(Res.string.observatory_sim_camera_stop))
+                        Text(
+                            stringResource(Res.string.observatory_sim_camera_badge),
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                        if (compactExit) {
+                            IconButton(enabled = writable, onClick = actions.equipment::stopSimulatedCamera) {
+                                Icon(Icons.Default.Close, exit)
+                            }
+                        } else {
+                            TextButton(
+                                enabled = writable,
+                                onClick = actions.equipment::stopSimulatedCamera,
+                                colors = ButtonDefaults.textButtonColors(
+                                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer
+                                )
+                            ) { Text(exit) }
+                        }
                     }
                 }
             }
@@ -647,44 +665,50 @@ fun ObservatoryCapturePage(
             previewAspectRatio = previewAspectRatio,
             portraitPanelOpen = portraitSettingsOpen,
             modifier = Modifier.weight(1f),
-            preview = {
-                BoxWithConstraints(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color.Black)
-                ) {
-                    val shortMountPreview = mountPadVisible && maxHeight < 208.dp
-                    val mountPadWidth = if (LocalDensity.current.fontScale >= 1.5f) 168.dp else 144.dp
-                    val compactOverlay = maxHeight < 260.dp ||
-                        (maxHeight < 340.dp && LocalDensity.current.fontScale >= 1.3f)
-                    val previewState = CapturePreviewHostState(
-                        flipH = flipH,
-                        flipV = flipV,
-                        rotation = rotation,
-                        showCenterMarker = showCenterMarker,
-                        proposedRoi = if (camera.supportsRoi) effectiveDraft else null,
-                        sourceRoi = appliedRoi,
-                        focusWindow = focusWindow,
-                        focusAssistEnabled = focusEnabled,
-                        actualPixels = actualPixels,
-                        fitTrigger = fitTrigger,
-                        actualPixelsTrigger = actualPixelsTrigger,
-                        preferFullWidth = portrait && !portraitSettingsOpen,
-                        onFocusPosition = if (focusEnabled && focusSelection == null) {
-                            boundFocus?.onFocusPosition
-                        } else null
-                    )
-                    if (connected) {
-                        preview(previewState, Modifier.fillMaxSize())
-                    } else {
-                        CameraConnectionContent(
-                            state = state,
-                            actions = actions,
-                            requestConnect = requestConnect,
-                            platform = platform,
-                            modifier = Modifier.align(Alignment.Center).padding(16.dp)
+            preview = { viewportHeight ->
+                val live = LocalStarWorkspace.current?.takeIf { it.selected is InspectionSource.Live }
+                val mountPadWidth = if (LocalDensity.current.fontScale >= 1.5f) 168.dp else 144.dp
+                CapturePreviewFrame(
+                    live = live,
+                    viewportHeight = viewportHeight,
+                    histogram = overlayVisible,
+                    padWidth = if (mountPadVisible && connected) mountPadWidth else 0.dp,
+                    modifier = Modifier.fillMaxSize().background(Color.Black),
+                    image = {
+                        val previewState = CapturePreviewHostState(
+                            flipH = flipH,
+                            flipV = flipV,
+                            rotation = rotation,
+                            showCenterMarker = showCenterMarker,
+                            proposedRoi = if (camera.supportsRoi) effectiveDraft else null,
+                            sourceRoi = appliedRoi,
+                            focusWindow = focusWindow,
+                            focusAssistEnabled = focusEnabled,
+                            actualPixels = actualPixels,
+                            fitTrigger = fitTrigger,
+                            actualPixelsTrigger = actualPixelsTrigger,
+                            preferFullWidth = portrait && !portraitSettingsOpen,
+                            onFocusPosition = if (focusEnabled && focusSelection == null) {
+                                boundFocus?.onFocusPosition
+                            } else null
                         )
+                        if (connected) {
+                            preview(previewState, if (live == null) Modifier.fillMaxSize()
+                                else Modifier.fillMaxSize().clearAndSetSemantics { })
+                        } else if (live == null) {
+                            CameraConnectionContent(
+                                state = state,
+                                actions = actions,
+                                requestConnect = requestConnect,
+                                platform = platform,
+                                modifier = Modifier.align(Alignment.Center).padding(16.dp)
+                            )
+                        }
                     }
+                ) { maxWidth, maxHeight, histogramWidth ->
+                    val shortMountPreview = mountPadVisible && maxHeight < 208.dp
+                    val compactOverlay = live != null || maxHeight < 260.dp ||
+                        (maxHeight < 340.dp && LocalDensity.current.fontScale >= 1.3f)
 
                     if (connected) {
                         val overlayChart = histogramChart
@@ -701,7 +725,11 @@ fun ObservatoryCapturePage(
                                         if (shortMountPreview && !focusEnabled) Alignment.BottomEnd
                                         else Alignment.BottomStart
                                     )
-                                    .padding(8.dp),
+                                    .then(
+                                        if (live != null) Modifier.widthIn(max = histogramWidth) else Modifier
+                                    )
+                                    .padding(8.dp)
+                                    .testTag("capture-histogram"),
                                 compact = compactOverlay
                             )
                         }
@@ -712,7 +740,7 @@ fun ObservatoryCapturePage(
                                 .zIndex(if (virtualExpansion.value) 1f else 0f)
                                 .padding(8.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
+                        ) indicators@{
                             Surface(
                                 onClick = { actions.capture.setPreviewPaused(!camera.previewPaused) },
                                 enabled = state.canControl,
@@ -738,6 +766,8 @@ fun ObservatoryCapturePage(
                                 }
                             }
 
+                            // These indicators describe the changing feed, not the pinned sample.
+                            if (live != null) return@indicators
                             if (camera.simulated && !portrait) {
                                 val exit = stringResource(Res.string.observatory_sim_camera_stop)
                                 Surface(
@@ -813,7 +843,7 @@ fun ObservatoryCapturePage(
                         }
 
                         val notice = platform.notice
-                        if (!notice.isNullOrBlank()) {
+                        if (live == null && !notice.isNullOrBlank()) {
                             Surface(
                                 modifier = Modifier
                                     .align(Alignment.BottomStart)
@@ -832,7 +862,7 @@ fun ObservatoryCapturePage(
                             }
                         }
 
-                        if (!camera.simulated && camera.exposureCountdown > 0.05f) {
+                        if (live == null && !camera.simulated && camera.exposureCountdown > 0.05f) {
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.Center)
@@ -873,6 +903,7 @@ fun ObservatoryCapturePage(
                                     modifier = Modifier
                                         .align(
                                             when {
+                                                live != null -> Alignment.BottomEnd
                                                 focusEnabled -> Alignment.TopStart
                                                 shortMountPreview -> Alignment.BottomStart
                                                 else -> Alignment.BottomEnd
@@ -882,13 +913,13 @@ fun ObservatoryCapturePage(
                                             start = 8.dp,
                                             end = 8.dp,
                                             bottom = 8.dp,
-                                            top = if (focusEnabled && maxHeight >= 320.dp) 60.dp else 8.dp
+                                            top = if (live == null && focusEnabled && maxHeight >= 320.dp) 60.dp else 8.dp
                                         )
                                 )
                             }
                         }
 
-                        if (focusEnabled && focusAvailable) {
+                        if (live == null && focusEnabled && focusAvailable) {
                             val focusModifier = Modifier
                                 .align(Alignment.BottomEnd)
                                 .then(
@@ -917,7 +948,7 @@ fun ObservatoryCapturePage(
                             )
                         }
 
-                        if (platform.onOpenFullscreen != null && previewImage != null) {
+                        if (live == null && platform.onOpenFullscreen != null && previewImage != null) {
                             IconButton(
                                 onClick = { platform.onOpenFullscreen.invoke(previewImage) },
                                 modifier = Modifier
@@ -935,7 +966,7 @@ fun ObservatoryCapturePage(
                             }
                         }
 
-                        if (platform.showPreviewReadout && !overlayVisible && !mountPadVisible) {
+                        if (live == null && platform.showPreviewReadout && !overlayVisible && !mountPadVisible) {
                             Row(
                                 modifier = Modifier
                                     .align(Alignment.BottomStart)
@@ -968,7 +999,7 @@ fun ObservatoryCapturePage(
                                 }
                             }
                         }
-                    } else if (virtualOverlay != null && !virtualInMenu) {
+                    } else if (live == null && virtualOverlay != null && !virtualInMenu) {
                         SharedVirtualObservationBar(
                             state = virtualOverlay,
                             canControl = state.canControl,
@@ -999,8 +1030,8 @@ fun ObservatoryCapturePage(
                             if (focusEnabled) showFocusHistogram = !showFocusHistogram
                             else showOverlayPanel = !showOverlayPanel
                         },
-                        onToggleFocusAssist = toggleFocus,
-                        onToggleCenterMarker = { showCenterMarker = !showCenterMarker },
+                        onToggleFocusAssist = { live?.dismiss(); toggleFocus() },
+                        onToggleCenterMarker = { live?.dismiss(); showCenterMarker = !showCenterMarker },
                         onToggleLp750 = actions.capture::setLp750,
                         onSolveCurrentFrame = solveCurrentFrame,
                         onChooseTarget = chooseTarget,
@@ -1029,7 +1060,7 @@ fun ObservatoryCapturePage(
                         findingSolarRoi = findingSolarRoi,
                         onPlanetTracking = if (camera.planet != null) ({ planetDialog = true }) else null,
                         chooseTargetEnabled = targetChooserEnabled,
-                        virtualControls = if (virtualInMenu && virtualOverlay != null) ({
+                        virtualControls = if ((virtualInMenu || live != null) && virtualOverlay != null) ({
                             CaptureVirtualObservationMenu(
                                 virtual = virtualOverlay,
                                 canControl = state.canControl,
@@ -1039,7 +1070,8 @@ fun ObservatoryCapturePage(
                         onStartVirtualObservation = if (virtualStartAvailable) {
                             ({ actions.capture.startVirtualObservation() })
                         } else null,
-                        availability = availability
+                        availability = availability,
+                        inspecting = live != null
                     )
                 }
             },

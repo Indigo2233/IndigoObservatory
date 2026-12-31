@@ -8,7 +8,9 @@ import android.util.Log
 import com.hoho.android.usbserial.driver.UsbSerialPort
 import com.hoho.android.usbserial.driver.UsbSerialProber
 import com.indigo.mobileobservatory.accessories.SerialAccessoryIdentity
+import com.indigo.mobileobservatory.accessories.focuser.FocuserCommandQueue.Kind
 import com.indigo.mobileobservatory.camera.toupcam.EAFInfo
+import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -39,6 +41,8 @@ class EFucoserSerialFocuserController : FocuserController {
     }
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val commands = FocuserCommandQueue(scope, this)
+    override val connectionId get() = commands.connectionId
     private var pollingJob: Job? = null
     private var usbConnection: UsbDeviceConnection? = null
     private var serialPort: UsbSerialPort? = null
@@ -131,6 +135,7 @@ class EFucoserSerialFocuserController : FocuserController {
                 coarseStep = 50
             )
             updateMotionStatus(command("G#"))
+            commands.connected()
             _isConnected.value = true
             startPolling()
             Log.i(TAG, "Connected deviceId=${device.deviceId}: $identity")
@@ -145,47 +150,57 @@ class EFucoserSerialFocuserController : FocuserController {
         }
     }
 
-    override fun moveTo(position: Int) {
-        val info = _eafInfo.value ?: return
-        val target = position.coerceIn(info.minPosition, info.maxPosition)
-        launchCommand("M $target#") { updateMotionStatus(it) }
-    }
-
-    override fun moveRelative(steps: Int) {
-        moveTo(_currentPosition.value + steps)
-    }
-
-    override fun halt() {
-        launchCommand("S#") {
-            _isMoving.value = false
+    private val motion = SerialFocuserMotion(commands, { _eafInfo.value }, { _currentPosition.value }) { target, valid ->
+        try {
+            command("M $target#", valid)?.let { updateMotionStatus(it) } != null
+        } catch (failure: Exception) {
+            _lastError.value = failure.message
+            Log.e(TAG, "Move failed: $target", failure)
+            false
         }
     }
 
-    override fun setZero() {
-        launchCommand("P 0#") { updateMotionStatus(it) }
+    override fun moveTo(position: Int, current: () -> Boolean) =
+        motion.move(position, relative = false, current = current)
+
+    override fun moveRelative(steps: Int, current: () -> Boolean) =
+        motion.move(steps, relative = true, current = current)
+
+    override fun halt(expectedConnection: UUID?) {
+        launchCommand("S#", Kind.HALT, expectedConnection)
+    }
+    override fun releaseRemoteMotion(epoch: Long) = launchCommand("S#", Kind.Released(epoch))
+
+    override fun setZero(grant: (() -> Boolean)?) {
+        launchCommand("P 0#", allowed = grant) {
+            motion.reset()
+            updateMotionStatus(it)
+        }
     }
 
-    override fun setDirection(direction: Int) {
-        launchCommand("R ${if (direction == 0) 0 else 1}#") {
+    override fun setDirection(direction: Int, grant: (() -> Boolean)?) {
+        launchCommand("R ${if (direction == 0) 0 else 1}#", allowed = grant) {
             _eafInfo.value = _eafInfo.value?.copy(direction = direction)
         }
     }
 
-    override fun setFineStep(step: Int) {
-        val fine = step.coerceAtLeast(1)
-        _eafInfo.value = _eafInfo.value?.copy(
-            fineStep = fine,
-            coarseStep = fine * 5
-        )
-    }
+    override fun setFineStep(step: Int, grant: (() -> Boolean)?) =
+        commands.submit(Kind.SETTING, allowed = grant) {
+            val fine = step.coerceAtLeast(1)
+            _eafInfo.value = _eafInfo.value?.copy(
+                fineStep = fine,
+                coarseStep = fine.coerceAtMost(Int.MAX_VALUE / 5) * 5
+            )
+        }
 
-    override fun setCoarseStep(step: Int) {
-        _eafInfo.value = _eafInfo.value?.copy(coarseStep = step.coerceAtLeast(1))
-    }
+    override fun setCoarseStep(step: Int, grant: (() -> Boolean)?) =
+        commands.submit(Kind.SETTING, allowed = grant) {
+            _eafInfo.value = _eafInfo.value?.copy(coarseStep = step.coerceAtLeast(1))
+        }
 
-    override fun setMaxStep(maxStep: Int) {
+    override fun setMaxStep(maxStep: Int, grant: (() -> Boolean)?) {
         val value = maxStep.coerceAtLeast(100)
-        launchCommand("D $value#") {
+        launchCommand("D $value#", allowed = grant) {
             _eafInfo.value = _eafInfo.value?.copy(
                 maxStep = value,
                 maxPosition = value
@@ -193,15 +208,18 @@ class EFucoserSerialFocuserController : FocuserController {
         }
     }
 
-    override fun setBacklash(steps: Int, direction: Int) {
-        _eafInfo.value = _eafInfo.value?.copy(
-            backlashSteps = steps.coerceAtLeast(0),
-            backlashDirection = direction
-        )
-    }
+    override fun setBacklash(steps: Int, direction: Int, grant: (() -> Boolean)?) =
+        commands.submit(Kind.SETTING, allowed = grant) {
+            _eafInfo.value = _eafInfo.value?.copy(
+                backlashSteps = steps.coerceAtLeast(0),
+                backlashDirection = direction
+            )
+        }
 
     @Synchronized
     override fun close() {
+        commands.disconnected()
+        motion.reset()
         pollingJob?.cancel()
         pollingJob = null
         runCatching { serialPort?.close() }
@@ -226,7 +244,10 @@ class EFucoserSerialFocuserController : FocuserController {
         pollingJob = scope.launch {
             while (isActive && _isConnected.value) {
                 try {
-                    updateMotionStatus(command("G#"))
+                    synchronized(this@EFucoserSerialFocuserController) {
+                        updateMotionStatus(command("G#"))
+                        if (!_isMoving.value) motion.idlePositionReceived()
+                    }
                 } catch (e: Throwable) {
                     _lastError.value = e.message
                     Log.e(TAG, "Polling failed", e)
@@ -238,11 +259,17 @@ class EFucoserSerialFocuserController : FocuserController {
         }
     }
 
-    private fun launchCommand(command: String, onResponse: (String) -> Unit) {
-        if (!_isConnected.value) return
-        scope.launch {
+    private fun launchCommand(
+        command: String,
+        kind: Kind = Kind.SETTING,
+        expectedConnection: UUID? = null,
+        allowed: (() -> Boolean)? = null,
+        onResponse: (String) -> Unit = {}
+    ) {
+        commands.submit(kind, expectedConnection, allowed) { current ->
+            if (kind.stopsMotor) motion.haltRequested()
             try {
-                onResponse(command(command))
+                command(command, current)?.let(onResponse)
             } catch (e: Throwable) {
                 _lastError.value = e.message
                 Log.e(TAG, "Command failed: $command", e)
@@ -250,11 +277,15 @@ class EFucoserSerialFocuserController : FocuserController {
         }
     }
 
+    private fun command(rawCommand: String): String = checkNotNull(command(rawCommand) { true })
+
     @Synchronized
-    private fun command(rawCommand: String): String {
+    private fun command(rawCommand: String, current: () -> Boolean): String? {
         val port = serialPort ?: error("EFucoser serial connection is closed")
         val framed = if (rawCommand.endsWith("#")) rawCommand else "$rawCommand#"
-        port.write(framed.toByteArray(Charsets.US_ASCII), COMMAND_TIMEOUT_MS)
+        val bytes = framed.toByteArray(Charsets.US_ASCII)
+        if (!current()) return null
+        port.write(bytes, COMMAND_TIMEOUT_MS)
 
         val response = ArrayList<Byte>(128)
         val buffer = ByteArray(256)

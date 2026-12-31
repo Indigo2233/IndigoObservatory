@@ -55,13 +55,14 @@ class ZwoEafHidTransport {
     }
 
     @Synchronized
-    fun query(selector: Int): ByteArray? {
+    fun query(selector: Int, current: () -> Boolean = { true }): ByteArray? {
         val query = ZwoEafProtocol.query(selector)
         repeat(3) { queryAttempt ->
-            if (!writeOnce(query, "query selector=0x${selector.toString(16)}")) {
+            if (!writeOnce(query, "query selector=0x${selector.toString(16)}", current)) {
                 return null
             }
             repeat(readAttempts) { readAttempt ->
+                if (!current()) return null
                 val reply = readInput()
                 if (reply != null && ZwoEafProtocol.isReply(reply, selector)) {
                     FileLogger.d(tag, "RX selector=0x${selector.toString(16)} ${hex(reply)}")
@@ -83,8 +84,8 @@ class ZwoEafHidTransport {
 
     /** Sends a state-changing packet exactly once. */
     @Synchronized
-    fun command(report: ByteArray, description: String): Boolean =
-        writeOnce(report, description)
+    fun command(report: ByteArray, description: String, current: () -> Boolean = { true }): Boolean =
+        writeOnce(report, description, current)
 
     @Synchronized
     fun close() {
@@ -102,7 +103,7 @@ class ZwoEafHidTransport {
         }
     }
 
-    private fun writeOnce(report: ByteArray, description: String): Boolean {
+    private fun writeOnce(report: ByteArray, description: String, current: () -> Boolean): Boolean {
         if (report.size != ZwoEafProtocol.reportLength ||
             report.firstOrNull()?.toInt()?.and(0xFF) != ZwoEafProtocol.outputReportId
         ) {
@@ -111,6 +112,7 @@ class ZwoEafHidTransport {
         }
         val activeConnection = connection ?: return false
         val interfaceId = claimedInterface?.id ?: return false
+        if (!current()) return false
         val written = activeConnection.controlTransfer(
             hidSetReportRequestType,
             hidSetReportRequest,

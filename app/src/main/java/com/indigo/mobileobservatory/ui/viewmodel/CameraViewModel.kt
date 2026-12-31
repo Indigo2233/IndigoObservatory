@@ -47,6 +47,10 @@ import com.indigo.mobileobservatory.pointing.finderAxis
 import com.indigo.mobileobservatory.pointing.PhoneSiteProvider
 import com.indigo.mobileobservatory.astro.FovInstrumentMode
 import com.indigo.mobileobservatory.astro.OpticsTrainId
+import com.indigo.mobileobservatory.quality.FocusFieldHistory
+import com.indigo.mobileobservatory.quality.FocusScanLink
+import com.indigo.mobileobservatory.quality.FocusFieldSurvey
+import com.indigo.mobileobservatory.quality.reviewId
 import com.indigo.mobileobservatory.astro.PointingOpticsEndpoint
 import com.indigo.mobileobservatory.astro.PointingOpticsSelection
 import com.indigo.mobileobservatory.astro.PushSolarBody
@@ -72,6 +76,8 @@ import com.indigo.mobileobservatory.mount.SkyWatcherEquatorialMath
 import com.indigo.mobileobservatory.sequence.AutofocusRun
 import com.indigo.mobileobservatory.sequence.DeviceUnavailable
 import com.indigo.mobileobservatory.sequence.SequenceFeature
+import com.indigo.mobileobservatory.sequence.SequenceTriggerTarget
+import com.indigo.mobileobservatory.sequence.SequenceInstructionSkipped
 import com.indigo.mobileobservatory.sequence.SequenceHardware
 import com.indigo.mobileobservatory.sequence.SequenceEditorMode
 import com.indigo.mobileobservatory.sequence.SequenceMosaicPlan
@@ -86,9 +92,8 @@ import com.indigo.mobileobservatory.sequence.SessionFrame
 import com.indigo.mobileobservatory.sequence.SimpleSequenceDraft
 import com.indigo.mobileobservatory.sequence.VirtualSequenceHardware
 import com.indigo.mobileobservatory.sequence.VirtualSequenceStatus
-import com.indigo.mobileobservatory.sequence.countStars
-import com.indigo.mobileobservatory.sequence.medianHalfLightRadius
-import com.indigo.mobileobservatory.sequence.monoLuma
+import com.indigo.mobileobservatory.sequence.FrameAcquisition
+import com.indigo.mobileobservatory.sequence.SavedSequenceExposure
 import com.indigo.mobileobservatory.sequence.catalog.SequenceHardwareSnapshot
 import com.indigo.mobileobservatory.mount.PrecisionGotoMath
 import com.indigo.mobileobservatory.mount.FieldMountRequest
@@ -107,6 +112,7 @@ import com.indigo.mobileobservatory.polar.HostPolarSolveOutcome
 import com.indigo.mobileobservatory.polar.RemotePolarSolveRequest
 import com.indigo.mobileobservatory.recording.FITSWriter
 import com.indigo.mobileobservatory.recording.FitsSequenceWriter
+import com.indigo.mobileobservatory.recording.fitsSubframe
 import com.indigo.mobileobservatory.recording.PlanetRecordingWindow
 import com.indigo.mobileobservatory.planet.PlanetTrackingMode
 import com.indigo.mobileobservatory.remote.RemoteClientController
@@ -157,6 +163,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -168,6 +175,7 @@ import com.indigo.mobileobservatory.accessories.focuser.AutofocusMeter
 import com.indigo.mobileobservatory.accessories.focuser.AutofocusPhase
 import com.indigo.mobileobservatory.accessories.focuser.AutofocusProgress
 import com.indigo.mobileobservatory.accessories.focuser.AutofocusSettings
+import com.indigo.mobileobservatory.accessories.focuser.RemoteFocuserGrant
 import com.indigo.mobileobservatory.accessories.focuser.runAutofocusSweep
 import android.content.ContentValues
 import android.os.Build
@@ -248,10 +256,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     val stacking = StackingCoordinator(application, viewModelScope,
         captureTemperature = { calibrationTemperature() },
         isSourceBusy = { file ->
-        currentRecordingFile?.let { active ->
-            runCatching { file.canonicalFile == active.canonicalFile }.getOrDefault(file.absoluteFile == active.absoluteFile)
-        } == true
-    })
+            val recording = currentRecordingFile
+            val active = getActiveSequenceSessionDirectory()
+            (recording != null || active != null) && runCatching {
+                val source = file.canonicalFile
+                source == recording?.canonicalFile || active?.let { source.startsWith(it.canonicalFile) } == true
+            }.getOrDefault(true)
+        }
+    )
     private val remoteObservatoryDelegate = lazy { RemoteObservatoryController(application, this) }
     val remoteObservatory by remoteObservatoryDelegate
     private val remoteClientDelegate = lazy {
@@ -291,7 +303,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private suspend fun stopLocalTasksForRemote() {
         closeFocusAssist()
         runCatching { sequenceRuntime.stopLocal() }
-        _mountStopSignal.value += 1L
+        _mountStopSignal.update { it + 1L }
+        stopLocalFocusMotion()
         runCatching { mountModule.stopMountMotion() }
         synchronized(guideOperationLock) {
             guideAcquisition.requested = false
@@ -313,7 +326,6 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         _guideExposing.value = false
         guidePreviewPipeline.stop(clearFrame = false)
         runCatching { planetTracking.leaveCapture() }
-        if (_autofocusProgress.value.running) runCatching { stopLocalAutofocus() }
         if (_isRecording.value || _recordingFinalizing.value) runCatching { stopLocalRecording() }
         val livePhase = stacking.live.state.value.phase
         if (livePhase == LiveStackPhase.RUNNING || livePhase == LiveStackPhase.PAUSING) {
@@ -544,6 +556,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _previewBitmap = MutableStateFlow<Bitmap?>(null)
     val previewBitmap: StateFlow<Bitmap?> = _previewBitmap.asStateFlow()
+    internal val hostPreviewFrame get() = previewPipeline.frame
+    internal val hostPreviewEpoch get() = previewPipeline.frameEpoch
     internal val capturePreviewFrame: StateFlow<PreviewFrame?> =
         combine(previewPipeline.frame, remoteMirror.previewFrame, remoteClient.state) { local, remoteFrame, remote ->
             if (remote.isRemoteActive) remoteFrame else local
@@ -648,6 +662,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     // EAF (Electric Auto Focuser) state
     private val eafCtrl get() = accessoryManager.focuserController
+    private val sequenceFocusMove = SequenceFocuserMove(eafCtrl)
     val eafConnected: StateFlow<Boolean> =
         remoteMirror.override(accessoryManager.focuserController.isConnected) { it.focuser.connected }
     val eafInfo: StateFlow<EAFInfo?> =
@@ -1099,6 +1114,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private val _guideProfile = MutableStateFlow<com.indigo.mobileobservatory.guide.GuideStarProfile?>(null)
     val guideProfile = _guideProfile.asStateFlow()
     private val _guideDisplayFrame = MutableStateFlow<com.indigo.mobileobservatory.guide.GuideDisplayFrame?>(null)
+    internal val hostGuideFrame = _guideDisplayFrame.asStateFlow()
+    @Volatile internal var hostGuideEpoch = 0L
+        private set
     val guideDisplayFrame: StateFlow<com.indigo.mobileobservatory.guide.GuideDisplayFrame?> =
         combine(_guideDisplayFrame, remoteClient.state, remoteClient.guideFrame) { local, remote, frame ->
             if (remote.isRemoteActive) remoteGuideDisplayFrame(remote, frame) else local
@@ -1391,7 +1409,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     private data class RawRecordingLayout(val width: Int, val height: Int, val format: PixelFormat, val traits: PixelTraits)
     @Volatile private var rawRecordingLayout: RawRecordingLayout? = null
     private val recordingEnqueueLock = Any()
-    internal data class QueuedSample(val frame: FrameData, val readoutUtc: Instant?, val elapsedMs: Long)
+    internal data class QueuedSample(
+        val frame: FrameData, val readoutUtc: Instant?, val elapsedMs: Long, val recordingCrop: Roi? = null
+    )
     private class RecordingAdmission(val window: PlanetRecordingWindow?, val startedMs: Long) {
         // An incompatible frame ends this writer once. Set under recordingEnqueueLock.
         @Volatile var layoutChanged = false
@@ -1590,7 +1610,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
     }
-    val sequenceRuntime: SequenceRuntime by lazy {
+    private val sequenceRuntimeLazy: Lazy<SequenceRuntime> = lazy {
         val files = getApplication<Application>()
         val realHardware = CameraSequenceHardware(this)
         val realWorld = object : SequenceWorld {
@@ -1607,8 +1627,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             }
             override fun minutesToMeridian(target: Pair<Double, Double>?): Double? = sequenceMinutesToMeridian(target)
             override fun temperatureC(): Double? = connectedCameraTemperatureC()
-            override fun lastHfr(): Double? = sequenceRuntime.frames.value.lastOrNull()?.hfr
             override fun filterName(): String? = currentFilterName()
+            override fun hfrFilterKey(): String? = currentHfrFilterKey()
             override fun observerLatitudeDeg(): Double? = mountSite.value?.latitudeDeg
             override fun observerLongitudeDeg(): Double? = mountSite.value?.longitudeDeg
             override fun sunAltitudeDeg(): Double? {
@@ -1631,6 +1651,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             object : SequenceHardware {
                 private fun current(): SequenceHardware = if (_virtualObservation.value != null) realHardware else fallback
                 override suspend fun awaitExposureReady() = current().awaitExposureReady()
+                override fun opticalSignature(): String? = current().opticalSignature()
                 override suspend fun takeExposure(seconds: Double, gain: Int, offset: Int, destDir: File, binning: Int, imageType: String): SessionFrame =
                     current().takeExposure(seconds, gain, offset, destDir, binning, imageType)
                 override suspend fun switchFilter(name: String, fallbackPosition: Int?) = current().switchFilter(name, fallbackPosition)
@@ -1678,8 +1699,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 override fun minutesToMeridian(): Double? = current().minutesToMeridian()
                 override fun minutesToMeridian(target: Pair<Double, Double>?): Double? = current().minutesToMeridian(target)
                 override fun temperatureC(): Double? = current().temperatureC()
-                override fun lastHfr(): Double? = current().lastHfr()
                 override fun filterName(): String? = current().filterName()
+                override fun hfrFilterKey(): String? = current().hfrFilterKey()
                 override fun sunAltitudeDeg(): Double? = current().sunAltitudeDeg()
                 override fun moonAltitudeDeg(): Double? = current().moonAltitudeDeg()
                 override fun moonIlluminationPct(): Double? = current().moonIlluminationPct()
@@ -1715,6 +1736,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
         runtime
     }
+    val sequenceRuntime: SequenceRuntime by sequenceRuntimeLazy
+    internal fun initializedSequenceRuntime() = if (SequenceFeature.ENABLED && sequenceRuntimeLazy.isInitialized())
+        sequenceRuntime else null
     private val _sequenceSkyPick = MutableStateFlow<SequenceSkyTarget?>(null)
     val sequenceRunState: StateFlow<SequenceRunState> by lazy {
         remoteMirror.override(sequenceRuntime.state) { remoteSequenceRunState(it) }
@@ -1744,7 +1768,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         _lastPlateSolveSummary.asStateFlow()
 
     val pointingRepository = com.indigo.mobileobservatory.pointing.PointingRepository(app)
+    // HFR continuity depends on the camera train, not on grid/constellation visibility.
+    private val qualityOpticsRevision = AtomicLong()
+    private val wheelMotionRevision = AtomicLong()
     private val rotatorPointingGuard = com.indigo.mobileobservatory.pointing.RotatorPointingGuard {
+        qualityOpticsRevision.incrementAndGet()
         // The primary camera's eccentricity is not measured; do not assume rotation preserves
         // either its optical axis or roll. Other optical paths and their hand-eye fits remain valid.
         val hadPrimaryCalibration = pointingRepository.relationships.value.any {
@@ -1763,6 +1791,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 com.indigo.mobileobservatory.astro.UserOpticsCatalog.TELESCOPES_KEY,
                 com.indigo.mobileobservatory.astro.UserOpticsCatalog.EYEPIECES_KEY,
                 com.indigo.mobileobservatory.astro.UserOpticsCatalog.CAMERAS_KEY))) {
+            if (key == "plate_focal_length_mm" || key == "star_map_telescope_id" ||
+                key == "star_map_custom_scope_fl" || key == "star_map_sensor_id" ||
+                key.startsWith("star_map_custom_sensor_") ||
+                key == com.indigo.mobileobservatory.astro.StarMapOpticsPrefs.focalOverrideKey(OpticsTrainId.PRIMARY) ||
+                key == com.indigo.mobileobservatory.astro.UserOpticsCatalog.TELESCOPES_KEY ||
+                key == com.indigo.mobileobservatory.astro.UserOpticsCatalog.CAMERAS_KEY
+            ) qualityOpticsRevision.incrementAndGet()
             _pointingOpticsRevision.value = _pointingOpticsRevision.value + 1
         }
     }
@@ -2029,7 +2064,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     /** A file remains unavailable until the recording queue and writer have closed. */
     fun getActiveRecordingFile(): File? = currentRecordingFile
 
-    fun getActiveSequenceSessionDirectory(): File? = sequenceRuntime.activeSessionDirectory()
+    internal val completedSequences by lazy {
+        com.indigo.mobileobservatory.sequence.CompletedSequenceIndex(getCapturesDir(), ::initializedSequenceRuntime) {
+            listOfNotNull(getActiveSequenceSessionDirectory())
+        }
+    }
+
+    fun getActiveSequenceSessionDirectory(): File? = initializedSequenceRuntime()?.activeSessionDirectory()
 
     fun openPlanetaryStack(file: File) {
         if (file.absoluteFile == currentRecordingFile?.absoluteFile) {
@@ -2121,9 +2162,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             }
         }
         viewModelScope.launch {
+            combine(filterWheelConnected, activeFilterWheelDeviceId) { connected, id -> connected to id }
+                .distinctUntilChanged().drop(1).collect { qualityOpticsRevision.incrementAndGet() }
+        }
+        viewModelScope.launch {
             combine(filterWheelMoving, filterWheelPosition, filterWheelConnected) { moving, position, connected ->
                 Triple(moving, position, connected)
             }.distinctUntilChanged().drop(1).collect { (moving, _, _) ->
+                wheelMotionRevision.incrementAndGet()
                 invalidateStackSettings()
                 if (!moving) cameraManager.activeCamera?.let { cam -> changeCaptureSettings(cam) {} }
             }
@@ -2316,6 +2362,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         guideAcquisition.requested = false; _guideExposing.value = false
                         _guideProfile.value = null
                         _guideDisplayFrame.value = null
+                        hostGuideEpoch++
                         _guideReadoutModes.value = emptyList(); _guideNativeReadoutModes.value = emptyList()
                         stopGuideOperations(invalidateCalibration = true)
                         auxiliaryCaptureJob?.cancel(CancellationException("Auxiliary camera disconnected"))
@@ -3445,11 +3492,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             remoteClient.stopMountMotion()
             return
         }
-        _mountStopSignal.value += 1L
+        // Install the pause revision before either a signal observer or job cancellation
+        // can report MountMotionStopped. Manual pad release has its own token.
+        initializedSequenceRuntime()?.takeIf { it.running() }?.pauseForMountStop()
+        _mountStopSignal.update { it + 1L }
+        stopLocalFocusMotion()
         mountModule.stopMountMotion()
         // The global mount stop disarms corrections; the camera can finish the same clip.
         planetTracking.leaveCapture()
-        if (SequenceFeature.ENABLED && sequenceRuntime.running()) sequenceRuntime.pauseForMountStop()
         stopGuideOperations()
         _guideStatus.value = app.getString(R.string.guiding_stopped)
     }
@@ -5243,11 +5293,22 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         guideAcquisition.withMotion(camera) { guideTasks.pulse(direction, durationMs) }
     }
 
+    /** Read the existing stream only. This must not reserve a capture slot or restart preview. */
+    internal suspend fun inspectionFrame(current: () -> Boolean): com.indigo.mobileobservatory.camera.PreviewInspectionFrame? {
+        val camera = cameraManager.activeCamera ?: return null
+        if (remoteActive() || _previewPaused.value || !camera.isCapturing.value) return null
+        return previewPipeline.acquireInspectionFrame(getApplication<Application>().cacheDir, camera, timeoutMs = 23_000L) {
+            current() && !remoteActive() && cameraManager.activeCamera === camera && !_previewPaused.value &&
+                camera.isCapturing.value
+        }
+    }
+
     private fun invalidatePreviewRun(keepPlanetFraming: Boolean = false, retireCallback: Boolean = true) {
         synchronized(planetFrameLock) {
             if (retireCallback) previewEpoch.invalidate()
             planetTracking.reset(keepSoftwareTracking = keepPlanetFraming)
         }
+        previewPipeline.cancelInspection()
         stopTrackedRecording()
     }
 
@@ -5928,6 +5989,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         reservePrimaryWrite(cam)?.let { _statusMessage.value = it; return }
         _previewPaused.value = paused
         if (paused) {
+            previewPipeline.cancelInspection()
             cancelPendingFrameSnapshot("preview_paused")
             stacking.live.pause("capture_paused")
         }
@@ -6091,7 +6153,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val copy = recordBufferPool.acquire(size)
         if (crop == null) System.arraycopy(frame.data, 0, copy, 0, size)
         else PlanetRecordingWindow.copyRows(frame, crop, copy)
-        val sample = QueuedSample(frame.copy(data = copy, width = width, height = height), readoutUtc, elapsedMs)
+        val sample = QueuedSample(frame.copy(data = copy, width = width, height = height), readoutUtc, elapsedMs,
+            crop?.takeIf { width != frame.width || height != frame.height })
         if (!recordWriteQueue.offer(sample)) {
             recordBufferPool.release(copy)
             reportRecordingDrop()
@@ -6143,9 +6206,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     }
                     fits != null && fits.isOpen -> {
                         applyFitsRecordingMeta(fits)
-                        val canonical = CameraCfaLayout.canonicalOwned(frame, recordingDisplayTraits).frame
-                        fits.configuredFormat = canonical.pixelFormat
-                        fits.writeFrame(canonical, sample.readoutUtc)
+                        val snapshot = CameraCfaLayout.canonicalOwned(frame, recordingDisplayTraits)
+                        fits.configuredFormat = snapshot.frame.pixelFormat
+                        fits.writeFrame(snapshot.frame, sample.readoutUtc, snapshot.verifiedSamples, sample.recordingCrop)
                         _recordingFrameCount.value = fits.currentFrameCount
                         _recordingBytes.value = fits.totalBytesWritten
                     }
@@ -6555,8 +6618,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     fun saveFocuserDefaults(settings: FocuserDefaults) = saveFocuserDefaults(settings, onSaved = {}, onFailure = {})
 
-    fun saveFocuserDefaults(settings: FocuserDefaults, onSaved: () -> Unit = {}, onFailure: (Throwable) -> Unit) {
+    fun saveFocuserDefaults(
+        settings: FocuserDefaults,
+        onSaved: () -> Unit = {},
+        onFailure: (Throwable) -> Unit,
+        grant: (() -> Boolean)? = null
+    ) {
         if (remoteActive()) {
+            check(grant == null) { "cannot forward a host focuser command" }
             val command = RemoteCommand.SaveFocuserDefaults(
                 fineStep = settings.fineStep,
                 coarseStep = settings.coarseStep,
@@ -6579,7 +6648,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val deviceId = eafInfo.value?.name
         if (!eafConnected.value || deviceId == null) { onFailure(IllegalStateException("device_changed")); return }
         try {
-            applyFocuserDefaults(settings)
+            val valid = grant?.let { manualFocusGuard(it) }
+            check(valid?.invoke() != false) { "control or focuser changed" }
+            applyFocuserDefaults(settings, valid)
+            check(valid?.invoke() != false) { "control or focuser changed" }
             deviceSettings.saveFocuserDefaults(deviceId, settings)
             onSaved()
         } catch (failure: Throwable) { onFailure(failure) }
@@ -6691,13 +6763,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         capable.setUsbBandwidth(saved.coerceIn(range.first, range.last))
     }
 
-    private fun applyFocuserDefaults(settings: FocuserDefaults) {
+    private fun applyFocuserDefaults(settings: FocuserDefaults, grant: (() -> Boolean)? = null) {
+        if (remoteActive() || autofocusProgress.value.running) return
         FileLogger.i("Focuser", "Applying settings model=${eafInfo.value?.name} deviceId=${activeFocuserDeviceId.value} $settings")
-        eafSetFineStep(settings.fineStep)
-        eafSetCoarseStep(settings.coarseStep)
-        settings.maxStep?.let(::eafSetMaxStep)
-        eafSetDirection(settings.direction)
-        eafSetBacklash(settings.backlashSteps, settings.backlashDirection)
+        eafCtrl.setFineStep(settings.fineStep, grant)
+        eafCtrl.setCoarseStep(settings.coarseStep, grant)
+        settings.maxStep?.let { eafCtrl.setMaxStep(it, grant) }
+        eafCtrl.setDirection(settings.direction, grant)
+        eafCtrl.setBacklash(settings.backlashSteps, settings.backlashDirection, grant)
     }
 
     private fun cameraSettingsId(info: CameraInfo): String =
@@ -7033,51 +7106,80 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         if (filterWheelBidirectional.value != bidirectional) setFilterWheelBidirectional(bidirectional)
     }
 
-    fun eafMoveTo(position: Int) {
+    fun eafMoveTo(position: Int, grant: (() -> Boolean)? = null) {
         if (remoteActive()) {
+            check(grant == null) { "cannot forward a host focuser command" }
             remoteSubmit(RemoteCommand.MoveFocuserAbsolute(position))
             return
         }
-        if (!autofocusProgress.value.running) eafCtrl.moveTo(position)
+        if (!autofocusProgress.value.running) eafCtrl.moveTo(position, manualFocusGuard(grant))
     }
-    fun eafMoveRelative(steps: Int) {
+    private fun manualFocusGuard(grant: (() -> Boolean)?): () -> Boolean {
+        val connection = eafCtrl.connectionId
+        val stop = _mountStopSignal.value
+        val current = {
+            connection != null && eafCtrl.connectionId == connection && _mountStopSignal.value == stop &&
+                !remoteActive() && !autofocusProgress.value.running && !sequenceFocusMove.running && grant?.invoke() != false
+        }
+        return if (grant is RemoteFocuserGrant) RemoteFocuserGrant(grant.epoch, current) else current
+    }
+
+    internal fun releaseRemoteFocusMotion(epoch: Long) = eafCtrl.releaseRemoteMotion(epoch)
+
+    fun eafMoveRelative(steps: Int, grant: (() -> Boolean)? = null) {
         if (remoteActive()) {
+            check(grant == null) { "cannot forward a host focuser command" }
             remoteSubmit(RemoteCommand.MoveFocuserRelative(steps))
             return
         }
-        if (!autofocusProgress.value.running) eafCtrl.moveRelative(steps)
+        if (!autofocusProgress.value.running) eafCtrl.moveRelative(steps, manualFocusGuard(grant))
     }
     fun eafHalt() {
         if (remoteActive()) {
             remoteSubmit(RemoteCommand.StopFocuser)
             return
         }
-        if (autofocusProgress.value.running) stopStandaloneAutofocus() else eafCtrl.halt()
+        stopLocalFocusMotion()
     }
-    fun eafSetZero() {
-        if (remoteActive()) { remoteSubmit(RemoteCommand.SetFocuserZero); return }
-        if (!autofocusProgress.value.running) eafCtrl.setZero()
+
+    private fun stopLocalFocusMotion() {
+        val connection = eafCtrl.connectionId
+        try {
+            val sweep = cancelAutofocusSweep()
+            val sequence = sequenceFocusMove.stop()
+            // A manual command can still be queued behind a poll, before isMoving turns true.
+            if (!sweep && !sequence && connection != null) eafCtrl.halt(connection)
+        } catch (failure: Exception) {
+            // A focuser fault must not block the global mount and guiding stop.
+            FileLogger.e(TAG, "Could not stop focuser", failure)
+        }
     }
-    fun eafSetDirection(dir: Int) {
-        if (remoteActive()) { remoteSubmit(RemoteCommand.SetFocuserDirection(dir)); return }
-        eafCtrl.setDirection(dir)
+
+    private fun configureFocuser(
+        command: RemoteCommand,
+        grant: (() -> Boolean)?,
+        local: ((() -> Boolean)?) -> Unit
+    ) {
+        if (remoteActive()) {
+            check(grant == null) { "cannot forward a host focuser command" }
+            remoteSubmit(command)
+        } else if (!autofocusProgress.value.running && !sequenceFocusMove.running) {
+            local(grant?.let { manualFocusGuard(it) })
+        }
     }
-    fun eafSetFineStep(step: Int) {
-        if (remoteActive()) { remoteSubmit(RemoteCommand.SetFocuserFineStep(step)); return }
-        eafCtrl.setFineStep(step)
-    }
-    fun eafSetCoarseStep(step: Int) {
-        if (remoteActive()) { remoteSubmit(RemoteCommand.SetFocuserCoarseStep(step)); return }
-        eafCtrl.setCoarseStep(step)
-    }
-    fun eafSetMaxStep(maxStep: Int) {
-        if (remoteActive()) { remoteSubmit(RemoteCommand.SetFocuserMaxStep(maxStep)); return }
-        eafCtrl.setMaxStep(maxStep)
-    }
-    fun eafSetBacklash(steps: Int, direction: Int) {
-        if (remoteActive()) { remoteSubmit(RemoteCommand.SetFocuserBacklash(steps, direction)); return }
-        eafCtrl.setBacklash(steps, direction)
-    }
+
+    fun eafSetZero(grant: (() -> Boolean)? = null) =
+        configureFocuser(RemoteCommand.SetFocuserZero, grant) { eafCtrl.setZero(it) }
+    fun eafSetDirection(dir: Int, grant: (() -> Boolean)? = null) =
+        configureFocuser(RemoteCommand.SetFocuserDirection(dir), grant) { eafCtrl.setDirection(dir, it) }
+    fun eafSetFineStep(step: Int, grant: (() -> Boolean)? = null) =
+        configureFocuser(RemoteCommand.SetFocuserFineStep(step), grant) { eafCtrl.setFineStep(step, it) }
+    fun eafSetCoarseStep(step: Int, grant: (() -> Boolean)? = null) =
+        configureFocuser(RemoteCommand.SetFocuserCoarseStep(step), grant) { eafCtrl.setCoarseStep(step, it) }
+    fun eafSetMaxStep(maxStep: Int, grant: (() -> Boolean)? = null) =
+        configureFocuser(RemoteCommand.SetFocuserMaxStep(maxStep), grant) { eafCtrl.setMaxStep(maxStep, it) }
+    fun eafSetBacklash(steps: Int, direction: Int, grant: (() -> Boolean)? = null) =
+        configureFocuser(RemoteCommand.SetFocuserBacklash(steps, direction), grant) { eafCtrl.setBacklash(steps, direction, it) }
 
     fun scanAccessories() {
         if (remoteActive()) {
@@ -7688,7 +7790,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         window?.height ?: (rawHeight / softwareBinning.factor), recordFps)
                 }
                 fmt == RecordFormat.FITS -> {
-                    val fits = FitsSequenceWriter(file, imageType = selection.imageType)
+                    val fits = FitsSequenceWriter(file, imageType = selection.imageType, subframe = cam.fitsSubframe(roi))
                     applyFitsRecordingMeta(fits)
                     fits.configuredFormat = pixFmt
                     fitsSequenceWriter = fits
@@ -8908,9 +9010,28 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val exposure = cam.currentExposureUs
         val gain = cam.currentGain
         withQhySingleExposure(cam) { capture ->
-            DisplayedScienceFrame(capture.frame, cameraCfaTraits(cam, _cameraCfa.value), exposure, gain,
+            DisplayedScienceFrame(capture.frame, capture.snapshot.traits, exposure, gain,
                 capture.exposureStartedAt.toEpochMilli() + (exposure / 1000f).toLong())
         }
+    }
+
+    private fun currentHfrFilterKey(): String? {
+        val wheel = fwController
+        if (!wheel.isConnected.value || wheel.isMoving.value) return null
+        val slot = wheel.currentPosition.value
+        val label = wheel.slotNames.value.getOrNull(slot)?.takeIf { it.isNotBlank() } ?: return null
+        return "$slot:$label"
+    }
+
+    internal fun sequenceOpticalSignature(): String? {
+        val cam = cameraManager.activeCamera?.takeIf { it.isOpen.value } ?: return null
+        val wheel = fwController
+        if (rotatorMoving.value || (wheel.isConnected.value && currentHfrFilterKey() == null)) return null
+        // Stable only for this connection and optical configuration. Never persist a serial number.
+        val identity = listOf(CameraReferenceIdentity.of(cam), System.identityHashCode(cam),
+            cameraCfaLayoutIdentity(cam), _cameraCfa.value, qualityOpticsRevision.get(),
+            wheel.isConnected.value, activeFilterWheelDeviceId.value, eafCtrl.connectionId).joinToString("|")
+        return java.util.UUID.nameUUIDFromBytes(identity.toByteArray()).toString()
     }
 
     suspend fun captureSequenceLight(
@@ -8932,8 +9053,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             app.getString(R.string.polar_exposure_out_of_range, cam.exposureRange.min / 1_000_000f, cam.hwExposureMaxUs / 1_000_000f)
         }
         val normalizedImageType = imageType.ifBlank { "LIGHT" }.uppercase()
-        val filterName = currentFilterName()
-        val (frame, actualExposure, file) = captureSettingsMutex.withLock {
+        val commit = currentCoroutineContext()[SavedSequenceExposure]
+        captureSettingsMutex.withLock {
             synchronized(recordingLifecycleLock) {
                 if (_isRecording.value || recordingWriteSession != null || currentRecordingFile != null ||
                     stacking.live.state.value.phase == LiveStackPhase.RUNNING || frameSnapshots.currentState != null ||
@@ -8970,46 +9091,63 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 val actualGain = cam.currentGain
                 val bin = _binning.value
                 check(bin == binning) { "Binning $binning unavailable" }
-                val captured = acquireScienceExposure(cam, exposure, actualGain, cam.currentRoi, bin, cam.currentPixelFormat)
+                val roi = cam.currentRoi
+                val info = cam.cameraInfo
+                val subframe = cam.fitsSubframe(roi)
+                val wheelRevision = wheelMotionRevision.get()
+                val filterName = currentFilterName()
+                val filterKey = currentHfrFilterKey()
+                val opticalKey = sequenceOpticalSignature()?.takeIf { cameraManager.activeCamera === cam }
+                val priorScan = recordedField
+                val captured = acquireScienceExposure(cam, exposure, actualGain, roi, bin, cam.currentPixelFormat)
                 val frame = captured.frame
                 val stamp = DateTimeFormatter.ofPattern("HHmmss").format(LocalDateTime.now())
                 val stem = com.indigo.mobileobservatory.sequence.sequenceFileStem(
                     "$stamp-${normalizedImageType.lowercase()}-${filterName.orEmpty()}"
                 )
+                val verified = captured.snapshot.verifiedSamples
+                val signature = opticalKey?.takeIf {
+                    verified && cameraManager.activeCamera === cam && it == sequenceOpticalSignature() && cam.currentRoi == roi &&
+                        filterKey == currentHfrFilterKey() && wheelRevision == wheelMotionRevision.get()
+                }
+                val sample = FrameAcquisition(
+                    camera = info?.name, bin = bin, gain = actualGain.toDouble().takeIf { it.isFinite() },
+                    roiX = roi.x, roiY = roi.y, width = frame.width, height = frame.height,
+                    pixelFormat = frame.pixelFormat.name, softwareBin = softwareBinning.factor, simulated = isVirtualCamera,
+                    focusScan = priorScan?.takeIf { it === recordedField && it.matches(signature, filterKey) }?.id,
+                    cropped = subframe != null
+                )
                 val output = com.indigo.mobileobservatory.sequence.writeSequenceFits(destDir, stem) { temp ->
-                    val info = cam.cameraInfo
                     fitsWriter.write(file = temp, frame = frame, exposureSeconds = exposure / 1_000_000f,
                         gain = actualGain, gainKind = cam.gainCapability.kind, gainLabel = cam.gainCapability.label,
                         gainUnit = cam.gainCapability.unit, gainDbEquivalent = cam.gainDbEquivalent(actualGain),
                         cameraName = info?.name, filterName = filterName, configuredFormat = frame.pixelFormat,
                         pixelSizeUm = info?.pixelSizeUm, binning = bin,
                         imageType = if (isVirtualCamera) "SIMULATION" else normalizedImageType,
+                        verifiedSamples = verified, subframe = subframe,
                         focalLengthMm = prefs.getFloat("plate_focal_length_mm", 0f).takeIf { it > 0f },
                         exposureStartedAt = captured.exposureStartedAt)
                 }
-                Triple(frame, exposure / 1_000_000.0, output)
+                SessionFrame(
+                    name = output.name, filter = filterName, exposureSeconds = exposure / 1_000_000.0,
+                    hfr = null, capturedAtMillis = captured.exposureStartedAt.toEpochMilli(),
+                    measurement = if (verified) "unmeasured" else "unsupported",
+                    opticalSignature = signature, filterKnown = signature != null &&
+                        (!fwController.isConnected.value || filterName == currentFilterName() && !filterName.isNullOrBlank()),
+                    imageType = normalizedImageType, acquisition = sample, hfrFilterKey = filterKey
+                ).also { commit?.saved = it }
             } finally {
                 try {
                     if (restart && cam.isCaptureStopped && !_previewPaused.value && cameraManager.activeCamera === cam) startPreview()
                 } finally { primaryCaptureOwner.set(null) }
             }
         }
-        val luma = monoLuma(frame.data, frame.width, frame.height, frame.pixelFormat.bytesPerPixel)
-        SessionFrame(
-            name = file.name,
-            filter = filterName,
-            exposureSeconds = actualExposure,
-            hfr = luma?.let { image ->
-                medianHalfLightRadius(image.pixels, image.width, image.height)?.times(image.scale)
-            },
-            starCount = luma?.let { countStars(it.pixels, it.width, it.height) }
-        )
     }
 
     private val _autofocusProgress = MutableStateFlow(AutofocusProgress())
     internal val autofocusProgress: StateFlow<AutofocusProgress> =
         remoteMirror.override(_autofocusProgress.asStateFlow()) { remoteAutofocusProgress(it) }
-    @Volatile private var activeAutofocusJob: Job? = null
+    private val activeAutofocus = AtomicReference<AutofocusMotion?>()
 
     private inline fun requireAutofocusDevice(condition: Boolean, lazyMessage: () -> String) {
         if (!condition) throw DeviceUnavailable(lazyMessage())
@@ -9022,37 +9160,59 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         framesPerPosition = prefs.getInt("autofocus_frames_per_point", 1)
     ).takeIf { it.valid } ?: AutofocusSettings()
 
-    internal fun startStandaloneAutofocus(settings: AutofocusSettings) {
+    @Volatile private var recordedField: FocusScanLink? = null
+
+    internal fun currentFocusLink(): FocusScanLink? = recordedField?.takeIf {
+        it.matches(sequenceOpticalSignature(), currentHfrFilterKey())
+    }
+
+    internal val focusFieldHistory by lazy { FocusFieldHistory { File(app.filesDir, "focus-field") } }
+
+    internal fun startStandaloneAutofocus(
+        settings: AutofocusSettings,
+        recordField: Boolean = !remoteActive() && focusFieldHistory.recording
+    ) {
         if (!settings.valid) return
         if (remoteActive()) {
             remoteSubmit(RemoteCommand.StartAutofocus(
                 exposureSeconds = settings.exposureSeconds,
                 stepSize = settings.stepSize,
                 offsetSteps = settings.offsetSteps,
-                framesPerPosition = settings.framesPerPosition
+                framesPerPosition = settings.framesPerPosition,
+                recordField = recordField
             ))
             return
         }
         if (autofocusProgress.value.running) return
+        val stopSignal = _mountStopSignal.value
         prefs.edit().putFloat("autofocus_exposure_s", settings.exposureSeconds.toFloat())
             .putInt("autofocus_step_size", settings.stepSize).putInt("autofocus_offset_steps", settings.offsetSteps)
             .putInt("autofocus_frames_per_point", settings.framesPerPosition).apply()
-        _autofocusProgress.value = AutofocusProgress(AutofocusPhase.BASELINE)
         viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
-            val job = currentCoroutineContext()[Job]
-            activeAutofocusJob = job
+            var survey: FocusFieldSurvey? = null
             try {
-                val result = withContext(Dispatchers.IO) { captureAutofocusSweep(settings) }
+                val result = captureAutofocusSweep(settings, stopSignal, onField = if (recordField) { scan -> survey = scan } else null)
+                survey?.completed = true
+                recordedField = survey?.link()
                 _autofocusProgress.value = result.copy(detail = _autofocusProgress.value.detail)
             } catch (cancel: CancellationException) {
+                survey?.interruption = "cancelled"
                 _autofocusProgress.update { it.copy(phase = AutofocusPhase.STOPPED) }
                 throw cancel
             } catch (failure: Exception) {
+                survey?.interruption = if (failure is DeviceUnavailable) "disconnected" else "failed"
                 FileLogger.e(TAG, "Autofocus failed", failure)
                 _autofocusProgress.update { it.copy(phase = AutofocusPhase.FAILED,
                     issue = (failure as? AutofocusFailure)?.issue, detail = it.detail ?: failure.message) }
             } finally {
-                if (activeAutofocusJob === job) activeAutofocusJob = null
+                // A report cannot retain a hardware lease, delay STOP or change the AF result.
+                survey?.let { scan ->
+                    viewModelScope.launch(Dispatchers.IO) {
+                        try { focusFieldHistory.publish(scan) }
+                        catch (cancel: CancellationException) { throw cancel }
+                        catch (e: Exception) { FileLogger.e(TAG, "Could not save focus field report", e) }
+                    }
+                }
             }
         }
     }
@@ -9066,13 +9226,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun stopLocalAutofocus() {
-        val job = activeAutofocusJob
-        if (job != null && job.isActive) {
-            _autofocusProgress.update { it.copy(phase = AutofocusPhase.STOPPING) }
-            job.cancel()
-            return
-        }
-        if (eafMoving.value) eafCtrl.halt()
+        if (!cancelAutofocusSweep() && eafMoving.value) eafCtrl.halt()
+    }
+
+    private fun cancelAutofocusSweep(): Boolean {
+        val motion = activeAutofocus.get() ?: return false
+        _autofocusProgress.update { if (it.running) it.copy(phase = AutofocusPhase.STOPPING) else it }
+        motion.cancel()
+        return true
     }
 
     internal fun sequenceStartBlockedByAutofocus(): Boolean {
@@ -9087,12 +9248,44 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     private suspend fun captureAutofocusSweep(
         settings: AutofocusSettings,
-        allowDuringSequence: Boolean = false
+        stopSignal: Long,
+        allowDuringSequence: Boolean = false,
+        onField: ((FocusFieldSurvey) -> Unit)? = null
+    ): AutofocusProgress = coroutineScope {
+        // Publish the cancellable owner before dispatching to IO, also for sequence sweeps.
+        val motion = AutofocusMotion(eafCtrl, coroutineContext.job) { _mountStopSignal.value != stopSignal }
+        requireAutofocusDevice(activeAutofocus.compareAndSet(null, motion)) { app.getString(R.string.autofocus_capture_busy) }
+        try {
+            _autofocusProgress.value = AutofocusProgress(AutofocusPhase.BASELINE)
+            withContext(Dispatchers.IO) {
+                captureAutofocusWithDevice(settings, motion, allowDuringSequence, onField)
+            }
+        } catch (failure: Exception) {
+            // A fit failure may still be unwinding a NonCancellable return when STOP wins.
+            if (motion.interrupted && failure !is CancellationException) throw CancellationException("Autofocus stopped")
+            throw failure
+        } finally {
+            activeAutofocus.compareAndSet(motion, null)
+        }
+    }
+
+    private suspend fun captureAutofocusWithDevice(
+        settings: AutofocusSettings,
+        motion: AutofocusMotion,
+        allowDuringSequence: Boolean,
+        onField: ((FocusFieldSurvey) -> Unit)?
     ): AutofocusProgress = captureSettingsMutex.withLock {
+        if (motion.interrupted) throw CancellationException("Autofocus stopped")
+        // The capture mutex can outlive the sequence dispatch check. Never apply a
+        // decision from an earlier focuser connection to the replacement device.
+        currentCoroutineContext()[SequenceTriggerTarget]?.hfrDecision?.let { decision ->
+            if (decision.frame.opticalSignature != sequenceOpticalSignature() ||
+                decision.filterName != currentHfrFilterKey()) throw SequenceInstructionSkipped()
+        }
         val cam = cameraManager.activeCamera ?: throw DeviceUnavailable(app.getString(R.string.autofocus_connect_camera))
         val deviceId = activeFocuserDeviceId.value
         val info = eafInfo.value ?: throw DeviceUnavailable(app.getString(R.string.autofocus_focuser_busy))
-        requireAutofocusDevice(eafConnected.value && deviceId != null && !eafMoving.value) {
+        requireAutofocusDevice(motion.sameFocuser && eafConnected.value && deviceId != null && !eafMoving.value) {
             app.getString(R.string.autofocus_focuser_busy)
         }
         requireAutofocusDevice(
@@ -9124,22 +9317,29 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val filterDevice = activeFilterWheelDeviceId.value
         val filterConnected = filterWheelConnected.value
         val meter = AutofocusMeter()
-        var moved = false
-        fun sameFocuser() = eafConnected.value && activeFocuserDeviceId.value == deviceId
+        fun sameFocuser() = motion.sameFocuser && eafConnected.value && activeFocuserDeviceId.value == deviceId
+        fun sameCamera() = cameraManager.activeCamera === cam && cam.isOpen.value
+        fun interrupted() = motion.interrupted || !scope.isActive
+        fun sameSetup() = sameCamera() && sameFocuser() && info == eafInfo.value &&
+            !filterWheelMoving.value && filterWheelPosition.value == filter &&
+            activeFilterWheelDeviceId.value == filterDevice && filterWheelConnected.value == filterConnected
         fun checkOptics() {
-            scope.ensureActive()
-            requireAutofocusDevice(sameFocuser()) { app.getString(R.string.autofocus_focuser_busy) }
-            requireAutofocusDevice(!filterWheelMoving.value && filterWheelPosition.value == filter &&
-                activeFilterWheelDeviceId.value == filterDevice && filterWheelConnected.value == filterConnected) {
+            if (interrupted()) throw CancellationException("Autofocus stopped")
+            requireAutofocusDevice(sameCamera()) { app.getString(R.string.autofocus_connect_camera) }
+            requireAutofocusDevice(sameFocuser() && info == eafInfo.value) { app.getString(R.string.autofocus_focuser_busy) }
+            requireAutofocusDevice(sameSetup()) {
                 app.getString(R.string.autofocus_filter_changed)
             }
         }
         suspend fun move(position: Int) {
             requireAutofocusDevice(sameFocuser() && position in limits) { app.getString(R.string.autofocus_focuser_busy) }
             if (!eafMoving.value && eafPosition.value == position) return
-            moved = true
-            eafCtrl.moveTo(position)
-            awaitStandaloneFocuser(sameDevice = ::sameFocuser) { !eafMoving.value && eafPosition.value == position }
+            checkOptics()
+            motion.moveTo(position, ::sameSetup)
+            awaitStandaloneFocuser(sameDevice = ::sameSetup) {
+                interrupted() || (!eafMoving.value && eafPosition.value == position)
+            }
+            checkOptics()
         }
         try {
             invalidatePreviewRun()
@@ -9161,40 +9361,73 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             val roi = cam.currentRoi
             val bin = _binning.value
             val format = cam.currentPixelFormat
+            // Only revoke the prior scan's link to new exposures. The active
+            // survey, including partial samples on cancellation, is published
+            // independently in startAutofocus's finally block.
+            recordedField = null
+            val optics = if (onField != null) sequenceOpticalSignature() else null
+            val wheelRevision = wheelMotionRevision.get()
+            val field = onField?.let { callback ->
+                val signature = optics?.let {
+                    reviewId(it, deviceId, motion.connectionId, info.direction, info.backlashDirection, info.backlashSteps,
+                        filterDevice, filter, currentFilterName(), roi.toString(), bin, format.name,
+                        gain, exposure, softwareBinning.factor)
+                }
+                FocusFieldSurvey(signature, currentFilterName(), settings.framesPerPosition,
+                    cam is com.indigo.mobileobservatory.simulation.VirtualCamera,
+                    FocusFieldSurvey.coverage(cam, softwareBinning.factor),
+                    opticalKey = optics, filterKey = currentHfrFilterKey()).also(callback)
+            }
             runAutofocusSweep(origin, limits, settings,
-                move = { checkOptics(); move(it) },
+                move = { position ->
+                    checkOptics()
+                    field?.moved(eafPosition.value, position)
+                    move(position)
+                },
                 measureFrame = {
                     checkOptics()
+                    val observing = field?.takeIf { it.sampling }
+                    val position = observing?.let { eafPosition.value.takeUnless { eafMoving.value } }
                     val captured = acquireScienceExposure(cam, exposure, gain, roi, bin, format)
                     checkOptics()
-                    meter.measure(captured.snapshot, scope::ensureActive)
+                    val measured = meter.measure(captured.snapshot, scope::ensureActive)
+                    if (observing != null) {
+                        val actual = eafPosition.value
+                        observing.sample(captured.snapshot, actual, position == actual && !eafMoving.value,
+                            optics != null && cameraManager.activeCamera === cam &&
+                                wheelMotionRevision.get() == wheelRevision && optics == sequenceOpticalSignature())
+                        checkOptics()
+                    }
+                    measured
                 },
                 publish = { progress ->
+                    field?.sampling = progress.phase == AutofocusPhase.SWEEP
                     _autofocusProgress.update { if (it.phase == AutofocusPhase.STOPPING) it else progress }
                 })
         } catch (failure: Exception) {
-            if (moved) withContext(NonCancellable) {
+            if (motion.moved) withContext(NonCancellable) {
+                motion.halt()
                 if (!sameFocuser()) return@withContext
-                eafCtrl.halt()
                 try {
                     awaitStandaloneFocuser(sameDevice = ::sameFocuser) { !eafMoving.value }
-                    if (failure !is CancellationException && _autofocusProgress.value.phase != AutofocusPhase.STOPPING) {
-                        _autofocusProgress.update { it.copy(phase = AutofocusPhase.RETURNING) }
+                    if (!interrupted() && failure !is CancellationException && sameSetup()) {
+                        _autofocusProgress.update { if (it.phase == AutofocusPhase.STOPPING) it else it.copy(phase = AutofocusPhase.RETURNING) }
                         // A stop during the return must interrupt the move as well.
-                        eafCtrl.moveTo(origin)
+                        if (interrupted() || !sameSetup()) return@withContext
+                        motion.moveTo(origin, ::sameSetup)
                         awaitStandaloneFocuser(sameDevice = ::sameFocuser) {
-                            _autofocusProgress.value.phase == AutofocusPhase.STOPPING ||
-                                (!eafMoving.value && eafPosition.value == origin)
+                            interrupted() || !sameSetup() || (!eafMoving.value && eafPosition.value == origin)
                         }
-                        if (_autofocusProgress.value.phase == AutofocusPhase.STOPPING && sameFocuser()) {
-                            eafCtrl.halt()
+                        if (interrupted() || !sameSetup()) {
+                            if (!sameFocuser()) return@withContext
+                            motion.halt()
                             awaitStandaloneFocuser(sameDevice = ::sameFocuser) { !eafMoving.value }
                         } else {
                             _autofocusProgress.update { it.copy(positionRestored = true) }
                         }
                     }
                 } catch (restoreFailure: Exception) {
-                    if (sameFocuser()) eafCtrl.halt()
+                    motion.halt(retry = true)
                     _autofocusProgress.update { it.copy(detail = app.getString(R.string.autofocus_return_failed)) }
                     FileLogger.e(TAG, "Could not stop or return focuser", restoreFailure)
                 }
@@ -9238,34 +9471,22 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     suspend fun moveFocuserAndWait(position: Int) {
         if (autofocusProgress.value.running) throw DeviceUnavailable(app.getString(R.string.autofocus_capture_busy))
-        if (!eafConnected.value) throw DeviceUnavailable("focuser")
-        eafMoveTo(position)
-        val deadline = System.currentTimeMillis() + 20_000L
-        while (System.currentTimeMillis() < deadline) {
-            if (abs(eafPosition.value - position) <= 2) return
-            delay(200)
-        }
-        throw IllegalStateException("focuser")
+        val signal = _mountStopSignal.value
+        sequenceFocusMove.run(position, initializedSequenceRuntime()?.control,
+            mountStopped = { _mountStopSignal.value != signal },
+            available = { !remoteActive() && !autofocusProgress.value.running })
     }
 
     @Suppress("UNUSED_PARAMETER")
     suspend fun runSequenceAutofocus(destDir: File): AutofocusRun {
+        val stopSignal = _mountStopSignal.value
+        // Also cover a STOP between optical dispatch and registration of the sweep.
+        initializedSequenceRuntime()?.control?.checkpoint()
         if (!eafConnected.value) throw DeviceUnavailable("focuser")
         val settings = autofocusSettings()
-        _autofocusProgress.value = AutofocusProgress(AutofocusPhase.BASELINE)
         val parentContext = currentCoroutineContext()
         return try {
-            val result = coroutineScope {
-                val job = async(Dispatchers.IO) {
-                    captureAutofocusSweep(settings, allowDuringSequence = true)
-                }
-                activeAutofocusJob = job
-                try {
-                    job.await()
-                } finally {
-                    if (activeAutofocusJob === job) activeAutofocusJob = null
-                }
-            }
+            val result = captureAutofocusSweep(settings, stopSignal, allowDuringSequence = true)
             _autofocusProgress.value = result.copy(detail = _autofocusProgress.value.detail)
             val target = result.target ?: eafPosition.value
             val hfr = result.validation?.hfr
@@ -9284,8 +9505,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             )
         } catch (cancel: CancellationException) {
             _autofocusProgress.update { it.copy(phase = AutofocusPhase.STOPPED) }
-            if (!parentContext.isActive) throw cancel
-            throw DeviceUnavailable(app.getString(R.string.autofocus_stopped))
+            throw sequenceAutofocusInterruption(cancel, parentContext.isActive, _mountStopSignal.value != stopSignal) {
+                app.getString(R.string.autofocus_stopped)
+            }
         } catch (failure: Exception) {
             FileLogger.e(TAG, "Sequence autofocus failed", failure)
             _autofocusProgress.update {
@@ -9445,8 +9667,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val captureBin = _binning.value
+                val captureRoi = cam.currentRoi
+                val subframe = cam.fitsSubframe(captureRoi)
                 val gainCapability = cam.gainCapability
                 val cameraInfo = cam.cameraInfo
+                val linkedScan = currentFocusLink()
+                val filterRevision = wheelMotionRevision.get()
                 val save: suspend (DisplayedScienceFrame) -> Unit = { displayed ->
                     val frame = displayed.frame
                     val dir = File(
@@ -9475,10 +9701,16 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         pixelSizeUm = info?.pixelSizeUm,
                         focalLengthMm = focalLengthMm,
                         binning = captureBin,
+                        subframe = subframe?.takeIf { cameraManager.activeCamera === cam && cam.currentRoi == captureRoi },
                         imageType = selection.imageType,
+                        verifiedSamples = CameraCfaLayout.verifiedSamples(frame, displayed.traits),
                         exposureStartedAt = java.time.Instant.ofEpochMilli(displayed.arrivalMs)
                             .minusMillis((displayed.exposureUs / 1000f).toLong())
                     )
+                    if (linkedScan != null && cameraManager.activeCamera === cam &&
+                        filterRevision == wheelMotionRevision.get() && linkedScan === currentFocusLink()) {
+                        focusFieldHistory.attach(file, linkedScan.id)
+                    }
                     withContext(Dispatchers.Main) {
                         showCaptureNotice(app.getString(R.string.saved_file, file.name))
                     }

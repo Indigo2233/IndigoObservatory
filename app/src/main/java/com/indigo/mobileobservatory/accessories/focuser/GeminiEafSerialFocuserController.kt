@@ -8,7 +8,9 @@ import android.util.Log
 import com.hoho.android.usbserial.driver.UsbSerialPort
 import com.hoho.android.usbserial.driver.UsbSerialProber
 import com.indigo.mobileobservatory.accessories.SerialAccessoryIdentity
+import com.indigo.mobileobservatory.accessories.focuser.FocuserCommandQueue.Kind
 import com.indigo.mobileobservatory.camera.toupcam.EAFInfo
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -46,6 +48,8 @@ class GeminiEafSerialFocuserController : FocuserController {
     }
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val commands = FocuserCommandQueue(scope, this)
+    override val connectionId get() = commands.connectionId
     private var pollingJob: Job? = null
     private var usbConnection: UsbDeviceConnection? = null
     private var serialPort: UsbSerialPort? = null
@@ -139,6 +143,7 @@ class GeminiEafSerialFocuserController : FocuserController {
                 fineStep = 10,
                 coarseStep = 50
             )
+            commands.connected()
             _isConnected.value = true
             startPolling()
             Log.i(TAG, "Connected deviceId=${device.deviceId}: firmware $version")
@@ -153,52 +158,58 @@ class GeminiEafSerialFocuserController : FocuserController {
         }
     }
 
-    override fun moveTo(position: Int) {
-        val info = _eafInfo.value ?: return
-        val target = position.coerceIn(info.minPosition, info.maxPosition)
-        launchFireAndForget(":05$target#") {
-            _isMoving.value = true
+    private val motion = SerialFocuserMotion(commands, { _eafInfo.value }, { _currentPosition.value }) { target, valid ->
+        try {
+            writeOnly(":05$target#", valid).also { if (it) _isMoving.value = true }
+        } catch (failure: Exception) {
+            _lastError.value = failure.message
+            Log.e(TAG, "Move failed: $target", failure)
+            false
         }
     }
 
-    override fun moveRelative(steps: Int) {
-        moveTo(_currentPosition.value + steps)
-    }
+    override fun moveTo(position: Int, current: () -> Boolean) =
+        motion.move(position, relative = false, current = current)
 
-    override fun halt() {
-        launchFireAndForget(":27#") {
-            _isMoving.value = false
-        }
-    }
+    override fun moveRelative(steps: Int, current: () -> Boolean) =
+        motion.move(steps, relative = true, current = current)
 
-    override fun setZero() {
-        launchFireAndForget(":310#") {
+    override fun halt(expectedConnection: UUID?) {
+        launchFireAndForget(":27#", Kind.HALT, expectedConnection)
+    }
+    override fun releaseRemoteMotion(epoch: Long) = launchFireAndForget(":27#", Kind.Released(epoch))
+
+    override fun setZero(grant: (() -> Boolean)?) {
+        launchFireAndForget(":310#", allowed = grant) {
+            motion.reset()
             _currentPosition.value = 0
         }
     }
 
-    override fun setDirection(direction: Int) {
+    override fun setDirection(direction: Int, grant: (() -> Boolean)?) {
         val reverse = if (direction == 0) 0 else 1
-        launchFireAndForget(":14$reverse#") {
+        launchFireAndForget(":14$reverse#", allowed = grant) {
             _eafInfo.value = _eafInfo.value?.copy(direction = direction)
         }
     }
 
-    override fun setFineStep(step: Int) {
-        val fine = step.coerceAtLeast(1)
-        _eafInfo.value = _eafInfo.value?.copy(
-            fineStep = fine,
-            coarseStep = fine * 5
-        )
-    }
+    override fun setFineStep(step: Int, grant: (() -> Boolean)?) =
+        commands.submit(Kind.SETTING, allowed = grant) {
+            val fine = step.coerceAtLeast(1)
+            _eafInfo.value = _eafInfo.value?.copy(
+                fineStep = fine,
+                coarseStep = fine.coerceAtMost(Int.MAX_VALUE / 5) * 5
+            )
+        }
 
-    override fun setCoarseStep(step: Int) {
-        _eafInfo.value = _eafInfo.value?.copy(coarseStep = step.coerceAtLeast(1))
-    }
+    override fun setCoarseStep(step: Int, grant: (() -> Boolean)?) =
+        commands.submit(Kind.SETTING, allowed = grant) {
+            _eafInfo.value = _eafInfo.value?.copy(coarseStep = step.coerceAtLeast(1))
+        }
 
-    override fun setMaxStep(maxStep: Int) {
+    override fun setMaxStep(maxStep: Int, grant: (() -> Boolean)?) {
         val value = maxStep.coerceAtLeast(100)
-        launchFireAndForget(":07%06d#".format(value)) {
+        launchFireAndForget(":07%06d#".format(value), allowed = grant) {
             _eafInfo.value = _eafInfo.value?.copy(
                 maxStep = value,
                 maxPosition = value
@@ -206,21 +217,22 @@ class GeminiEafSerialFocuserController : FocuserController {
         }
     }
 
-    override fun setBacklash(steps: Int, direction: Int) {
+    override fun setBacklash(steps: Int, direction: Int, grant: (() -> Boolean)?) {
         val value = steps.coerceAtLeast(0)
-        _eafInfo.value = _eafInfo.value?.copy(
-            backlashSteps = value,
-            backlashDirection = direction
-        )
-        // Apply both in/out backlash to match common DIY defaults.
-        launchFireAndForget(":77$value#") {}
-        launchFireAndForget(":79$value#") {}
-        launchFireAndForget(if (value > 0) ":731#" else ":730#") {}
-        launchFireAndForget(if (value > 0) ":751#" else ":750#") {}
+        // Share the lease and STOP revision. Even locally, a HALT should not have to
+        // wait for all four serial exchanges and drains before stopping the motor.
+        commands.submit(Kind.SETTING, allowed = grant ?: { true }) { valid ->
+            if (!writeOnly(":77$value#", valid) || !writeOnly(":79$value#", valid) ||
+                !writeOnly(if (value > 0) ":731#" else ":730#", valid) ||
+                !writeOnly(if (value > 0) ":751#" else ":750#", valid)) return@submit
+            _eafInfo.value = _eafInfo.value?.copy(backlashSteps = value, backlashDirection = direction)
+        }
     }
 
     @Synchronized
     override fun close() {
+        commands.disconnected()
+        motion.reset()
         pollingJob?.cancel()
         pollingJob = null
         runCatching { serialPort?.close() }
@@ -246,8 +258,19 @@ class GeminiEafSerialFocuserController : FocuserController {
         pollingJob = scope.launch {
             while (isActive && _isConnected.value) {
                 try {
-                    updatePosition(command(":00#"))
-                    updateMoving(command(":01#"))
+                    // Query moving first so an idle observation is followed by a fresh position.
+                    // Release the monitor between exchanges to let STOP through.
+                    val (moving, revision) = synchronized(this@GeminiEafSerialFocuserController) {
+                        command(":01#") to motion.revision
+                    }
+                    synchronized(this@GeminiEafSerialFocuserController) {
+                        updatePosition(command(":00#"))
+                        // Do not publish a stale idle flag after an interleaved move.
+                        if (motion.revision == revision) {
+                            updateMoving(moving)
+                            if (!_isMoving.value) motion.idlePositionReceived()
+                        }
+                    }
                     if (temperatureAvailable) {
                         refreshTemperature()
                     }
@@ -262,12 +285,17 @@ class GeminiEafSerialFocuserController : FocuserController {
         }
     }
 
-    private fun launchFireAndForget(cmd: String, onSent: () -> Unit) {
-        if (!_isConnected.value) return
-        scope.launch {
+    private fun launchFireAndForget(
+        cmd: String,
+        kind: Kind = Kind.SETTING,
+        expectedConnection: UUID? = null,
+        allowed: (() -> Boolean)? = null,
+        onSent: () -> Unit = {}
+    ) {
+        commands.submit(kind, expectedConnection, allowed) { current ->
+            if (kind.stopsMotor) motion.haltRequested()
             try {
-                writeOnly(cmd)
-                onSent()
+                if (writeOnly(cmd, current)) onSent()
             } catch (e: Throwable) {
                 _lastError.value = e.message
                 Log.e(TAG, "Command failed: $cmd", e)
@@ -304,12 +332,15 @@ class GeminiEafSerialFocuserController : FocuserController {
     }
 
     @Synchronized
-    private fun writeOnly(rawCommand: String) {
+    private fun writeOnly(rawCommand: String, current: () -> Boolean): Boolean {
         val port = serialPort ?: error("Gemini EAF serial connection is closed")
         val framed = if (rawCommand.endsWith("#")) rawCommand else "$rawCommand#"
-        port.write(framed.toByteArray(Charsets.US_ASCII), COMMAND_TIMEOUT_MS)
+        val bytes = framed.toByteArray(Charsets.US_ASCII)
+        if (!current()) return false
+        port.write(bytes, COMMAND_TIMEOUT_MS)
         Thread.sleep(WRITE_SETTLE_MS)
         drainInput(port)
+        return true
     }
 
     private fun updatePosition(response: String) {

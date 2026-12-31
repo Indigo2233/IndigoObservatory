@@ -1,5 +1,6 @@
 package com.indigo.mobileobservatory.stacking
 
+import com.indigo.mobileobservatory.util.FitsReadoutCrop
 import org.json.JSONObject
 import java.io.*
 import java.nio.ByteBuffer
@@ -21,14 +22,23 @@ internal object CalibrationJson {
         c.hardwareBinY?.let { put("hardwareBinY", it) }
         c.iso?.let { put("iso", it) }
         c.rowOrder?.let { put("rowOrder", it) }
+        c.fitsCrop?.let { crop ->
+            put("fitsCrop", JSONObject().put("readoutX", crop.readoutX).put("readoutY", crop.readoutY)
+                .put("scale", crop.scale).put("windowX", crop.windowX).put("windowY", crop.windowY))
+        }
     }
     fun parseCapture(j: JSONObject): CalibrationCapture {
         fun text(k: String) = if (j.isNull(k) || !j.has(k)) null else j.getString(k)
         fun number(k: String) = if (j.isNull(k) || !j.has(k)) null else j.getDouble(k)
         fun integer(k: String) = if (j.isNull(k) || !j.has(k)) null else j.getInt(k)
+        val crop = if (!j.has("fitsCrop")) null else j.getJSONObject("fitsCrop").let { data ->
+            fun coordinate(name: String) = if (data.has(name)) data.getInt(name) else null
+            FitsReadoutCrop(coordinate("readoutX"), coordinate("readoutY"), coordinate("scale"),
+                coordinate("windowX"), coordinate("windowY"))
+        }
         return CalibrationCapture(text("camera"), number("exposureUs"), number("gain"), number("offset"),
             integer("roiX"), integer("roiY"), integer("hardwareBin"), text("filter"), text("readout"), number("temperatureC"),
-            integer("hardwareBinY"), integer("iso"), text("rowOrder"))
+            integer("hardwareBinY"), integer("iso"), text("rowOrder"), crop)
     }
     fun descriptor(d: CalibrationDescriptor): JSONObject = JSONObject().apply {
         put("schema", 1); put("id", d.id); put("name", d.name); put("type", d.type.name)

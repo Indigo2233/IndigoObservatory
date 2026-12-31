@@ -1,6 +1,19 @@
 package com.indigo.mobileobservatory.camera.toupcam
 
+import com.indigo.mobileobservatory.accessories.focuser.FocuserController
+import com.indigo.mobileobservatory.accessories.focuser.ToupTekFocuserAdapter
+import com.indigo.mobileobservatory.remote.RemoteControlAuthority
+import com.indigo.mobileobservatory.remote.RemoteSessionRole
+import com.indigo.mobileobservatory.remote.focuserMotionGuard
+import com.indigo.mobileobservatory.sequence.SequenceControl
+import com.indigo.mobileobservatory.ui.viewmodel.AutofocusMotion
+import com.indigo.mobileobservatory.ui.viewmodel.SequenceFocuserMove
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -23,8 +36,10 @@ class ToupTekAafTest {
         assertFalse(controller.isMoving.value)
 
         controller.moveRelative(-100)
+        runCurrent()
         assertTrue(sdk.targets.isEmpty())
         controller.moveRelative(100)
+        runCurrent()
         assertEquals(listOf(100), sdk.targets)
         assertTrue(controller.isMoving.value)
         advanceTimeBy(1_000)
@@ -34,6 +49,7 @@ class ToupTekAafTest {
         assertFalse(controller.commandFailed.value)
 
         controller.moveRelative(-100)
+        runCurrent()
         advanceTimeBy(1_000)
         runCurrent()
         assertEquals(listOf(100, 0), sdk.targets)
@@ -50,11 +66,13 @@ class ToupTekAafTest {
 
         sdk.moveStatus = 0x80070057u.toInt()
         controller.moveTo(100)
+        runCurrent()
         assertTrue(controller.commandFailed.value)
         assertFalse(controller.isMoving.value)
 
         sdk.moveStatus = 1 // The SDK can return a successful no-op.
         controller.moveTo(100)
+        runCurrent()
         assertFalse(controller.commandFailed.value)
         advanceTimeBy(2_000)
         runCurrent()
@@ -72,12 +90,311 @@ class ToupTekAafTest {
 
         controller.setBacklash(20, 1)
         controller.moveTo(100)
+        runCurrent()
         assertEquals(listOf(120), sdk.targets)
         controller.halt()
         advanceTimeBy(1_000)
         runCurrent()
         assertEquals(1, sdk.halts)
         assertEquals(listOf(120), sdk.targets)
+        assertFalse(controller.isMoving.value)
+    }
+
+    @Test
+    fun stopDuringFailureReturnRevokesTheQueuedTargetWithoutWaitingForCleanup() = runTest {
+        val sdk = FocuserSdk()
+        val controller = EAFController(sdk.aaf, backgroundScope) { testScheduler.currentTime }
+        assertTrue(controller.initialize("GS-AAF", "test"))
+        runCurrent()
+        val owner = Job()
+        val motion = AutofocusMotion(ToupTekFocuserAdapter(controller), owner) { false }
+        motion.moveTo(150) { true }
+        advanceTimeBy(1_000)
+        runCurrent()
+        assertEquals(150, controller.currentPosition.value)
+
+        withContext(NonCancellable) {
+            motion.halt()
+            runCurrent()
+            motion.moveTo(0) { true }
+            motion.cancel()
+            assertTrue(owner.isCancelled)
+            // The sweep has not polled again. Only the adapter gets to run.
+            runCurrent()
+            assertEquals(listOf(150), sdk.targets)
+            assertEquals(2, sdk.halts)
+        }
+        motion.moveTo(0) { true }
+        controller.moveTo(200)
+        runCurrent()
+        assertEquals(listOf(150, 200), sdk.targets)
+    }
+
+    @Test
+    fun mountStopDuringBacklashReadPreventsTheSecondLegEvenBeforeHaltRuns() = runTest {
+        val sdk = FocuserSdk()
+        val controller = EAFController(sdk.aaf, backgroundScope) { testScheduler.currentTime }
+        assertTrue(controller.initialize("GS-AAF", "test"))
+        runCurrent()
+        controller.setBacklash(20, 1)
+        var stopped = false
+        val motion = AutofocusMotion(ToupTekFocuserAdapter(controller), Job()) { stopped }
+        motion.moveTo(100) { true }
+        runCurrent()
+        assertEquals(listOf(120), sdk.targets)
+        sdk.onPositionRead = { stopped = true }
+        advanceTimeBy(1_000)
+        runCurrent()
+        assertTrue(motion.interrupted)
+        assertEquals(listOf(120), sdk.targets)
+        motion.cancel()
+        runCurrent()
+        assertEquals(1, sdk.halts)
+    }
+
+    @Test
+    fun oneStepSequenceMoveWaitsForBothBacklashLegsBeforeNextExposure() = runTest {
+        val sdk = FocuserSdk()
+        val controller = EAFController(sdk.aaf, backgroundScope) { testScheduler.currentTime }
+        assertTrue(controller.initialize("GS-AAF", "test"))
+        runCurrent()
+        controller.setBacklash(20, 1)
+        runCurrent() // Apply the queued setting before the sequence snapshots its optics.
+        val move = SequenceFocuserMove(ToupTekFocuserAdapter(controller))
+        val task = async(start = CoroutineStart.UNDISPATCHED) {
+            move.run(1, SequenceControl(), { false }, { true })
+        }
+        assertFalse(task.isCompleted)
+        advanceTimeBy(1_000)
+        runCurrent()
+        assertEquals(listOf(21, 1), sdk.targets)
+        assertTrue(controller.isMoving.value)
+        assertFalse(task.isCompleted)
+        advanceTimeBy(300)
+        runCurrent()
+        assertTrue(task.isCompleted)
+        task.await()
+        assertFalse(move.running)
+        assertFalse(controller.isMoving.value)
+        assertEquals(1, controller.currentPosition.value)
+    }
+
+    @Test
+    fun stoppedSequenceCannotSendPendingMoveOrBacklashReturn() = runTest {
+        val sdk = FocuserSdk()
+        val controller = EAFController(sdk.aaf, backgroundScope) { testScheduler.currentTime }
+        assertTrue(controller.initialize("GS-AAF", "test"))
+        runCurrent()
+        val move = SequenceFocuserMove(ToupTekFocuserAdapter(controller))
+        val control = SequenceControl()
+        val pending = async(start = CoroutineStart.UNDISPATCHED) {
+            move.run(100, control, { false }, { true })
+        }
+        control.stop()
+        advanceTimeBy(150)
+        runCurrent()
+        assertTrue(pending.isCancelled)
+        assertTrue(sdk.targets.isEmpty())
+        assertEquals(1, sdk.halts)
+
+        controller.setBacklash(20, 1)
+        runCurrent()
+        var stopped = false
+        val moving = async(start = CoroutineStart.UNDISPATCHED) {
+            move.run(100, SequenceControl(), { stopped }, { true })
+        }
+        runCurrent()
+        assertEquals(listOf(120), sdk.targets)
+        stopped = true
+        assertTrue(move.stop())
+        advanceTimeBy(1_000)
+        runCurrent()
+        assertTrue(moving.isCancelled)
+        assertEquals(listOf(120), sdk.targets)
+        assertEquals(2, sdk.halts)
+        assertFalse(move.running)
+    }
+
+    @Test
+    fun stopCanRetryAfterAThrownHaltAndAnAsynchronousUsbFailure() = runTest {
+        val sdk = FocuserSdk()
+        val controller = EAFController(sdk.aaf, backgroundScope) { testScheduler.currentTime }
+        assertTrue(controller.initialize("GS-AAF", "test"))
+        runCurrent()
+        val adapter = ToupTekFocuserAdapter(controller)
+        var attempts = 0
+        val flaky = object : FocuserController by adapter {
+            override fun halt(expectedConnection: java.util.UUID?) {
+                if (++attempts == 1) error("I/O")
+                adapter.halt(expectedConnection)
+            }
+        }
+        val owner = Job()
+        val motion = AutofocusMotion(flaky, owner) { false }
+        motion.moveTo(50) { true }
+        runCurrent()
+        assertEquals("I/O", runCatching { motion.cancel() }.exceptionOrNull()?.message)
+        assertTrue(owner.isCancelled)
+        sdk.haltStatus = -1
+        motion.stopMotion()
+        runCurrent()
+        assertTrue(controller.commandFailed.value)
+        assertEquals(1, sdk.halts)
+        sdk.haltStatus = 0
+        motion.stopMotion()
+        runCurrent()
+        assertEquals(2, sdk.halts)
+        assertFalse(controller.commandFailed.value)
+        assertFalse(controller.isMoving.value)
+    }
+
+    @Test
+    fun queuedRemoteSettingsAreBoundToTheOriginalGrantAndStopRevision() = runTest {
+        val sdk = FocuserSdk()
+        val controller = EAFController(sdk.aaf, backgroundScope) { testScheduler.currentTime }
+        val adapter = ToupTekFocuserAdapter(controller)
+        assertTrue(controller.initialize("GS-AAF", "test"))
+        runCurrent()
+        val authority = RemoteControlAuthority(clock = { testScheduler.currentTime })
+        fun claim(): () -> Boolean {
+            val epoch = authority.claim("client", RemoteSessionRole.CONTROL, "tab").state.epoch
+            return authority.focuserMotionGuard("client", epoch)
+        }
+        fun enqueue(grant: () -> Boolean) {
+            adapter.setZero(grant)
+            adapter.setDirection(1, grant)
+            adapter.setFineStep(5, grant)
+            adapter.setCoarseStep(50, grant)
+            adapter.setMaxStep(45_000, grant)
+            adapter.setBacklash(12, 1, grant)
+        }
+        val initial = adapter.eafInfo.value
+        enqueue(claim())
+        authority.revoke()
+        val newGrant = claim()
+        runCurrent()
+        assertEquals(initial, adapter.eafInfo.value)
+        assertTrue(sdk.settings.isEmpty())
+        enqueue(newGrant)
+        adapter.halt()
+        runCurrent()
+        assertEquals(1, sdk.halts)
+        assertEquals(initial, adapter.eafInfo.value)
+        assertTrue(sdk.settings.isEmpty())
+        enqueue(newGrant)
+        runCurrent()
+        assertEquals(listOf(ToupcamJni.AAF_SETZERO, ToupcamJni.AAF_SETDIRECTION, ToupcamJni.AAF_SETFINE,
+            ToupcamJni.AAF_SETCOARSE, ToupcamJni.AAF_SETCOARSE, ToupcamJni.AAF_SETMAXSTEP), sdk.settings)
+        assertEquals(12, adapter.eafInfo.value?.backlashSteps)
+    }
+
+    @Test
+    fun revokedRemoteMovesDoNotRunAfterSameClientReclaimsControl() = runTest {
+        val sdk = FocuserSdk()
+        val controller = EAFController(sdk.aaf, backgroundScope) { testScheduler.currentTime }
+        val adapter = ToupTekFocuserAdapter(controller)
+        assertTrue(controller.initialize("GS-AAF", "test"))
+        runCurrent()
+        val authority = RemoteControlAuthority(clock = { testScheduler.currentTime })
+        fun claim(): () -> Boolean {
+            val epoch = authority.claim("client", RemoteSessionRole.CONTROL, "tab").state.epoch
+            return authority.focuserMotionGuard("client", epoch)
+        }
+        val old = claim()
+        adapter.moveTo(100, old)
+        adapter.moveRelative(200, old)
+        authority.revoke()
+        adapter.moveRelative(50, claim())
+        runCurrent()
+        assertEquals(listOf(50), sdk.targets)
+        assertEquals(0, sdk.halts)
+    }
+
+    @Test
+    fun losingControlStopsAnIssuedMoveButLeavesANewerOwnerAndLocalAutofocusAlone() = runTest {
+        val sdk = FocuserSdk()
+        val controller = EAFController(sdk.aaf, backgroundScope) { testScheduler.currentTime }
+        val adapter = ToupTekFocuserAdapter(controller)
+        assertTrue(controller.initialize("GS-AAF", "test"))
+        runCurrent()
+        val authority = RemoteControlAuthority(clock = { testScheduler.currentTime })
+        authority.onLeaseLost = { _, epoch -> adapter.releaseRemoteMotion(epoch) }
+        fun claim() = authority.claim("client", RemoteSessionRole.CONTROL, "tab").state.epoch
+        val first = claim()
+        adapter.moveTo(200, authority.focuserMotionGuard("client", first))
+        runCurrent()
+        assertTrue(adapter.isMoving.value)
+        authority.revoke()
+        val second = claim()
+        adapter.moveTo(300, authority.focuserMotionGuard("client", second))
+        runCurrent()
+        assertEquals(1, sdk.halts)
+        assertEquals(listOf(200, 300), sdk.targets)
+        adapter.releaseRemoteMotion(first)
+        runCurrent()
+        assertEquals(1, sdk.halts)
+        adapter.moveTo(400)
+        runCurrent()
+        authority.revoke()
+        runCurrent()
+        assertEquals(1, sdk.halts)
+        assertEquals(listOf(200, 300, 400), sdk.targets)
+        controller.close()
+    }
+
+    @Test
+    fun remoteLeaseExpiryBetweenBacklashLegsDoesNotCancelLocalMoves() = runTest {
+        val sdk = FocuserSdk()
+        val controller = EAFController(sdk.aaf, backgroundScope) { testScheduler.currentTime }
+        val adapter = ToupTekFocuserAdapter(controller)
+        assertTrue(controller.initialize("GS-AAF", "test"))
+        runCurrent()
+        val authority = RemoteControlAuthority(leaseDurationMs = 500L, clock = { testScheduler.currentTime })
+        val epoch = authority.claim("client", RemoteSessionRole.CONTROL, "tab").state.epoch
+        adapter.setBacklash(20, 1)
+        adapter.moveRelative(100, authority.focuserMotionGuard("client", epoch))
+        runCurrent()
+        assertEquals(listOf(120), sdk.targets)
+        advanceTimeBy(1_000)
+        runCurrent()
+        assertEquals(listOf(120), sdk.targets)
+        assertFalse(adapter.isMoving.value)
+        adapter.moveTo(50)
+        runCurrent()
+        assertEquals(listOf(120, 50), sdk.targets)
+    }
+
+    @Test
+    fun reopeningSameAdapterRejectsOldSweepMotionAndHalt() = runTest {
+        val sdk = FocuserSdk()
+        val controller = EAFController(sdk.aaf, backgroundScope) { testScheduler.currentTime }
+        assertTrue(controller.initialize("GS-AAF", "same-id"))
+        runCurrent()
+        val motion = AutofocusMotion(ToupTekFocuserAdapter(controller), Job()) { false }
+        motion.moveTo(100) { true }
+        controller.close()
+        assertTrue(controller.initialize("GS-AAF", "same-id"))
+        assertFalse(motion.sameFocuser)
+        controller.moveTo(200)
+        motion.cancel()
+        runCurrent()
+        assertEquals(listOf(200), sdk.targets)
+        assertEquals(0, sdk.halts)
+    }
+
+    @Test
+    fun normalBacklashStillReachesItsFinalTargetAndHonorsTravel() = runTest {
+        val sdk = FocuserSdk()
+        val controller = EAFController(sdk.aaf, backgroundScope) { testScheduler.currentTime }
+        assertTrue(controller.initialize("GS-AAF", "test"))
+        runCurrent()
+        controller.setBacklash(20, 1)
+        val motion = AutofocusMotion(ToupTekFocuserAdapter(controller), Job()) { false }
+        motion.moveTo(59_990) { true }
+        advanceTimeBy(1_500)
+        runCurrent()
+        assertEquals(listOf(60_000, 59_990), sdk.targets)
+        assertEquals(59_990, controller.currentPosition.value)
         assertFalse(controller.isMoving.value)
     }
 
@@ -90,11 +407,13 @@ class ToupTekAafTest {
 
         sdk.positionStatus = 0x8001011fu.toInt()
         controller.moveTo(100)
+        runCurrent()
         advanceTimeBy(2_000)
         runCurrent()
         assertEquals(0, controller.currentPosition.value)
         assertTrue(controller.commandFailed.value)
         controller.moveTo(200)
+        runCurrent()
         assertEquals(listOf(100), sdk.targets)
 
         sdk.positionStatus = 0
@@ -102,6 +421,7 @@ class ToupTekAafTest {
         runCurrent()
         assertEquals(100, controller.currentPosition.value)
         controller.moveTo(200)
+        runCurrent()
         advanceTimeBy(1_000)
         runCurrent()
         assertEquals(listOf(100, 200), sdk.targets)
@@ -146,7 +466,10 @@ class ToupTekAafTest {
     private class FocuserSdk {
         private var position = 0
         var moveStatus = 0
+        var haltStatus = 0
+        val settings = mutableListOf<Int>()
         var positionStatus = 0
+        var onPositionRead: () -> Unit = {}
         var halts = 0
             private set
         val targets = mutableListOf<Int>()
@@ -160,12 +483,19 @@ class ToupTekAafTest {
                 }
                 ToupcamJni.AAF_ISMOVING -> 0x80004001u.toInt()
                 ToupcamJni.AAF_GETPOSITION -> {
+                    onPositionRead()
                     result!![0] = position
                     positionStatus
                 }
                 ToupcamJni.AAF_HALT -> {
                     assertNull(result)
                     halts++
+                    haltStatus
+                }
+                ToupcamJni.AAF_SETZERO, ToupcamJni.AAF_SETMAXSTEP, ToupcamJni.AAF_SETFINE,
+                ToupcamJni.AAF_SETCOARSE, ToupcamJni.AAF_SETDIRECTION -> {
+                    assertNull(result)
+                    settings += action
                     0
                 }
                 else -> {

@@ -1,5 +1,6 @@
 package com.indigo.mobileobservatory.remote
 
+import com.indigo.mobileobservatory.sequence.sequenceFitsFixture
 import java.io.File
 import java.nio.file.Files
 import org.junit.After
@@ -25,6 +26,22 @@ class RemoteFileRepositoryTest {
     @After
     fun tearDown() {
         root.deleteRecursively()
+    }
+
+    @Test
+    fun samePathRewriteIsVisibleEvenWithinDirectorySnapshotLifetime() {
+        val file = File(captures, "FITS/target.fit")
+        val repository = RemoteFileRepository(captures, recordings)
+        fun rewrite(value: String): String {
+            write(file, value)
+            assertTrue(file.setLastModified(1_700_000_000_000L))
+            val page = repository.list("captures", 0, 1, null, 123L)
+            val json = org.json.JSONObject(RemoteFileRepository.pageJson(page))
+            return json.getJSONArray("files").getJSONObject(0).getString("contentRevision")
+        }
+        val initial = rewrite("aaaa")
+        assertTrue(initial.matches(Regex("r2-[a-zA-Z0-9_-]{43}")))
+        assertTrue(initial != rewrite("baaa"))
     }
 
     @Test
@@ -167,7 +184,7 @@ class RemoteFileRepositoryTest {
     fun multipleActiveWriteTargetsAreProtectedTogether() {
         val activeRecording = File(recordings, "SER/live.ser").also { write(it, "growing") }
         val activeSequence = File(captures, "Sequences/run-1").apply { mkdirs() }
-        val activeFrame = File(activeSequence, "frame_000001.fits").also { write(it, "frame") }
+        val activeFrame = sequenceFitsFixture(File(activeSequence, "frame_000001.fits"))
         val completed = File(captures, "FITS/done.fits").also { write(it, "done") }
         var excluded = listOf(activeRecording, activeSequence)
         val repository = RemoteFileRepository(captures, recordings) { excluded }
@@ -186,6 +203,52 @@ class RemoteFileRepositoryTest {
             repository.list(null, 0, 10, null).files.map { it.name }.toSet()
         )
         assertTrue(!repository.isExcluded(activeFrame))
+        val group = repository.list("captures", 0, 10, null).files.single { it.archive != null }
+        assertEquals("sequence-group", group.scope)
+        assertNull(repository.find(group.id))
+        assertNull(repository.findByFile(activeFrame, "captures"))
+        excluded = listOf(activeSequence)
+        assertNull(repository.completedSequences.resolve(group.id))
+        assertNull(repository.completedSequences.resolveCover(group.id))
+    }
+
+    @Test
+    fun completedSessionsExposeOnlyVirtualEntriesAndNeverFileOrTemporaryDownloadHandles() {
+        val directory = captures.resolve("Sequences/private-folder")
+        val frame = sequenceFitsFixture(directory.resolve("stack-raw.fits"))
+        sequenceFitsFixture(directory.resolve("not-in-manifest.fits"))
+        sequenceFitsFixture(directory.resolve("autofocus/focus.fits"))
+        write(directory.resolve("session.json"), """
+            {"phase":"Completed","runId":"private-runtime","sequence":{"Name":"M33"},
+             "frames":[{"name":"stack-raw.fits","frameId":"one","exposureSeconds":60.0}]}
+        """.trimIndent())
+        val active = captures.resolve("Sequences/paused")
+        sequenceFitsFixture(active.resolve("new.fits"))
+        write(active.resolve("session.json"), """
+            {"phase":"Paused","frames":[{"name":"new.fits","frameId":"two","exposureSeconds":60.0}]}
+        """.trimIndent())
+        val repository = RemoteFileRepository(captures, recordings)
+        val page = repository.list("captures", 0, 10, "M33")
+        val group = page.files.single()
+        assertEquals("SEQUENCE", group.kind)
+        assertTrue(group.id.matches(Regex("sg-[0-9a-f]{32}")))
+        assertEquals(1, repository.list("all", 0, 10, null).total)
+        assertEquals(0, repository.list("stack", 0, 10, null).total)
+        assertEquals(0, repository.list("videos", 0, 10, null).total)
+        assertNull(repository.find(group.id))
+        assertNull(repository.findByFile(frame, "captures"))
+        assertNull(repository.registerTransient(frame))
+        assertNull(repository.find(frame.path))
+        assertEquals(frame.canonicalFile, repository.completedSequences.resolve(group.id)?.resolve("one"))
+        val json = RemoteFileRepository.pageJson(page)
+        listOf("private-folder", "private-runtime", "Sequences", "stack-raw", "autofocus", "new.fits").forEach {
+            assertTrue("unexpected path or identifier $it", !json.contains(it))
+        }
+        val details = org.json.JSONObject(json).getJSONArray("files").getJSONObject(0).getJSONObject("archive")
+        assertEquals(group.id, details.getString("run"))
+        assertEquals(1, details.getInt("count"))
+        assertEquals(group.archive!!.revision, details.getLong("revision"))
+        assertTrue(frame.isFile)
     }
 
     @Test

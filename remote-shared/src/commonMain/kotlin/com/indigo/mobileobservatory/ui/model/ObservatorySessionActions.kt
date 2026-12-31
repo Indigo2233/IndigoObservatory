@@ -10,6 +10,7 @@ import com.indigo.mobileobservatory.solar.SolarProductFileUi
 import com.indigo.mobileobservatory.solar.SolarReconstructionSettings
 import com.indigo.mobileobservatory.solar.SolarRunUi
 import com.indigo.mobileobservatory.ui.components.RecordLimit
+import com.indigo.mobileobservatory.ui.screens.SequenceCaptureHistorySource
 
 interface ObservatoryControlActions {
     fun claimControl(takeover: Boolean) {}
@@ -307,8 +308,10 @@ interface ObservatoryMediaActions {
     fun refresh() {}
     fun refreshTrash() {}
     fun openItem(item: ObservatoryMediaItem) {}
+    fun sequenceHistory(item: ObservatoryMediaItem): SequenceCaptureHistorySource? = null
     fun preview(item: ObservatoryMediaItem) {}
     fun previewFrame(item: ObservatoryMediaItem, index: Int) {}
+    suspend fun thumbnailRevision(item: ObservatoryMediaItem): String? = item.contentRevision
     suspend fun loadThumbnail(item: ObservatoryMediaItem, sizePx: Int = 256): ImageBitmap? = null
     fun importMedia() {}
     fun cancelImport() {}

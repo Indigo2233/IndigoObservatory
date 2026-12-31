@@ -3,6 +3,7 @@ package com.indigo.mobileobservatory.recording
 import com.indigo.mobileobservatory.camera.FrameData
 import com.indigo.mobileobservatory.camera.GainControlKind
 import com.indigo.mobileobservatory.camera.PixelFormat
+import com.indigo.mobileobservatory.camera.Roi
 import java.io.File
 import java.time.Instant
 
@@ -13,7 +14,8 @@ import java.time.Instant
 class FitsSequenceWriter(
     val sessionDir: File,
     private val fitsWriter: FITSWriter = FITSWriter(),
-    private val imageType: String? = null
+    private val imageType: String? = null,
+    private val subframe: FitsSubframe? = null
 ) {
     var exposureSeconds: Float = 0f
     var gain: Float = 0f
@@ -45,7 +47,8 @@ class FitsSequenceWriter(
         isOpen = true
     }
 
-    fun writeFrame(frame: FrameData, readoutUtc: Instant? = null) {
+    fun writeFrame(frame: FrameData, readoutUtc: Instant? = null, verifiedSamples: Boolean = true,
+                   recordingCrop: Roi? = null) {
         if (!isOpen) return
         val index = currentFrameCount + 1
         val file = File(sessionDir, "frame_%06d.fits".format(index))
@@ -65,6 +68,9 @@ class FitsSequenceWriter(
             focalLengthMm = focalLengthMm,
             binning = binning,
             imageType = imageType,
+            verifiedSamples = verifiedSamples,
+            subframe = subframe,
+            recordingCrop = recordingCrop,
             exposureStartedAt = readoutUtc?.minusMillis((exposureSeconds.toDouble() * 1000).toLong())
         )
         currentFrameCount = index

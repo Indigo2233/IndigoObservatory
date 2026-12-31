@@ -35,9 +35,12 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.indigo.mobileobservatory.camera.GainCapability
 import com.indigo.mobileobservatory.camera.ObservatoryExposureFormat
+import com.indigo.mobileobservatory.quality.LiveStarInspection
+import com.indigo.mobileobservatory.quality.StarWorkspace
 import com.indigo.mobileobservatory.remote.shared.resources.Res
 import com.indigo.mobileobservatory.remote.shared.resources.observatory_capture_auto_stretch
 import com.indigo.mobileobservatory.remote.shared.resources.observatory_capture_exposure
@@ -52,6 +55,63 @@ import com.indigo.mobileobservatory.remote.shared.resources.observatory_settings
 import org.jetbrains.compose.resources.stringResource
 import kotlin.math.ceil
 
+/**
+ * Keep the producer at the exact dimensions chosen by CapturePreviewLayout, even
+ * while inspecting a pinned frame. Only the tools and the pinned canvas share
+ * the inset area. On a very short split screen the controls can scroll together
+ * inside the preview, without moving the shutter, record dock or sequence strip.
+ */
+@Composable
+internal fun CapturePreviewFrame(
+    live: StarWorkspace?,
+    histogram: Boolean,
+    padWidth: Dp,
+    viewportHeight: Dp,
+    modifier: Modifier = Modifier,
+    image: @Composable BoxScope.() -> Unit,
+    controls: @Composable BoxScope.(width: Dp, height: Dp, histogramWidth: Dp) -> Unit
+) {
+    BoxWithConstraints(modifier) {
+        image()
+        // Pick whichever free rectangle keeps the larger square visible. A
+        // narrow portrait view often fits more above the pad than beside it.
+        val right = if (padWidth > 0.dp) padWidth + 16.dp else 0.dp
+        // Size the actual histogram and its inset together. Keep the motion
+        // pad's touch targets intact, even at twice the normal font size.
+        val chartWidth = minOf(136.dp, maxWidth * 0.36f, (maxWidth - right).coerceAtLeast(0.dp))
+        val left = if (histogram) chartWidth else 0.dp
+        // A compact histogram, including two lines of large ROI text, and a
+        // three-row motion pad are the only overlays below the two tool rows.
+        val bottom = when {
+            right > 0.dp -> 160.dp
+            histogram -> 144.dp
+            else -> 0.dp
+        }
+        val header = 124.dp
+        val minField = (maxWidth * 0.30f).coerceIn(84.dp, 112.dp)
+        val beside = maxWidth - left - right >= maxOf(minField, maxHeight - header - bottom)
+        val minimum = header + if (beside) maxOf(minField, bottom) else minField + bottom
+        val overlayWidth = maxWidth
+        val overlayHeight = if (live == null) maxHeight else maxOf(maxHeight, minimum)
+        val visibleHeight = minOf(maxHeight, viewportHeight)
+        val overlay = if (overlayHeight > maxHeight) {
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).height(overlayHeight)
+        } else Modifier.fillMaxSize()
+        Box(overlay) {
+            if (live != null) {
+                // Portrait can scroll a full-aspect camera surface, and the
+                // controls can be taller still. Fit all nine tiles to the
+                // initially visible area without resizing either producer.
+                val belowFold = (overlayHeight - maxOf(visibleHeight, header + minField)).coerceAtLeast(0.dp)
+                val fieldPadding = if (beside) PaddingValues(start = left, end = right, bottom = belowFold)
+                    else PaddingValues(bottom = maxOf(bottom, belowFold))
+                LiveStarInspection(live, fieldPadding)
+            }
+            controls(overlayWidth, overlayHeight, chartWidth)
+        }
+    }
+}
+
 /** Reposition the same preview and control nodes on rotation; do not recreate the preview view. */
 @Composable
 fun CapturePreviewLayout(
@@ -60,7 +120,7 @@ fun CapturePreviewLayout(
     previewAspectRatio: Float?,
     modifier: Modifier = Modifier,
     portraitPanelOpen: Boolean = false,
-    preview: @Composable () -> Unit,
+    preview: @Composable (viewportHeight: Dp) -> Unit,
     quickControls: @Composable () -> Unit,
     fullControls: @Composable () -> Unit,
     landscapeCapture: (@Composable () -> Unit)? = null
@@ -68,6 +128,7 @@ fun CapturePreviewLayout(
     val scroll = rememberScrollState()
     BoxWithConstraints(modifier.testTag("capture-viewport")) {
         val viewportHeight = constraints.maxHeight
+        val visibleHeight = maxHeight
         Layout(
             modifier = Modifier
                 .fillMaxWidth()
@@ -76,7 +137,7 @@ fun CapturePreviewLayout(
                     else Modifier.verticalScroll(scroll, enabled = portrait)
                 ),
             content = {
-                Box(Modifier.fillMaxSize().testTag("capture-preview")) { preview() }
+                Box(Modifier.fillMaxSize().testTag("capture-preview")) { preview(visibleHeight) }
                 Box(Modifier.fillMaxWidth().testTag("capture-quick-controls")) { quickControls() }
                 Box(Modifier.fillMaxWidth().testTag("capture-parameter-panel")) { fullControls() }
                 if (!portrait && landscapeCapture != null) {

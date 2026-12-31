@@ -14,7 +14,10 @@ internal class GsAafHidProtocol(
     private val readFailures = mutableSetOf<Int>()
     private var inputNeedsDrain = true
 
-    fun command(action: Int, argument: Int, result: IntArray?): Int = when (action) {
+    fun command(action: Int, argument: Int, result: IntArray?): Int =
+        command(action, argument, result) { true }
+
+    fun command(action: Int, argument: Int, result: IntArray?, current: () -> Boolean): Int = when (action) {
         ToupcamJni.AAF_GETPOSITION -> read(result) { readRegister(POSITION)?.takeIf { it <= MAX_TRAVEL } }
         ToupcamJni.AAF_ISMOVING -> read(result) { readSwitch(MOVING) }
         ToupcamJni.AAF_GETMAXSTEP -> read(result) { readTravelLimit() }
@@ -26,17 +29,17 @@ internal class GsAafHidProtocol(
         ToupcamJni.AAF_GETCOARSE -> read(result) { readRegister(GET_COARSE_STEP)?.takeIf { it in 1..MAX_COARSE_STEP } }
         ToupcamJni.AAF_GETSTEPSIZE -> read(result) { 1 }
         ToupcamJni.AAF_GETTEMP -> read(result) { readRegister(TEMPERATURE)?.div(10) }
-        ToupcamJni.AAF_SETPOSITION -> moveTo(argument)
+        ToupcamJni.AAF_SETPOSITION -> moveTo(argument, current)
         ToupcamJni.AAF_HALT -> status(writeRegister(MOTOR, 0))
-        ToupcamJni.AAF_SETZERO -> setWhileIdle(ZERO_POSITION, argument, 0..0)
-        ToupcamJni.AAF_SETDIRECTION -> setDirection(argument)
-        ToupcamJni.AAF_SETFINE -> setWhileIdle(SET_FINE_STEP, argument, 1..MAX_FINE_STEP)
-        ToupcamJni.AAF_SETCOARSE -> setWhileIdle(SET_COARSE_STEP, argument, 1..MAX_COARSE_STEP)
-        ToupcamJni.AAF_SETMAXSTEP -> setMaxStep(argument)
+        ToupcamJni.AAF_SETZERO -> setWhileIdle(ZERO_POSITION, argument, 0..0, current)
+        ToupcamJni.AAF_SETDIRECTION -> setDirection(argument, current)
+        ToupcamJni.AAF_SETFINE -> setWhileIdle(SET_FINE_STEP, argument, 1..MAX_FINE_STEP, current)
+        ToupcamJni.AAF_SETCOARSE -> setWhileIdle(SET_COARSE_STEP, argument, 1..MAX_COARSE_STEP, current)
+        ToupcamJni.AAF_SETMAXSTEP -> setMaxStep(argument, current)
         else -> E_NOTIMPL
     }
 
-    private fun moveTo(target: Int): Int {
+    fun moveTo(target: Int, current: () -> Boolean = { true }): Int {
         val limit = readTravelLimit() ?: return E_FAIL
         if (target !in 0..limit) return E_INVALIDARG
         val moving = readSwitch(MOVING) ?: return E_FAIL
@@ -49,31 +52,32 @@ internal class GsAafHidProtocol(
         val outward = delta > 0
         val direction = if (outward == (reverse == 0)) 0 else 1
         FileLogger.i(TAG, "Move position=$position target=$target delta=$delta direction=$direction limit=$limit")
-        if (!writeRegister(MOVE_DIRECTION, direction)) return E_FAIL
-        if (!writeRegister(MOVE_STEPS, kotlin.math.abs(delta))) return E_FAIL
-        if (!writeRegister(MOVE_BUZZER, useBuzzer)) return E_FAIL
-        return status(writeRegister(MOTOR, 1))
+        // Each register write includes a settling delay. STOP may arrive between any two.
+        if (!current() || !writeRegister(MOVE_DIRECTION, direction)) return E_FAIL
+        if (!current() || !writeRegister(MOVE_STEPS, kotlin.math.abs(delta))) return E_FAIL
+        if (!current() || !writeRegister(MOVE_BUZZER, useBuzzer)) return E_FAIL
+        return status(current() && writeRegister(MOTOR, 1))
     }
 
-    private fun setWhileIdle(register: Int, value: Int, range: IntRange): Int {
+    private fun setWhileIdle(register: Int, value: Int, range: IntRange, current: () -> Boolean): Int {
         if (value !in range) return E_INVALIDARG
         val moving = readSwitch(MOVING) ?: return E_FAIL
         if (moving != 0) return E_BUSY
-        return status(writeRegister(register, value))
+        return status(current() && writeRegister(register, value))
     }
 
-    private fun setDirection(direction: Int): Int {
+    private fun setDirection(direction: Int, current: () -> Boolean): Int {
         if (direction !in 0..1) return E_INVALIDARG
         if (reverseDirection == direction) return 1
-        val status = setWhileIdle(SET_REVERSE_DIRECTION, direction, 0..1)
+        val status = setWhileIdle(SET_REVERSE_DIRECTION, direction, 0..1, current)
         reverseDirection = if (status >= 0) direction else null
         return status
     }
 
-    private fun setMaxStep(limit: Int): Int {
+    private fun setMaxStep(limit: Int, current: () -> Boolean): Int {
         if (limit !in 1..MAX_TRAVEL) return E_INVALIDARG
         if (travelLimit == limit) return 1
-        val status = setWhileIdle(TRAVEL_LIMIT, limit, 1..MAX_TRAVEL)
+        val status = setWhileIdle(TRAVEL_LIMIT, limit, 1..MAX_TRAVEL, current)
         travelLimit = null
         return status
     }

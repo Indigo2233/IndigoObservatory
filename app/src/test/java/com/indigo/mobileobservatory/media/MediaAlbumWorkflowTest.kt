@@ -38,8 +38,7 @@ class MediaAlbumWorkflowTest {
         val store = MediaEditRecipeStore(File(root, "recipes"))
         store.save(prepared, settings)
 
-        assertTrue(source.renameTo(renamed))
-        store.rename(source, renamed)
+        assertEquals(renamed, MediaRename.rename(source, renamed.nameWithoutExtension, recipes = store))
 
         assertEquals(settings, store.load(renamed)!!.settings)
         assertNull(store.load(source))

@@ -35,10 +35,12 @@ object MediaRename {
     /** Renames one file, preserving its extension and moving all filename-keyed sidecars. */
     fun rename(file: File, requestedStem: String,
                indexed: List<com.indigo.mobileobservatory.recording.VideoFileInfo> = emptyList(),
-               onRewritten: (File) -> Unit = {}): File {
+               recipes: MediaEditRecipeStore? = null): File {
         var renamed = file
         val result = MediaUsageRegistry.withExclusiveAccess(file) {
-            renamed = renameExclusive(file, requestedStem, indexed, onRewritten)
+            val revision = file.mediaRevision()
+            renamed = renameExclusive(file, requestedStem, indexed, revision, recipes)
+            if (renamed != file && revision != null) recipes?.rename(file, renamed, revision)
             true
         }
         check(result == ExclusiveAccessResult.SUCCESS) {
@@ -49,7 +51,7 @@ object MediaRename {
 
     private fun renameExclusive(file: File, requestedStem: String,
                                 indexed: List<com.indigo.mobileobservatory.recording.VideoFileInfo>,
-                                onRewritten: (File) -> Unit): File {
+                                revision: String?, recipes: MediaEditRecipeStore?): File {
         require(file.isFile) { "rename_file" }
         require(file.extension.isNotEmpty()) { "rename_extension" }
         val stem = normalizedStem(requestedStem)
@@ -88,11 +90,11 @@ object MediaRename {
             // sidecars rewritten afterwards must record the final fingerprints.
             candidates
                 .filter { it.extension.equals("fit", true) || it.extension.equals("fits", true) }
-                .forEach { candidate -> if (rewriteFits(candidate, file, target)) onRewritten(candidate) }
+                .forEach { candidate -> rewriteFits(candidate, file, target, revision, recipes) }
             candidates
                 .mapNotNull { candidate -> MediaLineage.sidecar(candidate).takeIf(File::isFile) }
                 .distinctBy(File::getAbsolutePath)
-                .forEach { sidecar -> rewriteJson(sidecar, file, target) }
+                .forEach { sidecar -> rewriteJson(sidecar, file, target, revision) }
             return target
         } catch (failure: Throwable) {
             moved.asReversed().forEach { (source, destination) -> destination.renameTo(source) }
@@ -103,9 +105,9 @@ object MediaRename {
 
     private fun captureSidecar(file: File): File = File(file.parentFile, "${file.name}.capture.json")
 
-    private fun rewriteJson(sidecar: File, oldFile: File, newFile: File) {
+    private fun rewriteJson(sidecar: File, oldFile: File, newFile: File, revision: String?) {
         val json = runCatching { JSONObject(sidecar.readText(Charsets.UTF_8)) }.getOrNull() ?: return
-        if (!rewriteJsonObject(json, oldFile, newFile)) return
+        if (!rewriteJsonObject(json, oldFile, newFile, revision)) return
         val temporary = File(sidecar.parentFile, ".${sidecar.name}.rename.partial")
         try {
             FileOutputStream(temporary).use { output ->
@@ -119,7 +121,7 @@ object MediaRename {
         }
     }
 
-    private fun rewriteJsonObject(json: JSONObject, oldFile: File, newFile: File): Boolean {
+    private fun rewriteJsonObject(json: JSONObject, oldFile: File, newFile: File, revision: String?): Boolean {
         var changed = false
         val oldAbs = oldFile.absolutePath
         val newAbs = newFile.absolutePath
@@ -149,12 +151,18 @@ object MediaRename {
                 changed = true
                 return newCanonical
             }
-            // Fingerprints embed the source's current length and mtime. Rewriting FITS
-            // metadata changes both, so recompute from the renamed file instead of splicing
-            // the stale tail from the old value.
-            if (text.startsWith("$oldAbs:") || text.startsWith("$oldCanonical:")) {
+            // A rename can change ctime. Never promote a stale or legacy fingerprint
+            // to a verified one just because the original pathname still matches.
+            if (revision != null && (text == "$oldAbs:$revision" || text == "$oldCanonical:$revision")) {
                 changed = true
                 return MediaImageEditing.fingerprint(newFile)
+            }
+            if (revision != null && text.startsWith("$oldCanonical|") &&
+                text.substringAfter('|').split('|', limit = 4).getOrNull(2) == revision) {
+                val next = newFile.mediaRevision() ?: return text
+                changed = true
+                return "$newCanonical|${newFile.length()}|${newFile.lastModified()}|$next|" +
+                    text.substringAfter("|$revision|")
             }
             replacePath(text, oldAbs, newAbs)?.let { return it }
             replacePath(text, oldCanonical, newCanonical)?.let { return it }
@@ -185,7 +193,7 @@ object MediaRename {
      * otherwise rewrite the file through a same-directory temporary and atomically
      * replace the original.
      */
-    private fun rewriteFits(file: File, oldFile: File, newFile: File): Boolean {
+    private fun rewriteFits(file: File, oldFile: File, newFile: File, revision: String?, recipes: MediaEditRecipeStore?): Boolean {
         val layout = RandomAccessFile(file, "r").use { reader ->
             val primary = runCatching { FitsHeaderParser.read(reader) }.getOrNull() ?: return false
             val primaryBytes = fitsDataBytes(primary) ?: return false
@@ -213,12 +221,13 @@ object MediaRename {
             reader.readFully(oldBytes)
             val parsed = runCatching { JSONObject(String(oldBytes, Charsets.UTF_8)) }.getOrNull()
                 ?: error("rename_fits_metadata")
-            if (!rewriteJsonObject(parsed, oldFile, newFile)) return false
+            if (!rewriteJsonObject(parsed, oldFile, newFile, revision)) return false
             val header = ByteArray((layout.extensionDataStart - layout.extensionHeaderStart).toInt())
             reader.seek(layout.extensionHeaderStart)
             reader.readFully(header)
             parsed to header
         }
+        val currentRecipe = recipes?.load(file)
         val newBytes = json.toString().toByteArray(Charsets.UTF_8)
         val newPadded = alignBlock(newBytes.size.toLong())
         check(replaceFitsCard(headerBytes, "NAXIS1", newBytes.size.toString())) { "rename_fits_metadata" }
@@ -230,6 +239,7 @@ object MediaRename {
                 writer.write(newBytes)
                 writer.write(ByteArray((oldPadded - newBytes.size).toInt()))
             }
+            if (currentRecipe != null) recipes.refresh(file, currentRecipe.sourceFingerprint)
             return true
         }
 
@@ -247,6 +257,7 @@ object MediaRename {
             }
             Files.move(temporary.toPath(), file.toPath(),
                 StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+            if (currentRecipe != null) recipes.refresh(file, currentRecipe.sourceFingerprint)
             return true
         } finally {
             temporary.delete()

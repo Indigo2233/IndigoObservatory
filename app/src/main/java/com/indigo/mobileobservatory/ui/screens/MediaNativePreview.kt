@@ -18,7 +18,8 @@ internal fun stackDisplayFile(source: File): File? = runCatching {
     val display = File(directory, name).canonicalFile
     if (display.parentFile != directory || !display.isFile) return null
     val companion = MediaLineage.metadata(display)
-    display.takeIf { companion["schema"] == "indigo-stack-1" && companion["linearFits"] == source.name && companion["processedPng"] == name }
+    display.takeIf { companion["schema"] == "indigo-stack-1" && companion["linearFits"] == source.name &&
+        companion["processedPng"] == name && companion["sourceIdentity"] == metadata["sourceIdentity"] }
 }.getOrNull()
 
 /** Ordinary photos use the UInt16 region pipeline. Legacy small stack previews retain their recipe. */

@@ -30,6 +30,8 @@ import kotlinx.coroutines.withContext
 class CameraSequenceHardware(
     private val viewModel: CameraViewModel
 ) : SequenceHardware {
+    override fun opticalSignature(): String? = viewModel.sequenceOpticalSignature()
+
     override suspend fun awaitExposureReady() = viewModel.awaitPendingDither()
 
     override suspend fun takeExposure(

@@ -69,12 +69,18 @@ class OasisHidTransport {
     @Synchronized
     fun query(
         command: Int,
-        payload: ByteArray = byteArrayOf()
-    ): OasisHidMessage? = exchange(command, payload)
+        payload: ByteArray = byteArrayOf(),
+        current: () -> Boolean = { true }
+    ): OasisHidMessage? = exchange(command, payload, current)
 
     @Synchronized
-    fun command(command: Int, payload: ByteArray = byteArrayOf()): Boolean {
-        val response = exchange(command, payload) ?: return false
+    fun command(
+        command: Int,
+        payload: ByteArray = byteArrayOf(),
+        current: () -> Boolean = { true },
+        onUnconfirmedWrite: (() -> Unit)? = null
+    ): Boolean {
+        val response = exchange(command, payload, current, onUnconfirmedWrite) ?: return false
         val result = response.payload.firstOrNull()?.toInt()?.and(0xFF)
         if (result != 0) {
             FileLogger.w(tag, "Command 0x${command.toString(16)} rejected result=$result")
@@ -101,21 +107,34 @@ class OasisHidTransport {
         }
     }
 
-    private fun exchange(command: Int, payload: ByteArray): OasisHidMessage? {
+    private fun exchange(
+        command: Int,
+        payload: ByteArray,
+        current: () -> Boolean,
+        onUnconfirmedWrite: (() -> Unit)? = null
+    ): OasisHidMessage? {
         repeat(queryAttempts) { attempt ->
+            if (!current()) return null
             drainInput()
             val writeMode = if (attempt == 3 || attempt == 6) {
                 WriteMode.CONTROL
             } else {
                 WriteMode.ENDPOINT
             }
-            if (!write(OasisHidProtocol.encode(command, payload), writeMode)) {
+            // Draining and retries can outlive a STOP. Revalidate each physical transfer.
+            if (!write(OasisHidProtocol.encode(command, payload), writeMode, current)) {
+                if (!current()) return null
                 FileLogger.w(tag, "Write failed command=0x${command.toString(16)} attempt=${attempt + 1}")
                 Thread.sleep(10)
                 return@repeat
             }
             val report = ByteArray(OasisHidProtocol.reportLength)
-            val received = read(report, responseTimeoutMs(command), writeMode)
+            val received = try {
+                read(report, responseTimeoutMs(command), writeMode)
+            } catch (error: Exception) {
+                onUnconfirmedWrite?.invoke()
+                throw error
+            }
             if (received > 0) {
                 val message = OasisHidProtocol.decode(report, received)
                 if (message?.command == command) return message
@@ -125,6 +144,12 @@ class OasisHidTransport {
                 )
             } else {
                 FileLogger.w(tag, "Read timed out command=0x${command.toString(16)} attempt=${attempt + 1}")
+            }
+            // A fully transferred jog may have moved the motor even if its reply
+            // was lost. Preserve lease cleanup and do not issue the same jog twice.
+            if (onUnconfirmedWrite != null) {
+                onUnconfirmedWrite()
+                return null
             }
             Thread.sleep(10)
         }
@@ -173,13 +198,14 @@ class OasisHidTransport {
         if (drained > 0) FileLogger.i(tag, "Discarded $drained stale HID report(s)")
     }
 
-    private fun write(report: ByteArray, mode: WriteMode): Boolean {
+    private fun write(report: ByteArray, mode: WriteMode, current: () -> Boolean): Boolean {
         val activeConnection = connection ?: return false
         val endpoint = outputEndpoint
         val transferReport: ByteArray
         val written = if (mode == WriteMode.ENDPOINT && endpoint != null) {
             val endpointReport = OasisHidProtocol.endpointReport(report, endpoint.maxPacketSize)
             transferReport = endpointReport
+            if (!current()) return false
             activeConnection.bulkTransfer(
                 endpoint,
                 endpointReport,
@@ -193,6 +219,7 @@ class OasisHidTransport {
                 OasisHidProtocol.reportLength - 1
             )
             transferReport = controlReport
+            if (!current()) return false
             activeConnection.controlTransfer(
                 hidSetReportRequestType,
                 hidSetReportRequest,

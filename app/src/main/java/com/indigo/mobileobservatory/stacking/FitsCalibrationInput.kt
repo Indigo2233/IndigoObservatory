@@ -2,20 +2,23 @@ package com.indigo.mobileobservatory.stacking
 
 import com.indigo.mobileobservatory.util.FitsHeader
 import com.indigo.mobileobservatory.util.FitsHeaderParser
+import com.indigo.mobileobservatory.util.FitsSubframeMetadata
+import com.indigo.mobileobservatory.util.subframe
 import java.io.File
 import java.io.RandomAccessFile
 import java.security.MessageDigest
 
 /** The light decoder and master builder both operate in the original FITS sensor coordinates. */
 internal object FitsCalibrationInput {
-    fun capture(header: FitsHeader): CalibrationCapture {
+    fun capture(header: FitsHeader, subframe: FitsSubframeMetadata = header.subframe): CalibrationCapture {
+        require(subframe.valid) { "calibration_geometry_mismatch" }
         val binX = header.intValue("XBINNING")
         val binY = header.intValue("YBINNING")
         return CalibrationCapture(
             camera = header["INSTRUME"],
             exposureUs = FitsSensorReader.exposure(header).takeIf { it > 0 }?.times(1_000_000),
             gain = header.doubleValue("GAIN"), offset = header.doubleValue("OFFSET"),
-            roiX = header.intValue("XORGSUBF"), roiY = header.intValue("YORGSUBF"),
+            roiX = subframe.originX, roiY = subframe.originY, fitsCrop = subframe.indigo,
             hardwareBin = binX, filter = header["FILTER"],
             readout = header["READOUTM"] ?: header["READMODE"], temperatureC = header.doubleValue("CCD-TEMP"),
             hardwareBinY = binY, iso = header.intValue("ISOSPEED"),
@@ -46,13 +49,13 @@ internal object FitsCalibrationInput {
         }
     }
 
-    fun validateLight(header: FitsHeader, geometry: CalibrationGeometry, selected: CalibrationSelection): CalibrationCapture {
+    fun validateLight(header: FitsHeader, layout: FitsSensorReader.Layout, selected: CalibrationSelection): CalibrationCapture {
         checkRaw(header)
         require((header.longValue("NCOMBINE") ?: 1L) <= 1L) { "calibration_fits_raw" }
         require(!frameLabel(header).contains("MASTER") && imageType(header).let { it == null || it == "LIGHT" }) {
             "calibration_fits_light"
         }
-        return capture(header).also { selected.validate(geometry, it) }
+        return capture(header, layout.subframe).also { selected.validate(layout.geometry, it) }
     }
 
     fun build(type: CalibrationType, files: List<File>, name: String, bias: CalibrationMaster?,
@@ -61,7 +64,7 @@ internal object FitsCalibrationInput {
         val header = FitsHeaderParser.read(files.first())
         val preparedFlat = type == CalibrationType.FLAT && frameLabel(header).contains("MASTER") && imageType(header) == "FLAT"
         val layout = FitsSensorReader.Layout(header)
-        val firstCapture = capture(header)
+        val firstCapture = capture(header, layout.subframe)
         val geometry = layout.geometry
         val region = PixelRoi(0, 0, layout.width, layout.height)
         val reader = FitsSensorReader(layout, checkCancelled)
@@ -83,7 +86,7 @@ internal object FitsCalibrationInput {
                 require(imageType(frame).let { it == null || it == type.name }) { "calibration_fits_type:${type.name}" }
                 require(FitsSensorReader.Layout(frame) == layout) { "stack_fits_layout" }
                 require(layout.dataBytes <= input.length() - frame.dataOffset) { "stack_fits_invalid" }
-                val settings = capture(frame)
+                val settings = capture(frame, layout.subframe)
                 val (mismatched, missing) = captureIssues(type, firstCapture, settings)
                 require(mismatched.isEmpty() && missing == unknown && unknownCaptureFields(type, settings) == unknown) {
                     "calibration_settings_mismatch: ${type.name} ${mismatched.joinToString()}"

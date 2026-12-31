@@ -32,7 +32,6 @@ import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.OpenWith
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -55,6 +54,8 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.indigo.mobileobservatory.quality.InspectionSource
+import com.indigo.mobileobservatory.quality.LocalStarWorkspace
 import com.indigo.mobileobservatory.remote.shared.resources.*
 
 private enum class PreviewMenu { MAIN, SOLAR, SIMULATION }
@@ -113,7 +114,8 @@ fun CameraPreviewTools(
     chooseTargetEnabled: Boolean = true,
     virtualControls: (@Composable () -> Unit)? = null,
     onStartVirtualObservation: (() -> Unit)? = null,
-    availability: CameraPreviewToolsAvailability = CameraPreviewToolsAvailability()
+    availability: CameraPreviewToolsAvailability = CameraPreviewToolsAvailability(),
+    inspecting: Boolean = false
 ) {
     var menu by rememberSaveable { mutableStateOf<PreviewMenu?>(null) }
     var showLp750Help by rememberSaveable { mutableStateOf(false) }
@@ -141,6 +143,9 @@ fun CameraPreviewTools(
                     tint = MaterialTheme.colorScheme.onSurface
                 )
             }
+        }
+        // The inspection toolbar owns fit and 1:1 for the pinned frame.
+        if (connected && !inspecting) {
             PreviewChromeButton(
                 onClick = onFitToView,
                 description = stringResource(Res.string.fit_to_view)
@@ -172,7 +177,7 @@ fun CameraPreviewTools(
                     tint = MaterialTheme.colorScheme.onSurface
                 )
             }
-            DropdownMenu(
+            WorkspaceMenu(
                 expanded = menu != null,
                 onDismissRequest = { menu = null }
             ) {
@@ -185,7 +190,7 @@ fun CameraPreviewTools(
                         leadingIcon = { Icon(Icons.Default.ArrowBack, stringResource(Res.string.back)) },
                         onClick = { menu = PreviewMenu.MAIN })
                     virtualControls()
-                    return@DropdownMenu
+                    return@WorkspaceMenu
                 }
                 if (menu == PreviewMenu.SOLAR) {
                     SolarPreviewMenu(
@@ -197,7 +202,7 @@ fun CameraPreviewTools(
                         onOpenSolarScan = { menu = null; onOpenSolarScan() },
                         onOpenSolarReconstruction = { menu = null; onOpenSolarReconstruction() }
                     )
-                    return@DropdownMenu
+                    return@WorkspaceMenu
                 }
                 if (virtualControls != null) DropdownMenuItem(
                     text = { Text(stringResource(Res.string.virtual_controls)) },
@@ -260,7 +265,7 @@ fun CameraPreviewTools(
                     )
                     if (availability.focusAssist) DropdownMenuItem(
                         text = { Text(stringResource(Res.string.focus_assist)) },
-                        onClick = onToggleFocusAssist,
+                        onClick = { if (inspecting) menu = null; onToggleFocusAssist() },
                         leadingIcon = {
                             Icon(Icons.Default.CenterFocusWeak, contentDescription = null)
                         },
@@ -277,7 +282,7 @@ fun CameraPreviewTools(
                     )
                     if (availability.centerMarker) DropdownMenuItem(
                         text = { Text(stringResource(Res.string.image_center_marker)) },
-                        onClick = onToggleCenterMarker,
+                        onClick = { if (inspecting) menu = null; onToggleCenterMarker() },
                         leadingIcon = {
                             Icon(Icons.Default.FilterCenterFocus, contentDescription = null)
                         },
@@ -285,6 +290,13 @@ fun CameraPreviewTools(
                             Switch(checked = showCenterMarker, onCheckedChange = null)
                         }
                     )
+                    if (!inspecting) LocalStarWorkspace.current?.let { workspace ->
+                        DropdownMenuItem(
+                            text = { Text(stringResource(Res.string.star_inspect)) },
+                            onClick = { menu = null; workspace.open(InspectionSource.Live) },
+                            modifier = Modifier.testTag("preview-inspect-stars")
+                        )
+                    }
                     if (availability.plateSolve) DropdownMenuItem(
                         text = { Text(stringResource(Res.string.plate_solve_current_frame)) },
                         onClick = { menu = null; onSolveCurrentFrame() },

@@ -1,5 +1,6 @@
 package com.indigo.mobileobservatory.ui.screens
 
+import com.indigo.mobileobservatory.ui.components.WorkspaceMenu
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -45,7 +46,6 @@ import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -57,6 +57,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -78,6 +79,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.indigo.mobileobservatory.quality.LocalStarWorkspace
 import com.indigo.mobileobservatory.remote.shared.resources.*
 import com.indigo.mobileobservatory.ui.components.NoticeTone
 import com.indigo.mobileobservatory.ui.components.ObservatoryActionButton
@@ -93,7 +95,10 @@ import com.indigo.mobileobservatory.ui.model.ObservatoryActions
 import com.indigo.mobileobservatory.ui.model.ObservatoryMediaCategory
 import com.indigo.mobileobservatory.ui.model.ObservatoryMediaItem
 import com.indigo.mobileobservatory.ui.model.ObservatorySessionUi
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -129,7 +134,28 @@ internal class MediaThumbnailCache<T>(private val maxEntries: Int = 72) {
 }
 
 internal fun mediaThumbnailCacheKey(item: ObservatoryMediaItem, sizePx: Int = MEDIA_GRID_THUMBNAIL_PX): String =
-    "${item.id}|${item.modifiedMs}|${item.sizeBytes}|$sizePx"
+    "${item.id}|${item.modifiedMs}|${item.sizeBytes}|${item.sequenceRevision}|${item.contentRevision}|$sizePx"
+
+// Resolve only visible cells, before consulting even a hot entry. Unversioned hosts
+// can still serve previews, but their metadata alone is insufficient for reuse.
+internal suspend fun <T : Any> MediaThumbnailCache<T>.getOrLoad(
+    item: ObservatoryMediaItem,
+    revision: suspend (ObservatoryMediaItem) -> String?,
+    load: suspend (ObservatoryMediaItem) -> T?
+): T? {
+    val resolved = if (mediaItemIsSequenceGroup(item)) item else {
+        val token = revision(item) ?: return load(item)
+        item.copy(contentRevision = token)
+    }
+    val key = mediaThumbnailCacheKey(resolved)
+    return get(key) ?: load(resolved)?.also {
+        currentCoroutineContext().ensureActive()
+        put(key, it)
+    }
+}
+
+internal fun mediaBatchCandidates(items: List<ObservatoryMediaItem>): List<ObservatoryMediaItem> =
+    items.filterNot(::mediaItemIsSequenceGroup)
 
 private val MediaNineGridIcon: ImageVector by lazy {
     ImageVector.Builder(
@@ -179,7 +205,12 @@ fun ObservatoryMediaScreen(
     val mediaListState = listState ?: fallbackListState
     val mediaGridState = rememberLazyGridState()
     val trashListState = rememberLazyListState()
-    val thumbnailCache = remember { MediaThumbnailCache<ImageBitmap>() }
+    val thumbnailCache = remember(state.role, state.baseUrl, media.connectionId, media.controlEpoch) {
+        MediaThumbnailCache<ImageBitmap>()
+    }
+    var groupId by key(state.role.name, state.baseUrl, media.connectionId, media.controlEpoch) {
+        rememberSaveable { mutableStateOf<String?>(null) }
+    }
     val thumbnailSemaphore = remember { Semaphore(3) }
     val scope = rememberCoroutineScope()
     var gridMode by rememberSaveable { mutableStateOf(false) }
@@ -204,11 +235,23 @@ fun ObservatoryMediaScreen(
     val isTrash = category == ObservatoryMediaCategory.TRASH
     val shown = if (isTrash) media.trashItems else media.items
     val selectedSet = remember(selectedIds) { selectedIds.toSet() }
-    val selectedItems = remember(shown, selectedSet) { shown.filter { it.id in selectedSet } }
+    val review = LocalStarWorkspace.current?.takeIf { state.canControl && it.canReview && !isTrash }
+    val allowReview = review != null
+    val selectableItems = remember(shown, allowReview, extras.canSelectMultiple) {
+        when {
+            extras.canSelectMultiple -> mediaBatchCandidates(shown)
+            allowReview -> shown.filter { mediaReviewable(it, allowRecording = false) }
+            else -> emptyList()
+        }
+    }
+    val canSelect = extras.canSelectMultiple || (allowReview && selectableItems.isNotEmpty())
+    fun selectable(item: ObservatoryMediaItem) = !mediaItemIsSequenceGroup(item) &&
+        (extras.canSelectMultiple || (allowReview && mediaReviewable(item, allowRecording = false)))
+    val selectedItems = remember(selectableItems, selectedSet) { selectableItems.filter { it.id in selectedSet } }
     val canWrite = state.canControl && state.capabilities.filesWrite
     val canTrash = canWrite && state.capabilities.filesTrash
     val canOpenTrash = extras.canOpenTrash && state.capabilities.filesTrash
-    val allSelected = shown.isNotEmpty() && selectedItems.size == shown.size
+    val allSelected = selectableItems.isNotEmpty() && selectedItems.size == selectableItems.size
     val failedCount = extras.batchFailedCount?.takeIf { it > 0 }
     val closeSelection: () -> Unit = {
         selectedIds = emptyList()
@@ -276,6 +319,32 @@ fun ObservatoryMediaScreen(
             }
         }
     }
+    // Keep the library's scroll state, but dispose grid requests while viewing a group.
+    // A session/lease change discards both the reader and any already decoded images.
+    val group = groupId?.let { id -> shown.firstOrNull { it.id == id && mediaItemIsSequenceGroup(it) } }
+    if (group != null && state.canControl) {
+        val history = remember(thumbnailCache, group) { actions.media.sequenceHistory(group) }
+        if (history != null && history.total > 0 && history.runId == group.id) {
+            key(state.role.name, state.baseUrl, media.connectionId, media.controlEpoch, group.id, group.sequenceRevision) {
+                SequenceFrameHistory(
+                    source = history,
+                    chartColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    onDismiss = { groupId = null },
+                    modifier = modifier.fillMaxSize()
+                )
+            }
+            return
+        }
+    }
+    if (groupId != null && media.loaded && !media.loading) {
+        LaunchedEffect(groupId) { groupId = null }
+    }
+    fun openItem(item: ObservatoryMediaItem) {
+        if (mediaItemIsSequenceGroup(item)) {
+            if (!selecting && state.canControl && item.sequenceCount > 0) groupId = item.id
+        } else actions.media.openItem(item)
+    }
+
     ObservatoryPopupBackHandler(
         enabled = selecting || isTrash || onBack != null
     ) {
@@ -461,7 +530,7 @@ fun ObservatoryMediaScreen(
                         ) {
                             Icon(Icons.Default.MoreVert, stringResource(Res.string.media_more_actions))
                         }
-                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        WorkspaceMenu(expanded = menu, onDismissRequest = { menu = false }) {
                             DropdownMenuItem(
                                 text = {
                                     Text(
@@ -471,12 +540,29 @@ fun ObservatoryMediaScreen(
                                         )
                                     )
                                 },
-                                enabled = shown.isNotEmpty() && !extras.busy,
+                                enabled = selectableItems.isNotEmpty() && !extras.busy,
                                 onClick = {
                                     menu = false
-                                    selectedIds = if (allSelected) emptyList() else shown.map { it.id }
+                                    selectedIds = if (allSelected) emptyList() else selectableItems.map { it.id }
                                 }
                             )
+                            if (review != null) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            if (selectedItems.size > MEDIA_REVIEW_LIMIT)
+                                                stringResource(Res.string.star_review_limit, MEDIA_REVIEW_LIMIT)
+                                            else stringResource(Res.string.star_review_title)
+                                        )
+                                    },
+                                    enabled = !extras.busy && mediaReviewableBatch(selectedItems),
+                                    onClick = {
+                                        menu = false
+                                        review.review(items = selectedItems)
+                                    },
+                                    modifier = Modifier.testTag("media-batch-star-review")
+                                )
+                            }
                             if (extras.canBatchShare) {
                                 DropdownMenuItem(
                                     text = { Text(stringResource(Res.string.observatory_media_share)) },
@@ -597,7 +683,7 @@ fun ObservatoryMediaScreen(
                             ) {
                                 Icon(Icons.Default.MoreVert, stringResource(Res.string.media_more_actions))
                             }
-                            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                            WorkspaceMenu(expanded = menu, onDismissRequest = { menu = false }) {
                                 if (isTrash) {
                                     if (extras.canRestoreAllTrash && canTrash) {
                                         DropdownMenuItem(
@@ -620,10 +706,10 @@ fun ObservatoryMediaScreen(
                                         )
                                     }
                                 } else {
-                                    if (extras.canSelectMultiple) {
+                                    if (canSelect) {
                                         DropdownMenuItem(
                                             text = { Text(stringResource(Res.string.media_batch_select)) },
-                                            enabled = shown.isNotEmpty() && !extras.busy,
+                                            enabled = selectableItems.isNotEmpty() && !extras.busy,
                                             onClick = {
                                                 menu = false
                                                 closeSelection()
@@ -871,7 +957,9 @@ fun ObservatoryMediaScreen(
                         item = item,
                         thumbnailCache = thumbnailCache,
                         thumbnailSemaphore = thumbnailSemaphore,
-                        loadThumbnail = { actions.media.loadThumbnail(item, MEDIA_GRID_THUMBNAIL_PX) },
+                        thumbnailRefresh = media.thumbnailRefresh,
+                        thumbnailRevision = { actions.media.thumbnailRevision(it) },
+                        loadThumbnail = { actions.media.loadThumbnail(it, MEDIA_GRID_THUMBNAIL_PX) },
                         canControl = state.canControl,
                         canWrite = canWrite,
                         canTrash = canTrash,
@@ -880,18 +968,18 @@ fun ObservatoryMediaScreen(
                         canEdit = state.canControl && media.canEdit &&
                             mediaItemIsFile(item) &&
                             mediaKindSupportsClientEdit(item.kind),
-                        canPostStack = state.canControl && media.canPostStack &&
+                        canPostStack = state.canControl && media.canPostStack && !mediaItemIsSequenceGroup(item) &&
                             media.postStackKinds?.contains(item.kind.uppercase()) != false,
                         canPlateSolve = state.canControl && media.canPlateSolve &&
                             mediaItemSupportsPlateSolve(item),
-                        canReviewFrames = extras.canReviewFramesFor(item),
+                        canReviewFrames = !mediaItemIsSequenceGroup(item) && extras.canReviewFramesFor(item),
                         canSolarReconstruct = extras.canSolarReconstruct &&
                             item.kind.equals("SER", ignoreCase = true),
-                        selectionMode = selecting,
+                        selectionMode = selecting && selectable(item),
                         checked = item.id in selectedSet,
-                        selectable = extras.canSelectMultiple && !extras.busy && !extras.batchBusy,
-                        busy = extras.busy || extras.batchBusy,
-                        onOpen = { actions.media.openItem(item) },
+                        selectable = selectable(item) && !extras.busy && !extras.batchBusy,
+                        busy = extras.busy || extras.batchBusy || (selecting && !selectable(item)),
+                        onOpen = { openItem(item) },
                         onToggleSelect = {
                             selectedIds = if (item.id in selectedSet) {
                                 selectedIds - item.id
@@ -930,7 +1018,7 @@ fun ObservatoryMediaScreen(
                                 actions.media.plateSolve(item)
                             }
                         },
-                        onMoveTrash = { trashTarget = item },
+                        onMoveTrash = { if (!mediaItemIsSequenceGroup(item)) trashTarget = item },
                         modifier = tileModifier
                     )
                 }
@@ -960,18 +1048,18 @@ fun ObservatoryMediaScreen(
                                 canEdit = state.canControl && media.canEdit &&
                                     mediaItemIsFile(item) &&
                                     mediaKindSupportsClientEdit(item.kind),
-                                canPostStack = state.canControl && media.canPostStack &&
+                                canPostStack = state.canControl && media.canPostStack && !mediaItemIsSequenceGroup(item) &&
                                     media.postStackKinds?.contains(item.kind.uppercase()) != false,
                                 canPlateSolve = state.canControl && media.canPlateSolve &&
                                     mediaItemSupportsPlateSolve(item),
-                                canReviewFrames = extras.canReviewFramesFor(item),
+                                canReviewFrames = !mediaItemIsSequenceGroup(item) && extras.canReviewFramesFor(item),
                                 canSolarReconstruct = extras.canSolarReconstruct &&
                                     item.kind.equals("SER", ignoreCase = true),
-                                selectionMode = selecting,
+                                selectionMode = selecting && selectable(item),
                                 checked = item.id in selectedSet,
-                                selectable = extras.canSelectMultiple && !extras.busy && !extras.batchBusy,
-                                busy = extras.busy || extras.batchBusy,
-                                onOpen = { actions.media.openItem(item) },
+                                selectable = selectable(item) && !extras.busy && !extras.batchBusy,
+                                busy = extras.busy || extras.batchBusy || (selecting && !selectable(item)),
+                                onOpen = { openItem(item) },
                                 onToggleSelect = {
                                     selectedIds = if (item.id in selectedSet) {
                                         selectedIds - item.id
@@ -1010,7 +1098,7 @@ fun ObservatoryMediaScreen(
                                         actions.media.plateSolve(item)
                                     }
                                 },
-                                onMoveTrash = { trashTarget = item }
+                                onMoveTrash = { if (!mediaItemIsSequenceGroup(item)) trashTarget = item }
                             )
                         }
                     }
@@ -1094,7 +1182,9 @@ private fun MediaGridTile(
     item: ObservatoryMediaItem,
     thumbnailCache: MediaThumbnailCache<ImageBitmap>,
     thumbnailSemaphore: Semaphore,
-    loadThumbnail: suspend () -> ImageBitmap?,
+    thumbnailRefresh: Long,
+    thumbnailRevision: suspend (ObservatoryMediaItem) -> String?,
+    loadThumbnail: suspend (ObservatoryMediaItem) -> ImageBitmap?,
     canControl: Boolean,
     canWrite: Boolean,
     canTrash: Boolean,
@@ -1125,18 +1215,22 @@ private fun MediaGridTile(
 ) {
     var menu by remember { mutableStateOf(false) }
     val cacheKey = mediaThumbnailCacheKey(item, MEDIA_GRID_THUMBNAIL_PX)
-    var thumbnail by remember(cacheKey) { mutableStateOf(thumbnailCache.get(cacheKey)) }
+    var thumbnail by remember(thumbnailCache, cacheKey, thumbnailRefresh) { mutableStateOf<ImageBitmap?>(null) }
     val selectLabel = stringResource(Res.string.media_batch_select)
     val isFileEntry = mediaItemIsFile(item)
     val canRename = canControl && canWrite && isFileEntry
     val shape = RoundedCornerShape(6.dp)
 
-    LaunchedEffect(cacheKey) {
-        if (thumbnail != null) return@LaunchedEffect
-        val loaded = thumbnailSemaphore.withPermit {
-            thumbnailCache.get(cacheKey) ?: loadThumbnail()?.also { bitmap ->
-                thumbnailCache.put(cacheKey, bitmap)
+    LaunchedEffect(thumbnailCache, cacheKey, thumbnailRefresh) {
+        val loaded = try {
+            thumbnailSemaphore.withPermit {
+                thumbnailCache.getOrLoad(item, thumbnailRevision, loadThumbnail)
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // A changed or revoked cover leaves the type icon in place.
+            null
         }
         if (loaded != null) {
             thumbnail = loaded
@@ -1187,7 +1281,8 @@ private fun MediaGridTile(
             modifier = Modifier.align(Alignment.TopStart).padding(4.dp)
         ) {
             Text(
-                text = item.kind.uppercase().ifBlank { "FILE" },
+                text = if (mediaItemIsSequenceGroup(item)) stringResource(Res.string.media_sequence_frames, item.sequenceCount)
+                    else item.kind.uppercase().ifBlank { "FILE" },
                 style = MaterialTheme.typography.labelSmall,
                 color = Color.White,
                 maxLines = 1,
@@ -1202,7 +1297,7 @@ private fun MediaGridTile(
                 enabled = !busy,
                 modifier = Modifier.align(Alignment.TopEnd).padding(2.dp)
             )
-        } else {
+        } else if (!mediaItemIsSequenceGroup(item)) {
             Box(modifier = Modifier.align(Alignment.TopEnd)) {
                 IconButton(
                     onClick = { menu = true },
@@ -1292,12 +1387,20 @@ private fun MediaItemActionMenu(
     onPlateSolve: () -> Unit,
     onMoveTrash: () -> Unit
 ) {
-    DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
+    WorkspaceMenu(expanded = expanded, onDismissRequest = onDismiss) {
         DropdownMenuItem(
             text = { Text(stringResource(Res.string.observatory_media_open)) },
             onClick = { onDismiss(); onOpen() },
             modifier = Modifier.testTag("media-open-${item.name}")
         )
+        val review = LocalStarWorkspace.current
+        if (review?.canReview == true && mediaReviewable(item, allowRecording = true)) {
+            DropdownMenuItem(
+                text = { Text(stringResource(Res.string.star_review_title)) },
+                onClick = { onDismiss(); review.review(items = listOf(item)) },
+                modifier = Modifier.testTag("media-star-review-${item.name}")
+            )
+        }
         if (canDownload && isFileEntry) {
             DropdownMenuItem(
                 text = { Text(stringResource(Res.string.observatory_media_download)) },
@@ -1449,12 +1552,13 @@ private fun MediaRow(
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                "${item.kind.uppercase().ifBlank { "FILE" }} · ${formatMediaSize(item.sizeBytes)}",
+                if (mediaItemIsSequenceGroup(item)) stringResource(Res.string.media_sequence_read_only, item.sequenceCount)
+                else "${item.kind.uppercase().ifBlank { "FILE" }} · ${formatMediaSize(item.sizeBytes)}",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
-        if (!selectionMode) {
+        if (!selectionMode && !mediaItemIsSequenceGroup(item)) {
             Box {
                 IconButton(
                     onClick = { menu = true },
@@ -1560,6 +1664,7 @@ private fun mediaCategoryLabel(category: ObservatoryMediaCategory): String = str
 private fun mediaKindIcon(kind: String) = when (kind.uppercase()) {
     "JPG", "JPEG", "PNG", "FIT", "FITS" -> Icons.Default.Image
     "MP4", "SER", "PSER" -> Icons.Default.Movie
+    "SEQUENCE" -> Icons.Default.PhotoLibrary
     else -> Icons.Default.Description
 }
 

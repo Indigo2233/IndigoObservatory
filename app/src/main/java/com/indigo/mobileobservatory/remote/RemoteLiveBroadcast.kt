@@ -643,13 +643,14 @@ internal fun publishRemoteFrameIfNewer(
     slot: AtomicReference<EncodedRemoteFrame?>,
     sequence: Long,
     capturedAtMs: Long,
-    bytes: ByteArray
+    bytes: ByteArray,
+    sourceEpoch: Long = 0L
 ): Boolean {
     if (bytes.isEmpty()) return false
     while (true) {
         val current = slot.get()
         if (current != null && sequence <= current.sequence) return false
-        if (slot.compareAndSet(current, EncodedRemoteFrame(sequence, capturedAtMs, bytes))) return true
+        if (slot.compareAndSet(current, EncodedRemoteFrame(sequence, capturedAtMs, bytes, sourceEpoch))) return true
     }
 }
 

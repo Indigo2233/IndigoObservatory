@@ -1,0 +1,22 @@
+<resources>
+    <string name="seq_history_open">查看拍摄历史，共 %1$d 张</string>
+    <string name="seq_history_title">拍摄历史</string>
+    <string name="seq_history_interrupted">中断记录 · 只读</string>
+    <string name="seq_history_frame">第 %1$d 张</string>
+    <string name="seq_history_chart">HFR · 第 %1$d–%2$d 张</string>
+    <string name="seq_history_filter_none">无滤镜</string>
+    <string name="seq_history_valid_stars">%1$d 颗有效星</string>
+    <string name="seq_history_legacy">旧版单星</string>
+    <string name="seq_history_unmeasured">未测</string>
+    <string name="seq_history_pending">待测</string>
+    <string name="seq_history_few">星少</string>
+    <string name="seq_history_unsupported">不可测</string>
+    <string name="seq_history_timeout">测量超时</string>
+    <string name="seq_history_cancelled">测量已取消</string>
+    <string name="seq_history_failed">测量失败</string>
+    <string name="seq_history_simulated">模拟值</string>
+    <string name="seq_history_missed">未赶上调焦判定</string>
+    <string name="seq_history_missing">原片不可用</string>
+    <string name="seq_history_preview_failed">原片读取失败</string>
+    <string name="seq_history_load_failed">拍摄历史加载失败</string>
+</resources>

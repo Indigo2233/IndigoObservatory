@@ -56,13 +56,13 @@ class MediaEditRecipeStore(private val directory: File) {
         return File(directory, digest.joinToString("") { "%02x".format(it.toInt() and 255) } + ".json")
     }
     /** Keep a saved recipe attached when the source file is renamed. */
-    fun rename(source: File, destination: File) {
+    internal fun rename(source: File, destination: File, revision: String) {
         val previous = file(source)
         val target = file(destination)
         if (!previous.isFile || target.exists()) return
         val json = runCatching { JSONObject(previous.readText(Charsets.UTF_8)) }.getOrNull() ?: return
         val fingerprint = json.optString("sourceFingerprint")
-        if (!fingerprint.startsWith(source.absolutePath)) return
+        if (fingerprint != "${source.absolutePath}:$revision") return
         val temporary = File(directory, ".${target.name}.partial")
         try {
             // Use the renamed file's current attributes: a FITS metadata rewrite changes
@@ -80,10 +80,11 @@ class MediaEditRecipeStore(private val directory: File) {
     }
 
     /** Recompute a saved recipe's fingerprint after its source content changed in place. */
-    fun refresh(source: File) {
+    internal fun refresh(source: File, previousFingerprint: String) {
         val target = file(source)
         if (!target.isFile) return
         val json = runCatching { JSONObject(target.readText(Charsets.UTF_8)) }.getOrNull() ?: return
+        if (json.optString("sourceFingerprint") != previousFingerprint) return
         val current = MediaImageEditing.fingerprint(source)
         if (json.optString("sourceFingerprint") == current) return
         json.put("sourceFingerprint", current)

@@ -124,19 +124,24 @@ internal object MediaThumbnailLoader {
     suspend fun loadSquareThumbnail(
         context: Context,
         file: File,
-        sizePx: Int = 256
+        sizePx: Int = 256,
+        expectedRevision: String? = null
     ): ImageBitmap? {
-        if (!file.isFile || sizePx !in 64..1024) return null
+        if (sizePx !in 64..1024) return null
         return withContext(Dispatchers.IO) {
             val ctx = currentCoroutineContext()
             ctx.ensureActive()
+            val revision = file.mediaRevision() ?: return@withContext null
+            if (expectedRevision != null && expectedRevision != revision) return@withContext null
             val cacheDir = File(context.cacheDir, "media_thumbs_$sizePx")
-            val cacheFile = File(cacheDir, "${diskCacheKey(file, sizePx)}.jpg")
+            val cacheFile = File(cacheDir, "${diskCacheKey(file, revision, sizePx)}.jpg")
             if (cacheFile.isFile) {
                 val cached = BitmapFactory.decodeFile(cacheFile.absolutePath)
                 if (cached != null) {
                     if (cached.width == sizePx && cached.height == sizePx) {
-                        return@withContext cached.asImageBitmap()
+                        if (file.mediaRevision() == revision) return@withContext cached.asImageBitmap()
+                        cached.recycle()
+                        return@withContext null
                     }
                     cached.recycle()
                 }
@@ -158,6 +163,10 @@ internal object MediaThumbnailLoader {
             }
             if (square !== raw) raw.recycle()
 
+            if (file.mediaRevision() != revision) {
+                square.recycle()
+                return@withContext null
+            }
             writeDiskCache(cacheDir, cacheFile, square)
             square.asImageBitmap()
         }
@@ -199,8 +208,8 @@ internal object MediaThumbnailLoader {
         }
     }
 
-    private fun diskCacheKey(file: File, sizePx: Int): String {
-        val raw = "${file.absolutePath}|${file.lastModified()}|${file.length()}|$sizePx"
+    private fun diskCacheKey(file: File, revision: String, sizePx: Int): String {
+        val raw = "${file.absolutePath}|$revision|$sizePx"
         val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
         val sb = StringBuilder(32)
         for (i in 0 until 16) {

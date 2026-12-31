@@ -12,6 +12,7 @@ import com.indigo.mobileobservatory.camera.PixelFormat
 import com.indigo.mobileobservatory.media.ExternalMediaImporter
 import com.indigo.mobileobservatory.media.ExternalMediaImportException
 import com.indigo.mobileobservatory.media.ExternalMediaImportError
+import com.indigo.mobileobservatory.media.mediaRevision
 import com.indigo.mobileobservatory.recording.SERReader
 import com.indigo.mobileobservatory.recording.SerEndianConvention
 import kotlinx.coroutines.*
@@ -159,6 +160,7 @@ class StackingCoordinator(
     private var analysisBin = 1
     private var sourceFile: File? = null
     private var looseFitsFiles: List<File>? = null
+    private var approvedFitsDraft: FitsDraftManifest? = null
     @Volatile private var editedSourceNeedsReload = false
     var endianConvention: SerEndianConvention = SerEndianConvention.COMPATIBILITY
         private set
@@ -247,7 +249,7 @@ class StackingCoordinator(
             _task.value.source?.fitsFiles.orEmpty().forEach { file ->
                 cancel()
                 val header = FitsHeaderParser.read(file)
-                FitsCalibrationInput.validateLight(header, FitsSensorReader.Layout(header).geometry, selected)
+                FitsCalibrationInput.validateLight(header, FitsSensorReader.Layout(header), selected)
             }
         })
 
@@ -292,7 +294,7 @@ class StackingCoordinator(
 
     internal fun shouldConfirmReplacement(file: File? = null): Boolean = synchronized(stateLock) {
         (file == null || needsNewSource(file) || editedSourceNeedsReload) &&
-            (_task.value.histogram.isNotEmpty() || planetaryProduct != null)
+            (approvedFitsDraft != null || _task.value.histogram.isNotEmpty() || planetaryProduct != null)
     }
 
     fun open(mode: StackMode, file: File? = null) {
@@ -592,6 +594,65 @@ class StackingCoordinator(
         if (file != null) reloadSource(file)
     }
 
+    private data class DraftPreview(val info: StackSourceInfo, val bitmap: Bitmap)
+
+    private val fitsDrafts = FitsDraftHandoff(
+        stateLock, ::draftWorkspace, calibration::snapshot, isSourceBusy,
+        stage = { manifest, algorithm, selection, check ->
+            val files = manifest.files
+            val first = files.first()
+            val info = FitsSequenceStackSource(first, files, sourceIdentity(first, files, check), algorithm,
+                null, 1, StackTarget.DEEP_SKY, selection, check).use { it.info }
+            DraftPreview(info, previewFitsFrame(first, check))
+        },
+        install = ::installDraftLocked,
+        discard = { it.bitmap.recycle() }
+    )
+
+    internal suspend fun prepareFitsDraft(members: List<FitsDraftMember>, isCurrent: () -> Boolean) =
+        fitsDrafts.prepare(members, isCurrent)
+
+    internal suspend fun confirmFitsDraft(token: String, members: List<FitsDraftMember>,
+        replaceConfirmed: Boolean, commit: FitsDraftCommit, isCurrent: () -> Boolean) =
+        fitsDrafts.confirm(token, members, replaceConfirmed, commit, isCurrent)
+
+    internal fun cancelFitsDraft(token: String): Boolean = fitsDrafts.cancel(token)
+
+    private fun draftWorkspace(): FitsDraftWorkspace? {
+        val settings = calibration.state.value
+        if (closed || !foreground || taskRunning || _task.value.busy || renderJob != null ||
+            pendingRenderMode != null || settings.busy || !settings.initialized ||
+            live.state.value.phase != LiveStackPhase.EMPTY) return null
+        return FitsDraftWorkspace(taskSerial, sourceFile != null || _task.value.source != null ||
+            analysis != null || planetaryProduct != null, _offlineTarget.value, _demosaicAlgorithm.value,
+            settings.selectedIds.toMap())
+    }
+
+    /** The handoff already staged the immutable selection and bounded preview. Do not use
+     * runTask (supersedes work) or setTarget (would reload the previous source) here. */
+    private fun installDraftLocked(manifest: FitsDraftManifest, preview: DraftPreview) {
+        taskSerial++
+        if (activeMode == StackMode.PLANETARY) rememberRecipeLocked(_processing.value)
+        analysis?.close(); analysis = null; analysisCalibration = null; analysisDemosaic = null
+        analysisIdentity = ""
+        planetaryProduct = null
+        backgroundModelCache.clear()
+        if (pendingAutoStretchMode == StackMode.PLANETARY) pendingAutoStretchMode = null
+        approvedFitsDraft = manifest
+        looseFitsFiles = manifest.files
+        sourceFile = manifest.files.first()
+        editedSourceNeedsReload = false
+        _offlineTarget.value = StackTarget.DEEP_SKY
+        planetaryPreview = preview.bitmap
+        _sourcePreview.value = preview.bitmap
+        if (activeMode == StackMode.PLANETARY) {
+            restoreRecipeLocked(StackMode.PLANETARY)
+            _preview.value = preview.bitmap
+        }
+        _task.value = StackingTaskState(phase = StackTaskPhase.READY, source = preview.info)
+        calibration.updateLock()
+    }
+
     fun loadFile(file: File) = runTask(StackTaskPhase.READING) { prepareSource(file, null) }
 
     fun loadFitsFiles(files: List<File>) {
@@ -605,19 +666,24 @@ class StackingCoordinator(
 
     private fun reloadSource(file: File) {
         val selected = looseFitsFiles
-        runTask(StackTaskPhase.READING) { prepareSource(file, selected) }
+        val approved = approvedFitsDraft
+        runTask(StackTaskPhase.READING) { prepareSource(file, selected, approved) }
     }
 
-    private suspend fun CoroutineScope.prepareSource(file: File, selected: List<File>?) {
+    private suspend fun CoroutineScope.prepareSource(file: File, selected: List<File>?,
+        approved: FitsDraftManifest? = null) {
         ensureOfflineAvailable()
         check(!isSourceBusy(file) && selected.orEmpty().none(isSourceBusy)) { "recording_active" }
         // Re-decoding the same source must not reset the user's ROI fields in the UI.
         val oldTask = _task.value
-        val retainedSource = oldTask.source?.takeIf { it.identity == sourceIdentity(file, fitsMembers(file, selected)) }
+        val retainedSource = oldTask.source?.takeIf {
+            it.file == file && it.identity == sourceIdentity(file, fitsMembers(file, selected)) { ensureActive() }
+        }
         analysis?.close(); analysis = null; analysisCalibration = null; analysisDemosaic = null
         planetaryProduct = null
         sourceFile = null
         looseFitsFiles = selected
+        approvedFitsDraft = approved
         editedSourceNeedsReload = false
         synchronized(stateLock) {
             planetaryPreview = null; _sourcePreview.value = null
@@ -638,6 +704,7 @@ class StackingCoordinator(
                     ?: error(source.reader.lastError ?: "read_failed")
             } else previewFitsFrame(info.fitsFiles.first()) { ensureActive() }
             ensureActive()
+            (source as? FitsSequenceStackSource)?.verifyDraft()
             publishPlanetaryPreview(bitmap, sourceImage = true)
             sourceFile = file
             _task.value = StackingTaskState(phase = StackTaskPhase.READY, source = info)
@@ -741,6 +808,7 @@ class StackingCoordinator(
             planetaryProduct = null
             sourceFile = null
             looseFitsFiles = null
+            approvedFitsDraft = null
             synchronized(stateLock) {
                 planetaryPreview = null; _sourcePreview.value = null
                 if (activeMode == StackMode.PLANETARY) _preview.value = null
@@ -776,6 +844,7 @@ class StackingCoordinator(
                 memoryBudgetBytes = memoryBudgetBytes - source.processingOverheadBytes)
             val result = engine.analyze(source, options, cache, control())
             try {
+                (source as? FitsSequenceStackSource)?.verifyDraft()
                 synchronized(stateLock) {
                     ensureActive()
                     check(_offlineTarget.value == StackTarget.PLANETARY) { "stack_target_changed" }
@@ -825,7 +894,8 @@ class StackingCoordinator(
                 systemMemoryBudgetBytes = engineSystemBudgetBytes
             )
             ensureActive()
-            check(sourceIdentity(file, fitsMembers(file, looseFitsFiles)) == source.info.identity) { "source_changed" }
+            (source as? FitsSequenceStackSource)?.verifyDraft()
+            check(sourceIdentity(file, fitsMembers(file, looseFitsFiles)) { ensureActive() } == source.info.identity) { "source_changed" }
             val stats = result.stats.copy(
                 estimatedPeakBytes = maxOf(source.plan.workingBytes, result.stats.estimatedPeakBytes)
             )
@@ -911,7 +981,8 @@ class StackingCoordinator(
                 }, decoderWorkingBytes = source.processingOverheadBytes - source.calibration.heapBytes,
                 retainedCalibrationBytes = source.calibration.heapBytes)
             ensureActive()
-            check(sourceIdentity(file, fitsMembers(file, looseFitsFiles)) == source.info.identity) { "source_changed" }
+            (source as? FitsSequenceStackSource)?.verifyDraft()
+            check(sourceIdentity(file, fitsMembers(file, looseFitsFiles)) { ensureActive() } == source.info.identity) { "source_changed" }
             val stats = result.stats
             val memory = source.plan.deepSkyMemory()
             val meta = linkedMapOf(
@@ -983,7 +1054,7 @@ class StackingCoordinator(
         analysis?.close(); analysis = null
         analysisCalibration = null
         analysisDemosaic = null
-        planetaryProduct = null; sourceFile = null; looseFitsFiles = null
+        planetaryProduct = null; sourceFile = null; looseFitsFiles = null; approvedFitsDraft = null
         synchronized(stateLock) {
             planetaryPreview = null; _sourcePreview.value = null
             if (activeMode == StackMode.PLANETARY) _preview.value = null
@@ -1067,6 +1138,7 @@ class StackingCoordinator(
     }
 
     fun cancel(reason: String = "cancelled") = synchronized(stateLock) {
+        fitsDrafts.invalidate()
         taskJob?.cancel(CancellationException(reason))
         cancelRenderingLocked()
     }
@@ -1291,21 +1363,30 @@ class StackingCoordinator(
         else -> null
     }
 
-    private fun sourceIdentity(file: File, frames: List<File>?): String {
+    private fun sourceIdentity(file: File, frames: List<File>?, checkCancelled: () -> Unit): String {
         if (frames == null) return identity(file)
         val digest = MessageDigest.getInstance("SHA-256")
+        var rootRevision = ""
         frames.forEach { member ->
-            digest.update("${member.canonicalPath}\u0000${member.length()}\u0000${member.lastModified()}\u0000".toByteArray())
+            checkCancelled()
+            val revision = checkNotNull(member.mediaRevision()) { "source_changed" }
+            if (member == file) rootRevision = "|$revision"
+            digest.update("${member.canonicalPath}\u0000$revision\u0000".toByteArray())
         }
-        return "${file.canonicalPath}|${file.length()}|${file.lastModified()}|fits:" +
+        return "${file.canonicalPath}|${file.length()}|${file.lastModified()}$rootRevision|fits:" +
             digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }
     }
 
     private suspend fun CoroutineScope.source(file: File, region: PixelRoi? = null, softwareBin: Int = 1): OfflineStackSource {
+        approvedFitsDraft?.let { approved ->
+            check(file == approved.files.first() && looseFitsFiles == approved.files) { "source_changed" }
+            return approved.openSource(sourceIdentity(file, approved.files) { ensureActive() }, _demosaicAlgorithm.value,
+                region, softwareBin, _offlineTarget.value, calibration.snapshot(), isSourceBusy) { ensureActive() }
+        }
         val frames = fitsMembers(file, looseFitsFiles) ?: return serSource(file, region, softwareBin)
         check(frames.isNotEmpty()) { "stack_fits_empty" }
         check(frames.none(isSourceBusy)) { "recording_active" }
-        return FitsSequenceStackSource(file, frames, sourceIdentity(file, frames), _demosaicAlgorithm.value,
+        return FitsSequenceStackSource(file, frames, sourceIdentity(file, frames) { ensureActive() }, _demosaicAlgorithm.value,
             region, softwareBin, _offlineTarget.value, calibration.snapshot()) { ensureActive() }
     }
 
@@ -1413,6 +1494,7 @@ class StackingCoordinator(
             if (closed) return
             closed = true
             foreground = false
+            fitsDrafts.invalidate()
             cancelRenderingLocked()
             taskJob?.cancel()
             backgroundModelCache.clear()
@@ -1443,7 +1525,8 @@ class StackingCoordinator(
                     digest.update(block, 0, read); remaining -= read
                 }
             }
-            return "${file.canonicalPath}|${file.length()}|${file.lastModified()}|prefix-sha256:${digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }}"
+            val revision = checkNotNull(file.mediaRevision()) { "source_changed" }
+            return "${file.canonicalPath}|${file.length()}|${file.lastModified()}|$revision|prefix-sha256:${digest.digest().joinToString("") { "%02x".format(it.toInt() and 255) }}"
         }
     }
 }

@@ -3,6 +3,7 @@ package com.indigo.mobileobservatory.ui.screens
 import androidx.compose.ui.graphics.ImageBitmap
 import com.indigo.mobileobservatory.media.MediaImageEditSettings
 import com.indigo.mobileobservatory.media.MediaImageExportFormat
+import com.indigo.mobileobservatory.quality.InspectionSource
 import com.indigo.mobileobservatory.ui.model.ObservatoryMediaItem
 import com.indigo.mobileobservatory.ui.model.ObservatoryMediaTransferUi
 
@@ -84,7 +85,9 @@ data class ObservatoryMediaDetailUi(
     val canDelete: Boolean = false,
     val canOpenFullscreen: Boolean = false,
     val waitingForMediaLease: Boolean = false,
-    val deleting: Boolean = false
+    val deleting: Boolean = false,
+    val inspectionOriginal: InspectionSource.Saved? = null,
+    val detachedEditor: Boolean = false
 )
 
 interface ObservatoryMediaDetailActions {

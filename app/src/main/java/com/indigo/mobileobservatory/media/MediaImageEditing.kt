@@ -192,8 +192,8 @@ object MediaImageEditing {
     internal fun checkMemory(bytes: Long) = MediaImageMemory.check(nativeBytes = bytes)
     internal fun checkCancelled(cancelled: () -> Boolean) { if (cancelled()) throw CancellationException("Image edit cancelled") }
     fun fingerprint(file: File): String {
-        require(file.isFile && file.length() > 0) { "source_changed" }
-        return "${file.absolutePath}:${file.length()}:${file.lastModified()}"
+        val revision = requireNotNull(file.mediaRevision()) { "source_changed" }
+        return "${file.absolutePath}:$revision"
     }
     private fun nextOutputFile(source: File, directory: File, extension: String): File {
         val stem = source.nameWithoutExtension.map { if (it.isLetterOrDigit() || it in "-_") it else '_' }

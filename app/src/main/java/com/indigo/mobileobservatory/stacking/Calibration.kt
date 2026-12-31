@@ -1,6 +1,7 @@
 package com.indigo.mobileobservatory.stacking
 
 import com.indigo.mobileobservatory.camera.PixelFormat
+import com.indigo.mobileobservatory.util.FitsReadoutCrop
 import org.json.JSONObject
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -50,7 +51,7 @@ data class CalibrationCapture(
     val offset: Double? = null, val roiX: Int? = null, val roiY: Int? = null,
     val hardwareBin: Int? = null, val filter: String? = null, val readout: String? = null,
     val temperatureC: Double? = null, val hardwareBinY: Int? = null, val iso: Int? = null,
-    val rowOrder: String? = null
+    val rowOrder: String? = null, val fitsCrop: FitsReadoutCrop? = null
 ) {
     init {
         require(exposureUs == null || exposureUs.isFinite() && exposureUs > 0) { "calibration_exposure" }
@@ -58,6 +59,7 @@ data class CalibrationCapture(
         require(roiX == null || roiX >= 0); require(roiY == null || roiY >= 0)
         require(hardwareBin == null || hardwareBin >= 1)
         require(hardwareBinY == null || hardwareBinY >= 1)
+        require(fitsCrop?.valid != false) { "calibration_geometry_mismatch" }
     }
     companion object {
         fun from(key: StackSessionKey, temperatureC: Double? = null) = CalibrationCapture(key.camera, key.exposureUs, key.gain.toDouble(),
@@ -172,6 +174,9 @@ internal fun captureIssues(type: CalibrationType, master: CalibrationCapture, li
     compare("gain", master.gain, light.gain)
     compare("offset", master.offset, light.offset, false)
     compare("roiX", master.roiX, light.roiX); compare("roiY", master.roiY, light.roiY)
+    // An explicit moving window or readout crop requires a matching, fixed pixel
+    // footprint. A legacy master cannot establish that, even if its dimensions fit.
+    if (master.fitsCrop != light.fitsCrop) mismatch += "ROI"
     compare("hardwareBin", master.hardwareBin, light.hardwareBin)
     if (master.hardwareBinY != null || light.hardwareBinY != null)
         compare("hardwareBinY", master.hardwareBinY ?: master.hardwareBin, light.hardwareBinY ?: light.hardwareBin)

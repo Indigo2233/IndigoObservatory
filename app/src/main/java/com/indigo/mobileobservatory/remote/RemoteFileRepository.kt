@@ -1,6 +1,12 @@
 package com.indigo.mobileobservatory.remote
 
 import com.indigo.mobileobservatory.media.MediaTrash
+import com.indigo.mobileobservatory.media.mediaRevision
+import com.indigo.mobileobservatory.sequence.CompletedSequenceIndex
+import com.indigo.mobileobservatory.sequence.SequenceFeature
+import com.indigo.mobileobservatory.sequence.SequenceRuntime
+import com.indigo.mobileobservatory.ui.screens.MEDIA_SEQUENCE_GROUP_SCOPE
+import java.nio.file.Files
 import java.io.File
 import java.io.InputStream
 import java.security.MessageDigest
@@ -14,6 +20,7 @@ import org.json.JSONObject
 internal class RemoteFileRepository(
     private val capturesDir: File?,
     private val recordingsDir: File?,
+    sequenceRuntime: (() -> SequenceRuntime?)? = null,
     private val excludedFiles: () -> List<File> = { emptyList() }
 ) {
     data class Entry(
@@ -24,7 +31,9 @@ internal class RemoteFileRepository(
         val scope: String,
         val kind: String,
         val size: Long,
-        val modifiedMs: Long
+        val modifiedMs: Long,
+        val archive: CompletedSequenceIndex.Group? = null,
+        val contentRevision: String? = null
     )
 
     data class Page(
@@ -51,6 +60,8 @@ internal class RemoteFileRepository(
         val limit: Int
     )
 
+    val completedSequences = CompletedSequenceIndex(capturesDir, sequenceRuntime, excludedFiles)
+    private val sequenceRoot by lazy { capturesDir?.canonicalFile?.resolve("Sequences") }
     private val lock = Any()
     private var cachedAtMs = 0L
     private var cached = emptyList<Entry>()
@@ -66,15 +77,26 @@ internal class RemoteFileRepository(
         query: String?,
         nowMs: Long = System.currentTimeMillis()
     ): Page {
-        val entries = snapshot(nowMs)
-        val excluded = excludedPaths()
         val normalizedScope = scope?.trim()?.lowercase().orEmpty()
+        // The regular file snapshot must never contain a group or its members.
+        // Add virtual entries only to this browser page, after active exclusions.
+        val groups = if (SequenceFeature.ENABLED && normalizedScope in GROUP_SCOPES) {
+            completedSequences.list().asSequence().map { group ->
+                Entry(
+                    id = group.id, file = File(group.id), name = group.name, relativePath = group.name,
+                    scope = MEDIA_SEQUENCE_GROUP_SCOPE, kind = "SEQUENCE", size = 0,
+                    modifiedMs = group.modifiedMs, archive = group
+                )
+            }
+        } else emptySequence()
+        val entries = snapshot(nowMs).asSequence() + groups
+        val excluded = excludedPaths()
         val needle = query?.trim()?.lowercase().orEmpty()
-        val filtered = entries.asSequence().filter { entry ->
-            val excludedOk = !isExcluded(entry.file, excluded)
+        val filtered = entries.filter { entry ->
+            val excludedOk = entry.archive != null || !isExcluded(entry.file, excluded)
             val scopeOk = when (normalizedScope) {
                 "", "all" -> true
-                "captures", "photos", "images" -> entry.scope == "captures"
+                "captures", "photos", "images" -> entry.scope == "captures" || entry.archive != null
                 "recordings", "videos" -> entry.scope == "recordings"
                 "stack" -> entry.name.startsWith("stack-", ignoreCase = true)
                 else -> false
@@ -88,7 +110,11 @@ internal class RemoteFileRepository(
         val safeOffset = offset.coerceAtLeast(0)
         val safeLimit = limit.coerceIn(1, 200)
         return Page(
-            files = filtered.drop(safeOffset).take(safeLimit),
+            // Do not trust the directory snapshot for content. Only sample this requested page.
+            files = filtered.drop(safeOffset).take(safeLimit).map { entry ->
+                if (entry.archive != null) entry
+                else entry.copy(contentRevision = entry.file.mediaRevision())
+            },
             total = filtered.size,
             offset = safeOffset,
             limit = safeLimit
@@ -96,17 +122,21 @@ internal class RemoteFileRepository(
     }
 
     fun find(id: String, nowMs: Long = System.currentTimeMillis()): Entry? {
-        if (id.isBlank()) return null
+        if (id.isBlank() || CompletedSequenceIndex.isGroupId(id)) return null
         transientEntry(id, nowMs)?.let { entry ->
-            if (entry.file.isFile) return entry
+            if (entry.file.isFile && !isSequenceMember(entry.file)) return entry
         }
         val excluded = excludedPaths()
         return snapshot(nowMs).firstOrNull {
-            it.id == id && it.file.isFile && !isExcluded(it.file, excluded)
+            it.id == id && it.file.isFile && !isExcluded(it.file, excluded) && !isSequenceMember(it.file)
         }
     }
 
     fun isExcluded(file: File): Boolean = isExcluded(file, excludedPaths())
+
+    private fun isSequenceMember(file: File): Boolean = runCatching {
+        sequenceRoot?.let { file.canonicalFile.startsWith(it) } == true
+    }.getOrDefault(true)
 
     fun listTrash(offset: Int, limit: Int, query: String?): TrashPage {
         val entries = trashSnapshot()
@@ -143,7 +173,8 @@ internal class RemoteFileRepository(
         } ?: return null
         val base = runCatching { root.canonicalFile }.getOrNull() ?: return null
         val canonical = runCatching { file.canonicalFile }.getOrNull() ?: return null
-        if (!canonical.isFile || !canonical.path.startsWith(base.path + File.separator)) return null
+        if (!canonical.isFile || !canonical.path.startsWith(base.path + File.separator) ||
+            isSequenceMember(canonical) || isExcluded(canonical)) return null
         val relative = canonical.relativeTo(base).invariantSeparatorsPath
         return Entry(
             id = stableId(scope, relative),
@@ -167,7 +198,7 @@ internal class RemoteFileRepository(
         nowMs: Long = System.currentTimeMillis()
     ): Entry? {
         val canonical = runCatching { file.canonicalFile }.getOrNull() ?: return null
-        if (!canonical.isFile) return null
+        if (!canonical.isFile || isSequenceMember(canonical)) return null
         val extension = canonical.extension.uppercase().ifBlank { "FITS" }
         val id = "t-" + java.util.UUID.randomUUID().toString().replace("-", "").take(24)
         val entry = Entry(
@@ -233,9 +264,11 @@ internal class RemoteFileRepository(
         if (root == null || !root.isDirectory) return
         val base = runCatching { root.canonicalFile }.getOrNull() ?: return
         base.walkTopDown()
-            .onEnter { dir -> dir.name != ".trash" && !dir.name.startsWith('.') }
+            .onEnter { dir ->
+                !dir.name.startsWith('.') && dir != sequenceRoot && !Files.isSymbolicLink(dir.toPath())
+            }
             .forEach { file ->
-                if (!file.isFile) return@forEach
+                if (!file.isFile || Files.isSymbolicLink(file.toPath())) return@forEach
                 if (file.name.startsWith('.') || file.name.contains(".partial", ignoreCase = true)) {
                     return@forEach
                 }
@@ -243,7 +276,7 @@ internal class RemoteFileRepository(
                 if (extension !in ALLOWED_EXTENSIONS) return@forEach
                 val canonical = runCatching { file.canonicalFile }.getOrNull() ?: return@forEach
                 val basePrefix = base.path + File.separator
-                if (!canonical.path.startsWith(basePrefix)) return@forEach
+                if (!canonical.path.startsWith(basePrefix) || sequenceRoot?.let { canonical.startsWith(it) } == true) return@forEach
                 val relative = canonical.relativeTo(base).invariantSeparatorsPath
                 out += Entry(
                     id = stableId(scope, relative),
@@ -282,6 +315,7 @@ internal class RemoteFileRepository(
     }
 
     companion object {
+        private val GROUP_SCOPES = setOf("", "all", "captures", "photos", "images")
         private const val CACHE_TTL_MS = 2_000L
         private const val TRANSIENT_TTL_MS = 10 * 60_000L
         private val ALLOWED_EXTENSIONS = setOf(
@@ -316,7 +350,11 @@ internal class RemoteFileRepository(
                     .put("scope", entry.scope)
                     .put("kind", entry.kind)
                     .put("size", entry.size)
-                    .put("modifiedMs", entry.modifiedMs))
+                    .put("modifiedMs", entry.modifiedMs)
+                    .putOpt("contentRevision", entry.contentRevision)
+                    .putOpt("archive", entry.archive?.let {
+                        JSONObject().put("run", it.id).put("count", it.count).put("revision", it.revision)
+                    }))
             }
             return JSONObject()
                 .put("ok", true)

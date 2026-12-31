@@ -100,17 +100,41 @@ class CaptureMountWorkspaceInstrumentedTest {
         compose.onNodeWithTag("capture-mount-pad-toggle").performClick()
     }
 
+    private fun searchForOrion(replace: Boolean = false) {
+        val search = compose.onNodeWithTag("target-picker-search").assertIsDisplayed()
+        val page = compose.onNodeWithTag("target-library-page")
+        val originalHeight = page.fetchSemanticsNode().boundsInRoot.height
+        val window = (search.fetchSemanticsNode().root as androidx.compose.ui.platform.ViewRootForTest).view
+        fun keyboardVisible() = compose.runOnIdle {
+            androidx.core.view.ViewCompat.getRootWindowInsets(window)
+                ?.isVisible(androidx.core.view.WindowInsetsCompat.Type.ime()) == true
+        }
+        search.performTouchInput { click() }
+        // Do not synthesize a Search press before the soft keyboard opens.
+        if (window.resources.configuration.keyboard == Configuration.KEYBOARD_NOKEYS) {
+            compose.waitUntil(5_000) { keyboardVisible() }
+        }
+        search.assertIsDisplayed().assertIsFocused()
+        if (replace) search.performTextReplacement("M42") else search.performTextInput("M42")
+        search.assertIsDisplayed().assertTextContains("M42").performImeAction()
+        search.assertIsNotFocused()
+        // A result can already exist in semantics while the IME still covers
+        // it. Wait for the real viewport before scrolling or tapping Guide.
+        compose.waitUntil(5_000) {
+            !keyboardVisible() && page.fetchSemanticsNode().boundsInRoot.height >= originalHeight - 1f
+        }
+    }
+
     @Test fun guideKeepsOrionWhenUsbIsPluggedSwitchedAndUnplugged() {
         app.getSharedPreferences("mobile_observatory", Context.MODE_PRIVATE).edit()
             .remove("pointing_camera_source").commit()
         compose.onNodeWithTag("capture-open-sky-guide").performScrollTo().performClick()
         compose.onNodeWithText(app.getString(R.string.push_to_pick_target)).performClick()
-        compose.onNode(hasSetTextAction()).performTextReplacement("M42")
-        compose.onNode(hasSetTextAction()).performImeAction()
+        searchForOrion(replace = true)
         val orion = hasText("M 42 ·", substring = true)
         val pick = hasText(app.getString(R.string.target_library_guide)) and hasAnyAncestor(orion)
         compose.waitUntil(15_000) { compose.onAllNodes(pick).fetchSemanticsNodes().isNotEmpty() }
-        compose.onNode(pick).performScrollTo().performClick()
+        compose.onNode(pick).performScrollTo().assertIsDisplayed().performTouchInput { click() }
         val title = compose.onNodeWithTag("push-task-target")
         title.assertTextContains("M 42", substring = true)
         compose.runOnIdle { vm.startVirtualObservation() }
@@ -200,8 +224,7 @@ class CaptureMountWorkspaceInstrumentedTest {
         solarChip.performClick()
         jupiterRow.assertContentDescriptionContains(app.getString(R.string.selected_target))
         deepSkyChip.performClick()
-        compose.onNode(hasSetTextAction()).performTextInput("M42")
-        compose.onNode(hasSetTextAction()).performImeAction()
+        searchForOrion()
         val orion = hasText("M 42 ·", substring = true)
         compose.waitUntil(15_000) { compose.onAllNodes(orion).fetchSemanticsNodes().isNotEmpty() }
         results.performScrollToNode(orion)
@@ -250,10 +273,10 @@ class CaptureMountWorkspaceInstrumentedTest {
         subject.assertTextContains("M 42 ·", substring = true)
         compose.onNodeWithContentDescription(app.getString(R.string.start_recording)).assertIsDisplayed()
         subject.performClick()
-        compose.onNode(hasSetTextAction()).performTextInput("M42")
-        compose.onNode(hasSetTextAction()).performImeAction()
+        searchForOrion()
         compose.waitUntil(15_000) { compose.onAllNodes(orion).fetchSemanticsNodes().isNotEmpty() }
-        compose.onNode(hasText(guide) and hasAnyAncestor(orion)).performScrollTo().performClick()
+        compose.onNode(hasText(guide) and hasAnyAncestor(orion)).performScrollTo().assertIsDisplayed()
+            .performTouchInput { click() }
         val phoneSource = hasText(app.getString(R.string.wfp_source_phone)) and hasClickAction()
         compose.waitUntil(5_000) {
             compose.onAllNodes(phoneSource or hasTestTag("push-task-target")).fetchSemanticsNodes().isNotEmpty()

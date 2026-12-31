@@ -23,7 +23,7 @@ class MediaRenameTest {
         val solveLog = com.indigo.mobileobservatory.astrometry.SolveFailureArchive.logFor(source).apply { writeText("log") }
         val sibling = File(root, "stack-linear.fits").apply { writeText("pixels") }
         MediaLineage.sidecar(sibling).writeText(JSONObject()
-            .put("sourceFingerprint", "${source.absolutePath}:${source.length()}:${source.lastModified()}")
+            .put("sourceFingerprint", MediaImageEditing.fingerprint(source))
             .put("source", source.name).toString())
         val indexed = listOf(MediaLibrary.describe(source)!!, MediaLibrary.describe(sibling)!!)
 
@@ -36,7 +36,7 @@ class MediaRenameTest {
         assertFalse(solveLog.exists())
         val metadata = JSONObject(MediaLineage.sidecar(sibling).readText())
         assertEquals("M42 H-alpha.ser", metadata.getString("source"))
-        assertEquals("${renamed.absolutePath}:${renamed.length()}:${renamed.lastModified()}",
+        assertEquals("${renamed.absolutePath}:${requireNotNull(renamed.mediaRevision())}",
             metadata.getString("sourceFingerprint"))
     }
 
@@ -103,8 +103,7 @@ class MediaRenameTest {
         val settings = MediaImageEditSettings(gamma = 1.4f)
         store.save(com.indigo.mobileobservatory.media.MediaImageEditing.prepare(linear), settings)
 
-        val renamed = MediaRename.rename(linear, "stack-renamed", listOf(MediaLibrary.describe(linear)!!))
-        store.rename(linear, renamed)
+        val renamed = MediaRename.rename(linear, "stack-renamed", listOf(MediaLibrary.describe(linear)!!), store)
 
         // FITS metadata rewriting changes length/mtime, so the recipe must be re-fingerprinted
         // from the renamed file instead of reusing the stale tail of the old fingerprint.
@@ -124,7 +123,7 @@ class MediaRenameTest {
 
         // Renaming the recording rewrites the sibling FITS metadata, which changes its
         // length/mtime; the recipe fingerprint must follow the rewritten content.
-        MediaRename.rename(recording, "M42 Light", indexed, onRewritten = { store.refresh(it) })
+        MediaRename.rename(recording, "M42 Light", indexed, store)
 
         assertEquals(settings, store.load(linear)!!.settings)
     }

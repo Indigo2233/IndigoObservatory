@@ -20,6 +20,7 @@ import com.indigo.mobileobservatory.mount.withPlanetTrackingMount
 import com.indigo.mobileobservatory.planet.PlanetFraming
 import com.indigo.mobileobservatory.planet.PlanetTracker
 import com.indigo.mobileobservatory.polar.*
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*
 import org.junit.Test
@@ -355,6 +356,63 @@ class VirtualObservatoryTest {
             val pa = wcs.centeredFootprint().positionAngleDeg
             val diff = kotlin.math.abs(Math.IEEEremainder(pa - rotDeg, 360.0))
             assertTrue("Expected PA=$rotDeg deg, got $pa deg (diff=$diff)", diff < 0.1)
+        }
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun queuedRelativeClicksAccumulateOnlyWhileTheirTargetIsValid() = runTest {
+        val model = model().apply { setFocuserPositionDirect(500) }
+        val focuser = VirtualFocuserController(model, StandardTestDispatcher(testScheduler))
+        try {
+            focuser.moveRelative(10)
+            focuser.moveRelative(10)
+            testScheduler.advanceUntilIdle()
+            assertEquals(520, model.focuserPosition())
+
+            var granted = true
+            focuser.moveRelative(100) { granted }
+            granted = false
+            focuser.moveRelative(-10)
+            testScheduler.advanceUntilIdle()
+            assertEquals(510, model.focuserPosition())
+
+            focuser.moveRelative(100)
+            focuser.halt()
+            focuser.moveRelative(-10)
+            testScheduler.advanceUntilIdle()
+            assertEquals(500, model.focuserPosition())
+        } finally {
+            focuser.destroy()
+        }
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun replacedFocuserJobCannotReportIdleOrMoveTheNewJob() = runTest {
+        val model = model().apply { setFocuserPositionDirect(0) }
+        val focuser = VirtualFocuserController(model, StandardTestDispatcher(testScheduler))
+        try {
+            focuser.moveTo(100)
+            testScheduler.runCurrent()
+            focuser.moveTo(500)
+            testScheduler.runCurrent() // run the old job's cancellation handler
+            assertTrue(focuser.isMoving.value)
+            testScheduler.advanceTimeBy(110)
+            assertTrue(focuser.isMoving.value)
+            assertTrue(focuser.currentPosition.value in 1..499)
+            testScheduler.advanceUntilIdle()
+            assertFalse(focuser.isMoving.value)
+            assertEquals(500, model.focuserPosition())
+            focuser.setZero { false }
+            assertEquals(500, model.focuserPosition())
+            focuser.moveTo(1_000)
+            testScheduler.advanceTimeBy(100)
+            val halted = model.focuserPosition()
+            focuser.halt()
+            testScheduler.advanceUntilIdle()
+            assertEquals(halted, model.focuserPosition())
+            assertFalse(focuser.isMoving.value)
+        } finally {
+            focuser.destroy()
         }
     }
 

@@ -571,7 +571,7 @@ internal fun AppRecordingPicker(vm: CameraViewModel, onDismiss: () -> Unit,
                 chooseStills -> MediaLibrary.browse(recordings, captures, MediaCategory.PHOTOS, excluded)
                     .filter { it.file.isFitsImage() }
                     .sortedWith(compareBy<VideoFileInfo> { it.name.lowercase() }.thenBy { it.file.absolutePath })
-                fitsOnly -> MediaLibrary.list(recordings, captures, MediaCategory.FITS, excluded).filter { it.file.isDirectory }
+                fitsOnly -> MediaLibrary.browse(recordings, captures, MediaCategory.FITS, excluded).filter { it.file.isDirectory }
                 onSelectFits != null -> MediaLibrary.browse(recordings, captures, MediaCategory.VIDEOS, excluded)
                     .filter { it.format != "MP4" }
                 else -> MediaLibrary.list(recordings, captures, MediaCategory.SER_PSER, excluded)

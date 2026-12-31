@@ -36,13 +36,15 @@ internal data class SequenceTriggerEntry(
     val node: NinaNode,
     val status: String,
     val lightCount: Int,
-    val meridianFired: Boolean
+    val meridianFired: Boolean,
+    val hfrSample: SequenceHfrSample? = null
 )
 
 internal data class SequenceTriggerPlan(
     val unknown: List<Int>,
     val unsupportedExpression: List<Int>,
-    val due: List<Int>
+    val due: List<Int>,
+    val hfrUpdates: Map<Int, SequenceHfrUpdate>
 )
 
 internal data class SequenceTriggerRunner(
@@ -164,6 +166,7 @@ internal object SequenceRustPolicy {
                     .put("status", entry.status)
                     .put("lightCount", entry.lightCount)
                     .put("meridianFired", entry.meridianFired)
+                    .put("hfrSample", entry.hfrSample?.toRustJson())
             )
         }
         val value = call("triggerPlan") {
@@ -177,7 +180,17 @@ internal object SequenceRustPolicy {
         return SequenceTriggerPlan(
             unknown = value.getJSONArray("unknown").toIntList(),
             unsupportedExpression = value.getJSONArray("unsupportedExpression").toIntList(),
-            due = value.getJSONArray("due").toIntList()
+            due = value.getJSONArray("due").toIntList(),
+            hfrUpdates = buildMap {
+                val updates = value.getJSONArray("hfrUpdates")
+                for (i in 0 until updates.length()) {
+                    val update = updates.getJSONObject(i)
+                    put(update.getInt("index"), SequenceHfrUpdate(
+                        update.getJSONObject("windows"), update.getJSONObject("pending"),
+                        if (update.isNull("source")) null else update.getString("source")
+                    ))
+                }
+            }
         )
     }
 
@@ -298,7 +311,6 @@ internal fun SequenceSignals.toRustJson(deadlineMillis: Long? = null): JSONObjec
         altitudeRising?.let { put("altitudeRising", it) }
         rustNumber("minutesToMeridian", minutesToMeridian)
         rustNumber("temperatureC", temperatureC)
-        rustNumber("lastHfr", lastHfr)
         filterName?.let { put("filterName", it) }
         rustNumber("sunAltitudeDeg", sunAltitudeDeg)
         rustNumber("moonAltitudeDeg", moonAltitudeDeg)
@@ -306,11 +318,20 @@ internal fun SequenceSignals.toRustJson(deadlineMillis: Long? = null): JSONObjec
         rustNumber("minutesSinceAutofocus", minutesSinceAutofocus)
         rustNumber("temperatureAtAutofocus", temperatureAtAutofocus)
         filterAtAutofocus?.let { put("filterAtAutofocus", it) }
-        rustNumber("hfrAtAutofocus", hfrAtAutofocus)
         rustNumber("azimuthDeg", azimuthDeg)
         rustNumber("horizonAltitudeDeg", horizonAltitudeDeg)
         deadlineMillis?.let { put("timeDeadlineMillis", it) }
     }
+
+private fun SequenceHfrSample.toRustJson(): JSONObject = JSONObject().apply {
+    put("measurement", frame.measurement)
+    put("filterKnown", frame.filterKnown)
+    put("filter", frame.hfrFilterKey ?: JSONObject.NULL)
+    put("frameId", frame.frameId)
+    rustNumber("value", frame.hfr)
+    put("windows", windows)
+    put("pending", pending)
+}
 
 private fun JSONObject.rustNumber(name: String, value: Double?) {
     value ?: return

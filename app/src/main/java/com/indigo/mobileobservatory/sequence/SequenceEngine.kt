@@ -43,13 +43,29 @@ data class SequenceRunState(
 )
 
 /** Inherited target for this invocation of a trigger, including parallel or nested runners. */
-internal class SequenceTriggerTarget(val dso: NinaNode?) : AbstractCoroutineContextElement(Key) {
+internal class SequenceTriggerTarget(
+    val dso: NinaNode?,
+    val hfrDecision: SequenceHfrDecision? = null
+) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<SequenceTriggerTarget>
 }
 
 interface SequenceDevicePort {
     suspend fun execute(instruction: NinaNode, className: String)
     suspend fun measurePointing(trigger: NinaNode): Pair<Double, Double>? = null
+
+    /** Latest committed exposure matching this run and optical path. Never search backwards for a valid value. */
+    suspend fun hfrFrameBeforeLight(next: NinaNode, target: NinaNode?): SessionFrame? = null
+
+    /** Runtime-owned count. A successful sweep can be committed before its checkpoint
+     * returns to the monitor. Ports without a persistent ledger count normal returns. */
+    fun committedFocusSegment(): Int? = null
+}
+
+// A user-supplied trigger runner may contain another exposure. Its enclosing
+// decision already holds the dispatch lock.
+private object HfrDispatch : AbstractCoroutineContextElement(Key) {
+    object Key : CoroutineContext.Key<HfrDispatch>
 }
 
 private class SequenceConditionExpired : CancellationException("sequence condition expired")
@@ -166,6 +182,10 @@ class SequenceControl {
         synchronized(this) { opticalInstruction = null }
     }
 
+    internal fun skipPending(node: NinaNode): Boolean = synchronized(this) {
+        skip.get() && (skipOwner == null || skipOwner === node)
+    }
+
     fun consumeSkip(node: NinaNode): Boolean = consumeSkip(node) { }
 
     internal fun consumeSkip(node: NinaNode, onSkip: () -> Unit): Boolean = synchronized(this) {
@@ -239,7 +259,9 @@ class SequenceEngine(
     private var lastAutofocusAt = 0L
     private var temperatureAtAutofocus: Double? = null
     private var filterAtAutofocus: String? = null
-    private var hfrAtAutofocus: Double? = null
+    private val hfrHistory = SequenceHfrHistory()
+    private val hfrDispatch = Mutex()
+    private var hfrConfigured = false
     private var runStartedAt = 0L
     private var currentNodeId: String? = null
     private var lastError: String? = null
@@ -277,7 +299,7 @@ class SequenceEngine(
         lastAutofocusAt = 0L
         temperatureAtAutofocus = null
         filterAtAutofocus = null
-        hfrAtAutofocus = null
+        hfrHistory.clear()
         status.clear()
         iterations.clear()
         completedIterations.clear()
@@ -287,6 +309,10 @@ class SequenceEngine(
         clockDeadlines.clear()
         indexParents(root)
         seedDisabled(root)
+        hfrConfigured = parents.keys.any { node ->
+            node.className == HFR_TRIGGER && !node.triggerRunnerDisabled() &&
+                generateSequence(node) { parents[it] }.none(::sequenceNodeDisabled)
+        }
         root.invalidCenterPolicyNode()?.let { invalid ->
             status[invalid] = EntityStatus.FAILED
             currentNodeId = invalid.id
@@ -338,6 +364,7 @@ class SequenceEngine(
         if (entityStatus(node) == EntityStatus.DISABLED) return Outcome.Continue
         control.checkpoint()
         if (control.consumeSkip(node)) {
+            if (hfrConfigured && node.className == "TakeExposure") hfrHistory.beforeExposure(node)
             status[node] = EntityStatus.SKIPPED
             return Outcome.Continue
         }
@@ -354,6 +381,21 @@ class SequenceEngine(
             return outcome
         }
         if (decision.kind != "instruction") return pauseOnUnknown(node)
+        // A direct child of a parallel container bypasses runContainer's
+        // before/after hooks. Decide on the actual LIGHT dispatch path, after
+        // other triggers (including a possible successful AF) have run.
+        if (hfrConfigured && node.className == "TakeExposure" && currentCoroutineContext()[HfrDispatch.Key] == null) {
+            return hfrDispatch.withLock {
+                control.checkpoint()
+                if (!control.skipPending(node) && nextIsLight(node)) {
+                    val outcome = withContext(HfrDispatch) {
+                        fireTriggers(null, node, TriggerMoment.Before, hfrOnly = true)
+                    }
+                    if (outcome != Outcome.Continue) return@withLock outcome
+                }
+                executeInstruction(node, decision)
+            }
+        }
         return executeInstruction(node, decision)
     }
 
@@ -559,6 +601,7 @@ class SequenceEngine(
     }
 
     private suspend fun executeInstruction(node: NinaNode, decision: SequenceNodeDecision): Outcome {
+        if (hfrConfigured && node.className == "TakeExposure") hfrHistory.beforeExposure(node)
         control.instructionStarted(node)
         try {
             return runInstructionAttempts(node, decision)
@@ -585,7 +628,27 @@ class SequenceEngine(
             currentNodeId = node.id
             publish(SequencePhase.Running, node.className)
             try {
-                monitored(node) { port.execute(node, node.className) }
+                if (node.className == "RunAutofocus") {
+                    var completed = false
+                    try {
+                        monitored(node) { port.execute(node, node.className) }
+                        completed = true
+                    } finally {
+                        // A skip/deadline while saving an already successful AF must not split
+                        // the engine and the archive into permanently different focus epochs.
+                        val committed = port.committedFocusSegment()
+                            ?: if (completed) hfrHistory.focusSegment + 1 else null
+                        if (committed != null && committed > hfrHistory.focusSegment) {
+                            hfrHistory.focused(committed)
+                            triggerMemory.resetInterval("AutofocusAfterExposures")
+                            lastAutofocusAt = world.nowMillis()
+                            temperatureAtAutofocus = world.temperatureC()
+                            filterAtAutofocus = world.filterName()
+                        }
+                    }
+                } else {
+                    monitored(node) { port.execute(node, node.className) }
+                }
                 status[node] = EntityStatus.FINISHED
                 if (node.className == "TakeExposure") {
                     framesDone += 1
@@ -593,10 +656,17 @@ class SequenceEngine(
                         val target = targetContainer(node)
                         if (lastLightTarget !== target) triggerMemory.resetInterval("CenterAfterDriftTrigger")
                         lastLightTarget = target
-                        triggerMemory.noteLight(enclosingTriggers(node))
+                        val triggers = enclosingTriggers(node)
+                        triggerMemory.noteLight(triggers)
+                        if (hfrConfigured) {
+                            val inherited = currentCoroutineContext()[SequenceTriggerTarget]
+                            hfrHistory.noteLight(if (inherited != null) inherited.dso else target, triggers)
+                        }
                     }
                 }
-                noteInstruction(node.className)
+                if (node.className == "Center" || node.className == "CenterAndRotate") {
+                    triggerMemory.resetInterval("CenterAfterDriftTrigger")
+                }
                 publish(SequencePhase.Running, node.className)
                 return Outcome.Continue
             } catch (stopped: SequenceStopped) {
@@ -725,7 +795,6 @@ class SequenceEngine(
             altitudeRising = world.altitudeRising(target),
             minutesToMeridian = world.minutesToMeridian(target),
             temperatureC = world.temperatureC(),
-            lastHfr = world.lastHfr(),
             filterName = world.filterName(),
             sunAltitudeDeg = world.sunAltitudeDeg(),
             moonAltitudeDeg = world.moonAltitudeDeg(),
@@ -733,23 +802,9 @@ class SequenceEngine(
             minutesSinceAutofocus = (now - (if (lastAutofocusAt == 0L) runStartedAt else lastAutofocusAt)) / 60_000.0,
             temperatureAtAutofocus = temperatureAtAutofocus,
             filterAtAutofocus = filterAtAutofocus,
-            hfrAtAutofocus = hfrAtAutofocus,
             azimuthDeg = azimuth,
             horizonAltitudeDeg = horizonAltitude
         )
-    }
-
-    private fun noteInstruction(className: String) {
-        when (className) {
-            "Center", "CenterAndRotate" -> triggerMemory.resetInterval("CenterAfterDriftTrigger")
-            "RunAutofocus" -> {
-                triggerMemory.resetInterval("AutofocusAfterExposures")
-                lastAutofocusAt = world.nowMillis()
-                temperatureAtAutofocus = world.temperatureC()
-                filterAtAutofocus = world.filterName()
-                hfrAtAutofocus = world.lastHfr()
-            }
-        }
     }
 
     private fun enclosingTriggers(anchor: NinaNode): List<NinaNode> {
@@ -768,10 +823,17 @@ class SequenceEngine(
         return triggers
     }
 
-    private suspend fun fireTriggers(previous: NinaNode?, next: NinaNode?, moment: TriggerMoment): Outcome {
+    private suspend fun fireTriggers(
+        previous: NinaNode?,
+        next: NinaNode?,
+        moment: TriggerMoment,
+        hfrOnly: Boolean = false
+    ): Outcome {
         val anchor = if (moment == TriggerMoment.After) previous else next
         if (anchor == null) return Outcome.Continue
-        val triggers = enclosingTriggers(anchor)
+        val triggers = enclosingTriggers(anchor).let { all ->
+            if (hfrOnly) all.filter { it.className == HFR_TRIGGER } else all
+        }
         if (triggers.isEmpty()) return Outcome.Continue
 
         fun entries(): List<SequenceTriggerEntry> = triggers.map { trigger ->
@@ -795,14 +857,27 @@ class SequenceEngine(
         unsupported.sortedBy { it.first }.forEach { (index, message) ->
             pauseOnUnknown(triggers[index], message)
         }
-        if (moment == TriggerMoment.After) return Outcome.Continue
+        if (moment == TriggerMoment.After || (!hfrOnly && triggers.all { it.className == HFR_TRIGGER })) {
+            return Outcome.Continue
+        }
 
-        val signals by lazy(LazyThreadSafetyMode.NONE) { liveSignals(anchor) }
-        val plan = SequenceRustPolicy.triggerPlan(moment, next, signals, settings, entries())
-        if (plan.due.isEmpty()) return Outcome.Continue
         val activeDso = targetContainer(anchor) ?: currentCoroutineContext()[SequenceTriggerTarget]?.dso
+        val hfrDecisions = if (hfrOnly) {
+            hfrHistory.plan(port, world, anchor, activeDso, settings, entries())
+        } else null
+        val due = hfrDecisions?.keys?.toList()
+            ?: SequenceRustPolicy.triggerPlan(moment, next, liveSignals(anchor), settings, entries()).due
+        if (due.isEmpty()) return Outcome.Continue
+        if (hfrOnly) {
+            control.checkpoint()
+            if (control.skipPending(anchor)) return Outcome.Continue
+            val parent = parents[anchor]
+            if (parent != null && !canContinue(parent, activeChild = anchor)) return Outcome.SkipRest
+        }
         val activeCoordinates by lazy(LazyThreadSafetyMode.NONE) { validatedDsoCoordinates(activeDso) }
-        for (index in plan.due) {
+        for (index in due) {
+            val hfrDecision = hfrDecisions?.get(index)
+            if (hfrDecision != null && hfrDecision.frame.focusSegment != hfrHistory.focusSegment) break
             val trigger = triggers[index]
             if (entityStatus(trigger) == EntityStatus.SKIPPED) continue
             if (trigger.className == "MeridianFlipTrigger" || trigger.className == "CenterAfterDriftTrigger") {
@@ -821,7 +896,7 @@ class SequenceEngine(
                     insertedInstructions(trigger, settings).map { NinaNode(type = it, id = null) }
                 }
                 for (item in items) {
-                    val outcome = withContext(SequenceTriggerTarget(activeDso)) {
+                    val outcome = withContext(SequenceTriggerTarget(activeDso, hfrDecision)) {
                         if (runnerItems.isNotEmpty()) {
                             resetTree(item)
                             runNode(item)
@@ -1005,8 +1080,8 @@ interface SequenceWorld {
     fun minutesToMeridian(): Double? = null
     fun minutesToMeridian(target: Pair<Double, Double>?): Double? = minutesToMeridian()
     fun temperatureC(): Double? = null
-    fun lastHfr(): Double? = null
     fun filterName(): String? = null
+    fun hfrFilterKey(): String? = filterName()
     fun sunAltitudeDeg(): Double? = null
     fun moonAltitudeDeg(): Double? = null
     fun moonIlluminationPct(): Double? = null

@@ -33,8 +33,14 @@ class RemoteProtocolException(message: String) : Exception(message)
 class RemoteApiException(
     val statusCode: Int,
     message: String,
-    val requiresNewSession: Boolean = false
-) : Exception(message)
+    val requiresNewSession: Boolean = false,
+    val errorCode: String? = null
+) : Exception(message) {
+    // Older hosts only supplied a message. Unknown conflicts must not cause
+    // a retry with a potentially revoked credential.
+    internal val inspectionBusy get() = statusCode == 409 &&
+        (errorCode == "busy" || errorCode == null && (message == "review busy" || message == "inspection busy"))
+}
 
 data class RemoteCommandResult(
     val ok: Boolean,
@@ -248,7 +254,14 @@ internal fun parseFilePage(body: String): RemoteFilePage {
             kind = item.str("kind").orEmpty(),
             size = item.long("size") ?: 0L,
             modifiedMs = item.long("modifiedMs") ?: 0L,
-            expiresAtMs = item.long("expiresAtMs")
+            expiresAtMs = item.long("expiresAtMs"),
+            contentRevision = item.nonEmptyString("contentRevision")?.takeIf { it.length <= 128 },
+            archive = item.obj("archive")?.let {
+                val run = it.nonEmptyString("run")?.takeIf { id -> id == item.str("id") && id.startsWith("sg-") }
+                    ?: return@let null
+                val count = it.integer("count")?.takeIf { n -> n > 0 } ?: return@let null
+                SequenceArchiveInfo(run, count, it.long("revision") ?: return@let null)
+            }
         )
     }.filter { it.id.isNotEmpty() }
     return RemoteFilePage(
@@ -511,6 +524,11 @@ private fun parseSequence(sequence: JsonObject?, activeController: Boolean): Rem
     val unknownPolicy = sequence != null && "centerPolicy" in sequence &&
         sequence.str("centerPolicy")?.let(com.indigo.mobileobservatory.sequence.SequenceCenterPolicy::parse) == null
     return RemoteSequenceInfo(
+        archive = if (activeController) sequence?.obj("history")?.let {
+            val id = it.nonEmptyString("run")?.takeIf { value -> value.length <= 80 } ?: return@let null
+            val count = it.integer("count")?.takeIf { n -> n > 0 } ?: return@let null
+            SequenceArchiveInfo(id, count, it.long("revision") ?: return@let null)
+        } else null,
         treeEditor = sequence?.bool("treeEditor") == true,
         runNodeId = sequence?.str("runNodeId"),
         nodeStatus = sequence?.obj("nodeStatus")?.mapValues { (_, value) ->

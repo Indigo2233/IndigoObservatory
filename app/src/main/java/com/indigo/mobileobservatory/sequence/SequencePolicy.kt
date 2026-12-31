@@ -6,7 +6,6 @@ data class SequenceSignals(
     val altitudeRising: Boolean? = null,
     val minutesToMeridian: Double? = null,
     val temperatureC: Double? = null,
-    val lastHfr: Double? = null,
     val filterName: String? = null,
     val sunAltitudeDeg: Double? = null,
     val moonAltitudeDeg: Double? = null,
@@ -14,7 +13,6 @@ data class SequenceSignals(
     val minutesSinceAutofocus: Double = Double.POSITIVE_INFINITY,
     val temperatureAtAutofocus: Double? = null,
     val filterAtAutofocus: String? = null,
-    val hfrAtAutofocus: Double? = null,
     val azimuthDeg: Double? = null,
     val horizonAltitudeDeg: Double? = null
 )

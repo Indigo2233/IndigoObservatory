@@ -110,6 +110,7 @@ fun ObservatorySequenceScreen(
     state: ObservatorySessionUi,
     actions: ObservatoryActions,
     modifier: Modifier = Modifier,
+    history: SequenceCaptureHistorySource? = null,
     @Suppress("UNUSED_PARAMETER") editorSlot: (@Composable () -> Unit)? = null
 ) {
     val liveState = rememberUpdatedState(state)
@@ -483,6 +484,7 @@ fun ObservatorySequenceScreen(
         siteLongitudeDeg = state.mount.siteLongitudeDeg,
         pointingRaHours = state.mount.raHours.takeIf { state.mount.connected },
         pointingDecDeg = state.mount.decDegrees.takeIf { state.mount.connected },
+        history = history,
         autofocus = sequence.autofocus,
         autofocusProgress = sequence.autofocusProgress,
         altitudeCurve = altitudeCurve,

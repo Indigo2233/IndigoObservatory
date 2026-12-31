@@ -63,6 +63,31 @@ internal object ImagingCodecNative {
         cancelled: ImagingCancelCheck
     ): Boolean
 
+    @androidx.annotation.Keep
+    fun interface FitsBandReader {
+        @androidx.annotation.Keep
+        fun read(x: Int, y: Int, columns: Int, rows: Int)
+    }
+
+    /** The reader fills the same direct buffer synchronously. Exactly one output is supplied. */
+    external fun fitsReadInteger(
+        band: java.nio.ByteBuffer,
+        sourceWidth: Int,
+        sourceHeight: Int,
+        left: Int,
+        top: Int,
+        width: Int,
+        height: Int,
+        step: Int,
+        bitpix: Int,
+        bayerPattern: String,
+        xBayerOffset: Int,
+        yBayerOffset: Int,
+        camera: ByteArray?,
+        pixels: ShortArray?,
+        reader: FitsBandReader
+    )
+
     external fun fitsPreviewDecode(
         data: java.nio.ByteBuffer,
         sourceWidth: Int,
