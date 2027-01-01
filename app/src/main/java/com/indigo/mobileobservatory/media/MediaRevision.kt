@@ -14,6 +14,7 @@ import java.security.MessageDigest
 import java.util.Base64
 
 private const val BLOCK = 4096
+private const val CHANGE_WINDOW_MS = 1_000L
 
 private data class Stamp(
     val size: Long, val modified: FileTime, val key: Any?, val changed: FileTime?
@@ -21,7 +22,7 @@ private data class Stamp(
 
 private fun Path.stamp(): Stamp? {
     // Unix change time also catches writes outside the sampled blocks with restored mtime.
-    // Basic-only providers can return a null fileKey. Always sample on both paths.
+    // Basic-only providers can return a null fileKey and have no Unix change time.
     if ("unix" in fileSystem.supportedFileAttributeViews()) {
         val a = Files.readAttributes(this, "unix:isRegularFile,size,lastModifiedTime,fileKey,ctime", NOFOLLOW_LINKS)
         if (a["isRegularFile"] != true) return null
@@ -39,6 +40,12 @@ private val recentRevisions = object : LinkedHashMap<String, Pair<Stamp, String>
 
 internal fun File.mediaDisplayRevision(): String? = readRevision(allowHint = true)
 
+// Linux can assign the same fractional ctime to writes in one clock tick.
+// Never publish a hint sampled in that window: it could become stale before
+// the next lookup, even when that lookup happens much later.
+internal fun canCacheMediaChangeTime(changed: FileTime, sampleStartedMs: Long): Boolean =
+    changed.toMillis() < sampleStartedMs - CHANGE_WINDOW_MS && changed.toInstant().nano != 0
+
 /**
  * File I/O only. Opaque revision for a known path, never a file locator. Bound reads to
  * 12 KiB even for multi-GB recordings. This is a change detector, not a full-file checksum.
@@ -49,12 +56,14 @@ internal fun File.mediaRevision(): String? = readRevision(allowHint = false)
 private fun File.readRevision(allowHint: Boolean): String? {
     val path = toPath()
     return try {
+        val sampleStartedMs = System.currentTimeMillis()
         val before = path.stamp() ?: return null
         val size = before.size
         if (size <= 0) return null
         // File creation time on Basic-only providers is not change time.
         val cacheable = before.key != null && before.changed != null &&
-            "unix" in path.fileSystem.supportedFileAttributeViews() && before.changed.toInstant().nano != 0
+            "unix" in path.fileSystem.supportedFileAttributeViews() &&
+            canCacheMediaChangeTime(before.changed, sampleStartedMs)
         if (allowHint && cacheable) {
             val hint = synchronized(recentRevisions) { recentRevisions[absolutePath] }
             if (hint?.first == before) return hint.second

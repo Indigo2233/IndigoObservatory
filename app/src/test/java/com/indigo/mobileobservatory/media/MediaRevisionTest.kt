@@ -6,6 +6,8 @@ import java.io.File
 import java.io.RandomAccessFile
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.FileTime
+import java.time.Instant
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -14,6 +16,28 @@ import org.junit.rules.TemporaryFolder
 class MediaRevisionTest {
     @get:Rule val temp = TemporaryFolder()
     private val modified = 1_700_000_000_000L
+
+    @Test fun fractionalChangeTimeMustSettleBeforeCachingTheSample() {
+        val changed = FileTime.from(Instant.ofEpochMilli(modified).plusNanos(999_900_000))
+        assertFalse(canCacheMediaChangeTime(changed, modified)) // clock behind the file
+        assertFalse(canCacheMediaChangeTime(changed, modified + 1_000)) // only 0.1 ms old
+        assertFalse(canCacheMediaChangeTime(changed, modified + 1_999))
+        assertTrue(canCacheMediaChangeTime(changed, modified + 2_000))
+        assertFalse(canCacheMediaChangeTime(FileTime.fromMillis(modified), modified + 60_000))
+    }
+
+    @Test fun displayHintsCannotHideRapidRewritesAfterAStrictRead() {
+        val file = temp.newFile("rewritten.fits")
+        var previous: String? = null
+        repeat(32) { value ->
+            file.writeBytes(byteArrayOf(value.toByte()))
+            assertTrue(file.setLastModified(modified))
+            val display = requireNotNull(file.mediaDisplayRevision())
+            assertNotEquals(previous, display)
+            assertEquals(file.mediaRevision(), display)
+            previous = display
+        }
+    }
 
     private fun write(file: File, gain: Int) {
         val header = listOf("SIMPLE  = T", "BITPIX  = 8", "NAXIS   = 2", "NAXIS1  = 256",
