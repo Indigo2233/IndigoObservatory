@@ -5,6 +5,10 @@ import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
+// A poll gives up the transport lock before its caller sees the exception.
+// The draining writer may already have dequeued STOP by then.
+internal class FocuserStopPreempted : java.io.InterruptedIOException("Focuser stop pending")
+
 /** Preserve the issuing epoch across VM guards and delayed backlash legs. */
 internal class RemoteFocuserGrant(val epoch: Long, private val valid: () -> Boolean) : () -> Boolean {
     override fun invoke() = valid()

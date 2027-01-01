@@ -1771,23 +1771,13 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     val pointingRepository = com.indigo.mobileobservatory.pointing.PointingRepository(app)
     // HFR continuity depends on the camera train, not on grid/constellation visibility.
     private val qualityOpticsRevision = AtomicLong()
-    private val wheelMotionRevision = AtomicLong()
-    private val wheelSampleLock = Any()
-    private var sampledWheel: Triple<Boolean, Int, Boolean>? = null
-
-    // Read the actual controller synchronously. A delayed combine emission for an
-    // earlier wheel step must never invalidate the next exposure or restart its SDK.
-    private fun observeWheel(): Boolean = synchronized(wheelSampleLock) {
+    private val wheelMotion = FilterWheelRevision {
         val wheel = fwController
-        val snapshot = Triple(wheel.isMoving.value, wheel.currentPosition.value, wheel.isConnected.value)
-        if (sampledWheel == snapshot) return@synchronized false
-        sampledWheel = snapshot
-        wheelMotionRevision.incrementAndGet()
-        true
+        Triple(wheel.isMoving.value, wheel.currentPosition.value, wheel.isConnected.value)
     }
 
     internal fun wheelSettledForExposure() {
-        observeWheel()
+        wheelMotion.forExclusiveCapture()
     }
 
     private val rotatorPointingGuard = com.indigo.mobileobservatory.pointing.RotatorPointingGuard {
@@ -2196,8 +2186,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             combine(filterWheelMoving, filterWheelPosition, filterWheelConnected) { moving, position, connected ->
                 Triple(moving, position, connected)
             }.distinctUntilChanged().drop(1).collect {
-                if (!observeWheel() || primaryCaptureOwner.get() != null) return@collect
+                if (!wheelMotion.consumePreviewChange() || primaryCaptureOwner.get() != null) return@collect
                 invalidateStackSettings()
+                clearDisplayedScienceFrame()
                 if (!fwController.isMoving.value) cameraManager.activeCamera?.let { cam -> changeCaptureSettings(cam) {} }
             }
         }
@@ -7084,8 +7075,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         if (!fwController.isMoving.value && pos == fwController.currentPosition.value) return
-        wheelMotionRevision.incrementAndGet()
-        invalidateStackSettings()
+        prepareFilterWheelMotion()
         fwController.setPosition(pos)
     }
 
@@ -7094,9 +7084,16 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             remoteSubmit(RemoteCommand.ResetFilterWheel)
             return
         }
-        invalidateStackSettings()
-        wheelMotionRevision.incrementAndGet()
+        prepareFilterWheelMotion()
         fwController.resetWheel()
+    }
+
+    private fun prepareFilterWheelMotion() {
+        invalidateStackSettings()
+        // A retained still belongs to the previous filter. Retire its callback
+        // before clearing it so the next FITS save waits for the new preview.
+        clearDisplayedScienceFrame()
+        wheelMotion.commandIssued()
     }
 
     fun setFilterWheelSlotName(index: Int, name: String) {
@@ -9148,8 +9145,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 val roi = cam.currentRoi
                 val info = cam.cameraInfo
                 val subframe = cam.fitsSubframe(roi)
-                observeWheel()
-                val wheelRevision = wheelMotionRevision.get()
+                val wheelRevision = wheelMotion.forExclusiveCapture()
                 val filterName = currentFilterName()
                 val filterKey = currentHfrFilterKey()
                 val opticalKey = sequenceOpticalSignature()?.takeIf { cameraManager.activeCamera === cam }
@@ -9163,7 +9159,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 val verified = captured.snapshot.verifiedSamples
                 val signature = opticalKey?.takeIf {
                     verified && cameraManager.activeCamera === cam && it == sequenceOpticalSignature() && cam.currentRoi == roi &&
-                        filterKey == currentHfrFilterKey() && wheelRevision == wheelMotionRevision.get()
+                        filterKey == currentHfrFilterKey() && wheelRevision == wheelMotion.current()
                 }
                 val sample = FrameAcquisition(
                     camera = info?.name, bin = bin, gain = actualGain.toDouble().takeIf { it.isFinite() },
@@ -9378,16 +9374,16 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         val oldExposure = cam.currentExposureUs
         val oldLongExposure = cam.longExposureEnabled
         val restorePreview = cam.isCapturing.value && !_previewPaused.value
-        val filter = filterWheelPosition.value
+        val filter = fwController.currentPosition.value
         val filterDevice = activeFilterWheelDeviceId.value
-        val filterConnected = filterWheelConnected.value
+        val filterConnected = fwController.isConnected.value
         val meter = AutofocusMeter()
         fun sameFocuser() = motion.sameFocuser && eafConnected.value && activeFocuserDeviceId.value == deviceId
         fun sameCamera() = cameraManager.activeCamera === cam && cam.isOpen.value
         fun interrupted() = motion.interrupted || !scope.isActive
         fun sameSetup() = sameCamera() && sameFocuser() && info == eafInfo.value &&
-            !filterWheelMoving.value && filterWheelPosition.value == filter &&
-            activeFilterWheelDeviceId.value == filterDevice && filterWheelConnected.value == filterConnected
+            !fwController.isMoving.value && fwController.currentPosition.value == filter &&
+            activeFilterWheelDeviceId.value == filterDevice && fwController.isConnected.value == filterConnected
         fun checkOptics() {
             if (interrupted()) throw CancellationException("Autofocus stopped")
             requireAutofocusDevice(sameCamera()) { app.getString(R.string.autofocus_connect_camera) }
@@ -9433,8 +9429,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             // survey, including partial samples on cancellation, is published
             // independently in startAutofocus's finally block.
             recordedField = null
+            val wheelRevision = wheelMotion.forExclusiveCapture()
             val optics = if (onField != null) sequenceOpticalSignature() else null
-            val wheelRevision = wheelMotionRevision.get()
             val field = onField?.let { callback ->
                 val signature = optics?.let {
                     reviewId(it, deviceId, motion.connectionId, info.direction, info.backlashDirection, info.backlashSteps,
@@ -9463,7 +9459,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         val actual = eafPosition.value
                         observing.sample(captured.snapshot, actual, position == actual && !eafMoving.value,
                             optics != null && cameraManager.activeCamera === cam &&
-                                wheelMotionRevision.get() == wheelRevision && optics == sequenceOpticalSignature())
+                                wheelMotion.current() == wheelRevision && optics == sequenceOpticalSignature())
                         checkOptics()
                     }
                     measured
@@ -9739,8 +9735,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 val subframe = cam.fitsSubframe(captureRoi)
                 val gainCapability = cam.gainCapability
                 val cameraInfo = cam.cameraInfo
-                val linkedScan = currentFocusLink()
-                val filterRevision = wheelMotionRevision.get()
+                val filterRevision = wheelMotion.current()
+                val linkedScan = currentFocusLink()?.takeIf { filterName == currentFilterName() }
                 val save: suspend (DisplayedScienceFrame) -> Unit = { displayed ->
                     val frame = displayed.frame
                     val dir = File(
@@ -9776,7 +9772,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                             .minusMillis((displayed.exposureUs / 1000f).toLong())
                     )
                     if (linkedScan != null && cameraManager.activeCamera === cam &&
-                        filterRevision == wheelMotionRevision.get() && linkedScan === currentFocusLink()) {
+                        filterRevision == wheelMotion.current() && linkedScan === currentFocusLink()) {
                         focusFieldHistory.attach(file, linkedScan.id)
                     }
                     withContext(Dispatchers.Main) {

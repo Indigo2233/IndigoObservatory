@@ -79,6 +79,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.CompositionLocalProvider
+import com.indigo.mobileobservatory.quality.LocalInspectionForeground
 import com.indigo.mobileobservatory.quality.LocalStarWorkspace
 import com.indigo.mobileobservatory.remote.shared.resources.*
 import com.indigo.mobileobservatory.ui.components.NoticeTone
@@ -323,17 +325,19 @@ fun ObservatoryMediaScreen(
     // A session/lease change discards both the reader and any already decoded images.
     val group = groupId?.let { id -> shown.firstOrNull { it.id == id && mediaItemIsSequenceGroup(it) } }
     if (group != null && state.canControl) {
-        val history = remember(thumbnailCache, group, media.foreground) {
-            if (media.foreground) actions.media.sequenceHistory(group) else null
-        }
+        val history = remember(thumbnailCache, group) { actions.media.sequenceHistory(group) }
         if (history != null && history.total > 0 && history.runId == group.id) {
             key(state.role.name, state.baseUrl, media.connectionId, media.controlEpoch, group.id, group.sequenceRevision) {
-                SequenceFrameHistory(
-                    source = history,
-                    chartColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    onDismiss = { groupId = null },
-                    modifier = modifier.fillMaxSize()
-                )
+                CompositionLocalProvider(
+                    LocalInspectionForeground provides (media.foreground && LocalInspectionForeground.current)
+                ) {
+                    SequenceFrameHistory(
+                        source = history,
+                        chartColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        onDismiss = { groupId = null },
+                        modifier = modifier.fillMaxSize()
+                    )
+                }
             }
             return
         }

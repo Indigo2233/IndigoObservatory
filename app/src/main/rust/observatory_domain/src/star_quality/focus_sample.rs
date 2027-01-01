@@ -1,4 +1,4 @@
-//! Opt-in sampling of an already owned autofocus exposure. No file, device
+//! Sampling of an already owned autofocus or sequence exposure. No file, device
 //! action, long-lived JNI reference, or full frame copy is needed.
 use super::{Budget, Frame, INVALID, Measurement, UNSUPPORTED, VERSION, analyze, metric};
 use jni::JNIEnv;
@@ -9,6 +9,9 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 // This optional observer shares an autofocus exposure callback. Bound the
 // default too, even if a recorder omits or overstates its remaining time.
 const MAX_SAMPLE_MS: u64 = 500;
+// A sequence summary runs on a separate worker. Match the fast FITS budget
+// without extending a focus callback or rereading the exposure on timeout.
+const MAX_SEQUENCE_MS: u64 = 1_500;
 
 fn metadata(mut input: Value) -> Measurement<Value> {
     if !input.is_object()
@@ -19,8 +22,13 @@ fn metadata(mut input: Value) -> Measurement<Value> {
     {
         return Err(INVALID);
     }
-    let timeout = super::optional_u64(&input, "timeoutMs", MAX_SAMPLE_MS)?;
-    input["timeoutMs"] = json!(timeout.min(MAX_SAMPLE_MS));
+    let limit = if input["sequenceSummary"] == true {
+        MAX_SEQUENCE_MS
+    } else {
+        MAX_SAMPLE_MS
+    };
+    let timeout = super::optional_u64(&input, "timeoutMs", limit)?;
+    input["timeoutMs"] = json!(timeout.min(limit));
     input["dataOffset"] = json!(0);
     if input.get("encoding").is_none() {
         input["encoding"] = json!("raw_le");
@@ -257,6 +265,16 @@ mod tests {
             );
         }
         assert_eq!(metadata(json!({"timeoutMs":-1})), Err(INVALID));
+        assert_eq!(
+            metadata(json!({"sequenceSummary":true})).unwrap()["timeoutMs"],
+            1500
+        );
+        for (input, expected) in [(0, 0), (800, 800), (60_000, 1500)] {
+            assert_eq!(
+                metadata(json!({"sequenceSummary":true,"timeoutMs":input})).unwrap()["timeoutMs"],
+                expected
+            );
+        }
         let mut request = json!({"width":400,"height":400,"pixelFormat":"MONO8","timeoutMs":0,"cancelToken":704569030});
         assert_eq!(
             sample(request.clone(), 160000, |_| panic!("timed out before read")),

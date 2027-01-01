@@ -15,6 +15,34 @@ import java.util.Base64
 
 private const val BLOCK = 4096
 private const val CHANGE_WINDOW_MS = 1_000L
+private const val MAX_DISPLAY_HINTS = 2048
+
+// File timestamps use wall time. A forward correction must not instantly make a
+// just-written file cacheable. Quarantine hints for a full tick window after
+// discontinuities, including resume on devices whose nanoTime pauses in sleep.
+internal class MediaHintClock {
+    private var offsetMs: Long? = null
+    private var resumeMs = Long.MIN_VALUE
+    private var generation = Any()
+
+    @Synchronized
+    fun generationAt(wallMs: Long, elapsedMs: Long): Any? {
+        val offset = wallMs - elapsedMs
+        val anchor = offsetMs
+        if (anchor == null || kotlin.math.abs(offset - anchor) > 250L) {
+            if (anchor != null) {
+                // Old hints must not come back after the quarantine, even for an
+                // in-flight sample that publishes after the clock changed.
+                generation = Any()
+                resumeMs = elapsedMs + CHANGE_WINDOW_MS
+            }
+            offsetMs = offset
+        }
+        return if (elapsedMs >= resumeMs) generation else null
+    }
+}
+
+private val hintClock = MediaHintClock()
 
 private data class Stamp(
     val size: Long, val modified: FileTime, val key: Any?, val changed: FileTime?
@@ -34,8 +62,9 @@ private fun Path.stamp(): Stamp? {
 
 // Cache hints for display and speculative reads only. Every measurement and
 // write/transfer still verifies actual bytes before the result can escape.
-private val recentRevisions = object : LinkedHashMap<String, Pair<Stamp, String>>(256, .75f, true) {
-    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Stamp, String>>) = size > 512
+private class DisplayHint(val stamp: Stamp, val generation: Any, val revision: String)
+private val recentRevisions = object : LinkedHashMap<String, DisplayHint>(256, .75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, DisplayHint>) = size > MAX_DISPLAY_HINTS
 }
 
 internal fun File.mediaDisplayRevision(): String? = readRevision(allowHint = true)
@@ -57,6 +86,7 @@ private fun File.readRevision(allowHint: Boolean): String? {
     val path = toPath()
     return try {
         val sampleStartedMs = System.currentTimeMillis()
+        val generation = hintClock.generationAt(sampleStartedMs, System.nanoTime() / 1_000_000L)
         val before = path.stamp() ?: return null
         val size = before.size
         if (size <= 0) return null
@@ -64,9 +94,9 @@ private fun File.readRevision(allowHint: Boolean): String? {
         val cacheable = before.key != null && before.changed != null &&
             "unix" in path.fileSystem.supportedFileAttributeViews() &&
             canCacheMediaChangeTime(before.changed, sampleStartedMs)
-        if (allowHint && cacheable) {
+        if (allowHint && cacheable && generation != null) {
             val hint = synchronized(recentRevisions) { recentRevisions[absolutePath] }
-            if (hint?.first == before) return hint.second
+            if (hint?.generation === generation && hint.stamp == before) return hint.revision
         }
         val digest = MessageDigest.getInstance("SHA-256")
         digest.update("$size|${before.modified}|${before.key}|${before.changed}\u0000".toByteArray())
@@ -92,7 +122,9 @@ private fun File.readRevision(allowHint: Boolean): String? {
         }
         if (before != path.stamp()) return null
         val token = "r2-" + Base64.getUrlEncoder().withoutPadding().encodeToString(digest.digest())
-        if (cacheable) synchronized(recentRevisions) { recentRevisions[absolutePath] = before to token }
+        if (cacheable && generation != null) synchronized(recentRevisions) {
+            recentRevisions[absolutePath] = DisplayHint(before, generation, token)
+        }
         token
     } catch (_: IOException) {
         null

@@ -237,13 +237,33 @@ class MediaAlbumWorkflowTest {
         assertTrue(restore())
         assertEquals("first", frame.readText())
         assertEquals("notes", sidecar.readText())
-        assertTrue(MediaTrash.moveSequenceFrame(frame, trash))
+        assertTrue(MediaTrash.moveSequenceFrame(frame, trash) { true })
         val removed = trash.listFiles()!!.single { it.extension == "fit" }
         MediaUsageRegistry.acquire(folder).use {
             assertFalse(MediaTrash.restore(removed, root, listOf(root)))
         }
         assertTrue(MediaTrash.restore(removed, root, listOf(root)))
         assertTrue(frame.isFile)
+    }
+
+    @Test fun frameRemovalRechecksSelectionUnderTheExclusiveReservation() = directory { root ->
+        val frame = root.resolve("frame.fit").apply { writeText("selected") }
+        val trash = root.resolve(".trash")
+        val selected = requireNotNull(frame.mediaRevision())
+        frame.writeText("replaced")
+        var checked = false
+        assertFalse(MediaTrash.moveSequenceFrame(frame, trash) {
+            // A fresh lease must be rejected until this check and the rename finish.
+            assertTrue(runCatching { MediaUsageRegistry.acquire(frame).close() }.isFailure)
+            checked = true
+            frame.mediaRevision() == selected
+        })
+        assertTrue(checked)
+        assertEquals("replaced", frame.readText())
+        assertFalse(trash.exists())
+        MediaUsageRegistry.acquire(frame).use {
+            assertFalse(MediaTrash.moveSequenceFrame(frame, trash) { error("busy") })
+        }
     }
 
     @Test fun trashTransfersAValidRecipeButNeverRebindsItToAnExternallyReplacedImage() = directory { root ->

@@ -161,6 +161,7 @@ class RemoteWorkspaceController(
         api = null
         _state.value = RemoteUiState(
             phase = RemoteConnectionPhase.CONNECTING,
+            pointingForeground = foreground,
             message = "正在连接主机…"
         )
         connectionJob = scope.launch { runConnection(link) }
@@ -1191,17 +1192,22 @@ class RemoteWorkspaceController(
         val currentApi = api ?: return null
         val credential = controlCredential ?: return null
         val epoch = _state.value.snapshot?.control?.epoch ?: return null
-        fun current(): Boolean {
+        fun authorized(): Boolean {
             val s = _state.value
-            return !closed && foreground && api === currentApi && controlCredential == credential &&
-                s.canControl && s.snapshot?.control?.epoch == epoch && s.snapshot.supports(capability) &&
+            return !closed && api === currentApi && controlCredential == credential &&
+                s.canControl && s.snapshot?.control?.epoch == epoch && s.snapshot.control.isController &&
+                s.snapshot.supports(capability) &&
                 (run == null || s.snapshot.sequence.archive?.run == run)
         }
-        if (!current()) return null
+        // A grant can arrive behind a system picker or in a hidden tab. Keep the
+        // binding stable, but require visibility for every read, retry and result.
+        if (!authorized()) return null
+        fun current() = foreground && authorized()
         return InspectionReader(::current, decodePreviewImage) { query ->
             suspend fun read(): ByteArray {
                 check(current())
-                return currentApi.inspection(query + ("epoch" to epoch.toString()), credential).also { check(current()) }
+                return currentApi.inspection(query + ("epoch" to epoch.toString()), credential, ::current)
+                    .also { check(current()) }
             }
             when (query["action"]) {
                 "release", "cancelMeasurement", "cancelOpen" -> read()

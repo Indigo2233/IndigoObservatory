@@ -40,7 +40,7 @@ internal class SequenceQuickScan(private val scope: CoroutineScope) {
                 MediaImageMemory.check(reserve, StarQualityReader.FAST_NATIVE_BYTES)
                 val request = JSONObject().put("width", frame.width).put("height", frame.height)
                     .put("pixelFormat", frame.pixelFormat.name).put("encoding", "raw_le")
-                    .put("sequenceSummary", true).put("timeoutMs", 500)
+                    .put("sequenceSummary", true).put("timeoutMs", StarQualityReader.SUMMARY_TIMEOUT_MS)
                 StarQualityReader.cancellable(request) { callObservatoryDomainFocusSample(frame.data, request) }
                     .takeIf { it.has("validStars") || it.optString("status") in setOf("timeout", "cancelled") }
             } catch (cancel: CancellationException) {

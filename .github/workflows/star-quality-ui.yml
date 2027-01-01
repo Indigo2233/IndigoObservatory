@@ -3,19 +3,28 @@ name: Star quality Android smoke
 on:
   workflow_dispatch:
   pull_request:
-    paths:
+    paths: &quality-paths
       - '.github/workflows/star-quality-ui.yml'
       - 'app/src/**/quality/**'
-      - 'app/src/main/rust/observatory_domain/src/star_quality*'
-      - 'app/src/main/rust/observatory_domain/src/star_quality/**'
-      - 'app/src/main/rust/observatory_domain/src/focus_field*'
-      - 'app/src/main/rust/observatory_domain/src/focus_field/**'
+      - 'app/src/main/rust/observatory_domain/**'
       - 'app/src/**/sequence/Sequence*'
       - 'app/src/**/stacking/FitsDraft*'
-      - 'app/src/**/media/MediaRename*'
-      - 'app/src/**/ui/StarReview*'
+      - 'app/src/**/media/Media*'
+      - 'app/src/**/remote/**'
+      - 'app/src/**/camera/**'
+      - 'app/src/**/accessories/**'
+      - 'app/src/**/ui/viewmodel/CameraViewModel.kt'
+      - 'app/src/**/ui/viewmodel/FilterWheelRevision*'
+      - 'app/src/**/ui/screens/*Media*'
+      - 'app/src/androidTest/**/ui/*'
       - 'remote-shared/src/**/quality/**'
+      - 'remote-shared/src/**/remote/shared/**'
+      - 'remote-shared/src/**/ui/screens/ObservatoryMedia*'
+      - 'remote-shared/src/**/ui/screens/SequenceCaptureHistory.kt'
       - 'remote-shared/src/**/WorkspacePopup.kt'
+  push:
+    branches: [main]
+    paths: *quality-paths
 
 permissions:
   contents: read
@@ -30,6 +39,21 @@ jobs:
     timeout-minutes: 55
     env:
       GRADLE_OPTS: -Dorg.gradle.workers.max=4
+      QUALITY_CLASSES: >-
+        com.indigo.mobileobservatory.quality.SequenceQualityPerformanceInstrumentedTest,
+        com.indigo.mobileobservatory.quality.StarInspectionImageInstrumentedTest,
+        com.indigo.mobileobservatory.quality.ReviewToStackInstrumentedTest,
+        com.indigo.mobileobservatory.ui.StarReviewInstrumentedTest,
+        com.indigo.mobileobservatory.media.MediaRenameInstrumentedTest,
+        com.indigo.mobileobservatory.remote.RemoteServiceStartupInstrumentedTest,
+        com.indigo.mobileobservatory.ui.MediaRevisionInstrumentedTest,
+        com.indigo.mobileobservatory.ui.GalleryInspectionInstrumentedTest,
+        com.indigo.mobileobservatory.ui.FocusFieldInstrumentedTest,
+        com.indigo.mobileobservatory.ui.MediaSequenceHistoryInstrumentedTest,
+        com.indigo.mobileobservatory.remote.RemoteFrameLifecycleInstrumentedTest,
+        com.indigo.mobileobservatory.camera.PreviewInspectionInstrumentedTest,
+        com.indigo.mobileobservatory.sequence.SequenceSessionInstrumentedTest,
+        com.indigo.mobileobservatory.ui.CapturePortraitInstrumentedTest#narrowDoubleFontInspectorKeepsTheLiveFieldTouchableWithoutResizingThePreview
     steps:
       - uses: actions/checkout@v5
         with:
@@ -72,8 +96,23 @@ jobs:
           script: >-
             ./gradlew -Dorg.gradle.jvmargs="-Xmx6144m -Dfile.encoding=UTF-8"
             -PemulatorTest=true -PstellariumNonCommercial=true -PsequenceEnabled=true
-            -Pandroid.testInstrumentationRunnerArguments.class=com.indigo.mobileobservatory.quality.SequenceQualityPerformanceInstrumentedTest#ownedStillAndArchivedFitsUseIdenticalMetrics,com.indigo.mobileobservatory.quality.StarInspectionImageInstrumentedTest,com.indigo.mobileobservatory.quality.ReviewToStackInstrumentedTest,com.indigo.mobileobservatory.ui.StarReviewInstrumentedTest,com.indigo.mobileobservatory.media.MediaRenameInstrumentedTest,com.indigo.mobileobservatory.remote.RemoteServiceStartupInstrumentedTest
+            -Pandroid.testInstrumentationRunnerArguments.sequenceQualityPerf=smoke
+            "-Pandroid.testInstrumentationRunnerArguments.class=$(printf '%s' "$QUALITY_CLASSES" | tr -d '[:space:]')"
             :app:connectedDebugAndroidTest
+      - name: Verify both sequence replays ran
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          expected = {"savedFitsCadenceAndBurst", "ownedStillAndArchivedFitsUseIdenticalMetrics"}
+          for path in Path("app/build/outputs/androidTest-results/connected").rglob("TEST-*.xml"):
+              for case in ET.parse(path).iter("testcase"):
+                  if case.get("classname", "").endswith(".SequenceQualityPerformanceInstrumentedTest"):
+                      if all(case.find(tag) is None for tag in ("skipped", "failure", "error")):
+                          expected.discard(case.get("name"))
+          if expected:
+              raise SystemExit(f"Missing or skipped sequence checks: {sorted(expected)}")
+          PY
       - name: Retain Android test results
         if: always()
         uses: actions/upload-artifact@v4

@@ -43,8 +43,8 @@ object MediaTrash {
         canMove: () -> Boolean
     ): Boolean = move(source, trash, uniqueName = false, commit = commit, canMove = canMove)
 
-    internal fun moveSequenceFrame(source: File, trash: File): Boolean =
-        move(source, trash, uniqueName = true) { true }
+    internal fun moveSequenceFrame(source: File, trash: File, canMove: () -> Boolean): Boolean =
+        move(source, trash, uniqueName = true, canMove = canMove)
 
     @Synchronized
     private fun move(

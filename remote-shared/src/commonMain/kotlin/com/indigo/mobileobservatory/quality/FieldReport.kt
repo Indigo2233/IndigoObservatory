@@ -62,6 +62,7 @@ internal fun FieldSummary(
             (selected.str("reason")?.let { stringResource(rejection(it)) } ?: if (model == null)
                 "HFR ${selected.quantity("hfr")} px" else "FWHM ${selected.quantity("fwhm")} px")
         data.str("status") == "timeout" -> stringResource(Res.string.star_measure_timeout)
+        data.str("reason") == "undersampled" -> stringResource(Res.string.star_sampling)
         data.str("status") != "valid" -> stringResource(Res.string.star_sparse) + " · " +
             stringResource(Res.string.star_cell_count, data.integer("validStars") ?: 0)
         else -> (if (model == null) "HFR ${data.quantity("hfr")} px" else

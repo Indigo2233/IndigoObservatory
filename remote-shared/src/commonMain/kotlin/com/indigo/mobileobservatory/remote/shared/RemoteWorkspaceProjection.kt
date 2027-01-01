@@ -10,7 +10,7 @@ import kotlinx.coroutines.flow.map
 
 internal fun RemoteUiState.activeSequenceHistory(): SequenceArchiveInfo? {
     val host = snapshot ?: return null
-    if (!canControl || !pointingForeground || !host.control.isController || !host.supports("sequence.history")) return null
+    if (!canControl || !host.control.isController || !host.supports("sequence.history")) return null
     return host.sequence.archive
 }
 
@@ -19,7 +19,9 @@ internal fun RemoteUiState.activeSequenceHistory(): SequenceArchiveInfo? {
 internal fun RemoteUiState.workspaceInput(): RemoteUiState = copy(
     snapshot = snapshot?.copy(
         serverTime = null,
-        control = snapshot.control.copy(expiresAt = null),
+        // A different client's lease may expire or change hands while this
+        // observer edits a local preference. Only our own grant scopes UI state.
+        control = snapshot.control.copy(expiresAt = null, epoch = if (isController) snapshot.control.epoch else 0L),
         guide = snapshot.guide.copy(visuals = null),
         // The progress summary needs the run and count. Only the open list observes late measurements.
         sequence = if (snapshot.sequence.archive == null) snapshot.sequence else

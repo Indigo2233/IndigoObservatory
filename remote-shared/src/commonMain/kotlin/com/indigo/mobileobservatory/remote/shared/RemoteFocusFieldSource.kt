@@ -7,7 +7,7 @@ import com.indigo.mobileobservatory.quality.FocusFieldScan
 import com.indigo.mobileobservatory.quality.FocusFieldSource
 import kotlinx.serialization.json.JsonObject
 
-/** Scoped to one foreground grant. Idle clients never poll for curves or change host settings. */
+/** Scoped to one grant. Only foreground reads can fetch curves. */
 internal class RemoteFocusFieldSource(
     private val reader: InspectionReader,
     override val key: String,

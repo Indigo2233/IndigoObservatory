@@ -48,7 +48,7 @@ class StarQualityFixtureTest(unittest.TestCase):
         connection = http.client.HTTPConnection(self.host.host, self.host.port, timeout=3)
         try:
             connection.request("GET" if body is None else "POST", path,
-                               None if body is None else json.dumps(body), headers)
+                               None if body is None else json.dumps(body, ensure_ascii=False).encode("utf-8"), headers)
             response = connection.getresponse()
             data = response.read()
             self.assertEqual(response.status, status, data[:256])
@@ -98,6 +98,10 @@ class StarQualityFixtureTest(unittest.TestCase):
         self.review("open", run=GROUP, viewer=True, status=403)
         self.review("open", run=GROUP, epoch=self.epoch - 1, status=409)
         self.assertFalse(self.host.review_events)
+
+    def test_review_rejects_oversized_body_before_open(self):
+        self.review("open", request="review-large", run=GROUP, padding="星" * (32 * 1024), status=400)
+        self.assertIsNone(self.host.review_key)
 
     def test_cancel_may_precede_a_review_open(self):
         self.inspect("cancelOpen", request="review-early")

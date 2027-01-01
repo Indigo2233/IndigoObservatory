@@ -22,7 +22,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
-class EFucoserSerialFocuserController : FocuserController {
+class EFucoserSerialFocuserController internal constructor(scope: CoroutineScope) : FocuserController {
+    constructor() : this(CoroutineScope(Dispatchers.IO + SupervisorJob()))
+
     companion object {
         private const val TAG = "EFucoserSerial"
         private const val BAUD_RATE = 9600
@@ -36,7 +38,6 @@ class EFucoserSerialFocuserController : FocuserController {
         )
     }
 
-    private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val link = FocuserConnection(scope, this, ::setConnected, ::releaseTransport, ::pollLoop)
     private val commands get() = link.commands
     override val connectionId get() = commands.connectionId
@@ -147,6 +148,8 @@ class EFucoserSerialFocuserController : FocuserController {
     private val motion = SerialFocuserMotion(commands, { _eafInfo.value }, { _currentPosition.value }) { target, valid, onWritten ->
         try {
             command("M $target#", valid, onWritten)?.let { updateMotionStatus(it) } != null
+        } catch (_: FocuserStopPreempted) {
+            false
         } catch (failure: Exception) {
             _lastError.value = failure.message
             Log.e(TAG, "Move failed: $target", failure)
@@ -243,13 +246,13 @@ class EFucoserSerialFocuserController : FocuserController {
                     if (!_isMoving.value) motion.idlePositionReceived()
                 }
                 failures = 0
+            } catch (_: FocuserStopPreempted) {
+                // Let the writer through without counting a transport fault.
             } catch (e: Exception) {
                 if (!current()) return
-                if (!commands.stopPending()) {
-                    _lastError.value = e.message
-                    Log.e(TAG, "Polling failed", e)
-                    if (++failures >= 3) return
-                }
+                _lastError.value = e.message
+                Log.e(TAG, "Polling failed", e)
+                if (++failures >= 3) return
             }
             delay(if (_isMoving.value) 200 else 1000)
         }
@@ -266,6 +269,8 @@ class EFucoserSerialFocuserController : FocuserController {
             if (kind.stopsMotor) motion.haltRequested()
             try {
                 command(command, current)?.let(onResponse)
+            } catch (e: FocuserStopPreempted) {
+                if (kind.stopsMotor) throw e // A newer STOP still needs the original motion owner.
             } catch (e: Throwable) {
                 _lastError.value = e.message
                 if (kind.stopsMotor) throw e
@@ -274,15 +279,22 @@ class EFucoserSerialFocuserController : FocuserController {
         }
     }
 
-    private fun command(rawCommand: String): String = checkNotNull(command(rawCommand, { true }))
+    private fun command(rawCommand: String): String =
+        checkNotNull(command(rawCommand, { true }, query = true))
 
     @Synchronized
-    private fun command(rawCommand: String, current: () -> Boolean, onWritten: (() -> Unit)? = null): String? {
+    private fun command(
+        rawCommand: String,
+        current: () -> Boolean,
+        onWritten: (() -> Unit)? = null,
+        query: Boolean = false
+    ): String? {
         if (link.deviceId == null) throw CancellationException("Focuser disconnected")
         val port = serialPort ?: error("EFucoser serial connection is closed")
         val framed = if (rawCommand.endsWith("#")) rawCommand else "$rawCommand#"
         val bytes = framed.toByteArray(Charsets.US_ASCII)
         if (!current()) return null
+        if (query && commands.stopPending()) throw FocuserStopPreempted()
         port.write(bytes, COMMAND_TIMEOUT_MS)
         onWritten?.invoke()
 
@@ -294,7 +306,7 @@ class EFucoserSerialFocuserController : FocuserController {
             // Never hold the transport for an entire reply timeout in front of STOP.
             if (commands.stopPending()) {
                 runCatching { port.purgeHwBuffers(false, true) }
-                throw java.io.InterruptedIOException("Focuser stop pending")
+                throw FocuserStopPreempted()
             }
             val timeout = (deadline - System.currentTimeMillis()).toInt().coerceIn(50, 100)
             val count = port.read(buffer, timeout)

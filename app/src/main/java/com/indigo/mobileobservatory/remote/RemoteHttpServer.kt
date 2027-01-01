@@ -495,9 +495,11 @@ internal class RemoteHttpServer(
             }
         }
 
-        fun json(maxChars: Int): String? {
-            // UTF-8 needs at most three bytes per UTF-16 code unit.
-            if (length > maxChars * 3L) return null
+        // UTF-8 needs at most three bytes per UTF-16 code unit.
+        fun json(maxChars: Int): String? = jsonBytes(maxChars * 3L)
+
+        fun jsonBytes(maxBytes: Long): String? {
+            if (length > maxBytes) return null
             val bytes = readBytes()
             return if (remaining == 0L) bytes.decodeToString() else null
         }
@@ -1009,7 +1011,7 @@ internal class RemoteHttpServer(
         if (!context.checkControl()) return inspectionConflict(context)
         if (!requestHasJsonContent(session)) return badRequest("application/json is required")
         if (!requestHasSameOrigin(session)) return forbidden("cross-origin request rejected")
-        val body = input.json(96 * 1024) ?: return badRequest("invalid request length")
+        val body = input.jsonBytes(96L * 1024) ?: return badRequest("invalid request length")
         val data = try { JSONObject(body) } catch (_: Exception) { return badRequest("invalid review") }
         if (data.optLong("epoch", -1L) != context.control.epoch) return inspectionConflict(context)
         val handler = review ?: return notFound()

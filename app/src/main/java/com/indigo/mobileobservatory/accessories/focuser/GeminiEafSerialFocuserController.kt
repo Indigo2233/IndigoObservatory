@@ -29,7 +29,9 @@ import kotlinx.coroutines.withContext
  *
  * Protocol uses `#`-terminated commands (`:03#` handshake → `F<ver>#`).
  */
-class GeminiEafSerialFocuserController : FocuserController {
+class GeminiEafSerialFocuserController internal constructor(scope: CoroutineScope) : FocuserController {
+    constructor() : this(CoroutineScope(Dispatchers.IO + SupervisorJob()))
+
     companion object {
         private const val TAG = "GeminiEafSerial"
         private const val BAUD_RATE = 9600
@@ -43,7 +45,6 @@ class GeminiEafSerialFocuserController : FocuserController {
         private val TEMP_AVAIL_PATTERN = Regex("^c(\\d+)$", RegexOption.IGNORE_CASE)
     }
 
-    private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val link = FocuserConnection(scope, this, ::setConnected, ::releaseTransport, ::pollLoop)
     private val commands get() = link.commands
     override val connectionId get() = commands.connectionId
@@ -272,13 +273,13 @@ class GeminiEafSerialFocuserController : FocuserController {
                     if (temperatureAvailable) refreshTemperature()
                 }
                 failures = 0
+            } catch (_: FocuserStopPreempted) {
+                // Let the writer through without counting a transport fault.
             } catch (e: Exception) {
                 if (!current()) return
-                if (!commands.stopPending()) {
-                    _lastError.value = e.message
-                    Log.e(TAG, "Polling failed", e)
-                    if (++failures >= 3) return
-                }
+                _lastError.value = e.message
+                Log.e(TAG, "Polling failed", e)
+                if (++failures >= 3) return
             }
             delay(if (_isMoving.value) 200 else 1000)
         }
@@ -308,6 +309,7 @@ class GeminiEafSerialFocuserController : FocuserController {
         if (link.deviceId == null) throw CancellationException("Focuser disconnected")
         val port = serialPort ?: error("Gemini EAF serial connection is closed")
         val framed = if (rawCommand.endsWith("#")) rawCommand else "$rawCommand#"
+        if (commands.stopPending()) throw FocuserStopPreempted()
         port.write(framed.toByteArray(Charsets.US_ASCII), COMMAND_TIMEOUT_MS)
         Thread.sleep(WRITE_SETTLE_MS)
 
@@ -319,7 +321,7 @@ class GeminiEafSerialFocuserController : FocuserController {
             // Never hold the transport for an entire reply timeout in front of STOP.
             if (commands.stopPending()) {
                 runCatching { port.purgeHwBuffers(false, true) }
-                throw java.io.InterruptedIOException("Focuser stop pending")
+                throw FocuserStopPreempted()
             }
             val timeout = (deadline - System.currentTimeMillis()).toInt().coerceIn(50, 100)
             val count = port.read(buffer, timeout)

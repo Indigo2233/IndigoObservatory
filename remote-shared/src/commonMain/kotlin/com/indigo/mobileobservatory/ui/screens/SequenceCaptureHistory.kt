@@ -1,6 +1,7 @@
 package com.indigo.mobileobservatory.ui.screens
 
 import com.indigo.mobileobservatory.quality.InspectionAction
+import com.indigo.mobileobservatory.quality.LocalInspectionForeground
 import com.indigo.mobileobservatory.quality.StarWorkspace
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -168,7 +169,9 @@ internal fun SequenceFrameHistory(
 
     val currentSource by rememberUpdatedState(source)
     val pinned = anchor
-    LaunchedEffect(source.runId, pinned, inspecting, retry) {
+    val foreground = LocalInspectionForeground.current
+    LaunchedEffect(source.runId, pinned, inspecting, retry, foreground) {
+        if (!foreground) return@LaunchedEffect
         // Sequential collection coalesces updates during slow HTTP reads instead of
         // cancelling each request before it can publish. A changed anchor cancels it.
         snapshotFlow { currentSource.total to currentSource.revision }.collect { (count, revision) ->
@@ -425,7 +428,9 @@ private fun HistoryPreview(
     var retry by remember { mutableStateOf(0) }
     var image by remember(frame.frameId, retry) { mutableStateOf<ImageBitmap?>(null) }
     var loading by remember(frame.frameId, retry) { mutableStateOf(true) }
-    LaunchedEffect(frame.frameId, retry) {
+    val foreground = LocalInspectionForeground.current
+    LaunchedEffect(frame.frameId, retry, foreground) {
+        if (!foreground || !loading) return@LaunchedEffect
         val result = try {
             source.preview(frame.frameId)
         } catch (cancelled: CancellationException) {

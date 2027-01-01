@@ -6,6 +6,7 @@ import com.indigo.mobileobservatory.accessories.focuser.FocuserCommandQueue.Kind
 import com.indigo.mobileobservatory.accessories.oasis.OasisFocuserConfig
 import com.indigo.mobileobservatory.accessories.oasis.OasisFocuserGeneration
 import com.indigo.mobileobservatory.accessories.oasis.OasisFocuserProtocol
+import com.indigo.mobileobservatory.accessories.oasis.OasisHidPort
 import com.indigo.mobileobservatory.accessories.oasis.OasisHidProtocol
 import com.indigo.mobileobservatory.accessories.oasis.OasisHidTransport
 import com.indigo.mobileobservatory.accessories.oasis.OasisUsbIds
@@ -25,7 +26,10 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
-class OasisHidFocuserController internal constructor(private val transport: OasisHidTransport) : FocuserController {
+class OasisHidFocuserController internal constructor(
+    private val transport: OasisHidPort,
+    private val scope: CoroutineScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+) : FocuserController {
     constructor() : this(OasisHidTransport())
 
     companion object {
@@ -33,7 +37,6 @@ class OasisHidFocuserController internal constructor(private val transport: Oasi
         private const val defaultMaxPosition = 1_000_000
     }
 
-    private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val commands = FocuserCommandQueue(scope, transport)
     // The lifecycle lock never covers USB I/O. Retiring a connection immediately
     // revokes its commands, even when a status query is blocked in the driver.
@@ -55,6 +58,7 @@ class OasisHidFocuserController internal constructor(private val transport: Oasi
         bluetoothOn = 0
     )
     private var config = defaults
+    private var refreshConfig = false
 
     private val _isConnected = MutableStateFlow(false)
     override val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
@@ -72,9 +76,13 @@ class OasisHidFocuserController internal constructor(private val transport: Oasi
             FileLogger.w(tag, "Unsupported USB device VID=0x${device.vendorId.toString(16)} PID=0x${device.productId.toString(16)}")
             return null
         }
+        return connect(device.deviceId, wanted) { transport.open(context, device) }
+    }
+
+    internal fun connect(deviceId: Int, wanted: () -> Boolean, attach: () -> Boolean): UUID? {
         val ticket = synchronized(lifecycle) {
             if (destroyed || !wanted()) return null
-            retire().also { openingDevice = device.deviceId }
+            retire().also { openingDevice = deviceId }
         }
         // AccessoryDeviceManager opens on IO. Never let an older open or queued
         // close release the USB handle of a subsequent connection.
@@ -83,9 +91,10 @@ class OasisHidFocuserController internal constructor(private val transport: Oasi
             var installed = false
             val current = { generationId == ticket && wanted() }
             try {
-                if (!current() || !transport.open(context, device)) return null
+                if (!current() || !attach()) return null
                 generation = detectGeneration(current) ?: return null
                 config = readConfig(current) ?: defaults
+                refreshConfig = false
                 val status = readStatus(current) ?: return null
                 synchronized(lifecycle) {
                     if (!current()) return null
@@ -138,7 +147,7 @@ class OasisHidFocuserController internal constructor(private val transport: Oasi
     override fun setZero(grant: (() -> Boolean)?) {
         execute(allowed = grant) { valid ->
             // An ACK is not a position readback. The next poll publishes the encoder value.
-            transport.command(OasisFocuserProtocol.commandSetZero, current = valid)
+            transport.command(OasisFocuserProtocol.commandSetZero, current = { valid() && !commands.stopPending() })
         }
     }
 
@@ -240,26 +249,26 @@ class OasisHidFocuserController internal constructor(private val transport: Oasi
         pollingJob = scope.launch {
             var failures = 0
             val current = { isActive && generationId == ticket }
+            val canRead = { current() && !commands.stopPending() }
             while (current()) {
-                val status = synchronized(transport) {
+                synchronized(transport) {
                     if (!current()) return@launch
-                    readStatus(current)?.also { status ->
+                    val status = readStatus(canRead)
+                    // Classify the interruption while the writer is still outside.
+                    if (!canRead()) return@synchronized
+                    if (status != null) {
+                        failures = 0
                         synchronized(lifecycle) {
                             if (!current()) return@launch
                             if (!status.moving) commands.observedIdle()
                             updateStatus(status.position, status.moving, status.temperatureC)
                         }
-                    }
-                }
-                if (status == null) {
-                    failures++
-                    if (failures >= 3) {
+                        if (refreshConfig) refreshConfiguration(canRead)
+                    } else if (++failures >= 3) {
                         FileLogger.w(tag, "Status polling failed repeatedly")
                         disconnect(connection)
-                        break
+                        return@launch
                     }
-                } else {
-                    failures = 0
                 }
                 delay(if (_isMoving.value) 200 else 500)
             }
@@ -279,21 +288,28 @@ class OasisHidFocuserController internal constructor(private val transport: Oasi
     ) {
         execute(allowed = grant) { valid ->
             val updated = transform(config)
+            val canConfigure = { valid() && !commands.stopPending() }
             val sent = transport.command(
                 OasisFocuserProtocol.setConfigCommand(generation),
                 OasisFocuserProtocol.configPayload(generation, mask, updated),
-                valid
+                canConfigure
             )
-            if (sent && valid()) {
-                val actual = readConfig(valid) ?: return@execute false
-                synchronized(lifecycle) {
-                    if (valid()) {
-                        config = actual
-                        updateInfo()
-                    }
-                }
-            }
-            sent
+            // STOP can land after the device accepted the write. Reconcile the
+            // next poll with the device rather than replaying a stale setting.
+            val verified = sent && canConfigure() && refreshConfiguration(canConfigure)
+            if (commands.stopPending()) refreshConfig = true
+            verified
+        }
+    }
+
+    private fun refreshConfiguration(current: () -> Boolean): Boolean {
+        val actual = readConfig(current)
+        synchronized(lifecycle) {
+            if (!current()) return false
+            refreshConfig = false
+            config = actual ?: return false
+            updateInfo()
+            return true
         }
     }
 
@@ -325,7 +341,7 @@ class OasisHidFocuserController internal constructor(private val transport: Oasi
                     commands.motionSent(current)
                     synchronized(lifecycle) { if (current()) _isMoving.value = true }
                 }
-            } else if (current()) {
+            } else if (current() && (kind.stopsMotor || !commands.stopPending())) {
                 check(!kind.stopsMotor) { "Oasis halt rejected" }
                 FileLogger.w(tag, "Oasis focuser command failed")
             }

@@ -107,22 +107,43 @@ class MediaSequenceHistoryInstrumentedTest {
     }
 
     @Test
-    fun returningToForegroundReopensTheSameGroupWithoutLoadingInBackground() {
+    fun foregroundRestoresTheSelectedFrameAndDefersArchiveChangesUntilVisible() {
+        fun setForeground(visible: Boolean) {
+            compose.runOnIdle {
+                state.value = state.value.copy(media = state.value.media.copy(foreground = visible))
+            }
+        }
+        fun assertReads(expectedPages: List<Int>) {
+            compose.runOnIdle {
+                assertEquals(expectedPages, pages)
+                assertEquals(listOf("frame-59"), images)
+                assertEquals(0, covers)
+            }
+        }
+
         show()
         compose.onNodeWithTag("media-item-${group.id}").performClick()
-        compose.onNodeWithTag("sequence-history-row-60").assertIsDisplayed()
-        compose.runOnIdle {
-            state.value = state.value.copy(media = state.value.media.copy(foreground = false))
-        }
-        compose.onNodeWithTag("sequence-history").assertDoesNotExist()
+        compose.onNodeWithTag("sequence-history-row-60").pressQualityControl()
+        compose.onNodeWithTag("media-image-zoom").assertIsDisplayed()
+        setForeground(false)
         compose.runOnIdle { state.value = state.value.copy(message = "background poll") }
+        compose.onNodeWithTag("sequence-history-preview").assertExists()
+        assertReads(listOf(60))
+        setForeground(true)
+        compose.onNodeWithTag("media-image-zoom-surface").assertQualityFrameVisible()
+        compose.onNodeWithTag("sequence-history-back").pressQualityControl()
+        compose.onNodeWithTag("sequence-history-row-60").assertIsDisplayed().assertIsSelected()
+        assertReads(listOf(60))
+
+        setForeground(false)
         compose.runOnIdle {
-            assertEquals(listOf(60), pages)
-            assertEquals(0, covers)
-            state.value = state.value.copy(media = state.value.media.copy(foreground = true))
+            val updated = group.copy(sequenceCount = 61, sequenceRevision = 2L)
+            state.value = state.value.copy(media = state.value.media.copy(items = listOf(updated, still)))
         }
-        compose.onNodeWithTag("sequence-history-row-60").assertIsDisplayed()
-        compose.runOnIdle { assertEquals(listOf(60, 60), pages) }
+        assertReads(listOf(60))
+        setForeground(true)
+        compose.onNodeWithTag("sequence-history-row-61").assertIsDisplayed()
+        assertReads(listOf(60, 61))
     }
 
     @Test

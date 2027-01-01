@@ -177,5 +177,9 @@ class StarWorkspace(
 
 val LocalStarWorkspace = staticCompositionLocalOf<StarWorkspace?> { null }
 
+// Sequence history and focus reports can be available without the star inspector.
+// Retain the current selection but suspend in-flight loads in hidden remote views.
+internal val LocalInspectionForeground = compositionLocalOf { true }
+
 // A detached Android editor works on a temporary copy. Its path is never a remote ID.
 internal val LocalInspectionOriginal = staticCompositionLocalOf<ObservatoryMediaItem?> { null }

@@ -338,6 +338,11 @@ class SequenceQualityPerformanceInstrumentedTest {
                     val metrics = summary(rows, cadence, wait, elapsed)
                     records.put(JSONObject().put("summary", metrics).put("rows", trace(rows)))
                     announce("$name $metrics")
+                    // Shared CI runners do not model phone latency. Still fail the short
+                    // replay if a stream starves or any accepted result is lost.
+                    if (!full &&
+                        (metrics.getInt("valid") == 0 || metrics.getInt("unpublished") != 0)
+                    ) failures.add(metrics.toString())
                     if (name == "cadence" && full) {
                         if (metrics.getInt("beforeNextSubmit") < 99 ||
                             (metrics.optJSONObject("decisionWaitMs")?.getDouble("p95") ?: Double.MAX_VALUE) > 100.0
@@ -357,7 +362,7 @@ class SequenceQualityPerformanceInstrumentedTest {
                 fields.forEach { phase("burst", listOf(it), if (full) 100 else 12, 20, 0) }
             }
             announce("Saved offline replay ${output.absolutePath}")
-            check(failures.isEmpty()) { "Saved FITS cadence missed targets $failures" }
+            check(failures.isEmpty()) { "Saved FITS replay missed targets $failures" }
         } finally {
             directory.deleteRecursively()
         }

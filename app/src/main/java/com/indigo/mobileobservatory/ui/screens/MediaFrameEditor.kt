@@ -130,8 +130,11 @@ internal fun MediaFrameEditor(
                                     for (range in selection.excluded) for (index in range) {
                                         ensureActive()
                                         val member = members[index.toInt()]
-                                        if (sourceBusy(file) || !member.current() ||
-                                            !MediaTrash.moveSequenceFrame(member.file, target)) failedFrames++
+                                        val moved = MediaTrash.moveSequenceFrame(member.file, target) {
+                                            ensureActive()
+                                            !sourceBusy(file) && member.current()
+                                        }
+                                        if (!moved) failedFrames++
                                         completed++
                                         progress = (100.0 * completed / (selection.total - selection.count)).toInt()
                                     }

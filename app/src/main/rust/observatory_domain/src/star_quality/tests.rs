@@ -1065,3 +1065,137 @@ fn narrow_band_undersampling_does_not_invent_a_direction() {
     assert!(result["stars"][0]["eccentricity"].is_null());
     assert!(result["stars"][0]["angleDeg"].is_null());
 }
+
+// Four stars per region, with the centroid on each possible CFA cell parity.
+fn focused_field(sigma: f64) -> Vec<u16> {
+    let mut image = vec![250; 384 * 384];
+    let (s, c) = 30_f64.to_radians().sin_cos();
+    for row in 0..6 {
+        for col in 0..6 {
+            let cx = 32 + col * 64 + col % 2;
+            let cy = 32 + row * 64 + row % 2;
+            for y in cy - 12..=cy + 12 {
+                for x in cx - 12..=cx + 12 {
+                    let u = x as f64 - cx as f64 - 0.3;
+                    let v = y as f64 - cy as f64 - 0.4;
+                    let a = (u * c + v * s) / (1.12 * sigma);
+                    let b = (-u * s + v * c) / (0.90 * sigma);
+                    image[y * 384 + x] +=
+                        (22_000.0 * (-0.5 * (a * a + b * b)).exp()).round() as u16;
+                }
+            }
+        }
+    }
+    image
+}
+
+#[test]
+fn focused_broadband_bayer_has_quick_shapes_and_precise_fits() {
+    let eccentricity = (1.0 - (0.90_f64 / 1.12).powi(2)).sqrt();
+    for sigma in [1.1, 1.3, 1.5] {
+        let image = focused_field(sigma);
+        for (cfa, red) in [("RGGB", 0), ("GRBG", 1), ("GBRG", 2), ("BGGR", 3)] {
+            let mut raw = image.clone();
+            for (i, pixel) in raw.iter_mut().enumerate() {
+                let phase = (i % 2 + 2 * (i / 384 % 2)) ^ red;
+                *pixel = [173, 290, 275, 50][phase]
+                    + (f64::from(*pixel - 250) * [1.2, 1.0, 1.0, 0.8][phase]).round() as u16;
+            }
+            let fixture = Fixture::new(&le(&raw));
+            let mut input = fixture.input(384, 384);
+            input["cfa"] = json!(cfa);
+            let quick = dispatch(&input);
+            assert_eq!(quick["eccentricityCount"], 36, "{cfa} {sigma}");
+            assert!((quick["eccentricity"].as_f64().unwrap() - eccentricity).abs() < 0.08);
+            assert!((quick["direction"]["angleDeg"].as_f64().unwrap() - 30.0).abs() < 2.0);
+            for model in ["gaussian", "moffat4"] {
+                input["precise"] = json!(true);
+                input["model"] = json!(model);
+                let mut precise = dispatch(&input);
+                let psf = precise.as_object_mut().unwrap().remove("psf").unwrap();
+                assert_eq!(precise, quick);
+                assert_eq!(psf["status"], "valid", "{cfa} {sigma} {model}");
+                assert_eq!(
+                    psf["validStars"], 36,
+                    "{cfa} {sigma} {model}: {}",
+                    psf["rejected"]
+                );
+                assert_eq!(psf["rejected"], json!({}));
+            }
+        }
+    }
+}
+
+#[test]
+fn interpolation_does_not_make_a_subpixel_bayer_core_resolved() {
+    let fixture = Fixture::new(&le(&focused_field(0.6)));
+    let mut input = fixture.input(384, 384);
+    input["cfa"] = json!("RGGB");
+    input["precise"] = json!(true);
+    let result = dispatch(&input);
+    assert_eq!(result["validStars"], 36);
+    assert!(result["hfr"].as_f64().unwrap() > 1.0);
+    assert_eq!(result["fwhmCount"], 0);
+    assert_eq!(result["eccentricityCount"], 0);
+    assert_eq!(result["psf"]["rejected"], json!({"undersampled":36}));
+}
+
+#[test]
+fn sharp_single_phase_bayer_retains_hfr_but_rejects_psf_as_undersampled() {
+    for sigma in [0.6, 1.0] {
+        for (cfa, x, y) in [
+            ("RGGB", 0, 0),
+            ("GRBG", 1, 0),
+            ("GBRG", 0, 1),
+            ("BGGR", 1, 1),
+        ] {
+            let mut raw = nine(sigma, sigma, 0);
+            for (i, pixel) in raw.iter_mut().enumerate() {
+                if i % 2 != x || i / 320 % 2 != y {
+                    *pixel = 250;
+                }
+            }
+            let fixture = Fixture::new(&le(&raw));
+            let mut input = fixture.input(320, 320);
+            input["cfa"] = json!(cfa);
+            input["precise"] = json!(true);
+            let result = dispatch(&input);
+            assert_eq!(
+                result["validStars"], 9,
+                "{cfa} {sigma} {}",
+                result["rejected"]
+            );
+            assert_eq!(result["eccentricityCount"], 0);
+            let psf = &result["psf"];
+            assert_eq!(psf["validStars"], 0);
+            assert_eq!(psf["attempted"], 0);
+            assert_eq!(psf["rejected"], json!({"undersampled":9}));
+            assert_eq!(psf["reason"], "undersampled");
+        }
+    }
+}
+
+#[test]
+fn fits_flat_top_detection_respects_signed_storage_and_ignores_non_rails() {
+    let raw = focused_field(2.2);
+    for rail in [1023, 4095, 16383, 16_382] {
+        for bzero in [0, 32_768] {
+            let mut bytes = vec![b' '; 2880];
+            bytes.extend(raw.iter().flat_map(|&v| {
+                v.saturating_mul(2)
+                    .min(rail)
+                    .wrapping_sub(bzero)
+                    .to_be_bytes()
+            }));
+            let file = Fixture::new(&bytes);
+            let mut input = file.input(384, 384);
+            input["encoding"] = json!("fits");
+            input["dataOffset"] = json!(2880);
+            input["bzero"] = json!(bzero);
+            let result = dispatch(&input);
+            let saturated = if rail == 16_382 { 0 } else { 36 };
+            assert_eq!(result["rejected"]["saturated"], saturated, "{rail} {bzero}");
+            assert_eq!(result["validStars"], 36 - saturated);
+        }
+    }
+}

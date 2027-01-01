@@ -98,6 +98,34 @@ class FocuserConnectionTest {
     }
 
     @Test
+    fun lateProbeAfterDetachCannotPublishRolesOrRetireTheReplacement() = runTest {
+        val published = mutableListOf<String>()
+        val detached = mutableListOf<Int>()
+        val probes = FocuserConnectJobs(backgroundScope, StandardTestDispatcher(testScheduler)) { detached += it }
+        val wait = kotlinx.coroutines.CompletableDeferred<Unit>()
+        probes.start(3, {
+            // A blocking probe can complete even after cancellation.
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { wait.await() }
+            "old"
+        }) { published += it }
+        runCurrent()
+        probes.cancel(4)
+        assertEquals(3, probes.deviceId)
+        probes.cancel(3)
+        val newProbe = kotlinx.coroutines.CompletableDeferred<String>()
+        probes.start(3, { newProbe.await() }) { published += it }
+        wait.complete(Unit)
+        runCurrent()
+        assertEquals(3, probes.deviceId)
+        assertTrue(published.isEmpty())
+        newProbe.complete("new")
+        runCurrent()
+        assertEquals(listOf(3), detached)
+        assertEquals(listOf("new"), published)
+        assertNull(probes.deviceId)
+    }
+
+    @Test
     fun detachCancelsOnlyTheMatchingSerialBootAndNeverPublishesItsResult() = runTest {
         val link = FocuserConnection(backgroundScope, Any(), {}, {}) { awaitCancellation() }
         val published = mutableListOf<Boolean>()

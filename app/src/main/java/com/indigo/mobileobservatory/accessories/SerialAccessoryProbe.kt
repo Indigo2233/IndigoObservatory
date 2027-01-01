@@ -8,7 +8,10 @@ import com.hoho.android.usbserial.driver.UsbSerialPort
 import com.hoho.android.usbserial.driver.UsbSerialProber
 import com.indigo.mobileobservatory.camera.uvc.isUvc
 import com.indigo.mobileobservatory.accessories.rotator.WandererRotatorProtocol
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 
 enum class SerialAccessoryRole {
     FOCUSER,
@@ -161,6 +164,8 @@ object SerialAccessoryProbe {
                 Log.i(TAG, "Probed DLCoverCalibrator on ${device.deviceName}")
                 return setOf(SerialAccessoryRole.COVER)
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (e: Throwable) {
             Log.d(TAG, "Probe failed for ${device.deviceName}: ${e.message}")
         } finally {
@@ -170,13 +175,15 @@ object SerialAccessoryProbe {
         return emptySet()
     }
 
-    private fun exchangeHashTerminated(port: UsbSerialPort, command: String): String {
+    private suspend fun exchangeHashTerminated(port: UsbSerialPort, command: String): String {
         val framed = if (command.endsWith("#")) command else "$command#"
+        currentCoroutineContext().ensureActive()
         port.write(framed.toByteArray(Charsets.US_ASCII), READ_TIMEOUT_MS)
         val response = ArrayList<Byte>()
         val buffer = ByteArray(256)
         val deadline = System.currentTimeMillis() + READ_TIMEOUT_MS
         while (System.currentTimeMillis() < deadline) {
+            currentCoroutineContext().ensureActive()
             val count = port.read(buffer, 200)
             for (i in 0 until count) {
                 when (val b = buffer[i].toInt() and 0xff) {
@@ -195,12 +202,14 @@ object SerialAccessoryProbe {
         return response.toByteArray().toString(Charsets.US_ASCII).trim()
     }
 
-    private fun exchangeGeminiPowerIdentity(port: UsbSerialPort): String {
+    private suspend fun exchangeGeminiPowerIdentity(port: UsbSerialPort): String {
+        currentCoroutineContext().ensureActive()
         port.write(">H#\r\n".toByteArray(Charsets.US_ASCII), READ_TIMEOUT_MS)
         val response = StringBuilder()
         val buffer = ByteArray(256)
         val deadline = System.currentTimeMillis() + READ_TIMEOUT_MS
         while (System.currentTimeMillis() < deadline) {
+            currentCoroutineContext().ensureActive()
             val count = port.read(buffer, 200)
             for (i in 0 until count) {
                 when (val char = (buffer[i].toInt() and 0xff).toChar()) {
@@ -217,12 +226,14 @@ object SerialAccessoryProbe {
         return ""
     }
 
-    private fun exchangeNewlineTerminated(port: UsbSerialPort, command: String): String {
+    private suspend fun exchangeNewlineTerminated(port: UsbSerialPort, command: String): String {
+        currentCoroutineContext().ensureActive()
         port.write(command.toByteArray(Charsets.US_ASCII), READ_TIMEOUT_MS)
         val response = ArrayList<Byte>()
         val buffer = ByteArray(256)
         val deadline = System.currentTimeMillis() + READ_TIMEOUT_MS
         while (System.currentTimeMillis() < deadline) {
+            currentCoroutineContext().ensureActive()
             val count = port.read(buffer, 200)
             for (i in 0 until count) {
                 val b = buffer[i].toInt() and 0xff
@@ -238,9 +249,10 @@ object SerialAccessoryProbe {
         return response.toByteArray().toString(Charsets.US_ASCII).trim()
     }
 
-    private fun exchangeWandererHandshake(
+    private suspend fun exchangeWandererHandshake(
         port: UsbSerialPort
     ): WandererRotatorProtocol.Handshake? {
+        currentCoroutineContext().ensureActive()
         port.write(
             "${WandererRotatorProtocol.handshakeCommand}\n".toByteArray(Charsets.US_ASCII),
             WANDERER_READ_TIMEOUT_MS
@@ -249,6 +261,7 @@ object SerialAccessoryProbe {
         val buffer = ByteArray(256)
         val deadline = System.currentTimeMillis() + WANDERER_READ_TIMEOUT_MS
         while (System.currentTimeMillis() < deadline) {
+            currentCoroutineContext().ensureActive()
             val count = port.read(buffer, 200)
             if (count <= 0) continue
             raw.append(String(buffer, 0, count, Charsets.US_ASCII))
@@ -258,13 +271,15 @@ object SerialAccessoryProbe {
         return null
     }
 
-    private fun exchangeFrame(port: UsbSerialPort, code: String): String {
+    private suspend fun exchangeFrame(port: UsbSerialPort, code: String): String {
+        currentCoroutineContext().ensureActive()
         port.write("<$code>".toByteArray(Charsets.US_ASCII), READ_TIMEOUT_MS)
         val response = ArrayList<Byte>()
         val buffer = ByteArray(256)
         var inFrame = false
         val deadline = System.currentTimeMillis() + READ_TIMEOUT_MS
         while (System.currentTimeMillis() < deadline) {
+            currentCoroutineContext().ensureActive()
             val count = port.read(buffer, 200)
             for (i in 0 until count) {
                 when (val b = buffer[i].toInt() and 0xff) {
@@ -283,11 +298,12 @@ object SerialAccessoryProbe {
     }
 
     /** Reads until the line stays quiet, so slow boot chatter cannot leak into a reply. */
-    private fun drain(port: UsbSerialPort) {
+    private suspend fun drain(port: UsbSerialPort) {
         val buffer = ByteArray(256)
         var quiet = 0
         val deadline = System.currentTimeMillis() + DRAIN_LIMIT_MS
         while (quiet < DRAIN_QUIET_READS && System.currentTimeMillis() < deadline) {
+            currentCoroutineContext().ensureActive()
             if (runCatching { port.read(buffer, 80) }.getOrDefault(0) <= 0) quiet++ else quiet = 0
         }
     }

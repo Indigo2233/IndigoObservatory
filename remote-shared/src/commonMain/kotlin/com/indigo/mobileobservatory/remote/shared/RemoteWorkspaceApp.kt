@@ -47,6 +47,7 @@ import androidx.compose.ui.zIndex
 import com.indigo.mobileobservatory.remote.shared.resources.*
 import com.indigo.mobileobservatory.ui.components.LocalPreviewFocusMeter
 import com.indigo.mobileobservatory.quality.LocalFocusField
+import com.indigo.mobileobservatory.quality.LocalInspectionForeground
 import com.indigo.mobileobservatory.quality.LocalStarWorkspace
 import com.indigo.mobileobservatory.quality.StarWorkspace
 import com.indigo.mobileobservatory.quality.StarWorkspaceLayer
@@ -224,6 +225,7 @@ private fun RemoteWorkspaceContent(
             }
         }
         CompositionLocalProvider(LocalSaveableStateRegistry provides null, LocalPreviewFocusMeter provides focusMeter,
+            LocalInspectionForeground provides state.pointingForeground,
             LocalFocusField provides field) {
             val savedPages = rememberSaveableStateHolder()
             val navigation = remember {

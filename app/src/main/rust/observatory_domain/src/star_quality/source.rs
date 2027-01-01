@@ -291,6 +291,21 @@ impl Frame {
         self.scale * f64::from(code) + self.zero
     }
 
+    // Match ADC rails in detector codes, before BSCALE. Signed FITS with
+    // BZERO=0 gained a 32768 bias when converted to the internal u16 plane.
+    // Don't guess the origin for non-standard physical offsets.
+    pub fn at_adc_rail(&self, code: u16) -> bool {
+        let adc = if self.zero == 0.0 {
+            code
+        } else if matches!(self.encoding, Encoding::SignedBe) && self.zero == -32768.0 * self.scale
+        {
+            code.saturating_sub(32768)
+        } else {
+            return false;
+        };
+        matches!(adc, 1023 | 4095 | 16383 | 65472 | 65520 | 65532)
+    }
+
     pub fn zone(&self, x: f64, y: f64) -> usize {
         super::layout::zone(self.width, self.height, x, y)
     }

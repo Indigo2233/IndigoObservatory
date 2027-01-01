@@ -557,9 +557,11 @@ class QualityHost(CameraHost):
             def do_POST(self):
                 if urllib.parse.urlsplit(self.path).path != "/api/v1/inspection/review":
                     return super().do_POST()
-                raw = self._read_body()
+                raw = self._read_body(max_chars=96 * 1024)
                 if raw is None:
                     return
+                if len(raw) > 96 * 1024:
+                    return self._send_json(400, {"ok": False, "message": "invalid request length"})
                 try:
                     assert self._check_json_content_type() and self._check_same_origin()
                     body = json.loads(raw)
@@ -669,6 +671,27 @@ def expect_call(host, action, count=1, **fields):
     return wait_until(matching, timeout=10, description=f"{count} {action} requests with {fields}")
 
 
+def revoke_after_heartbeat(host):
+    # Exercise revocation via the state poll. Injecting it in the middle of
+    # a heartbeat legitimately yields a 409, which this suite must not ignore.
+    state = host.state
+    with state.lock:
+        assert state.control_lease is not None
+        epoch = state.control_epoch
+        cursor = len(state.control_log)
+
+    def revoke():
+        with state.lock:
+            assert state.control_lease is not None and state.control_epoch == epoch
+            if not any(event.action == "heartbeat" and event.ok and event.epoch == epoch
+                       for event in state.control_log[cursor:]):
+                return False
+            state._end_control_locked()
+            return True
+
+    wait_until(revoke, timeout=10, description="revoke the active lease after its heartbeat")
+
+
 def polls(host, additional=2):
     initial = host.state.state_poll_count(role="control")
     wait_until(lambda: host.state.state_poll_count(role="control") >= initial + additional,
@@ -700,7 +723,24 @@ def leave_inspection(page, host):
     assert host.active is None
 
 
-def exercise_sequence(page, host):
+def switch_tabs(browser, page, host):
+    # Use a real tab change, including visibilitychange, instead of a focus event.
+    see(page, ("1:1",))  # Zoom controls only appear after decoding the preview.
+    page.set_focus(False)
+    other = browser.create_background_tab(page.browser_context_id)
+    try:
+        wait_until(lambda: page.evaluate("document.hidden"), timeout=5, description="history is hidden")
+        polls(host)
+    finally:
+        browser.close_target(other)
+        browser.activate_target(page.target_id)
+        page.set_focus(True)
+    wait_until(lambda: page.evaluate("!document.hidden"), timeout=5, description="history is visible")
+    polls(host, additional=1)
+    see(page, ("1:1",))
+
+
+def exercise_sequence(page, host, browser):
     tap(page, ("Tools", "工具"))
     tap(page, ("Sequence", "序列"))
     if page.find_target(("Show top bar", "展开顶部"), exact=True):
@@ -722,6 +762,7 @@ def exercise_sequence(page, host):
     tap(page, row(36), exact=False)
     expect_call(host, "preview", run=RUN, frame="member-036")
     see(page, ("science-036.fits",))
+    switch_tabs(browser, page, host)
     check_frame_header(page, 36, "1.19")
     assert len(host.calls("history")) == 1, "12-row navigation refetched the same 96-row window"
     tap(page, QUALITY)
@@ -809,9 +850,7 @@ def exercise_capture(page, host):
     tap_tagged(page, "star-refresh", ("Refresh", "刷新"))
     expect_call(host, "atlas", count=2)
     assert host.active[0] != first and not host.calls("measure")
-    with host.state.lock:
-        host.state.control_lease = None
-        host.state.control_epoch += 1
+    revoke_after_heartbeat(host)
     see(page, LABELS_CLAIM, exact=False)
     wait_until(lambda: page.find_target(MORE, exact=True) is None, timeout=8,
                description="inspection closes when the control grant expires")
@@ -820,7 +859,7 @@ def exercise_capture(page, host):
     assert len(host.requests) == frozen, "private requests continued after revocation"
 
 
-def exercise_media(page, host):
+def exercise_media(page, host, browser):
     tap(page, MEDIA)
     see(page, ("M51 session",))
     assert not host.calls("history") and not host.calls("preview")
@@ -867,7 +906,9 @@ def exercise_media(page, host):
     tap(page, row(60), exact=False)
     expect_call(host, "preview", run=GROUP, frame="member-060")
     see(page, ("M51-060.fits",))
+    switch_tabs(browser, page, host)
     check_frame_header(page, 60, "2.60")
+    assert len(host.calls("history")) == 1 and len(host.calls("preview")) == 1
     tap(page, QUALITY)
     expect_call(host, "pin", source="sequence", run=GROUP, frame="member-060")
     summary(page, "2.60")
@@ -1089,9 +1130,7 @@ def exercise_focus(page, host):
     assert [call["id"] for call in host.calls("focusReport")] == [first["id"], second["id"]]
     assert len(host.calls("focusList")) == 1
 
-    with host.state.lock:
-        host.state.control_lease = None
-        host.state.control_epoch += 1
+    revoke_after_heartbeat(host)
     see(page, LABELS_CLAIM, exact=False)
     wait_until(lambda: not page.find_target(FOCUS_SIMULATED + FOCUS_REPORT + FOCUS_RECORD, exact=False),
                timeout=8, description="revoked field report closes")
@@ -1178,7 +1217,10 @@ def run(browser, name, dist, artifacts):
             else:
                 page.navigate(host.control_url, wait_load_s=30)
                 _claim_control(page)
-            CASES[name](page, host)
+            if name in ("sequence", "media"):
+                CASES[name](page, host, browser)
+            else:
+                CASES[name](page, host)
             assert not host.rejected, host.rejected
             writes = [c.command_type for c in host.state.snapshot_commands()
                       if c.command_type not in READ_ONLY_COMMANDS]

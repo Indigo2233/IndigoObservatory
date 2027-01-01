@@ -2,6 +2,7 @@ package com.indigo.mobileobservatory.quality
 
 import com.indigo.mobileobservatory.domain.callObservatoryDomain
 import com.indigo.mobileobservatory.sequence.writeStarFixture
+import java.io.File
 import java.io.RandomAccessFile
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -21,6 +22,23 @@ import org.junit.rules.TemporaryFolder
 
 class StarQualityCancellationTest {
     @get:Rule val files = TemporaryFolder()
+
+    @Test fun truncatedAfterDisplayCheckIsNotReportedAsUnsupported() = runBlocking {
+        val original = files.newFile("replaced.fits").also { writeStarFixture(it) }
+        val revision = requireNotNull(original.starRevision())
+        // header() checks the extension after the preflight read. Truncate at this boundary.
+        val source = object : File(original.path) {
+            override fun getName(): String {
+                original.writeText("invalid")
+                return super.getName()
+            }
+        }
+        val result = runCatching { StarQualityReader.measure(source, revision, false) }
+        assertEquals("source_changed", result.exceptionOrNull()?.message)
+        assertEquals("unsupported_format", StarQualityReader.measure(
+            original, requireNotNull(original.starRevision()), false
+        ).getString("reason"))
+    }
 
     @Test fun cancellingAnActualFitsScanReleasesItsNativeBudgetAndTheSingleWorker() = runBlocking {
         val file = files.newFile("large.fits")

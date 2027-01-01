@@ -50,8 +50,15 @@ class RemoteWorkspaceProjectionTest {
             assertFalse(background.foreground)
             assertEquals(foreground, background.copy(foreground = true))
             val snapshot = requireNotNull(current.snapshot)
+            // A system document picker can temporarily cover the workspace.
+            // Keep the same run, but don't send late measurement updates to the root.
+            source.value = current.copy(pointingForeground = false)
+            assertEquals(snapshot.sequence.archive, source.value.activeSequenceHistory())
+            assertEquals(current.workspaceInput().snapshot, source.value.workspaceInput().snapshot)
+            source.value = current
+            assertEquals(listOf<Long?>(1L, 2L, 3L, 4L, 1L), revisions)
             listOf(
-                current.copy(pointingForeground = false), current.copy(isController = false),
+                current.copy(isController = false), current.copy(role = RemoteWorkspaceRole.VIEW),
                 current.copy(phase = RemoteConnectionPhase.RECONNECTING),
                 current.copy(snapshot = snapshot.copy(capabilities = emptySet())),
                 current.copy(snapshot = snapshot.copy(control = snapshot.control.copy(isController = false)))
@@ -64,6 +71,26 @@ class RemoteWorkspaceProjectionTest {
         } finally {
             workspace.cancel()
             history.cancel()
+        }
+    }
+
+    @Test
+    fun onlyTheOwnersGrantScopesNavigationButEveryoneSeesTheOccupiedSeat() {
+        for (role in listOf(RemoteWorkspaceRole.CONTROL, RemoteWorkspaceRole.VIEW)) {
+            val seat = RemoteControlInfo(held = true, isController = false, epoch = 8)
+            val host = RemoteSnapshot(role = role, control = seat)
+            val observer = RemoteUiState(
+                phase = RemoteConnectionPhase.CONNECTED, role = role, connectedAtMs = 1,
+                snapshot = host, controlHeld = true
+            )
+            val changed = observer.copy(snapshot = host.copy(control = seat.copy(epoch = 9)))
+            assertEquals(observer.workspaceInput(), changed.workspaceInput())
+            assertEquals(9L, changed.snapshot?.control?.epoch)
+            val expired = observer.copy(controlHeld = false,
+                snapshot = host.copy(control = seat.copy(held = false, epoch = 10)))
+            assertFalse(expired.workspaceInput().snapshot!!.control.held)
+            assertEquals(observer.workspaceInput().snapshot!!.control.epoch, expired.workspaceInput().snapshot!!.control.epoch)
+            assertEquals(role == RemoteWorkspaceRole.CONTROL, expired.workspaceInput().canClaimControl)
         }
     }
 

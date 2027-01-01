@@ -152,7 +152,9 @@ private fun <T : Any> FocusRead(load: suspend () -> T, content: @Composable (T) 
     var retry by remember { mutableIntStateOf(0) }
     var data by remember { mutableStateOf<T?>(null) }
     var failed by remember(retry) { mutableStateOf(false) }
-    LaunchedEffect(retry) {
+    val foreground = LocalInspectionForeground.current
+    LaunchedEffect(retry, foreground) {
+        if (!foreground || data != null || failed) return@LaunchedEffect
         try {
             val result = load()
             ensureActive()

@@ -50,10 +50,12 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlin.coroutines.cancellation.CancellationException
 
 class AccessoryDeviceManager(context: Context) {
@@ -145,8 +147,10 @@ class AccessoryDeviceManager(context: Context) {
     private var pendingCoverDeviceId: Int? = null
     private var pendingRotatorDeviceId: Int? = null
     private var pendingPowerBoxDeviceId: Int? = null
-    private var pendingSerialAutoDeviceId: Int? = null
-    private var serialAutoJob: Job? = null
+    @Volatile private var pendingSerialAutoDeviceId: Int? = null
+    // Probe results have their own generation. Unplugging one adapter must not cancel
+    // a different role's open or let a late result activate a replacement device.
+    private val serialProbes = FocuserConnectJobs(scope) { setDeviceProbing(it, false) }
     private val focuserAttempts = FocuserConnectJobs(scope, detach = ::detachFocuser)
 
     private fun detachFocuser(deviceId: Int) {
@@ -183,6 +187,8 @@ class AccessoryDeviceManager(context: Context) {
                     // attempt still owns the USB ID regardless of serial role.
                     if (pendingFocuserDeviceId == device.deviceId) pendingFocuserDeviceId = null
                     if (pendingEfucoserDeviceId == device.deviceId) pendingEfucoserDeviceId = null
+                    if (pendingSerialAutoDeviceId == device.deviceId) pendingSerialAutoDeviceId = null
+                    serialProbes.cancel(device.deviceId)
                     focuserAttempts.cancel(device.deviceId)
                     if (_activeFocuserDeviceId.value == device.deviceId) {
                         detachFocuser(device.deviceId)
@@ -277,9 +283,10 @@ class AccessoryDeviceManager(context: Context) {
                 ACTION_SERIAL_AUTO_PERMISSION -> {
                     val device = intent.getParcelableExtra<UsbDevice>(UsbManager.EXTRA_DEVICE)
                     val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
-                    val pendingId = pendingSerialAutoDeviceId
+                    val pendingId = pendingSerialAutoDeviceId ?: return
+                    if (device != null && pendingId != device.deviceId) return
                     pendingSerialAutoDeviceId = null
-                    if (granted && device != null && pendingId == device.deviceId) {
+                    if (granted && device != null) {
                         runSerialAutoConnect(device)
                     } else {
                         setDeviceProbing(pendingId, false)
@@ -497,6 +504,7 @@ class AccessoryDeviceManager(context: Context) {
             return
         }
         if (!claimable(device.usbDevice.deviceId, "串口器材")) return
+        setDeviceProbing(pendingSerialAutoDeviceId, false)
         setDeviceProbing(device.usbDevice.deviceId, true)
         pendingSerialAutoDeviceId = device.usbDevice.deviceId
         requestPermission(device.usbDevice, ACTION_SERIAL_AUTO_PERMISSION, 25) {
@@ -664,8 +672,8 @@ class AccessoryDeviceManager(context: Context) {
         }
         probeJob?.cancel()
         probeGeneration++
-        serialAutoJob?.cancel()
-        serialAutoJob = null
+        pendingSerialAutoDeviceId = null
+        serialProbes.cancel()
         focuserAttempts.cancel()
         _activeFilterWheelDeviceId.value = null
         filterWheelController.destroy()
@@ -745,34 +753,38 @@ class AccessoryDeviceManager(context: Context) {
                     }
                     ensureActive()
                     if (generation != probeGeneration) return@withLock
+                    if (_devices.value.none { it.usbDevice.deviceId == entry.usbDevice.deviceId }) continue
                     updateDeviceRoles(entry.usbDevice.deviceId, roles)
                     if (roles.size == 1) {
                         autoConnect += entry.usbDevice to roles.first()
                     }
                 }
             }
-            // Drop self-reference so connect jobs' awaitProbeIdle() won't cancel us.
-            probeJob = null
-            for ((device, role) in autoConnect) {
-                if (generation != probeGeneration) return@launch
-                if (isOccupied(device.deviceId)) continue
-                Log.i(TAG, "Auto-connecting probed role $role on ${device.deviceName}")
-                connectProbedRole(device, role)
+            // Serialize the final presence check and connection registration with USB detach.
+            // Never clear a newer scan's job if this one was superseded.
+            withContext(Dispatchers.Main.immediate) {
+                if (generation != probeGeneration) return@withContext
+                probeJob = null
+                for ((device, role) in autoConnect) {
+                    if (generation != probeGeneration) break
+                    if (device.deviceId in excludedUsbDeviceIds || isOccupied(device.deviceId)) continue
+                    if (_devices.value.none { it.usbDevice.deviceId == device.deviceId }) continue
+                    Log.i(TAG, "Auto-connecting probed role $role on ${device.deviceName}")
+                    connectProbedRole(device, role)
+                }
             }
         }
     }
 
     private fun runSerialAutoConnect(device: UsbDevice) {
-        serialAutoJob?.cancel()
-        serialAutoJob = scope.launch {
-            try {
-                setDeviceProbing(device.deviceId, true)
-                awaitProbeIdle()
-                if (device.deviceId in excludedUsbDeviceIds || isOccupied(device.deviceId)) {
-                    setDeviceProbing(device.deviceId, false)
-                    return@launch
+        val id = device.deviceId
+        serialProbes.start(id, open = {
+            awaitProbeIdle()
+            probeMutex.withLock {
+                if (id in excludedUsbDeviceIds || isOccupied(id, includeAutoProbe = false)) {
+                    return@withLock null
                 }
-                val roles = try {
+                try {
                     SerialAccessoryProbe.probe(appContext, device)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
@@ -780,7 +792,12 @@ class AccessoryDeviceManager(context: Context) {
                     Log.d(TAG, "Auto probe error: ${e.message}")
                     emptySet()
                 }
-                updateDeviceRoles(device.deviceId, roles)
+            }
+        }) { roles ->
+            if (roles == null || id in excludedUsbDeviceIds || isOccupied(id)) {
+                setDeviceProbing(id, false)
+            } else {
+                updateDeviceRoles(id, roles)
                 when {
                     roles.size == 1 -> connectProbedRole(device, roles.first())
                     roles.isEmpty() -> {
@@ -788,8 +805,6 @@ class AccessoryDeviceManager(context: Context) {
                             "未识别到电调 / Gemini 电调 / Gemini 平场 / 镜头盖 / CAA，请手动选择角色连接"
                     }
                 }
-            } finally {
-                serialAutoJob = null
             }
         }
     }
@@ -829,20 +844,24 @@ class AccessoryDeviceManager(context: Context) {
 
     private fun setDeviceProbing(deviceId: Int?, probing: Boolean) {
         if (deviceId == null) return
-        _devices.value = _devices.value.map { entry ->
-            if (entry.usbDevice.deviceId != deviceId) entry
-            else entry.copy(probing = probing)
+        _devices.update { devices ->
+            devices.map { entry ->
+                if (entry.usbDevice.deviceId != deviceId) entry
+                else entry.copy(probing = probing)
+            }
         }
     }
 
     private fun updateDeviceRoles(deviceId: Int, roles: Set<SerialAccessoryRole>) {
-        _devices.value = _devices.value.map { entry ->
-            if (entry.usbDevice.deviceId != deviceId) entry
-            else entry.copy(serialRoles = roles, probing = false)
+        _devices.update { devices ->
+            devices.map { entry ->
+                if (entry.usbDevice.deviceId != deviceId) entry
+                else entry.copy(serialRoles = roles, probing = false)
+            }
         }
     }
 
-    private fun isOccupied(deviceId: Int): Boolean {
+    private fun isOccupied(deviceId: Int, includeAutoProbe: Boolean = true): Boolean {
         return (_activeFocuserDeviceId.value == deviceId) ||
             (_activeCoverDeviceId.value == deviceId) ||
             (_activeRotatorDeviceId.value == deviceId) ||
@@ -853,6 +872,7 @@ class AccessoryDeviceManager(context: Context) {
             (pendingRotatorDeviceId == deviceId) ||
             (pendingPowerBoxDeviceId == deviceId) ||
             (pendingSerialAutoDeviceId == deviceId) ||
+            (includeAutoProbe && serialProbes.deviceId == deviceId) ||
             (efucoserFocuser.connectedDeviceId == deviceId) ||
             (geminiEafFocuser.connectedDeviceId == deviceId) ||
             (dlcCover.connectedDeviceId == deviceId) ||
@@ -863,9 +883,11 @@ class AccessoryDeviceManager(context: Context) {
 
     /** Cancel scan-time probing and wait until the USB serial port is released. */
     private suspend fun awaitProbeIdle() {
-        probeGeneration++
-        probeJob?.cancel()
-        probeJob = null
+        withContext(Dispatchers.Main.immediate) {
+            probeGeneration++
+            probeJob?.cancel()
+            probeJob = null
+        }
         probeMutex.withLock { }
         delay(250)
     }

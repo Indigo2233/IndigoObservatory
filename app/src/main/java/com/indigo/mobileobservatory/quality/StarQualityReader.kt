@@ -30,6 +30,7 @@ internal fun File.starRevision(): String? = mediaRevision()
 
 internal object StarQualityReader {
     const val VERSION = 1
+    const val SUMMARY_TIMEOUT_MS = 1_500
     private val nextToken = AtomicLong()
     // Batch jobs cannot queue ahead of the next sequence exposure.
     private val inspection = Dispatchers.IO.limitedParallelism(1)
@@ -52,7 +53,11 @@ internal object StarQualityReader {
             MediaUsageRegistry.acquire(file, waitForExclusive = false).use {
                 ensureActive()
                 require(file.mediaDisplayRevision() == revision) { "source_changed" }
-                val input = fitsRequest(file) ?: return@withContext unavailable("unsupported_format")
+                val input = fitsRequest(file) ?: run {
+                    // The header may now belong to a different file than the display hint.
+                    require(file.starRevision() == revision) { "source_changed" }
+                    return@withContext unavailable("unsupported_format")
+                }
                 if (precise) input.put("model", model)
                 input.put("rotation", rotation).put("flipH", flipH).put("flipV", flipV)
                 scales?.optJSONObject("scales")?.let { input.put("scales", it) }
@@ -114,7 +119,7 @@ internal object StarQualityReader {
 
     private suspend fun execute(request: JSONObject, details: Boolean, precise: Boolean): JSONObject {
         request.put("details", details).put("precise", precise)
-            .put("timeoutMs", if (precise) 15_000 else if (details) 5_000 else 1_500)
+            .put("timeoutMs", if (precise) 15_000 else if (details) 5_000 else SUMMARY_TIMEOUT_MS)
         return cancellable(request) { callObservatoryDomain("starQuality.measureFits", request) as JSONObject }
     }
 

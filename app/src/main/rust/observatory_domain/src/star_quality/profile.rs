@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 
 pub(super) const HALF: usize = 22;
 const RINGS_PER_PIXEL: usize = 8;
+const SUB: [f64; 4] = [-0.375, -0.125, 0.125, 0.375];
 
 #[derive(Default)]
 pub(super) struct Star {
@@ -122,6 +123,44 @@ impl<'a> Patch<'a> {
         let dx = (index % self.side) as f64 - cx;
         let dy = (index / self.side) as f64 - cy;
         (dx * dx + dy * dy).sqrt()
+    }
+
+    fn undersampled_bayer(&self, aperture: &[usize], cx: f64, cy: f64, hfr: f64) -> bool {
+        // Compare the half-flux DIAMETER with two sampling intervals.
+        // A broad-band source contributes between sites of the same phase.
+        // A single-phase source (e.g. H-alpha) is sampled only every 2 px.
+        if hfr < 1.0 {
+            return true;
+        }
+        if hfr >= 2.0 {
+            return false;
+        }
+        // Interpolation can broaden the apparent diameter past two pixels.
+        // Check the one-pixel radius on the original samples with the same
+        // subpixel grid as half_flux. Ignore sky noise for this guard only.
+        let mut phases = [0.0; 4];
+        let mut inside = 0.0;
+        for &i in aperture {
+            let signal = self.signal[i];
+            if signal <= 3.0 * self.noise {
+                continue;
+            }
+            let (x, y) = (i % self.side, i / self.side);
+            phases[(x & 1) + 2 * (y & 1)] += signal;
+            let (dx, dy) = (x as f64 - cx, y as f64 - cy);
+            if dx.abs() < 1.5 && dy.abs() < 1.5 {
+                for u in SUB {
+                    for v in SUB {
+                        if (dx + u).powi(2) + (dy + v).powi(2) < 1.0 {
+                            inside += signal / 16.0;
+                        }
+                    }
+                }
+            }
+        }
+        let total: f64 = phases.iter().sum();
+        // Allow weak leakage from an effectively single CFA phase.
+        inside >= 0.5 * total || phases.iter().any(|&signal| signal >= 0.9 * total)
     }
 
     fn limit(&self, cx: f64, cy: f64) -> f64 {
@@ -390,7 +429,7 @@ pub(super) fn measure(
     // RAW16 often transports left- or right-aligned ADC codes with no
     // useful VALIDBIT. Require a tied raw plateau at a plausible rail.
     // A smooth half-pixel Gaussian can have four identical maxima.
-    let clipped = matches!(max_code, 1023 | 4095 | 16383 | 65472 | 65520 | 65532)
+    let clipped = frame.at_adc_rail(max_code)
         && aperture
             .iter()
             .filter(|&&i| patch.raw[i] == max_code)
@@ -427,13 +466,12 @@ pub(super) fn measure(
     star.region = frame.zone(star.x, star.y);
     star.hfr = Some(hfr);
     star.flux = Some(flux * frame.scale);
-    star.fwhm = radial_width(&patch, cx, cy, radius, seed);
-    // Interpolating a narrow-band source below one CFA period can
-    // manufacture a preferred axis. Keep the observed HFR but do not
-    // publish a direction or fit a PSF on that interpolation lattice.
-    if frame.is_bayer() && hfr < 2.0 {
-        return (star, None);
+    if frame.is_bayer() && patch.undersampled_bayer(aperture, cx, cy, hfr) {
+        // Keep the observed HFR, but do not fit an interpolation artifact.
+        let fit = model.map(|_| psf::Estimate::rejected(star.point(), "undersampled"));
+        return (star, fit);
     }
+    star.fwhm = radial_width(&patch, cx, cy, radius, seed);
     star.measure_shape(&patch, aperture, cx, cy, flux);
     let fit = model.map(|model| {
         psf::fit(
@@ -457,7 +495,6 @@ fn half_flux(patch: &Patch, aperture: &[usize], cx: f64, cy: f64, flux: f64) -> 
     // Distribute each detector pixel over its finite area. Sampling only its
     // center produces steps in the growth curve as the star crosses a pixel.
     let mut rings = [0.0; (2 * HALF + 1) * RINGS_PER_PIXEL];
-    const SUB: [f64; 4] = [-0.375, -0.125, 0.125, 0.375];
     for &i in aperture {
         let x = (i % patch.side) as f64 - cx;
         let y = (i / patch.side) as f64 - cy;

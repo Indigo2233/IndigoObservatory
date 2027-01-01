@@ -457,10 +457,10 @@ class EAFController internal constructor(
         if (!current()) return
         if (positionReadFailed && position != null) FileLogger.i(TAG, "GETPOSITION recovered position=$position")
         positionReadFailed = position == null
-        val motionKnown = moving != null || aaf.movingUnsupported
-        val reliable = position != null && motionKnown
-        val lost = !motionKnown && (position == null || _isMoving.value)
-        if (lost || (!reliable && awaitingHaltReadback)) missingReadbacks++ else missingReadbacks = 0
+        // Legacy ISMOVING=E_NOTIMPL can only fall back to a fresh encoder read.
+        // Even an explicit "stopped" cannot confirm where an unobservable move ended.
+        val reliable = position != null && (moving != null || aaf.movingUnsupported)
+        if (position == null || (!reliable && _isMoving.value)) missingReadbacks++ else missingReadbacks = 0
         if (commands.stopPending()) return
         val changed = position != null && position != _currentPosition.value
         if (position != null) _currentPosition.value = position
@@ -469,7 +469,7 @@ class EAFController internal constructor(
             val now = elapsedRealtime()
             val elapsed = now - pending.startedAt
             if (changed || moving == true) pending.lastProgressAt = now
-            if (motionKnown && moving != true && position == pending.target) {
+            if (reliable && moving != true && position == pending.target) {
                 move = null
                 if (pending.target == pending.finalTarget) {
                     FileLogger.i(TAG, "Move reached target=${pending.target} position=$position elapsedMs=$elapsed")
@@ -477,7 +477,7 @@ class EAFController internal constructor(
                     FileLogger.i(TAG, "Backlash target reached position=$position nextTarget=${pending.finalTarget} elapsedMs=$elapsed")
                     startMove(pending.finalTarget, pending.finalTarget, pending.current)
                 }
-            } else if (motionKnown && now - pending.lastProgressAt >= MOVE_SETTLE_MS) {
+            } else if (reliable && now - pending.lastProgressAt >= MOVE_SETTLE_MS) {
                 move = null
                 _commandFailed.value = true
                 FileLogger.w(TAG, "Move did not reach target=${pending.target} finalTarget=${pending.finalTarget} " +
@@ -492,10 +492,9 @@ class EAFController internal constructor(
         } else if (moving != null && moving != _isMoving.value) {
             FileLogger.i(TAG, "Motion status deviceMoving=$moving readPosition=$position")
         }
-        if (awaitingHaltReadback && position != null &&
-            (moving == false || aaf.movingUnsupported)) awaitingHaltReadback = false
+        if (awaitingHaltReadback && reliable && moving != true) awaitingHaltReadback = false
         _isMoving.value = moving == true || move != null || awaitingHaltReadback ||
-            (!motionKnown && _isMoving.value)
+            (!reliable && _isMoving.value)
         if (!_isMoving.value && reliable) commands.observedIdle()
         if (commands.stopPending()) return
         aaf.read(ToupcamJni.AAF_GETTEMP, logFailure = false)?.let { _temperature.value = it / 10f }

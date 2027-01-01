@@ -272,7 +272,9 @@ class RemoteApi(
         return response.bodyAsText().also { checkResponse(response, it) }
     }
 
-    internal suspend fun inspection(query: Map<String, String>, credential: String): ByteArray {
+    internal suspend fun inspection(
+        query: Map<String, String>, credential: String, canRetry: () -> Boolean = { true }
+    ): ByteArray {
         val path = query.entries.joinToString("&", "/api/v1/inspection?") {
             it.key.encodeURLParameter() + "=" + it.value.encodeURLParameter()
         }
@@ -282,6 +284,7 @@ class RemoteApi(
             val failure = apiFailure(409, response.bodyAsText())
             if (!failure.inspectionBusy || retries++ >= 2) throw failure
             delay(180L)
+            check(canRetry())
             response = get(path, credential)
         }
         if (response.status.value != 200) checkResponse(response, response.bodyAsText())

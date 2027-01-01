@@ -81,6 +81,10 @@ pub(super) struct Estimate {
 }
 
 impl Estimate {
+    pub(super) fn rejected(source: Point, reason: &'static str) -> Self {
+        Self::failed(source, reason, false)
+    }
+
     fn failed(source: Point, reason: &'static str, attempted: bool) -> Self {
         Self {
             point: Point {
@@ -138,9 +142,8 @@ impl Fits {
             }
             let (star, fit) = profile::measure(frame, candidate, Some(model), workspace);
             let source = star.point();
-            let mut record = fit.unwrap_or_else(|| {
-                Estimate::failed(source, star.reason.unwrap_or("aperture"), false)
-            });
+            let mut record = fit
+                .unwrap_or_else(|| Estimate::rejected(source, star.reason.unwrap_or("aperture")));
             if record.attempted
                 && entries.iter().any(|earlier| {
                     earlier.attempted
@@ -191,6 +194,8 @@ impl Fits {
         let residual = metric(points, region, |s| s.residual);
         let (status, reason) = if self.timed_out {
             ("timeout", Some("timeout"))
+        } else if attempted == 0 && rejected["undersampled"].is_number() {
+            ("unmeasurable", Some("undersampled"))
         } else if attempted == 0 {
             ("few_stars", Some("no_stars"))
         } else if width.count == 0 {

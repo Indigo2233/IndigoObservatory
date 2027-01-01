@@ -16,7 +16,8 @@ MockRemoteHost and drives Chromium through visible accessibility controls:
    is stored.
 3. Release control, fully reload in the same browser context, verify the
    JavaScript context was replaced, then reopen the star-map dialogs to
-   confirm the observer coordinates and time came back from localStorage.
+   confirm the observer coordinates and time came back from localStorage. Also
+   abandon a second grant on reload and expire it with the time dialog open.
 4. Corrupt the namespace JSON, reload, verify the page opens safely with the
    location unset, then save a new manual site through the UI and verify the
    namespace is rewritten as valid JSON.
@@ -50,7 +51,7 @@ from test_mount_manual_move import (
     _assert_strict_csp_on_responses,
     wait_until,
 )
-from test_shared_navigation import NavigationHost, ensure_star_map_controls
+from test_shared_navigation import LABELS_TAKEOVER, NavigationHost, ensure_star_map_controls
 
 for _stream in (sys.stdout, sys.stderr):
     if hasattr(_stream, "reconfigure"):
@@ -542,8 +543,6 @@ def _assert_app_writes(
 
 
 def _release_before_reload(page: PageSession, host: NavigationHost, button: UiTarget) -> None:
-    # Reload drops the in-memory credential, but the abandoned Host lease would
-    # expire later and reset navigation in the middle of an unrelated dialog.
     page.click(button.x, button.y)
 
     def released() -> bool:
@@ -948,7 +947,7 @@ def _save_manual_observer_site(
     time.sleep(0.5)
 
 
-def _set_manual_star_map_time(page: PageSession, text: str) -> None:
+def _set_manual_star_map_time(page: PageSession, host: NavigationHost, text: str) -> None:
     _open_observing_tools(page)
     time_row = _find_panel_target(
         page,
@@ -972,6 +971,23 @@ def _set_manual_star_map_time(page: PageSession, text: str) -> None:
         dialog_title=LABELS_TIME_TITLE,
         ordinal=0,
     )
+    # A full reload drops the credential, not the old lease. Advance its
+    # deadline instead of sleeping 30s. The next status poll must actually
+    # expire it, and the observer must still be able to save the typed value.
+    with host.state.lock:
+        lease = host.state.control_lease
+        if lease is None:
+            raise AssertionError("Expected an abandoned grant during time entry")
+        lease.expires_at = time.time() - 1
+
+    def expired() -> bool:
+        with host.state.lock:
+            return host.state.control_lease is None and len(host.state.state_polls) >= 2 and all(
+                p["epoch"] > lease.epoch and not p["is_controller"]
+                for p in host.state.state_polls[-2:]
+            )
+
+    wait_until(expired, timeout=8, description="two observer polls after the abandoned lease expired")
     _tap_ax(
         page,
         LABELS_SET,
@@ -1247,8 +1263,22 @@ def run(
             # Fresh document for the time dialog; Compose Web may retain a
             # dismissed modal's accessibility DOM until reload.
             _reload_page(page, host)
+            # This grant must be held until we expire it with the dialog open,
+            # including on slow CI machines. The first release uses the normal TTL.
+            with host.state.lock:
+                host.state.control_lease_seconds = 180.0
+            _tap_ax(page, LABELS_CLAIM, roles=BUTTON_ROLES, exact=False, description="second claim")
+            _wait_ax(page, LABELS_RELEASE, roles=BUTTON_ROLES, enabled=True, description="second grant")
+            with host.state.lock:
+                lease = host.state.control_lease
+                if lease is None:
+                    raise AssertionError("Host did not issue a second grant")
+                control_credential = lease.credential
+            _reload_page(page, host)
+            _wait_ax(page, LABELS_TAKEOVER, roles=BUTTON_ROLES, enabled=True, description="observer after reload")
+            _assert_no_sensitive_storage(page, host, control_credential, context="unreleased reload")
             _open_star_map(page)
-            _set_manual_star_map_time(page, MANUAL_TIME_TEXT)
+            _set_manual_star_map_time(page, host, MANUAL_TIME_TEXT)
             expected_epoch = int(
                 page.evaluate("new Date(2031, 1, 3, 4, 5, 0, 0).getTime()")
             )
@@ -1278,7 +1308,7 @@ def run(
             _assert_app_writes(page, context="initial manual time")
             _assert_no_browser_errors(page, "initial manual star-map time")
             _assert_strict_csp_on_responses(page, host.base_url)
-            print("[PASS] real UI writes manual star-map time into the isolated JSON namespace")
+            print("[PASS] manual time survives lease expiry after a direct, unreleased reload")
 
             _reload_page(page, host)
             payload, _, _ = _parse_namespace_payload(page, context="after time reload")

@@ -26,6 +26,48 @@ class MediaRevisionTest {
         assertFalse(canCacheMediaChangeTime(FileTime.fromMillis(modified), modified + 60_000))
     }
 
+    @Test fun wallClockJumpCannotAgeAFreshSampleIntoTheCache() {
+        val clock = MediaHintClock()
+        val original = checkNotNull(clock.generationAt(modified, 10L))
+        assertNull(clock.generationAt(modified + 5000L, 11L))
+        assertNull(clock.generationAt(modified + 5999L, 1010L))
+        val afterJump = checkNotNull(clock.generationAt(modified + 6000L, 1011L))
+        assertNotSame(original, afterJump)
+        assertNull(clock.generationAt(modified, 1012L))
+        val afterRollback = checkNotNull(clock.generationAt(modified + 1000L, 2012L))
+        assertNotSame(afterJump, afterRollback)
+        assertNotSame(original, afterRollback)
+        assertSame(afterRollback, clock.generationAt(modified + 1001L, 2013L))
+    }
+
+    @Test fun warmedDirectoryHintsExpireOnRewriteAndReplacement() {
+        val entries = List(600) { temp.newFile("frame-$it.fit").apply { writeText("ab") } }
+        val target = entries.first()
+        val replacement = entries.last().apply {
+            writeText("ef")
+            assertTrue(setLastModified(entries[1].lastModified()))
+        }
+        val unix = "unix" in target.toPath().fileSystem.supportedFileAttributeViews()
+        if (unix) Thread.sleep(1100) // settle real ctime on the Linux CI filesystem
+        val first = entries.map { requireNotNull(it.mediaDisplayRevision()) }
+        val second = entries.map { requireNotNull(it.mediaDisplayRevision()) }
+        assertEquals(first, second)
+        if (unix && (Files.getAttribute(target.toPath(), "unix:ctime") as FileTime).toInstant().nano != 0) {
+            assertSame("Sequential listing must retain the hot revision", first.first(), second.first())
+        }
+        val time = target.lastModified()
+        target.writeText("cd")
+        assertTrue(target.setLastModified(time))
+        val v2 = requireNotNull(target.mediaDisplayRevision())
+        assertNotEquals(first.first(), v2)
+        assertEquals(target.mediaRevision(), v2)
+        val other = entries[1]
+        Files.move(replacement.toPath(), other.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        val v3 = requireNotNull(other.mediaDisplayRevision())
+        assertNotEquals(first[1], v3)
+        assertEquals(other.mediaRevision(), v3)
+    }
+
     @Test fun displayHintsCannotHideRapidRewritesAfterAStrictRead() {
         val file = temp.newFile("rewritten.fits")
         var previous: String? = null

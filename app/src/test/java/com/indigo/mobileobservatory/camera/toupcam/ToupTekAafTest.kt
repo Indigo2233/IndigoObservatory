@@ -98,6 +98,42 @@ class ToupTekAafTest {
     }
 
     @Test
+    fun lostEncoderRetiresBeforePublishingIdleEvenWithUnsupportedOrStoppedMotion() = runTest {
+        for (motionReport in listOf(null, false, true)) {
+            val sdk = FocuserSdk()
+            val events = mutableListOf<String>()
+            val handle = EAFController.SdkHandle { events += "closed" }
+            // A blocked SDK read can return after the two-second settle deadline.
+            var elapsed = 0L
+            val controller = EAFController(sdk.aaf, backgroundScope, handle) { elapsed }
+            assertTrue(controller.initialize("ToupTek", "test"))
+            runCurrent()
+            controller.moveTo(200)
+            runCurrent()
+            elapsed = 2_100
+            sdk.moving = motionReport
+            sdk.positionStatus = -1
+            sdk.onPositionRead = {
+                assertTrue(controller.isConnected.value)
+                assertTrue(controller.isMoving.value)
+                events += "missing"
+            }
+            sdk.onHalt = {
+                assertTrue(controller.isConnected.value)
+                assertTrue(controller.isMoving.value)
+                events += "halt"
+            }
+            advanceTimeBy(1_800)
+            assertEquals(List(4) { "missing" }, events)
+            assertTrue(controller.isMoving.value)
+            runCurrent()
+            assertEquals(List(5) { "missing" } + listOf("halt", "closed"), events)
+            assertFalse(controller.isConnected.value)
+            assertNull(controller.connectionId)
+        }
+    }
+
+    @Test
     fun silentTransportAfterHaltRetiresInsteadOfPublishingIdle() = runTest {
         val sdk = FocuserSdk().apply { moving = false }
         val controller = EAFController(sdk.aaf, backgroundScope) { testScheduler.currentTime }
@@ -608,12 +644,14 @@ class ToupTekAafTest {
         sdk.positionStatus = 0x8001011fu.toInt()
         controller.moveTo(100)
         runCurrent()
-        advanceTimeBy(2_000)
+        advanceTimeBy(1_600) // Four consecutive missed polls, still inside the recovery window.
         runCurrent()
         assertEquals(0, controller.currentPosition.value)
-        assertTrue(controller.commandFailed.value)
+        assertTrue(controller.isMoving.value)
+        assertTrue(controller.isConnected.value)
         controller.moveTo(200)
         runCurrent()
+        assertTrue(controller.commandFailed.value)
         assertEquals(listOf(100), sdk.targets)
 
         sdk.positionStatus = 0
@@ -672,6 +710,7 @@ class ToupTekAafTest {
         val settings = mutableListOf<Int>()
         var positionStatus = 0
         var onPositionRead: () -> Unit = {}
+        var onHalt: () -> Unit = {}
         var halts = 0
             private set
         val targets = mutableListOf<Int>()
@@ -694,6 +733,7 @@ class ToupTekAafTest {
                 }
                 ToupcamJni.AAF_HALT -> {
                     assertNull(result)
+                    onHalt()
                     halts++
                     haltStatus
                 }
