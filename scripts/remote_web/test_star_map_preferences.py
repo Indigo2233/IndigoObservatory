@@ -14,11 +14,11 @@ MockRemoteHost and drives Chromium through visible accessibility controls:
    shared dialogs. Verify the namespace JSON in localStorage, record real
    Storage.prototype writes, and prove no control credential or sensitive key
    is stored.
-3. Fully reload the page in the same browser context, verify the JavaScript
-   context was replaced, then reopen the star-map dialogs to confirm the
-   observer coordinates and time came back from localStorage.
+3. Release control, fully reload in the same browser context, verify the
+   JavaScript context was replaced, then reopen the star-map dialogs to
+   confirm the observer coordinates and time came back from localStorage.
 4. Corrupt the namespace JSON, reload, verify the page opens safely with the
-   Host mount site, then save a new manual site through the UI and verify the
+   location unset, then save a new manual site through the UI and verify the
    namespace is rewritten as valid JSON.
 5. Seed the namespace with sensitive keys alongside safe preferences, reload,
    toggle the real FOV overlay switch, and verify the store drops the sensitive
@@ -539,6 +539,20 @@ def _assert_app_writes(
             raise AssertionError(f"[{context}] app write #{index} is not a JSON object")
         _assert_namespace_policy(payload, context=f"{context} write #{index}")
     return writes
+
+
+def _release_before_reload(page: PageSession, host: NavigationHost, button: UiTarget) -> None:
+    # Reload drops the in-memory credential, but the abandoned Host lease would
+    # expire later and reset navigation in the middle of an unrelated dialog.
+    page.click(button.x, button.y)
+
+    def released() -> bool:
+        with host.state.lock:
+            return host.state.control_lease is None and any(
+                record.action == "release" and record.ok for record in host.state.control_log
+            )
+
+    wait_until(released, timeout=8.0, description="Host accepted the explicit control release")
 
 
 def _reload_page(page: PageSession, host: NavigationHost) -> None:
@@ -1150,11 +1164,14 @@ def run(
                 timeout=15.0,
                 description="claim control",
             )
-            _wait_ax(
+            # Measure the fixed toolbar before opening the location dialog.
+            # Chromium can retain the dismissed modal's AX tree until the next click.
+            release_button = _wait_ax_onscreen(
                 page,
                 LABELS_RELEASE,
                 roles=BUTTON_ROLES,
                 exact=False,
+                enabled=True,
                 timeout=15.0,
                 description="active control",
             )
@@ -1190,8 +1207,19 @@ def run(
             _assert_strict_csp_on_responses(page, host.base_url)
             print("[PASS] real UI writes manual observer site into the isolated JSON namespace")
 
+            _release_before_reload(page, host, release_button)
+            _assert_no_sensitive_storage(page, host, control_credential, context="control release")
+            _assert_app_writes(page, context="control release")
             # Full document reload in the same origin: cookies persist, JS memory does not.
             _reload_page(page, host)
+            _wait_ax(
+                page,
+                LABELS_CLAIM,
+                roles=BUTTON_ROLES,
+                enabled=True,
+                description="control available after reload without automatic reclaim",
+            )
+            print("[PASS] Host accepted release and the reloaded page has no control")
             payload, _, _ = _parse_namespace_payload(page, context="after site reload")
             _assert_manual_site_payload(
                 payload,
