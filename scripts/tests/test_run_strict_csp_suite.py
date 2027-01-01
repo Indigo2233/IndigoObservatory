@@ -9,12 +9,14 @@ import pathlib
 import sys
 import tempfile
 import unittest
+from unittest.mock import Mock
 
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "scripts" / "remote_web"))
 
 import run_strict_csp_suite as suite  # noqa: E402
+import test_webkit_smoke as webkit  # noqa: E402
 
 
 class StrictCspSuiteTest(unittest.TestCase):
@@ -197,6 +199,36 @@ class StrictCspSuiteTest(unittest.TestCase):
         self.assertIn("| mount | PASS |", text)
         self.assertIn("| portrait | FAIL |", text)
 
+    def test_webkit_reports_wasm_stack_even_when_aria_has_not_loaded(self):
+        page = Mock()
+        capture = webkit._attach_capture(page)
+        listeners = dict(call.args for call in page.on.call_args_list)
+        error = RuntimeError("access to a null reference")
+        error.stack = "at 12047 (wasm-function[12047]:0:0)"
+        listeners["pageerror"](error)
+
+        with self.assertRaisesRegex(AssertionError, r"wasm-function\[12047\]"):
+            webkit._wait_for_aria_groups(
+                capture, [("LIVE",)], timeout=1, description="public Live"
+            )
+        page.locator.assert_not_called()
+        self.assertIn("access to a null reference", capture["pageErrors"][0])
+
+    def test_webkit_page_error_during_snapshot_takes_priority_over_ready_text(self):
+        page = Mock()
+        capture = webkit._attach_capture(page)
+        listeners = dict(call.args for call in page.on.call_args_list)
+
+        def snapshot(**kwargs):
+            listeners["pageerror"](RuntimeError("script failed"))
+            return "LIVE"
+
+        page.locator.return_value.aria_snapshot.side_effect = snapshot
+        with self.assertRaisesRegex(AssertionError, "script failed"):
+            webkit._wait_for_aria_groups(
+                capture, [("LIVE",)], timeout=1, description="public Live"
+            )
+
     def test_wasm_web_workflow_keeps_explicit_gates_and_pins(self):
         workflow = (REPO_ROOT / ".github" / "workflows" / "wasm-web.yml").read_text(
             encoding="utf-8"
@@ -215,7 +247,7 @@ class StrictCspSuiteTest(unittest.TestCase):
             "scripts/remote_web/test_webkit_smoke.py",
             'python-version: "3.12.10"',
             'chrome-version: "159.0.8154.112"',
-            "playwright==1.58.0",
+            "playwright==1.63.0",
             "pillow==12.3.0",
             "python -m playwright install --with-deps webkit",
             "Run all 16 strict-CSP browser groups",

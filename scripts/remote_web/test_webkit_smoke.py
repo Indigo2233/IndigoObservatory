@@ -5,8 +5,8 @@ This is a local engine smoke test for the existing shared workspace and the
 P4 public Live route.  It serves an already-built dist with the loopback mock
 Hosts and never builds Wasm, edits product code, or touches real hardware.
 
-Playwright WebKit on Windows is an approximation of WebKit behavior.  It does
-not establish real iPhone/iPad Safari 18.2+ compatibility.
+Playwright WebKit is an engine approximation. It does not establish real
+iPhone/iPad Safari 18.2+ compatibility.
 """
 
 from __future__ import annotations
@@ -180,7 +180,16 @@ def _attach_capture(page: Page) -> Dict[str, Any]:
         "console",
         lambda msg: capture["console"].append((msg.type, msg.text)),
     )
-    page.on("pageerror", lambda error: capture["pageErrors"].append(str(error)))
+
+    def on_page_error(error: Exception) -> None:
+        # The message alone loses the Wasm function indices needed to locate a trap.
+        message = str(error)
+        stack = getattr(error, "stack", None)
+        if stack:
+            message = stack if message in stack else f"{message}\n{stack}"
+        capture["pageErrors"].append(message)
+
+    page.on("pageerror", on_page_error)
     page.on(
         "requestfailed",
         lambda request: capture["failedRequests"].append(
@@ -227,8 +236,13 @@ def _aria_snapshot(page: Page) -> str:
     return page.locator("body").aria_snapshot(timeout=4_000)
 
 
+def _assert_no_page_errors(capture: Dict[str, Any], label: str) -> None:
+    if capture["pageErrors"]:
+        raise AssertionError(f"[{label}] page error: {capture['pageErrors'][0]}")
+
+
 def _wait_for_aria_groups(
-    page: Page,
+    capture: Dict[str, Any],
     groups: Sequence[Sequence[str]],
     *,
     timeout: float,
@@ -239,13 +253,15 @@ def _wait_for_aria_groups(
     last_error: Optional[BaseException] = None
     missing: List[Sequence[str]] = list(groups)
     while time.monotonic() < deadline:
+        _assert_no_page_errors(capture, description)
         try:
-            last_snapshot = _aria_snapshot(page)
+            last_snapshot = _aria_snapshot(capture["page"])
             last_error = None
         except Exception as exc:
             last_error = exc
             time.sleep(0.25)
             continue
+        _assert_no_page_errors(capture, description)
         missing = [
             group
             for group in groups
@@ -416,8 +432,7 @@ def _assert_runtime_clean(
     label: str,
     allow_mutating_requests: bool = False,
 ) -> Dict[str, Any]:
-    if capture["pageErrors"]:
-        raise AssertionError(f"[{label}] page errors: {capture['pageErrors'][:5]!r}")
+    _assert_no_page_errors(capture, label)
     if capture["dialogs"]:
         raise AssertionError(f"[{label}] unexpected dialogs: {capture['dialogs'][:5]!r}")
     if capture["failedRequests"]:
@@ -587,7 +602,7 @@ def _run_live(
         )
 
         snapshot = _wait_for_aria_groups(
-            page,
+            capture,
             (
                 ("靛空台 Live", "Indigo Observatory · Live"),
                 ("M42 猎户座大星云",),
@@ -667,7 +682,7 @@ def _run_live(
             description="initial public main frame request",
         )
         _wait_for_aria_groups(
-            page,
+            capture,
             (
                 ("实时叠加", "Live stack"),
                 ("全屏观看", "Full screen"),
@@ -831,7 +846,7 @@ def _run_workspace(
         )
 
         snapshot = _wait_for_aria_groups(
-            page,
+            capture,
             (
                 ("靛空台", "Indigo Observatory"),
                 ("只读观看", "只读", "Read-only", "View-only"),
@@ -875,7 +890,7 @@ def _run_workspace(
         )
         result["equipmentClick"] = equipment_click
         _wait_for_aria_groups(
-            page,
+            capture,
             (
                 (
                     "主相机 未连接",
@@ -906,7 +921,7 @@ def _run_workspace(
             description="workspace tools navigation",
         )
         _wait_for_aria_groups(
-            page,
+            capture,
             (
                 ("工具台", "Tool bench", "实时叠加", "Live stacking"),
                 ("后期叠加", "Post stacking", "Post-processing"),
@@ -924,7 +939,7 @@ def _run_workspace(
             description="workspace capture navigation",
         )
         _wait_for_aria_groups(
-            page,
+            capture,
             (
                 ("未连接相机", "No camera connected"),
                 ("扫描设备", "Scan devices"),
@@ -1034,15 +1049,9 @@ def _validate_dist(dist: pathlib.Path) -> Tuple[str, Dict[str, str]]:
 
 def _limitations() -> List[str]:
     return [
-        "Playwright WebKit 26.0 on Windows is not Apple Safari 18.2+ on iPhone/iPad.",
+        "Playwright WebKit does not establish Safari compatibility on iPhone/iPad.",
         "No real iOS/iPadOS touch, Safari JIT, WKWebView, device memory, thermal, "
         "safe-area, virtual-keyboard, or network-transition verification was performed.",
-        "The tested dist is an expanded development Wasm bundle; production bundle "
-        "compatibility requires a separate smoke run after the production build.",
-        "WebKit logs non-fatal WebGL diagnostics for WEBGL_debug_renderer_info; "
-        "the canvas still rendered and interactive checks passed.",
-        "Playwright WebKit cookies() reported sameSite=None for the loopback cookie; "
-        "the mock Host's raw Set-Cookie header was verified to include SameSite=Strict.",
     ]
 
 
