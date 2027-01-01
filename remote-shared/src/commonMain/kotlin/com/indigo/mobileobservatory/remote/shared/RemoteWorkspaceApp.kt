@@ -1,5 +1,6 @@
 package com.indigo.mobileobservatory.remote.shared
 
+import com.indigo.mobileobservatory.ui.components.WorkspacePopupHost
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -23,6 +24,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -43,6 +46,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.indigo.mobileobservatory.remote.shared.resources.*
 import com.indigo.mobileobservatory.ui.components.LocalPreviewFocusMeter
+import com.indigo.mobileobservatory.quality.LocalFocusField
+import com.indigo.mobileobservatory.quality.LocalInspectionForeground
+import com.indigo.mobileobservatory.quality.LocalStarWorkspace
+import com.indigo.mobileobservatory.quality.StarWorkspace
+import com.indigo.mobileobservatory.quality.StarWorkspaceLayer
 import com.indigo.mobileobservatory.ui.components.CameraCoolingChart
 import com.indigo.mobileobservatory.ui.components.HistogramChart
 import com.indigo.mobileobservatory.ui.components.ObservatoryActionButton
@@ -163,6 +171,26 @@ fun SharedRemoteWorkspace(
 }
 
 @Composable
+private fun RemoteSequenceStrip(
+    session: ObservatorySessionUi, actions: ObservatoryActions, onOpen: () -> Unit
+) {
+    val sequence = session.sequence
+    if (!session.canControl || !session.capabilities.sequence) return
+    val paused = sequence.phase.equals("paused", true)
+    if (!paused && !sequence.phase.equals("running", true)) return
+    SequenceProgressStrip(
+        title = sequence.title.ifBlank { stringResource(Res.string.observatory_tool_sequence) },
+        detail = sequenceFrameProgress(sequence.framesDone, sequence.plannedFrames),
+        paused = paused,
+        canResume = !sequence.requiresSkip && !sequence.applying,
+        onOpen = onOpen,
+        onPause = { if (!sequence.applying) actions.tasks.pauseSequence() },
+        onResume = actions.tasks::resumeSequence,
+        onStop = actions.tasks::stopSequence
+    )
+}
+
+@Composable
 private fun RemoteWorkspaceContent(
     controller: RemoteWorkspaceController,
     showConnectionControls: Boolean,
@@ -188,7 +216,17 @@ private fun RemoteWorkspaceContent(
             state.canControl && state.snapshot?.supports("camera.preview.focus") == true
         }
         val equipmentSettingsHost = rememberRemoteEquipmentSettingsHost(controller)
-        CompositionLocalProvider(LocalSaveableStateRegistry provides null, LocalPreviewFocusMeter provides focusMeter) {
+        val fieldRevision = rememberUpdatedState(state.snapshot?.autofocus?.fieldRevision ?: 0L)
+        val fieldEnabled = state.canControl &&
+            state.snapshot?.supports("inspection.focus") == true
+        val field = remember(controller, fieldEnabled) {
+            if (!fieldEnabled) null else controller.inspectionReader("inspection.focus")?.let {
+                RemoteFocusFieldSource(it, "focus-$authority") { fieldRevision.value }
+            }
+        }
+        CompositionLocalProvider(LocalSaveableStateRegistry provides null, LocalPreviewFocusMeter provides focusMeter,
+            LocalInspectionForeground provides state.pointingForeground,
+            LocalFocusField provides field) {
             val savedPages = rememberSaveableStateHolder()
             val navigation = remember {
                 RemoteWorkspaceNavigation(
@@ -196,9 +234,22 @@ private fun RemoteWorkspaceContent(
                     leavePage = controller::releaseHeldMotion
                 )
             }
-            val actions = remember(navigation) { remoteObservatoryActions(controller, navigation) }
+            val actions = remember(navigation, field) {
+                remoteObservatoryActions(controller, navigation) { field?.recording == true }
+            }
             val stack = navigation.stack
             val screenKey = stack.stateKey()
+            val starsEnabled = state.canControl &&
+                state.snapshot?.supports("inspection.stars") == true
+            val canReview = starsEnabled && state.snapshot?.supports("inspection.review") == true
+            val canCancelOpen = starsEnabled && state.snapshot?.supports("inspection.cancelOpen") == true
+            val inspection = remember(controller, screenKey, starsEnabled, canReview, canCancelOpen) {
+                if (!starsEnabled) null else controller.starTransport()?.let { transport ->
+                    StarWorkspace(transport) { navigation.select(ObservatoryWorkspace.MEDIA) }
+                }
+            }
+            // A hidden tab suspends reads. Only a change of page/grant destroys the session.
+            SideEffect { inspection?.setViewingActive(state.pointingForeground) }
             var irisExpanded by rememberSaveable { mutableStateOf(false) }
             LaunchedEffect(state.iris.available) {
                 if (!state.iris.available) irisExpanded = false
@@ -241,26 +292,9 @@ private fun RemoteWorkspaceContent(
                             controller = controller,
                             onClose = onClose
                         )
-                        val sequence = session.sequence
-                        val sequenceRunning = sequence.phase.equals("running", true) ||
-                            sequence.phase.equals("paused", true)
                         val onCaptureRoot = stack.workspace == ObservatoryWorkspace.CAPTURE && stack.current == null
-                        if (session.canControl && session.capabilities.sequence &&
-                            stack.current != ObservatoryDestination.SEQUENCE && !onCaptureRoot && sequenceRunning
-                        ) {
-                            val paused = sequence.phase.equals("paused", true)
-                            SequenceProgressStrip(
-                                title = sequence.title.ifBlank {
-                                    stringResource(Res.string.observatory_tool_sequence)
-                                },
-                                detail = sequenceFrameProgress(sequence.framesDone, sequence.plannedFrames),
-                                paused = paused,
-                                canResume = !sequence.requiresSkip && !sequence.applying,
-                                onOpen = navigation::openSequence,
-                                onPause = { if (!sequence.applying) actions.tasks.pauseSequence() },
-                                onResume = actions.tasks::resumeSequence,
-                                onStop = actions.tasks::stopSequence
-                            )
+                        if (stack.current != ObservatoryDestination.SEQUENCE && !onCaptureRoot) {
+                            RemoteSequenceStrip(session, actions, navigation::openSequence)
                         }
                         val solar = session.solarScan
                         if (session.canControl && session.capabilities.solarScan && solar.busy &&
@@ -362,7 +396,10 @@ private fun RemoteWorkspaceContent(
                                     override fun player(route: ObservatoryResolvedRoute, onBack: () -> Unit) {
                                         val page = route.page
                                         if (page?.category == "edit" && editor != null) {
-                                            editor(controller, checkNotNull(navigation.item), onBack)
+                                            val original = checkNotNull(navigation.item)
+                                            CompositionLocalProvider(
+                                                com.indigo.mobileobservatory.quality.LocalInspectionOriginal provides original
+                                            ) { editor(controller, original, onBack) }
                                         } else {
                                             ObservatoryFullHeightPage {
                                                 val detailScope = rememberCoroutineScope()
@@ -600,7 +637,17 @@ private fun RemoteWorkspaceContent(
                                     @Composable
                                     override fun sequence(route: ObservatoryResolvedRoute, onBack: () -> Unit) {
                                         ObservatoryFullHeightPage {
+                                            val history = state.snapshot?.sequence?.archive?.let { info ->
+                                                key(info.run) {
+                                                    val live = controller.state.collectRemote(RemoteUiState::activeSequenceHistory)
+                                                    remember(controller, info, live) {
+                                                        controller.inspectionReader("sequence.history", info.run)
+                                                            ?.let { reader -> RemoteSequenceHistory(info, reader) { live.value } }
+                                                    }
+                                                }
+                                            }
                                             ObservatorySequenceScreen(
+                                                history = history,
                                                 state = session,
                                                 actions = actions,
                                                 modifier = Modifier.fillMaxSize()
@@ -662,7 +709,22 @@ private fun RemoteWorkspaceContent(
                                         )
                                     }
                                 }
-                                ObservatoryWorkspaceRouteHost(stack, navigation::closePage, bindings)
+                                WorkspacePopupHost {
+                                    CompositionLocalProvider(LocalStarWorkspace provides inspection) {
+                                        ObservatoryWorkspaceRouteHost(stack, navigation::closePage, bindings)
+                                    }
+                                    val stopRecording = if (session.canControl && session.camera.recording.active)
+                                        actions.capture::stopRecording else null
+                                    StarWorkspaceLayer(inspection, stopRecording) {
+                                        if (stack.current == ObservatoryDestination.SEQUENCE ||
+                                            stack.workspace == ObservatoryWorkspace.CAPTURE && stack.current == null) {
+                                            RemoteSequenceStrip(session, actions) {
+                                                inspection?.dismiss()
+                                                if (stack.current != ObservatoryDestination.SEQUENCE) navigation.openSequence()
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -877,16 +939,14 @@ private fun WorkspaceRoot(
                 onOpenSolarReconstruction = onOpenSolarReconstruction,
                 modifier = Modifier.fillMaxSize()
             )
+        } else if (workspace == ObservatoryWorkspace.MEDIA) {
+            ObservatoryMediaScreen(state = state, actions = actions, modifier = Modifier.fillMaxSize())
         } else {
             ObservatoryScrollablePage {
                 when (workspace) {
                     ObservatoryWorkspace.STAR_MAP -> Unit
                     ObservatoryWorkspace.CAPTURE -> Unit
-                    ObservatoryWorkspace.MEDIA -> ObservatoryMediaScreen(
-                        state = state,
-                        actions = actions,
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    ObservatoryWorkspace.MEDIA -> Unit
                     ObservatoryWorkspace.EQUIPMENT -> ObservatoryEquipmentScreen(
                         state = state,
                         actions = actions,

@@ -1,5 +1,7 @@
 package com.indigo.mobileobservatory.remote
 
+import com.indigo.mobileobservatory.media.mediaRevision
+
 import com.indigo.mobileobservatory.remote.shared.REMOTE_IRIS_ASK_PATH
 import com.indigo.mobileobservatory.remote.shared.REMOTE_IRIS_CANCEL_PATH
 import com.indigo.mobileobservatory.remote.shared.REMOTE_IRIS_MAX_BODY_CHARS
@@ -15,6 +17,7 @@ import com.indigo.mobileobservatory.remote.shared.normalizeRemoteIrisQuestion
 import com.indigo.mobileobservatory.remote.shared.validRemoteIrisRequestId
 import fi.iki.elonen.NanoHTTPD
 import java.io.ByteArrayInputStream
+import com.indigo.mobileobservatory.media.MediaUsageRegistry
 import java.io.FileInputStream
 import java.io.IOException
 import java.io.InputStream
@@ -50,7 +53,10 @@ internal class RemoteHttpServer(
     private val liveStackStats: () -> RemoteLiveStackStats = { RemoteLiveStackStats() },
     private val irisGateway: RemoteIrisGateway? = null,
     private val irisActionPort: RemoteIrisActionPort? = null,
+    private val inspect: ((RemoteRequestContext, Map<String, String>) -> RemoteInspectionPayload?)? = null,
+    private val review: ((RemoteRequestContext, JSONObject) -> JSONObject?)? = null,
     private val irisViewerSecret: ByteArray = ByteArray(32).also { SecureRandom().nextBytes(it) },
+    private val acceptsControl: () -> Boolean = { true },
 ) : NanoHTTPD(port) {
     init {
         require(irisViewerSecret.size >= 16) { "Iris viewer secret must be at least 16 bytes." }
@@ -99,6 +105,8 @@ internal class RemoteHttpServer(
                     }
                 session.method == Method.GET && session.uri == "/api/v1/horizon" ->
                     authenticated(session) { context, _ -> horizon(context) }
+                session.method == Method.GET && session.uri == "/api/v1/inspection" ->
+                    authenticated(session) { context, _ -> inspection(session, context) }
                 session.method == Method.GET && session.uri == "/api/v1/focus/preview" ->
                     authenticated(session) { context, _ -> measureFocus(session, context) }
                 session.method == Method.GET && session.uri.startsWith("/api/v1/frame/") ->
@@ -139,6 +147,7 @@ internal class RemoteHttpServer(
             when {
                 session.uri == "/api/v1/files/import" -> importFile(session, context, body)
                 session.uri == "/api/v1/control" -> control(session, context, body)
+                session.uri == "/api/v1/inspection/review" -> reviewGroup(session, context, body)
                 session.uri == "/api/v1/command" -> executeCommand(session, context, body)
                 session.uri == REMOTE_IRIS_ASK_PATH -> irisWorkspaceAsk(session, context, body)
                 session.uri == REMOTE_IRIS_CANCEL_PATH -> irisWorkspaceCancel(session, context, body)
@@ -486,9 +495,11 @@ internal class RemoteHttpServer(
             }
         }
 
-        fun json(maxChars: Int): String? {
-            // UTF-8 needs at most three bytes per UTF-16 code unit.
-            if (length > maxChars * 3L) return null
+        // UTF-8 needs at most three bytes per UTF-16 code unit.
+        fun json(maxChars: Int): String? = jsonBytes(maxChars * 3L)
+
+        fun jsonBytes(maxBytes: Long): String? {
+            if (length > maxBytes) return null
             val bytes = readBytes()
             return if (remaining == 0L) bytes.decodeToString() else null
         }
@@ -766,7 +777,8 @@ internal class RemoteHttpServer(
                     sessionId = context.sessionId,
                     role = context.role,
                     instanceId = instanceId,
-                    takeover = action == "takeover"
+                    takeover = action == "takeover",
+                    acceptsControl = acceptsControl
                 )
                 val status = if (grant.granted) Response.Status.OK else Response.Status.CONFLICT
                 secure(noStore(newFixedLengthResponse(
@@ -831,6 +843,8 @@ internal class RemoteHttpServer(
         val source = focusSource
         if (source == null || source.epoch != context.control.epoch ||
             parameter("sequence")?.toLongOrNull() != source.frame.sequence) return notFound()
+        fun sourceActive() = host.frame("main")?.sourceEpoch == source.frame.sourceEpoch
+        if (!sourceActive()) return notFound()
         val target = com.indigo.mobileobservatory.camera.FocusTarget.entries.firstOrNull { it.name == parameter("target") }
             ?: return badRequest("invalid focus target")
         val roi = com.indigo.mobileobservatory.camera.Roi(
@@ -843,6 +857,7 @@ internal class RemoteHttpServer(
         try {
             val result = previewFocus(source.frame, roi, target) ?: return badRequest("invalid focus region")
             if (!context.checkControl()) return conflict(controlRequiredMessage(context))
+            if (!sourceActive()) return notFound()
             return secure(noStore(newFixedLengthResponse(Response.Status.OK, "application/json", result)))
         } finally {
             focusSlot.release()
@@ -896,16 +911,23 @@ internal class RemoteHttpServer(
 
     private fun listFiles(session: IHTTPSession, context: RemoteRequestContext): Response {
         if (context.role != RemoteSessionRole.CONTROL) return forbidden("control session required")
-        if (!context.checkControl()) return conflict(controlRequiredMessage(context))
+        if (!context.checkControl()) return inspectionConflict(context)
         val port = host as? RemoteFilePort ?: return notFound()
         val scope = session.parameters["scope"]?.firstOrNull()
         val offset = session.parameters["offset"]?.firstOrNull()?.toIntOrNull() ?: 0
         val limit = session.parameters["limit"]?.firstOrNull()?.toIntOrNull() ?: 100
         val query = session.parameters["q"]?.firstOrNull()
+        val data = try {
+            port.listRemoteFiles(context, scope, offset, limit, query)
+        } catch (failure: Exception) {
+            if (!context.checkControl()) return inspectionConflict(context)
+            throw failure
+        }
+        if (!context.checkControl()) return inspectionConflict(context)
         return secure(noStore(newFixedLengthResponse(
             Response.Status.OK,
             "application/json; charset=utf-8",
-            port.listRemoteFiles(context, scope, offset, limit, query)
+            data
         )))
     }
 
@@ -938,24 +960,127 @@ internal class RemoteHttpServer(
 
     // Bound native decoder memory without serializing state, STOP or lease requests.
     private val previewSlot = java.util.concurrent.Semaphore(1)
+    private val inspectionSlot = java.util.concurrent.Semaphore(1)
+    private val reviewSlot = java.util.concurrent.Semaphore(1)
+    private val reviewOpenSlot = java.util.concurrent.Semaphore(1)
+    private val reviewThumbnailSlot = java.util.concurrent.Semaphore(1)
 
-    private fun previewFile(session: IHTTPSession, context: RemoteRequestContext): Response {
+    // Allow a just-cancelled reader a short time to unwind. Cleanup and
+    // device commands never queue here. Keep all other reads single-flight.
+    private fun java.util.concurrent.Semaphore.takeReadSlot(transition: Boolean): Boolean =
+        if (transition) tryAcquire(120, java.util.concurrent.TimeUnit.MILLISECONDS) else tryAcquire()
+
+    private fun inspectionConflict(context: RemoteRequestContext, busy: String? = null): Response {
+        val body = JSONObject().put("ok", false).put("code", if (busy == null) "control_lost" else "busy")
+            .put("message", busy ?: controlRequiredMessage(context))
+        return secure(noStore(newFixedLengthResponse(Response.Status.CONFLICT,
+            "application/json; charset=utf-8", body.toString())))
+    }
+
+    // observe() already authenticated this exact credential for the request. A new claim,
+    // even for the same session, replaces its epoch. Inside per-row decoder cancellation
+    // probes check the lease (including expiry) without hashing the credential on every row.
+    // The endpoint revalidates the original credential before returning private data.
+    private fun inspectionGrant(context: RemoteRequestContext) = context.copy(checkControl = {
+        context.role == RemoteSessionRole.CONTROL && context.control.isController &&
+            controlAuthority.isEpochActive(context.sessionId, context.control.epoch)
+    })
+
+    // A missing group asks the client to discard its keys. Never report a
+    // transient read failure as disappearance, or expose host paths in errors.
+    private fun inspectionFailure(context: RemoteRequestContext, failure: Exception): Response {
+        if (!context.checkControl()) return inspectionConflict(context)
+        return when {
+            failure.message == "source_changed" -> secure(noStore(newFixedLengthResponse(
+                Response.Status.CONFLICT, "application/json",
+                JSONObject().put("ok", false).put("code", "source_changed").put("message", "source changed").toString())))
+            failure is java.util.concurrent.CancellationException || failure.message == "cancelled" ||
+                failure.message == "session_gone" || failure is NoSuchElementException || failure is java.io.FileNotFoundException -> notFound()
+            failure.message == "memory_budget" || failure is IOException ->
+                secure(noStore(newFixedLengthResponse(Response.Status.SERVICE_UNAVAILABLE,
+                    "application/json", RemoteCommandCodec.failure("inspection unavailable"))))
+            failure is IllegalArgumentException || failure is org.json.JSONException -> badRequest("invalid inspection")
+            else -> secure(noStore(newFixedLengthResponse(Response.Status.INTERNAL_ERROR,
+                "application/json", RemoteCommandCodec.failure("inspection failed"))))
+        }
+    }
+
+    private fun reviewGroup(session: IHTTPSession, request: RemoteRequestContext, input: PostBody): Response {
+        val context = inspectionGrant(request)
         if (context.role != RemoteSessionRole.CONTROL) return forbidden("control session required")
-        if (!context.checkControl()) return conflict(controlRequiredMessage(context))
+        if (!context.checkControl()) return inspectionConflict(context)
+        if (!requestHasJsonContent(session)) return badRequest("application/json is required")
+        if (!requestHasSameOrigin(session)) return forbidden("cross-origin request rejected")
+        val body = input.jsonBytes(96L * 1024) ?: return badRequest("invalid request length")
+        val data = try { JSONObject(body) } catch (_: Exception) { return badRequest("invalid review") }
+        if (data.optLong("epoch", -1L) != context.control.epoch) return inspectionConflict(context)
+        val handler = review ?: return notFound()
+        val action = data.optString("action")
+        val cancel = action in setOf("stop", "close", "cancelReplacement")
+        val slot = if (action == "open") reviewOpenSlot else reviewSlot
+        if (!cancel && !slot.takeReadSlot(action == "page" || action == "open"))
+            return inspectionConflict(context, "review busy".takeIf { context.checkControl() })
+        try {
+            if (!context.checkControl()) return inspectionConflict(context)
+            val result = try { handler(context, data) } catch (e: Exception) { return inspectionFailure(context, e) }
+            if (!context.checkControl() || !request.checkControl()) return inspectionConflict(context)
+            if (result == null) return notFound()
+            return secure(noStore(newFixedLengthResponse(Response.Status.OK, "application/json", result.toString())))
+        } finally {
+            if (!cancel) slot.release()
+        }
+    }
+
+    private fun inspection(session: IHTTPSession, request: RemoteRequestContext): Response {
+        val context = inspectionGrant(request)
+        if (context.role != RemoteSessionRole.CONTROL) return forbidden("control session required")
+        val query = session.parameters.mapValues { (_, values) ->
+            values.singleOrNull()?.takeIf { it.length <= 256 } ?: return badRequest("invalid inspection")
+        }
+        if (!context.control.isController || !context.checkControl() ||
+            query["epoch"]?.toLongOrNull() != context.control.epoch) return inspectionConflict(context)
+        val read = inspect ?: return notFound()
+        // Waiting for a live source must not occupy the generic preview or control channel.
+        val release = query["action"] in setOf("release", "cancelMeasurement", "cancelOpen")
+        val slot = if (query["action"] == "reviewThumb") reviewThumbnailSlot else inspectionSlot
+        if (!release && !slot.takeReadSlot(query["action"] in setOf("pin", "reviewThumb")))
+            return inspectionConflict(context, "inspection busy".takeIf { context.checkControl() })
+        try {
+            if (!context.checkControl()) return inspectionConflict(context)
+            val payload = try { read(context, query) } catch (e: Exception) { return inspectionFailure(context, e) }
+            if (!context.checkControl() || !request.checkControl()) return inspectionConflict(context)
+            if (payload == null) return notFound()
+            return secure(noStore(newFixedLengthResponse(Response.Status.OK, payload.type,
+                ByteArrayInputStream(payload.bytes, 0, payload.length), payload.length.toLong())))
+        } finally {
+            if (!release) slot.release()
+        }
+    }
+
+    private fun previewFile(session: IHTTPSession, request: RemoteRequestContext): Response {
+        val context = inspectionGrant(request)
+        if (context.role != RemoteSessionRole.CONTROL) return forbidden("control session required")
+        if (!context.checkControl()) return inspectionConflict(context)
         val id = session.uri.removePrefix("/api/v1/files/").removeSuffix("/preview")
         if (id.isEmpty() || '/' in id) return notFound()
         val index = session.parameters["frame"]?.singleOrNull()?.toIntOrNull()?.takeIf { it >= 0 }
             ?: return badRequest("invalid preview frame")
         val rawSize = session.parameters["size"]?.singleOrNull()
+        val expected = session.parameters["revision"]?.let { it.singleOrNull() ?: return badRequest("invalid revision") }
         val sizePx = if (rawSize == null) {
             null
         } else {
             rawSize.toIntOrNull()?.takeIf { it in 64..1024 }
                 ?: return badRequest("invalid preview size")
         }
-        if (!previewSlot.tryAcquire()) return conflict("preview busy")
+        if (!previewSlot.tryAcquire()) return inspectionConflict(context, "preview busy")
         try {
-            val source = (host as? RemoteFilePort)?.openRemoteFile(context, id) ?: return notFound()
+            val source = (host as? RemoteFilePort)?.openRemoteFile(context, id)
+            fun current() = context.checkControl() && request.checkControl()
+            if (!current()) return inspectionConflict(context)
+            if (source == null) return notFound()
+            if (expected != null && expected != source.file.mediaRevision())
+                return if (current()) notFound() else inspectionConflict(context)
             val frame = try {
                 when {
                     renderSizedPreview != null ->
@@ -968,7 +1093,10 @@ internal class RemoteHttpServer(
             } catch (_: Exception) {
                 null
             }
-            if (!context.checkControl()) return conflict(controlRequiredMessage(context))
+            if (!current()) return inspectionConflict(context)
+            val changed = expected != null && expected != source.file.mediaRevision()
+            if (!current()) return inspectionConflict(context)
+            if (changed) return notFound()
             if (frame == null || index >= frame.count) return notFound()
             return secure(noStore(newFixedLengthResponse(
                 Response.Status.OK, "image/jpeg", ByteArrayInputStream(frame.jpeg), frame.jpeg.size.toLong()
@@ -1003,15 +1131,34 @@ internal class RemoteHttpServer(
         val file = download.file
         if (!file.isFile) return notFound()
         val encodedName = URLEncoder.encode(download.downloadName, "UTF-8").replace("+", "%20")
-        return secure(noStore(newFixedLengthResponse(
-            Response.Status.OK,
-            download.mimeType,
-            FileInputStream(file),
-            file.length()
-        ).apply {
-            addHeader("Content-Disposition", "attachment; filename*=UTF-8''$encodedName")
-            addHeader("Accept-Ranges", "none")
-        }))
+        val lease = try {
+            MediaUsageRegistry.acquire(file, waitForExclusive = false)
+        } catch (_: IllegalStateException) {
+            return conflict("source busy")
+        } catch (_: IllegalArgumentException) {
+            return notFound()
+        }
+        var handedOff = false
+        var opened: FileInputStream? = null
+        try {
+            if (!effective.checkControl()) return conflict(controlRequiredMessage(context))
+            val input = FileInputStream(file).also { opened = it }
+            val stream = object : java.io.FilterInputStream(input) {
+                override fun close() {
+                    try { super.close() } finally { lease.close() }
+                }
+            }
+            return secure(noStore(newFixedLengthResponse(
+                Response.Status.OK, download.mimeType, stream, input.channel.size()
+            ).apply {
+                addHeader("Content-Disposition", "attachment; filename*=UTF-8''$encodedName")
+                addHeader("Accept-Ranges", "none")
+            })).also { handedOff = true }
+        } catch (_: java.io.FileNotFoundException) {
+            return notFound()
+        } finally {
+            if (!handedOff) try { opened?.close() } finally { lease.close() }
+        }
     }
 
     private fun importFile(session: IHTTPSession, context: RemoteRequestContext, input: PostBody): Response {

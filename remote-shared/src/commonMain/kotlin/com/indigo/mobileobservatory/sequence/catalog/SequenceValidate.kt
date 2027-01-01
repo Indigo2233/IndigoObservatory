@@ -67,6 +67,27 @@ fun validateSequenceNode(
     if (node.className == "CenterAfterDriftTrigger" && !hardware.cameraConnected) {
         issues += issue(node, "测量偏移需要主相机", "Drift measurement requires the main camera")
     }
+    if (node.className == "AutofocusAfterHFRIncreaseTrigger") {
+        // Missing fields in older plans use the documented defaults. A value
+        // the user actually supplied must pass the form checks.
+        fun supplied(key: String) = key in node.fields || "${key}Expression" in node.fields ||
+            "${key}Definition" in node.fields
+        if (supplied("Amount") && !expressionIsUnsupported(node, "Amount")) {
+            val amount = expressionNumber(node, "Amount")
+            if (amount == null || !amount.isFinite() || amount <= 0.0) {
+                issues += issue(node, "请输入正百分比", "Enter a positive percentage")
+            }
+        }
+        if (supplied("SampleSize") && !expressionIsUnsupported(node, "SampleSize")) {
+            val size = expressionNumber(node, "SampleSize")
+            if (size == null || size !in 1.0..Int.MAX_VALUE.toDouble() || size != size.toInt().toDouble()) {
+                issues += issue(node, "样本数应为正整数", "Enter a positive whole number of samples")
+            }
+        }
+        if ("TrendPerFilter" in node.fields && node.fields["TrendPerFilter"] !is NinaValue.Bool) {
+            issues += issue(node, "请重新选择是否按滤镜统计", "Choose whether to group by filter")
+        }
+    }
     val centerPolicy = node.centerPolicy()
     if (centerPolicy == null) {
         issues += issue(node, "重新选择居中方式", "Select a valid centering method")

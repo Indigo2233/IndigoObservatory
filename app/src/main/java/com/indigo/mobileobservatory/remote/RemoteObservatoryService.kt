@@ -52,6 +52,7 @@ class RemoteObservatoryService : Service() {
     private var powerLockExpiresAtMs = 0L
     private var monitorJob: Job? = null
     private var controller: RemoteObservatoryController? = null
+    private var serviceSession = 0L
     private var started = false
     private var compatibilityAudio: AudioTrack? = null
     private var compatibilityAudioThread: Thread? = null
@@ -79,17 +80,25 @@ class RemoteObservatoryService : Service() {
             return START_NOT_STICKY
         }
         startHostForeground(notification(session.state.value))
-        if (started && controller === session) return START_NOT_STICKY
+        val generation = session.serviceSession
+        if (started && controller === session && serviceSession == generation) return START_NOT_STICKY
+        monitorJob?.cancel()
+        if (!started) {
+            acquirePowerLock()
+            startSamsungCompatibilityAudio()
+        }
         started = true
         controller = session
-        acquirePowerLock()
-        startSamsungCompatibilityAudio()
+        serviceSession = generation
         monitorJob = scope.launch {
-            session.onServiceStarted(useHotspot = intent.getBooleanExtra(EXTRA_HOTSPOT, false))
-            while (isActive) {
-                renewPowerLockIfNeeded()
+            session.onServiceStarted(useHotspot = session.state.value.useHotspot, generation = generation)
+            while (isActive && session.serviceSession == generation) {
                 val power = readPowerState()
                 withContext(Dispatchers.Main.immediate) {
+                    if (session.serviceSession != generation || session.state.value.phase != RemoteHostPhase.RUNNING) {
+                        return@withContext
+                    }
+                    renewPowerLockIfNeeded()
                     session.onPowerState(power)
                     val manager = getSystemService(NotificationManager::class.java)
                     if (manager.areNotificationsEnabled()) {
@@ -109,7 +118,8 @@ class RemoteObservatoryService : Service() {
         scope.cancel()
         releasePowerLock()
         stopCompatibilityAudio()
-        controller?.onServiceStopped()
+        // A fast restart can reuse the ViewModel before the old Service dies.
+        controller?.takeIf { it.serviceSession == serviceSession }?.onServiceStopped()
         controller = null
         super.onDestroy()
     }
@@ -287,20 +297,18 @@ class RemoteObservatoryService : Service() {
         private const val NOTIFICATION_ID = 3402
         private const val START = "com.indigo.mobileobservatory.remote.START"
         private const val STOP = "com.indigo.mobileobservatory.remote.STOP"
-        private const val EXTRA_HOTSPOT = "remote_hotspot"
         private const val POWER_SAMPLE_MS = 5_000L
         private const val POWER_LOCK_MS = 10 * 60_000L
         private const val POWER_LOCK_RENEW_BEFORE_MS = 2 * 60_000L
 
-        fun start(context: Context, useHotspot: Boolean) {
+        fun start(context: Context) {
             val intent = Intent(context, RemoteObservatoryService::class.java)
                 .setAction(START)
-                .putExtra(EXTRA_HOTSPOT, useHotspot)
             context.startForegroundService(intent)
         }
 
         fun stop(context: Context) {
-            context.startService(Intent(context, RemoteObservatoryService::class.java).setAction(STOP))
+            context.stopService(Intent(context, RemoteObservatoryService::class.java))
         }
     }
 }

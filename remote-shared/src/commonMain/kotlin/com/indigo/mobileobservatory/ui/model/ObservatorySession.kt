@@ -671,7 +671,10 @@ data class ObservatoryMediaItem(
     val modifiedMs: Long? = null,
     val expiresAtMs: Long? = null,
     val scope: String = "",
-    val thumbnail: ImageBitmap? = null
+    val thumbnail: ImageBitmap? = null,
+    val sequenceCount: Int = 0,
+    val sequenceRevision: Long = 0L,
+    val contentRevision: String? = null
 )
 
 data class ObservatoryMediaTransferUi(
@@ -702,7 +705,11 @@ data class ObservatoryMediaUi(
     val canPostStack: Boolean = false,
     val postStackKinds: Set<String>? = null,
     val canPlateSolve: Boolean = false,
-    val canDownload: Boolean = false
+    val canDownload: Boolean = false,
+    val connectionId: Long? = null,
+    val controlEpoch: Long = 0L,
+    val thumbnailRefresh: Long = 0L,
+    val foreground: Boolean = true
 )
 
 data class ObservatoryMediaPreviewUi(

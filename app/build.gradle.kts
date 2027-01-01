@@ -44,7 +44,9 @@ val prepareRemoteWebDebugAssets = tasks.register<Sync>("prepareRemoteWebDebugAss
     into(layout.buildDirectory.dir("generated/remoteWebAssets/remote/compiled"))
 }
 
-tasks.matching { it.name.startsWith("merge") && it.name.endsWith("Assets") }.configureEach {
+// Only the application packages the web host. Pulling the production webpack task
+// into mergeDebugAndroidTestAssets races the debug distribution in the same output directory.
+tasks.matching { it.name in setOf("mergeDebugAssets", "mergeReleaseAssets", "mergePerformanceAssets") }.configureEach {
     if (name == "mergeDebugAssets") {
         dependsOn(prepareRemoteWebDebugAssets)
     } else {

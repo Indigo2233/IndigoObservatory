@@ -70,7 +70,7 @@ fn weighted_sse(points: &[NormalizedPoint], u0: f64, a: f64, b: f64) -> f64 {
         .sum()
 }
 
-fn solve_3x3(mut matrix: [[f64; 4]; 3]) -> Option<[f64; 3]> {
+pub(super) fn solve_3x3(mut matrix: [[f64; 4]; 3]) -> Option<[f64; 3]> {
     for col in 0..3 {
         let mut pivot = col;
         let mut max_val = matrix[col][col].abs();

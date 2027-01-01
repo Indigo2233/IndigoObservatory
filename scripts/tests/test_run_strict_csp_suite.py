@@ -9,16 +9,18 @@ import pathlib
 import sys
 import tempfile
 import unittest
+from unittest.mock import Mock
 
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "scripts" / "remote_web"))
 
 import run_strict_csp_suite as suite  # noqa: E402
+import test_webkit_smoke as webkit  # noqa: E402
 
 
 class StrictCspSuiteTest(unittest.TestCase):
-    def test_suite_contains_exact_fifteen_groups(self):
+    def test_suite_contains_exact_sixteen_groups(self):
         names = [group.name for group in suite.GROUPS]
         self.assertEqual(
             names,
@@ -26,6 +28,7 @@ class StrictCspSuiteTest(unittest.TestCase):
                 "mount",
                 "portrait",
                 "media_frames",
+                "star_quality",
                 "capture_panel",
                 "media_upload",
                 "observing_tools",
@@ -40,8 +43,8 @@ class StrictCspSuiteTest(unittest.TestCase):
                 "star_map_preferences",
             ],
         )
-        self.assertEqual(len(names), 15)
-        self.assertEqual(len(set(names)), 15)
+        self.assertEqual(len(names), 16)
+        self.assertEqual(len(set(names)), 16)
         for group in suite.GROUPS:
             script = REPO_ROOT / "scripts" / "remote_web" / group.script
             self.assertTrue(script.is_file(), f"missing {script}")
@@ -90,6 +93,7 @@ class StrictCspSuiteTest(unittest.TestCase):
         self.assertNotIn("--artifacts-dir", polar)
         for name, script in (
             ("live_public", "test_live_public.py"),
+            ("star_quality", "test_star_quality.py"),
             ("star_map_preferences", "test_star_map_preferences.py"),
         ):
             command = suite.build_command(
@@ -107,13 +111,13 @@ class StrictCspSuiteTest(unittest.TestCase):
                 str(artifacts / name),
             )
 
-    def test_list_prints_fifteen_groups(self):
+    def test_list_prints_sixteen_groups(self):
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
             code = suite.main(["--list"])
         self.assertEqual(code, 0)
         lines = [line for line in output.getvalue().splitlines() if line.strip()]
-        self.assertEqual(len(lines), 15)
+        self.assertEqual(len(lines), 16)
         self.assertTrue(any(line.startswith("portrait:") for line in lines))
         self.assertTrue(any("--safety" in line for line in lines))
         self.assertTrue(any(line.startswith("live_public:") for line in lines))
@@ -195,6 +199,36 @@ class StrictCspSuiteTest(unittest.TestCase):
         self.assertIn("| mount | PASS |", text)
         self.assertIn("| portrait | FAIL |", text)
 
+    def test_webkit_reports_wasm_stack_even_when_aria_has_not_loaded(self):
+        page = Mock()
+        capture = webkit._attach_capture(page)
+        listeners = dict(call.args for call in page.on.call_args_list)
+        error = RuntimeError("access to a null reference")
+        error.stack = "at 12047 (wasm-function[12047]:0:0)"
+        listeners["pageerror"](error)
+
+        with self.assertRaisesRegex(AssertionError, r"wasm-function\[12047\]"):
+            webkit._wait_for_aria_groups(
+                capture, [("LIVE",)], timeout=1, description="public Live"
+            )
+        page.locator.assert_not_called()
+        self.assertIn("access to a null reference", capture["pageErrors"][0])
+
+    def test_webkit_page_error_during_snapshot_takes_priority_over_ready_text(self):
+        page = Mock()
+        capture = webkit._attach_capture(page)
+        listeners = dict(call.args for call in page.on.call_args_list)
+
+        def snapshot(**kwargs):
+            listeners["pageerror"](RuntimeError("script failed"))
+            return "LIVE"
+
+        page.locator.return_value.aria_snapshot.side_effect = snapshot
+        with self.assertRaisesRegex(AssertionError, "script failed"):
+            webkit._wait_for_aria_groups(
+                capture, [("LIVE",)], timeout=1, description="public Live"
+            )
+
     def test_wasm_web_workflow_keeps_explicit_gates_and_pins(self):
         workflow = (REPO_ROOT / ".github" / "workflows" / "wasm-web.yml").read_text(
             encoding="utf-8"
@@ -207,21 +241,22 @@ class StrictCspSuiteTest(unittest.TestCase):
             ":app:prepareRemoteWebAssets",
             "scripts/tests/test_verify_remote_web_bundle.py",
             "scripts/tests/test_run_strict_csp_suite.py",
+            "scripts/tests/test_star_quality_fixture.py",
             "scripts/verify_remote_web_bundle.py",
             "scripts/remote_web/run_strict_csp_suite.py",
             "scripts/remote_web/test_webkit_smoke.py",
             'python-version: "3.12.10"',
             'chrome-version: "159.0.8154.112"',
-            "playwright==1.58.0",
+            "playwright==1.63.0",
             "pillow==12.3.0",
             "python -m playwright install --with-deps webkit",
-            "Run all 15 strict-CSP browser groups",
+            "Run all 16 strict-CSP browser groups",
             "Run Playwright WebKit strict-CSP smoke",
         ]
         for token in required_tokens:
             self.assertIn(token, workflow)
         self.assertNotIn(" --group ", workflow)
-        chromium = workflow.index("Run all 15 strict-CSP browser groups")
+        chromium = workflow.index("Run all 16 strict-CSP browser groups")
         webkit_install = workflow.index(
             "Install Playwright WebKit with Linux dependencies"
         )

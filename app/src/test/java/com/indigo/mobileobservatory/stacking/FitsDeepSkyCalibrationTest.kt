@@ -2,6 +2,9 @@ package com.indigo.mobileobservatory.stacking
 
 import com.indigo.mobileobservatory.camera.FrameData
 import com.indigo.mobileobservatory.camera.PixelFormat
+import com.indigo.mobileobservatory.quality.StarQualityReader
+import com.indigo.mobileobservatory.quality.StarReviewMember
+import com.indigo.mobileobservatory.quality.StarReviewNotes
 import com.indigo.mobileobservatory.recording.FITSWriter
 import com.indigo.mobileobservatory.util.FitsHeaderParser
 import java.io.File
@@ -31,7 +34,7 @@ class FitsDeepSkyCalibrationTest {
         return file
     }
 
-    private fun card(file: File, key: String, value: String) {
+    private fun card(file: File, key: String, value: String, replace: String = key) {
         RandomAccessFile(file, "rw").use { raf ->
             val end = FitsHeaderParser.read(raf).dataOffset
             raf.seek(0)
@@ -40,7 +43,7 @@ class FitsDeepSkyCalibrationTest {
                 val bytes = ByteArray(80)
                 raf.readFully(bytes)
                 val previous = String(bytes, Charsets.US_ASCII).take(8).trim()
-                if (previous == key || previous == "END") {
+                if (previous == replace || previous == "END") {
                     raf.seek(pos)
                     raf.writeBytes((key.padEnd(8) + "= " + value).padEnd(80))
                     if (previous == "END") raf.writeBytes("END".padEnd(80))
@@ -57,6 +60,93 @@ class FitsDeepSkyCalibrationTest {
     private fun source(files: List<File>, selected: CalibrationSelection = CalibrationSelection(), roi: PixelRoi? = null,
                        bin: Int = 1) = FitsSequenceStackSource(files.first(), files, "test", DemosaicAlgorithm.BILINEAR,
         roi, bin, StackTarget.DEEP_SKY, selected) {}
+
+    @Test fun externalAdcDepthNeverImpliesRightAlignmentForBrightOrDimIntegerFits() {
+        val notes = StarReviewNotes(folder.newFolder("files"), folder.newFolder("cache"))
+        for (depth in listOf(12, 14)) {
+            val files = listOf(32000, 3200, 65520).map { peak ->
+                frame("external-$depth-$peak", "LIGHT") { _, _ -> peak }.also {
+                    card(it, "BITDEPTH", depth.toString(), replace = "VALIDBIT")
+                    assertFalse("VALIDBIT" in FitsHeaderParser.read(it))
+                    assertNull(StarQualityReader.fitsRequest(it))
+                    val member = StarReviewMember.build(it, "external", 1, null, notes)
+                    assertEquals("unsupported", member.status)
+                    assertTrue("Manual stacking still accepts the linear container", member.light)
+                }
+            }
+            source(files).use { reader ->
+                for ((index, peak) in listOf(32000, 3200, 65520).withIndex()) {
+                    assertEquals(peak / 65535f, reader.readFrame(index.toLong()).pixels.first(), 1e-6f)
+                }
+            }
+            val dim = files[1]
+            card(dim, "VALIDBIT", depth.toString())
+            assertEquals(depth, requireNotNull(StarQualityReader.fitsRequest(dim)).getInt("validBits"))
+            assertEquals("unmeasured", StarReviewMember.build(dim, "external", 1, null, notes).status)
+            source(listOf(dim)).use {
+                assertEquals(3200f / ((1 shl depth) - 1), it.readFrame(0).pixels.first(), 1e-6f)
+            }
+            card(files.first(), "BITDEPTH", "16")
+            assertEquals(16, requireNotNull(StarQualityReader.fitsRequest(files.first())).getInt("validBits"))
+        }
+        val floating = File(folder.root, "adu.fits")
+        StackFitsWriter.write(floating, LinearImage(width, height, 1, FloatArray(width * height) { 2048f }))
+        card(floating, "BUNIT", "'ADU'")
+        card(floating, "BITDEPTH", "12")
+        source(listOf(floating)).use { assertEquals(2048f / 4095f, it.readFrame(0).pixels.first(), 1e-6f) }
+    }
+
+    @Test fun movingWindowsAreAllowedOnlyForUncalibratedPlanetaryProcessing() {
+        fun crop(name: String, role: String, x: Int) = frame(name, role) { _, _ -> 1000 }.also {
+            card(it, "INDGCROP", "T")
+            card(it, "INDGWINX", x.toString())
+            card(it, "INDGWINY", "0")
+        }
+        val dark = crop("dark", "DARK", 0)
+        val nextDark = crop("moved-dark", "DARK", 32)
+        val first = crop("first", "LIGHT", 0)
+        val next = crop("next", "LIGHT", 32)
+        val selected = CalibrationSelection(dark = master(CalibrationType.DARK, dark))
+        assertEquals("stack_fits_layout", assertThrows(IllegalArgumentException::class.java) {
+            master(CalibrationType.DARK, dark, nextDark)
+        }.message)
+        fun planetary(selection: CalibrationSelection) = FitsSequenceStackSource(first, listOf(first, next),
+            "planet", DemosaicAlgorithm.BILINEAR, null, 1, StackTarget.PLANETARY, selection) {}
+        planetary(CalibrationSelection()).use { assertEquals(1000f / 65535f, it.readFrame(1).pixels.first(), 1e-6f) }
+        planetary(selected).use { s ->
+            assertEquals(0f, s.readFrame(0).pixels.first(), 1e-6f)
+            assertEquals("stack_fits_layout", assertThrows(IllegalArgumentException::class.java) {
+                s.readFrame(1)
+            }.message)
+        }
+        card(next, "INDGWINY", "-1")
+        assertEquals("calibration_geometry_mismatch", assertThrows(IllegalArgumentException::class.java) {
+            source(listOf(next), selected).use { it.readFrame(0) }
+        }.message)
+    }
+
+    @Test fun externalSensorCoordinatesDoNotSubstituteForCameraReadoutOrChangeCfa() {
+        fun origin(name: String, role: String, x: Int) = frame(name, role, format = PixelFormat.BAYER_RG16) { _, _ -> 1200 }.also {
+            card(it, "XORGSUBF", x.toString())
+            card(it, "YORGSUBF", "7")
+        }
+        val dark = master(CalibrationType.DARK, origin("dark", "DARK", 5))
+        val light = origin("light", "LIGHT", 5)
+        val selected = CalibrationSelection(dark = dark)
+        assertEquals("RGGB", dark.descriptor.geometry.layout)
+        source(listOf(light), selected).use { it.readFrame(0) }
+        val shifted = origin("shifted", "LIGHT", 7)
+        assertTrue(assertThrows(IllegalArgumentException::class.java) {
+            source(listOf(shifted), selected).use { it.readFrame(0) }
+        }.message!!.contains("roiX"))
+        card(light, "INDGCROP", "T")
+        card(light, "INDGROIX", "5")
+        card(light, "INDGROIY", "7")
+        card(light, "INDGRSCL", "1")
+        assertTrue(assertThrows(IllegalArgumentException::class.java) {
+            source(listOf(light), selected).use { it.readFrame(0) }
+        }.message!!.contains("ROI"))
+    }
 
     @Test fun everySubsetCorrectsExactlyTheSelectedSignalsIncludingNoMasters() {
         fun response(x: Int) = if (x < width / 2) 0.5 else 1.5

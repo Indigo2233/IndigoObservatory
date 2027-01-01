@@ -39,6 +39,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.indigo.mobileobservatory.quality.FocusFieldControls
 import com.indigo.mobileobservatory.remote.shared.resources.*
 import com.indigo.mobileobservatory.ui.components.CameraCfaDialog
 import com.indigo.mobileobservatory.ui.components.CameraEnvironmentCard
@@ -458,7 +459,7 @@ private fun MainCameraEquipment(
         ObservatoryActionButton(
             text = stringResource(Res.string.observatory_equipment_open_capture),
             onClick = actions.navigation::openCapture,
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier.fillMaxWidth().testTag("equipment-open-capture")
         )
     }
     if (showCfaDialog && state.canControl && camera.connected) {
@@ -701,7 +702,10 @@ private fun FocuserEquipment(
 ) {
     val focuser = state.equipment.focuser
     DeviceConnectionCard(device, state, actions)
-    if (!focuser.connected) return
+    if (!focuser.connected) {
+        if (state.canControl) FocusFieldControls(running = false, allowRecording = false)
+        return
+    }
     var targetText by remember(focuser.position) { mutableStateOf(focuser.position.toString()) }
     val targetPosition = targetText.toIntOrNull()?.takeIf { it in focuser.minPosition..focuser.maxPosition }
     val enabled = state.canControl && !focuser.moving
@@ -867,7 +871,7 @@ internal fun SharedAutofocusPanel(
             onClick = actions.equipment::stopAutofocus,
             enabled = state.canControl,
             tone = ObservatoryButtonTone.DANGER,
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier.fillMaxWidth().testTag("shared-autofocus-stop")
         )
     } else {
         ObservatoryActionButton(
@@ -879,9 +883,10 @@ internal fun SharedAutofocusPanel(
             },
             enabled = canStart,
             tone = ObservatoryButtonTone.PRIMARY,
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier.fillMaxWidth().testTag("shared-autofocus-start")
         )
     }
+    if (state.canControl) FocusFieldControls(running)
 }
 
 @Composable
@@ -1044,7 +1049,7 @@ private fun RotatorEquipment(
 }
 
 @Composable
-private fun AutofocusCurveChart(
+internal fun AutofocusCurveChart(
     progress: com.indigo.mobileobservatory.ui.model.ObservatoryAutofocusProgressUi
 ) {
     val samples = progress.samples

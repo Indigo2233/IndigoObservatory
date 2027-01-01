@@ -13,6 +13,13 @@ object MediaBatchArchive {
     fun write(output: OutputStream, selected: List<VideoFileInfo>, check: () -> Unit = {},
               progress: (Int, Int) -> Unit = { _, _ -> }) {
         require(selected.isNotEmpty())
+        MediaUsageRegistry.acquire(selected.map { it.file }, waitForExclusive = false).use {
+            writeLeased(output, selected, check, progress)
+        }
+    }
+
+    private fun writeLeased(output: OutputStream, selected: List<VideoFileInfo>, check: () -> Unit,
+                            progress: (Int, Int) -> Unit) {
         data class Entry(val file: File, val path: String)
         val entries = mutableListOf<Entry>()
         val usedPaths = mutableSetOf<String>()
@@ -38,7 +45,7 @@ object MediaBatchArchive {
                 require(info.file.isFile && info.file.length() == info.size) { "source_changed" }
                 add(info.file, base)
                 val sidecar = MediaLineage.sidecar(info.file)
-                if (sidecar.isFile && sidecar.canonicalFile.parentFile == info.file.canonicalFile.parentFile) {
+                if (MediaLineage.ownsSidecar(info.file) && sidecar.canonicalFile.parentFile == info.file.canonicalFile.parentFile) {
                     add(sidecar, "${index + 1}/${safeName(sidecar.name)}")
                 }
             }

@@ -9,7 +9,19 @@ import android.hardware.usb.UsbInterface
 import android.hardware.usb.UsbManager
 import com.indigo.mobileobservatory.util.FileLogger
 
-class OasisHidTransport {
+internal interface OasisHidPort {
+    fun open(context: Context, device: UsbDevice): Boolean
+    fun close()
+    fun query(command: Int, payload: ByteArray = byteArrayOf(), current: () -> Boolean = { true }): OasisHidMessage?
+    fun command(
+        command: Int,
+        payload: ByteArray = byteArrayOf(),
+        current: () -> Boolean = { true },
+        onUnconfirmedWrite: (() -> Unit)? = null
+    ): Boolean
+}
+
+class OasisHidTransport : OasisHidPort {
     companion object {
         private const val tag = "OasisHid"
         private const val defaultTimeoutMs = 100
@@ -31,7 +43,7 @@ class OasisHidTransport {
     private var outputEndpoint: UsbEndpoint? = null
 
     @Synchronized
-    fun open(context: Context, device: UsbDevice): Boolean {
+    override fun open(context: Context, device: UsbDevice): Boolean {
         close()
         FileLogger.i(
             tag,
@@ -67,14 +79,20 @@ class OasisHidTransport {
     }
 
     @Synchronized
-    fun query(
+    override fun query(
         command: Int,
-        payload: ByteArray = byteArrayOf()
-    ): OasisHidMessage? = exchange(command, payload)
+        payload: ByteArray,
+        current: () -> Boolean
+    ): OasisHidMessage? = exchange(command, payload, current)
 
     @Synchronized
-    fun command(command: Int, payload: ByteArray = byteArrayOf()): Boolean {
-        val response = exchange(command, payload) ?: return false
+    override fun command(
+        command: Int,
+        payload: ByteArray,
+        current: () -> Boolean,
+        onUnconfirmedWrite: (() -> Unit)?
+    ): Boolean {
+        val response = exchange(command, payload, current, onUnconfirmedWrite) ?: return false
         val result = response.payload.firstOrNull()?.toInt()?.and(0xFF)
         if (result != 0) {
             FileLogger.w(tag, "Command 0x${command.toString(16)} rejected result=$result")
@@ -84,7 +102,7 @@ class OasisHidTransport {
     }
 
     @Synchronized
-    fun close() {
+    override fun close() {
         val activeConnection = connection
         val activeInterface = claimedInterface
         connection = null
@@ -101,21 +119,37 @@ class OasisHidTransport {
         }
     }
 
-    private fun exchange(command: Int, payload: ByteArray): OasisHidMessage? {
+    private fun exchange(
+        command: Int,
+        payload: ByteArray,
+        current: () -> Boolean,
+        onUnconfirmedWrite: (() -> Unit)? = null
+    ): OasisHidMessage? {
         repeat(queryAttempts) { attempt ->
-            drainInput()
+            if (!current()) return null
+            drainInput(current)
             val writeMode = if (attempt == 3 || attempt == 6) {
                 WriteMode.CONTROL
             } else {
                 WriteMode.ENDPOINT
             }
-            if (!write(OasisHidProtocol.encode(command, payload), writeMode)) {
+            // Draining and retries can outlive a STOP. Revalidate each physical transfer.
+            if (!write(OasisHidProtocol.encode(command, payload), writeMode, current)) {
+                if (!current()) return null
                 FileLogger.w(tag, "Write failed command=0x${command.toString(16)} attempt=${attempt + 1}")
                 Thread.sleep(10)
                 return@repeat
             }
+            // An issued move still needs ACK/ownership accounting, but a poll or
+            // configuration exchange must not hold STOP behind another timeout.
+            if (onUnconfirmedWrite == null && !current()) return null
             val report = ByteArray(OasisHidProtocol.reportLength)
-            val received = read(report, responseTimeoutMs(command), writeMode)
+            val received = try {
+                read(report, responseTimeoutMs(command), writeMode, current)
+            } catch (error: Exception) {
+                onUnconfirmedWrite?.invoke()
+                throw error
+            }
             if (received > 0) {
                 val message = OasisHidProtocol.decode(report, received)
                 if (message?.command == command) return message
@@ -126,12 +160,18 @@ class OasisHidTransport {
             } else {
                 FileLogger.w(tag, "Read timed out command=0x${command.toString(16)} attempt=${attempt + 1}")
             }
+            // A fully transferred jog may have moved the motor even if its reply
+            // was lost. Preserve lease cleanup and do not issue the same jog twice.
+            if (onUnconfirmedWrite != null) {
+                onUnconfirmedWrite()
+                return null
+            }
             Thread.sleep(10)
         }
         return null
     }
 
-    private fun read(report: ByteArray, timeoutMs: Int, writeMode: WriteMode): Int {
+    private fun read(report: ByteArray, timeoutMs: Int, writeMode: WriteMode, current: () -> Boolean): Int {
         val activeConnection = connection ?: return -1
         val endpoint = inputEndpoint ?: return -1
         val endpointLength = minOf(report.size, endpoint.maxPacketSize)
@@ -141,7 +181,7 @@ class OasisHidTransport {
             endpointLength,
             timeoutMs
         )
-        if (endpointReceived > 0 || writeMode != WriteMode.CONTROL) {
+        if (endpointReceived > 0 || writeMode != WriteMode.CONTROL || !current()) {
             return endpointReceived
         }
         val interfaceId = claimedInterface?.id ?: return endpointReceived
@@ -161,11 +201,11 @@ class OasisHidTransport {
         return controlReceived
     }
 
-    private fun drainInput() {
+    private fun drainInput(current: () -> Boolean) {
         val endpoint = inputEndpoint ?: return
         val report = ByteArray(OasisHidProtocol.reportLength)
         var drained = 0
-        while (drained < queryAttempts) {
+        while (drained < queryAttempts && current()) {
             val count = connection?.bulkTransfer(endpoint, report, report.size, drainTimeoutMs) ?: -1
             if (count <= 0) break
             drained++
@@ -173,13 +213,14 @@ class OasisHidTransport {
         if (drained > 0) FileLogger.i(tag, "Discarded $drained stale HID report(s)")
     }
 
-    private fun write(report: ByteArray, mode: WriteMode): Boolean {
+    private fun write(report: ByteArray, mode: WriteMode, current: () -> Boolean): Boolean {
         val activeConnection = connection ?: return false
         val endpoint = outputEndpoint
         val transferReport: ByteArray
         val written = if (mode == WriteMode.ENDPOINT && endpoint != null) {
             val endpointReport = OasisHidProtocol.endpointReport(report, endpoint.maxPacketSize)
             transferReport = endpointReport
+            if (!current()) return false
             activeConnection.bulkTransfer(
                 endpoint,
                 endpointReport,
@@ -193,6 +234,7 @@ class OasisHidTransport {
                 OasisHidProtocol.reportLength - 1
             )
             transferReport = controlReport
+            if (!current()) return false
             activeConnection.controlTransfer(
                 hidSetReportRequestType,
                 hidSetReportRequest,

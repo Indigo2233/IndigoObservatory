@@ -30,7 +30,8 @@ The [2026-10 workflow records (Chinese)](../archive/2026-10-interaction/) docume
 |---|---|---|
 | [Phone wide-field solver](PHONE_WIDE_FIELD_SOLVER_IMPLEMENTATION.md) | `[~]` | P6 real images, resource and power use, concurrent camera access |
 | [DSLR and mirrorless cameras (Chinese)](../DSLR_MIRRORLESS_CAMERA_PLAN.md) | `[~]` | Nikon PTP go/no-go, Canon/Sony, RAW and bulb exposures |
-| [Deep-sky sequences](DSO_SEQUENCE_PLAN.md) | `[~]` | M7 night-sky tests |
+| [Deep-sky sequences](DSO_SEQUENCE_PLAN.md) | `[~]` | M7 night-sky tests, HFR measurement and history access |
+| [Star quality and aberration inspection (Chinese)](../STAR_QUALITY_AND_ABERRATION_PLAN.md) | `[~]` | Long-run HFR deadlines, image switching on low-memory devices, filter and focuser stop tests, and repeat field scans under the stars |
 | [Advanced NINA-style sequencing (Chinese)](../NINA_ADVANCED_SEQUENCER_PLAN.md) | `[~]` | N6 hardware and import/export validation |
 | [Iris field assistant](IRIS_FIELD_ASSISTANT.md) | `[~]` | API, equipment and character interaction |
 | [Iris capability inventory](IRIS_CAPABILITY_INVENTORY.md) | `[~]` | 20 registered features passed the coverage audit. See the inventory for current resource and action bindings. |

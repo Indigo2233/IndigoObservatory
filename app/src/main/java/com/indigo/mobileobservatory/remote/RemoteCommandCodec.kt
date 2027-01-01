@@ -338,7 +338,8 @@ sealed interface RemoteCommand {
         val exposureSeconds: Double,
         val stepSize: Int,
         val offsetSteps: Int,
-        val framesPerPosition: Int
+        val framesPerPosition: Int,
+        val recordField: Boolean = false
     ) : RemoteCommand
     data object StopAutofocus : RemoteCommand
     data class ConfigurePlanetTracking(
@@ -1123,7 +1124,12 @@ internal object RemoteCommandCodec {
                 exposureSeconds = root.requireDouble("exposureSeconds", 0.001, 120.0),
                 stepSize = root.requireInt("stepSize", 1, 100_000),
                 offsetSteps = root.requireInt("offsetSteps", 2, 8),
-                framesPerPosition = root.requireInt("framesPerPosition", 1, 5)
+                framesPerPosition = root.requireInt("framesPerPosition", 1, 5),
+                recordField = when (val value = root.opt("recordField")) {
+                    null -> false
+                    is Boolean -> value
+                    else -> throw RemoteCommandException("recordField must be a boolean")
+                }
             )
             "focuser.autofocus.stop" -> RemoteCommand.StopAutofocus
             "planetTracking.configure" -> {
@@ -1907,6 +1913,7 @@ internal object RemoteCommandCodec {
             .put("stepSize", command.stepSize)
             .put("offsetSteps", command.offsetSteps)
             .put("framesPerPosition", command.framesPerPosition)
+            .apply { if (command.recordField) put("recordField", true) }
         RemoteCommand.StopAutofocus -> JSONObject()
             .put("type", "focuser.autofocus.stop")
         is RemoteCommand.ConfigurePlanetTracking -> JSONObject()

@@ -1,12 +1,27 @@
 package com.indigo.mobileobservatory.recording
 
+import com.indigo.mobileobservatory.camera.Camera
 import com.indigo.mobileobservatory.camera.FrameData
 import com.indigo.mobileobservatory.camera.GainControlKind
 import com.indigo.mobileobservatory.camera.PixelFormat
+import com.indigo.mobileobservatory.camera.Roi
 import java.io.File
 import java.time.Instant
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
+
+/** Origin relative to the current camera readout. It need not be an absolute sensor
+ * coordinate (e.g. an effective area excluding overscan), nor a CFA phase. */
+data class FitsSubframe(val roi: Roi, val scale: Int)
+
+internal fun Camera.fitsSubframe(roi: Roi = currentRoi): FitsSubframe? {
+    if (!supportsHostRoi) return null
+    val info = cameraInfo
+    val scale = roiSensorScale
+    val cropped = roi.x != 0 || roi.y != 0 || info != null &&
+        (roi.width.toLong() * scale < info.sensorWidth || roi.height.toLong() * scale < info.sensorHeight)
+    return if (cropped) FitsSubframe(roi, scale) else null
+}
 
 class FITSWriter {
 
@@ -30,7 +45,10 @@ class FITSWriter {
         focalLengthMm: Float? = null,
         binning: Int = 1,
         exposureStartedAt: Instant? = null,
-        imageType: String? = null
+        imageType: String? = null,
+        verifiedSamples: Boolean = true,
+        subframe: FitsSubframe? = null,
+        recordingCrop: Roi? = null
     ): Long {
         val effectiveFormat = configuredFormat ?: frame.pixelFormat
         if (effectiveFormat.isRgb || frame.pixelFormat.isRgb) {
@@ -52,6 +70,20 @@ class FITSWriter {
         cards.add(fitsCard("NAXIS", "2", "number of axes"))
         cards.add(fitsCard("NAXIS1", naxis1.toString(), "width"))
         cards.add(fitsCard("NAXIS2", naxis2.toString(), "height"))
+        // Keep readout and tracking origins separate. BAYERPAT already refers to the saved pixels.
+        if (subframe != null || recordingCrop != null) {
+            cards.add(fitsCard("INDGCROP", "T", "Cropped field"))
+            subframe?.let {
+                cards.add(fitsCard("INDGROIX", it.roi.x.toString(), "ROI X in camera readout units"))
+                cards.add(fitsCard("INDGROIY", it.roi.y.toString(), "ROI Y in camera readout units"))
+                cards.add(fitsCard("INDGRSCL", it.scale.toString(), "Sensor pixels per ROI unit"))
+            }
+            recordingCrop?.let {
+                cards.add(fitsCard("INDGWINX", it.x.toString(), "Tracking X in delivered pixels"))
+                cards.add(fitsCard("INDGWINY", it.y.toString(), "Tracking Y in delivered pixels"))
+            }
+        }
+        if (!verifiedSamples) cards.add(fitsCard("INDGRAW", "F", "Unverified sampling, display only"))
         cards.add(fitsCard("VALIDBIT", effectiveFormat.nativeBits.toString(), "valid sensor bits before FITS container"))
         if (is16) {
             cards.add(fitsCard("BZERO", "32768", "offset for unsigned 16-bit"))

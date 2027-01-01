@@ -2,7 +2,7 @@
 
 [简体中文](../DSO_SEQUENCE_PLAN.md) | **English** · [Documentation](INDEX.md)
 
-> **M1–M6 implemented. M7 nighttime acceptance is pending.** Tracked in [issue #4](https://github.com/Indigo2233/IndigoObservatory/issues/4).
+> M1–M6 record the original implementation. M7 night-sky tests are pending. The working tree now includes multi-star HFR and on-demand capture history. See the [implementation notes (Chinese)](../STAR_QUALITY_AND_ABERRATION_PLAN.md#implementation). See [issue #4](https://github.com/Indigo2233/IndigoObservatory/issues/4).
 >
 > [`NINA_ADVANCED_SEQUENCER_PLAN.md` (Chinese)](../NINA_ADVANCED_SEQUENCER_PLAN.md) supersedes the advanced portion of section 3.2, section 4 and sections 5.2–5.3 below for advanced editing, the catalog and execution rules.
 >
@@ -56,6 +56,8 @@ and the first exposure of a recovery draft. Keep the original acceptance
 table for the rest of N6.
 
 ## 1. Goals
+
+> The separate Edit and Status pages, top-bar entry and status cards below describe the original design. Keep the unified mobile editor. Section 6 proposes opening history from the progress summary. Test access through the current interface without restoring the former layout.
 
 Add NINA-style deep-sky sequencing to existing device connections, with simple
 and advanced sequences and triggers. Keep SharpCap-style live preview,
@@ -369,14 +371,15 @@ Development can proceed without a real sample.
 
 ## 6. Measurements
 
-Calculate HFR and star count on a background thread after writing the frame.
-Downsample for detection without blocking the next exposure. On measurement
-failure leave a gap in the plot instead of writing zero.
+Once a light is saved and recorded, a background worker measures HFR and usable
+stars from the original. Only sequences with an HFR trigger wait for a result,
+up to 70 ms before the next eligible light. On timeout the engine skips that
+decision. Late results update history only. Missing values leave gaps in the plot.
 
-The original proposal reused threshold detection from guiding or wide-field
-extraction and used median full width at half maximum as a proxy for HFR.
-M6 would define and test a function against synthetic Gaussian stars with
-an expected HFR range.
+For each star, measure the radius enclosing half its flux after local background
+subtraction. Report the median HFR of usable stars and their count. FWHM measures
+width at half the peak intensity and cannot substitute for HFR. Keep the unified
+editor compact and open history on demand from the existing progress summary.
 
 The altitude plot requires no exposures. Use target equatorial coordinates,
 site latitude and local time. Sample every 10 minutes from astronomical dusk

@@ -15,6 +15,10 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runTest
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -26,10 +30,252 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RemoteHttpServerTest {
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun idleExpiryReleasesTheInspectionSlotWithoutWaitingForAnotherHttpRequest() = runTest {
+        val authority = RemoteControlAuthority(leaseDurationMs = 100, clock = { testScheduler.currentTime },
+            expiryScope = backgroundScope)
+        val reading = CountDownLatch(1)
+        val cancelled = CountDownLatch(1)
+        val host = object : RemoteHostPort {
+            override fun statusJson(context: RemoteRequestContext, clients: Int) = "{}"
+            override fun frame(kind: String): EncodedRemoteFrame? = null
+            override fun execute(context: RemoteRequestContext, command: RemoteCommandEnvelope) = error("Unused")
+            override fun clientsChanged(clients: Int) = Unit
+        }
+        val server = RemoteHttpServer(0, RemoteCredentials("control-token", "view-token"), host, "",
+            controlAuthority = authority, inspect = { context, query ->
+                if (query["action"] == "measure") runBlocking {
+                    val active = coroutineContext[Job]!!
+                    authority.onLeaseLost = { _, epoch -> if (context.control.epoch == epoch) active.cancel() }
+                    reading.countDown()
+                    try { awaitCancellation() } finally { cancelled.countDown() }
+                }
+                RemoteInspectionPayload(JSONObject().put("ok", true))
+            })
+        val pool = Executors.newSingleThreadExecutor()
+        server.start(3_000, true)
+        try {
+            val base = "http://127.0.0.1:${server.listeningPort}"
+            val session = request("$base/session?token=control-token", followRedirects = false)
+            val cookie = checkNotNull(session.second["Set-Cookie"]?.singleOrNull())
+            fun claim() = JSONObject(controlRequest("$base/api/v1/control", cookie, "test", "claim").second.body)
+            fun inspect(grant: JSONObject, action: String) = request(
+                "$base/api/v1/inspection?action=$action&epoch=${grant.getJSONObject("control").getLong("epoch")}",
+                cookie = cookie, headers = mapOf("X-Indigo-Control" to grant.getString("credential")))
+            val first = claim()
+            val pending = pool.submit(Callable { inspect(first, "measure") })
+            assertTrue(reading.await(3, TimeUnit.SECONDS))
+            testScheduler.advanceTimeBy(101)
+            assertTrue(cancelled.await(2, TimeUnit.SECONDS))
+            val failed = pending.get(2, TimeUnit.SECONDS)
+            assertEquals(409, failed.first)
+            assertEquals("control_lost", JSONObject(failed.second.body).getString("code"))
+            assertEquals(200, inspect(claim(), "pin").first)
+        } finally {
+            authority.revoke()
+            pool.shutdownNow()
+            server.stop()
+        }
+    }
+
+    @Test
+    fun pendingInspectionCanBeCancelledWhileTheReadSlotIsBusyOnlyByItsCurrentLease() {
+        val entered = CountDownLatch(1)
+        val released = CountDownLatch(1)
+        val host = object : RemoteHostPort {
+            override fun statusJson(context: RemoteRequestContext, clients: Int) = "{}"
+            override fun frame(kind: String): EncodedRemoteFrame? = null
+            override fun execute(context: RemoteRequestContext, command: RemoteCommandEnvelope) = error("Unused")
+            override fun clientsChanged(clients: Int) = Unit
+        }
+        val server = RemoteHttpServer(
+            0, RemoteCredentials("control-token", "view-token"), host, "<html></html>",
+            inspect = inspect@{ _, query ->
+                check(query["request"] == "pin-a")
+                if (query["action"] == "png") return@inspect RemoteInspectionPayload(
+                    "image/png", byteArrayOf(1, 2, 3, 99, 100), 3
+                )
+                when (query["action"]) {
+                    "io" -> throw java.io.IOException("private file")
+                    "budget" -> throw IllegalArgumentException("memory_budget")
+                    "missing" -> throw NoSuchElementException()
+                    "changed" -> error("source_changed")
+                    "gone" -> error("session_gone")
+                    "reviewThumb" -> throw NoSuchElementException()
+                    "invalid" -> throw IllegalArgumentException()
+                    "cancelled" -> throw java.util.concurrent.CancellationException()
+                }
+                if (query["action"] == "cancelOpen") released.countDown()
+                else {
+                    entered.countDown()
+                    check(released.await(5, TimeUnit.SECONDS))
+                }
+                RemoteInspectionPayload(JSONObject().put("ok", true))
+            }
+        )
+        val pool = Executors.newSingleThreadExecutor()
+        server.start(1_000, true)
+        try {
+            val base = "http://127.0.0.1:${server.listeningPort}"
+            val session = request("$base/session?token=control-token", followRedirects = false)
+            val cookie = checkNotNull(session.second["Set-Cookie"]?.singleOrNull())
+            val claim = JSONObject(controlRequest("$base/api/v1/control", cookie, "inspection-test", "claim").second.body)
+            val epoch = claim.getJSONObject("control").getLong("epoch")
+            val control = mapOf("X-Indigo-Control" to claim.getString("credential"))
+            fun send(action: String, grant: Long = epoch) = request(
+                "$base/api/v1/inspection?action=$action&epoch=$grant&request=pin-a",
+                cookie = cookie, headers = control
+            )
+            val pending = pool.submit(Callable { send("pin").first })
+            assertTrue(entered.await(3, TimeUnit.SECONDS))
+            // The thumbnail is dispatched even while a pin holds the inspection permit.
+            assertEquals(404, send("reviewThumb").first)
+            val busy = send("pin")
+            assertEquals(409, busy.first)
+            assertEquals("busy", JSONObject(busy.second.body).getString("code"))
+            val revoked = send("cancelOpen", epoch - 1)
+            assertEquals(409, revoked.first)
+            assertEquals("control_lost", JSONObject(revoked.second.body).getString("code"))
+            assertEquals(1L, released.count)
+            assertEquals(200, send("cancelOpen").first)
+            assertEquals(200, send("pin").first)
+            assertEquals(200, pending.get(3, TimeUnit.SECONDS))
+            assertEquals(404, send("missing").first)
+            assertEquals(404, send("cancelled").first)
+            assertTrue(send("png").second.bytes.contentEquals(byteArrayOf(1, 2, 3)))
+            assertEquals(404, send("gone").first)
+            val changed = send("changed")
+            assertEquals(409, changed.first)
+            assertEquals("source_changed", JSONObject(changed.second.body).getString("code"))
+            assertEquals(400, send("invalid").first)
+            assertEquals(503, send("budget").first)
+            val failed = send("io")
+            assertEquals(503, failed.first)
+            assertFalse(failed.second.body.contains("private file"))
+        } finally {
+            released.countDown()
+            pool.shutdownNow()
+            server.stop()
+        }
+    }
+
+    @Test
+    fun draftConflictStaysPrivateAndCanBeDismissedDuringAReviewRead() {
+        val reading = CountDownLatch(1)
+        val dismissed = CountDownLatch(1)
+        val host = object : RemoteHostPort {
+            override fun statusJson(context: RemoteRequestContext, clients: Int) = error("No private projection")
+            override fun frame(kind: String): EncodedRemoteFrame? = null
+            override fun execute(context: RemoteRequestContext, command: RemoteCommandEnvelope) = error("Unused")
+            override fun clientsChanged(clients: Int) = Unit
+        }
+        val live = RemoteLiveBroadcast(watchCodeFactory = { "watch-quality" })
+        val server = RemoteHttpServer(
+            0, RemoteCredentials("control-token", "view-token"), host, "<html></html>",
+            liveBroadcast = live,
+            review = { _, data ->
+                when (data.getString("action")) {
+                    "io" -> throw java.io.IOException()
+                    "expired" -> throw NoSuchElementException()
+                    "submit" -> JSONObject().put("status", "conflict").put("proposal", "private-proposal")
+                    "page" -> {
+                        reading.countDown()
+                        check(dismissed.await(8, TimeUnit.SECONDS))
+                        JSONObject().put("key", "private-review")
+                    }
+                    "cancelReplacement" -> {
+                        check(data.getString("proposal") == "private-proposal")
+                        dismissed.countDown()
+                        JSONObject().put("ok", true)
+                    }
+                    else -> error("Unexpected review action")
+                }
+            }
+        )
+        val pool = Executors.newSingleThreadExecutor()
+        server.start(1_000, true)
+        try {
+            val base = "http://127.0.0.1:${server.listeningPort}"
+            fun cookie(path: String) = checkNotNull(
+                request("$base/$path", followRedirects = false).second["Set-Cookie"]?.singleOrNull()
+            ).substringBefore(';')
+            val owner = cookie("session?token=control-token")
+            val viewer = cookie("session?token=view-token")
+            val claim = JSONObject(controlRequest("$base/api/v1/control", owner, "review-test", "claim").second.body)
+            val epoch = claim.getJSONObject("control").getLong("epoch")
+            val control = mapOf("X-Indigo-Control" to claim.getString("credential"))
+            fun send(action: String, client: String = owner, grant: Long = epoch) = request(
+                "$base/api/v1/inspection/review", "POST", client,
+                JSONObject().put("action", action).put("key", "private-review").put("epoch", grant)
+                    .put("proposal", "private-proposal").toString(), headers = control
+            )
+            assertEquals(503, send("io").first)
+            assertEquals(404, send("expired").first)
+            val conflict = send("submit")
+            assertEquals(200, conflict.first)
+            assertEquals("private-proposal", JSONObject(conflict.second.body).getString("proposal"))
+            check(live.start(RemoteLiveBroadcastConfig()))
+            val audience = cookie("live?code=watch-quality")
+            val state = request("$base/api/v1/live/state", cookie = audience)
+            assertEquals(200, state.first)
+            assertFalse(state.second.body.contains("private-"))
+            val page = pool.submit(Callable { send("page").first })
+            assertTrue(reading.await(3, TimeUnit.SECONDS))
+            val busy = send("page")
+            assertEquals(409, busy.first)
+            assertEquals("busy", JSONObject(busy.second.body).getString("code"))
+            assertEquals(401, send("cancelReplacement", audience).first)
+            assertEquals(403, send("cancelReplacement", viewer).first)
+            assertEquals(409, send("cancelReplacement", grant = epoch - 1).first)
+            assertEquals(1L, dismissed.count)
+            assertEquals(200, send("cancelReplacement").first)
+            assertEquals(200, page.get(3, TimeUnit.SECONDS))
+        } finally {
+            dismissed.countDown()
+            pool.shutdownNow()
+            server.stop()
+        }
+    }
+
+    @Test
+    fun focusRequestCannotReuseTheJpegOfADisconnectedCamera() {
+        var main: EncodedRemoteFrame? = EncodedRemoteFrame(7, 1_000, byteArrayOf(1), 1L)
+        val host = object : RemoteHostPort {
+            override fun statusJson(context: RemoteRequestContext, clients: Int) = "{}"
+            override fun frame(kind: String) = main
+            override fun execute(context: RemoteRequestContext, command: RemoteCommandEnvelope): String = error("unexpected")
+            override fun clientsChanged(clients: Int) = Unit
+        }
+        var measurements = 0
+        val server = RemoteHttpServer(0, RemoteCredentials("control-token", "view-token"), host, "",
+            previewFocus = { _, _, _ -> measurements++; "{}" })
+        server.start(1_000, true)
+        try {
+            val base = "http://127.0.0.1:${server.listeningPort}"
+            val session = request("$base/session?token=control-token", followRedirects = false)
+            val cookie = requireNotNull(session.second["Set-Cookie"]?.singleOrNull())
+            val control = mapOf("X-Indigo-Control" to claimCredential(base, cookie, "focus"))
+            fun get(path: String) = request("$base/api/v1/$path", cookie = cookie, headers = control).first
+            val query = "focus/preview?sequence=7&target=STAR&x=0&y=0&w=16&h=16"
+            assertEquals(200, get("frame/main.jpg"))
+            main = main?.copy(sequence = 8)
+            assertEquals(200, get(query))
+            main = null
+            assertEquals(404, get(query))
+            main = EncodedRemoteFrame(9, 2_000, byteArrayOf(2), 2L)
+            assertEquals(404, get(query))
+            assertEquals(1, measurements)
+        } finally {
+            server.stop()
+        }
+    }
+
     @Test
     fun tokenExchangeProtectsStateFramesAndControlCommands() {
         val commands = mutableListOf<RemoteCommandEnvelope>()
         var frameCalls = 0
+        var inspections = 0
+        var reviews = 0
         val host = object : RemoteHostPort {
             override fun statusJson(context: RemoteRequestContext, clients: Int): String =
                 JSONObject()
@@ -61,7 +307,17 @@ class RemoteHttpServerTest {
             0,
             RemoteCredentials("control-token", "view-token"),
             host,
-            "<!doctype html><title>remote</title>"
+            "<!doctype html><title>remote</title>",
+            inspect = { context, query ->
+                inspections++
+                check(context.checkControl())
+                RemoteInspectionPayload(JSONObject().put("run", query.getValue("run")))
+            },
+            review = { context, request ->
+                check(context.checkControl() && context.control.epoch == request.getLong("epoch"))
+                reviews++
+                JSONObject().put("key", "private-review")
+            }
         )
         server.start(1_000, true)
         try {
@@ -114,6 +370,33 @@ class RemoteHttpServerTest {
             assertTrue(claimJson.getJSONObject("control").getBoolean("isController"))
             val epoch = claimJson.getJSONObject("control").getLong("epoch")
             assertTrue(epoch > 0L)
+
+            val inspectUrl = "$base/api/v1/inspection?action=history&run=abcdef&end=1&epoch="
+            val control = mapOf("X-Indigo-Control" to credential)
+            assertEquals(401, request(inspectUrl + epoch).first)
+            assertEquals(409, request(inspectUrl + epoch, cookie = cookie).first)
+            assertEquals(409, request(inspectUrl + (epoch - 1), cookie = cookie, headers = control).first)
+            assertEquals(400, request(inspectUrl + epoch + "&run=second", cookie = cookie, headers = control).first)
+            assertEquals(0, inspections)
+            val reviewUrl = "$base/api/v1/inspection/review"
+            val openReview = JSONObject().put("action", "open").put("epoch", epoch)
+            fun open(cookie: String, headers: Map<String, String>, body: JSONObject = openReview) =
+                request(reviewUrl, "POST", cookie, body.toString(), headers = headers)
+            assertEquals(409, open(cookie, emptyMap()).first)
+            assertEquals(409, open(cookie, control, JSONObject().put("epoch", epoch - 1)).first)
+            assertEquals(400, request(reviewUrl, "POST", cookie, "{}", "text/plain", control).first)
+            val prefix = JSONObject(openReview.toString()).put("note", "星".repeat(32_000)).toString()
+            val limit = prefix + " ".repeat(96 * 1024 - prefix.toByteArray().size)
+            assertEquals(400, request(reviewUrl, "POST", cookie, limit + " ", headers = control).first)
+            assertEquals(0, reviews)
+            val group = request(reviewUrl, "POST", cookie, limit, headers = control)
+            assertEquals(200, group.first)
+            assertTrue(group.second.body.contains("private-review"))
+            assertEquals(1, reviews)
+            val privateHistory = request(inspectUrl + epoch, cookie = cookie, headers = control)
+            assertEquals(200, privateHistory.first)
+            assertEquals("abcdef", JSONObject(privateHistory.second.body).getString("run"))
+            assertEquals(1, inspections)
 
             // Another tab sharing the same browser cookie cannot reuse that
             // session to obtain a second control instance.
@@ -209,6 +492,9 @@ class RemoteHttpServerTest {
             assertTrue(takeoverJson.getJSONObject("control").getLong("epoch") > epoch)
 
             // The old in-memory credential and epoch are no longer accepted.
+            assertEquals(409, request(inspectUrl + epoch, cookie = cookie, headers = control).first)
+            assertEquals(409, request(inspectUrl + epoch, cookie = secondCookie,
+                headers = mapOf("X-Indigo-Control" to secondCredential)).first)
             val staleCommand = request(
                 "$base/api/v1/command",
                 method = "POST",
@@ -269,6 +555,11 @@ class RemoteHttpServerTest {
             assertTrue(viewerSession.first in 300..399)
             val viewerCookie = viewerSession.second["Set-Cookie"]?.singleOrNull()
             assertNotNull(viewerCookie)
+            assertEquals(403, request(inspectUrl + epoch, cookie = viewerCookie, headers = control).first)
+            assertEquals(403, open(requireNotNull(viewerCookie), control).first)
+            assertEquals(409, open(cookie, control).first)
+            assertEquals(1, reviews)
+            assertEquals(1, inspections)
             val viewerState = request("$base/api/v1/state", cookie = viewerCookie)
             assertEquals(200, viewerState.first)
             assertEquals("view", JSONObject(viewerState.second.body).getString("role"))
@@ -418,9 +709,9 @@ class RemoteHttpServerTest {
     fun fileListDownloadTicketAndDirectAccessRequireActiveController() {
         val root = Files.createTempDirectory("indigo-http-files").toFile()
         val captures = File(root, "captures").apply { mkdirs() }
-        File(captures, "JPG/shot.jpg").apply {
+        val shot = File(captures, "JPG/shot.jpg").apply {
             parentFile?.mkdirs()
-            writeText("file-content")
+            writeText("test-content")
         }
         val repository = RemoteFileRepository(captures, null)
         val authority = RemoteControlAuthority()
@@ -444,7 +735,13 @@ class RemoteHttpServerTest {
                 offset: Int,
                 limit: Int,
                 query: String?
-            ): String = RemoteFileRepository.pageJson(repository.list(scope, offset, limit, query))
+            ): String {
+                if (query == "revoke") {
+                    authority.revoke()
+                    require(context.checkControl())
+                }
+                return RemoteFileRepository.pageJson(repository.list(scope, offset, limit, query))
+            }
 
             override fun openRemoteFile(context: RemoteRequestContext, id: String): RemoteFileDownload? {
                 if (revokeOnOpen.get()) authority.revoke()
@@ -462,7 +759,7 @@ class RemoteHttpServerTest {
             renderPreview = { source, frame, authorized ->
                 check(authorized())
                 check(source.name == "shot.jpg")
-                RemoteFilePreview("preview-$frame".toByteArray(), 4)
+                RemoteFilePreview("preview-$frame:${source.readText()}".toByteArray(), 4)
             }
         )
         server.start(1_000, true)
@@ -508,9 +805,28 @@ class RemoteHttpServerTest {
             assertEquals(409, request("$preview?frame=1", cookie = controlCookie).first)
             assertEquals(400, request("$preview?frame=-1", cookie = controlCookie, headers = headers).first)
             assertEquals(404, request("$preview?frame=4", cookie = controlCookie, headers = headers).first)
+            val revision = entry.getString("contentRevision")
+            fun pinned(token: String) = request("$preview?frame=2&revision=$token", cookie = controlCookie, headers = headers)
+            val initial = pinned(revision)
+            assertEquals(200, initial.first)
+            assertEquals("preview-2:test-content", initial.second.body)
+            val time = Files.getLastModifiedTime(shot.toPath())
+            val length = shot.length()
+            shot.writeText("file-content")
+            Files.setLastModifiedTime(shot.toPath(), time)
+            assertEquals(length, shot.length())
+            assertEquals(time, Files.getLastModifiedTime(shot.toPath()))
+            assertEquals(404, pinned(revision).first)
+            val refreshed = request("$base/api/v1/files?scope=captures", cookie = controlCookie, headers = headers)
+            assertEquals(200, refreshed.first)
+            val updated = JSONObject(refreshed.second.body).getJSONArray("files").getJSONObject(0)
+            assertEquals(id, updated.getString("id"))
+            val current = pinned(updated.getString("contentRevision"))
+            assertEquals(200, current.first)
+            assertEquals("preview-2:file-content", current.second.body)
             val sample = request("$preview?frame=2", cookie = controlCookie, headers = headers)
             assertEquals(200, sample.first)
-            assertEquals("preview-2", sample.second.body)
+            assertEquals("preview-2:file-content", sample.second.body)
             assertEquals("4", sample.second["X-Indigo-Frame-Count"]!!.single())
             val download = request(
                 "$base/api/v1/files/$id",
@@ -579,6 +895,15 @@ class RemoteHttpServerTest {
             val denied = request(base + JSONObject(newTicket.second.body).getString("url"), cookie = controlCookie)
             assertEquals(409, denied.first)
             assertFalse(denied.second.body.contains("file-content"))
+            val next = claimCredential(base, controlCookie, "preview-next")
+            val lost = request("$preview?frame=0&revision=stale", cookie = controlCookie,
+                headers = mapOf("X-Indigo-Control" to next))
+            assertEquals(409, lost.first)
+            val listingGrant = claimCredential(base, controlCookie, "list-next")
+            val lostList = request("$base/api/v1/files?q=revoke", cookie = controlCookie,
+                headers = mapOf("X-Indigo-Control" to listingGrant))
+            assertEquals(409, lostList.first)
+            assertEquals("control_lost", JSONObject(lostList.second.body).getString("code"))
             fun legacyClaim() = request("$base/api/v1/control", method = "POST", cookie = controlCookie,
                 body = """{"action":"claim"}""").first
             assertEquals(200, legacyClaim())
@@ -1848,6 +2173,8 @@ class RemoteHttpServerTest {
                 ApiCall("GET", "/api/v1/frame/main.jpg"),
                 ApiCall("GET", "/api/v1/frame/stack.jpg"),
                 ApiCall("GET", "/api/v1/frame/guide.jpg"),
+                ApiCall("GET", "/api/v1/inspection?action=history&epoch=1"),
+                ApiCall("POST", "/api/v1/inspection/review", """{"action":"open","epoch":1}"""),
                 ApiCall("GET", "/api/v1/focus/preview?sequence=1&target=STAR&x=0&y=0&w=1&h=1"),
                 ApiCall("GET", "/api/v1/files"),
                 ApiCall("GET", "/api/v1/files/f-000000000000000000000000/preview?frame=0"),

@@ -8,6 +8,7 @@ import com.indigo.mobileobservatory.horizon.HorizonProfile
 import com.indigo.mobileobservatory.horizon.HorizonProfileRepository
 import com.indigo.mobileobservatory.sequence.SequenceRuntime
 import com.indigo.mobileobservatory.sequence.SequenceSkyTarget
+import com.indigo.mobileobservatory.sequence.SequenceTemplateCatalog
 import com.indigo.mobileobservatory.sequence.catalog.SequenceHardwareSnapshot
 import com.indigo.mobileobservatory.sequence.targetAltitudeCurve
 import com.indigo.mobileobservatory.sequence.tonightWindow
@@ -76,6 +77,12 @@ internal data class RuntimeAdvancedBinding(
     val actions: SequenceAdvancedActions
 )
 
+@Composable
+internal fun rememberSequenceTemplateCatalog(runtime: SequenceRuntime): SequenceTemplateCatalog {
+    val remote by runtime.templateCatalog.collectAsStateWithPageLifecycle()
+    return remote ?: runtime.localTemplateCatalog.collectAsStateWithPageLifecycle().value
+}
+
 /** Binds the Android runtime's observable tree to the shared advanced-editor host. */
 @Composable
 internal fun rememberRuntimeAdvancedBinding(
@@ -84,6 +91,7 @@ internal fun rememberRuntimeAdvancedBinding(
     hardware: SequenceHardwareSnapshot,
     latitudeDeg: Double?,
     longitudeDeg: Double?,
+    catalog: SequenceTemplateCatalog = rememberSequenceTemplateCatalog(runtime),
     onFileError: (Throwable) -> Unit = {}
 ): RuntimeAdvancedBinding {
     val document by runtime.document.collectAsStateWithPageLifecycle()
@@ -92,7 +100,6 @@ internal fun rememberRuntimeAdvancedBinding(
     val canRedo by runtime.canRedo.collectAsStateWithPageLifecycle()
     val locked by runtime.locked.collectAsStateWithPageLifecycle()
     val runState by runtime.state.collectAsStateWithPageLifecycle()
-    val catalog by runtime.templateCatalog.collectAsStateWithPageLifecycle()
     val context = LocalContext.current
     val activeHorizon by remember(context) {
         HorizonProfileRepository.shared(context)
@@ -104,12 +111,9 @@ internal fun rememberRuntimeAdvancedBinding(
             null
         }
     }
-    val altitudeCurveCache = SequenceAltitudeCurveCache(
-        latitudeDeg = latitudeDeg,
-        longitudeDeg = longitudeDeg,
-        horizonProfile = activeHorizon,
-        window = chartWindow
-    )
+    val altitudeCurveCache = remember(latitudeDeg, longitudeDeg, activeHorizon, chartWindow, generation) {
+        SequenceAltitudeCurveCache(latitudeDeg, longitudeDeg, activeHorizon, chartWindow)
+    }
     fun canEditRuntime(): Boolean = enabled && !runtime.running() && !runtime.locked.value
     val actions = SequenceAdvancedActions(
         edit = { block -> if (canEditRuntime()) runtime.editSequence(block) },
@@ -184,9 +188,9 @@ internal fun rememberRuntimeAdvancedBinding(
             canUndo = canUndo,
             canRedo = canRedo,
             locked = locked,
-            templateNames = catalog?.templates ?: runtime.templateNames(),
-            setTemplateNames = catalog?.setTemplates ?: runtime.setTemplateNames(),
-            savedTargetNames = catalog?.savedTargets ?: runtime.savedTargetNames(),
+            templateNames = catalog.templates,
+            setTemplateNames = catalog.setTemplates,
+            savedTargetNames = catalog.savedTargets,
             confirmOverwrite = false,
             templateActionLabel = "save",
             runNodeId = runState.currentNodeId,

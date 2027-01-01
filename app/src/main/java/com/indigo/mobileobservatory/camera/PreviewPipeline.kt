@@ -3,9 +3,11 @@ package com.indigo.mobileobservatory.camera
 import android.graphics.Bitmap
 import android.os.Debug
 import com.indigo.mobileobservatory.stacking.PixelTraits
+import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
@@ -46,11 +48,20 @@ class PreviewPipeline internal constructor(
     targetFps: Int,
     private val renderWithTraits: ((FrameData, PixelTraits?) -> Bitmap)? = null,
     private val nativeRenderer: NativePreviewRenderer? = null,
-    private val setRenderActive: ((Boolean) -> Unit)? = null
+    private val setRenderActive: ((Boolean) -> Unit)? = null,
+    private val inspectionJpeg: (File, FrameData, PixelTraits?) -> Unit = { file, frame, traits ->
+        FrameProcessor(bitmapBufferCount = 1, downsample = false).writeFullResolutionJpeg(file, frame, traits)
+    }
 ) {
     constructor(scope: CoroutineScope, processor: FrameProcessor, targetFps: Int, nativePixels: Boolean = false) :
         this(scope, { processor.frameToBitmap(it) }, targetFps, processor::frameToBitmap,
-            if (nativePixels) NativePreviewRenderer(processor) else null, processor::setPreviewStreamActive)
+            if (nativePixels) NativePreviewRenderer(processor) else null, processor::setPreviewStreamActive,
+            inspectionJpeg = { file, frame, traits ->
+                FrameProcessor(bitmapBufferCount = 1, downsample = false).apply {
+                    inheritDisplayStateFrom(processor)
+                    writeFullResolutionJpeg(file, frame, traits)
+                }
+            })
 
     private data class PreviewSample(
         val frame: FrameData, val traits: PixelTraits?, val sourceWidth: Int, val sourceHeight: Int,
@@ -59,7 +70,11 @@ class PreviewPipeline internal constructor(
 
     @Volatile internal var nativeRequest: NativePreviewRequest? = null
     internal val focusAssist = FocusAssistSampler()
-    internal val needsNativeSource: Boolean get() = nativeRequest != null || focusAssist.needsNativeSource
+    @Volatile private var inspection: PreviewInspectionRequest? = null
+    private val writingInspection = java.util.concurrent.atomic.AtomicBoolean()
+    private var previewPaused: (() -> Boolean)? = null
+    internal val needsNativeSource: Boolean get() = nativeRequest != null || focusAssist.needsNativeSource ||
+        inspection?.needsSource == true
 
     @Volatile private var maximumFps = targetFps.coerceIn(1, 60)
     private val lifecycleLock = Any()
@@ -75,15 +90,49 @@ class PreviewPipeline internal constructor(
     private var renderJob: Job? = null
 
     val frame: StateFlow<PreviewFrame?> = _frame.asStateFlow()
+    // A StateFlow collector can miss a short null between two camera sessions.
+    @Volatile internal var frameEpoch = 0L
+        private set
     val performance: StateFlow<PreviewPerformanceStats> = _performance.asStateFlow()
 
     fun setMaximumFps(fps: Int) {
         maximumFps = fps.coerceIn(1, 60)
     }
 
+    /** Wait for one fresh delivery from the current preview. Never starts or resumes capture. */
+    internal suspend fun acquireInspectionFrame(
+        cacheDir: File, camera: Camera, timeoutMs: Long = 45_000L, isCurrent: () -> Boolean
+    ): PreviewInspectionFrame? {
+        currentCoroutineContext().ensureActive()
+        if (timeoutMs <= 0) return null
+        val request = synchronized(lifecycleLock) {
+            if (!acceptingFrames || renderJob?.isActive != true || inspection != null) return null
+            val paused = previewPaused ?: return null
+            PreviewInspectionRequest(scope, cacheDir, camera, generation,
+                { !paused() && isCurrent() }, writingInspection, inspectionJpeg).also { inspection = it }
+        }
+        try {
+            if (!request.prepare() || !request.await(timeoutMs)) return null
+            currentCoroutineContext().ensureActive()
+            return synchronized(lifecycleLock) {
+                if (inspection === request) request.takeResult() else null
+            }
+        } finally {
+            synchronized(lifecycleLock) { if (inspection === request) inspection = null }
+            request.dispose()
+        }
+    }
+
+    internal fun cancelInspection() {
+        val pending = synchronized(lifecycleLock) { inspection.also { inspection = null } }
+        pending?.cancel()
+    }
+
     fun submit(frame: FrameData, traits: PixelTraits? = null, expectedGeneration: Long? = null,
                rejectedRecycler: ((ByteArray) -> Unit)? = null, sourceWidth: Int = frame.width,
                sourceHeight: Int = frame.height, nativeSource: FrameData? = null) {
+        // Copy a requested full-size delivery before the latest-frame slot can evict and recycle it.
+        inspection?.offer(expectedGeneration, nativeSource ?: frame, traits, sourceWidth, sourceHeight)
         val discarded: PreviewSample?
         val recycler: (ByteArray) -> Unit
         synchronized(lifecycleLock) {
@@ -112,6 +161,7 @@ class PreviewPipeline internal constructor(
         stopLocked(clearFrame = false)
         val predecessor = renderJob
         this.recycleBuffer = recycleBuffer
+        previewPaused = paused
         acceptingFrames = true
         val sessionGeneration = generation
         val sessionRecycler = recycleBuffer
@@ -236,6 +286,8 @@ class PreviewPipeline internal constructor(
     private fun stopLocked(clearFrame: Boolean) {
         generation++
         acceptingFrames = false
+        previewPaused = null
+        cancelInspection()
         focusAssist.clear()
         renderJob?.cancel()
         setRenderActive?.invoke(false)
@@ -243,7 +295,10 @@ class PreviewPipeline internal constructor(
         // remains non-blocking, while the next worker waits before reusing its buffers.
         latestFrame.clear()?.let { releaseSample(it, recycleBuffer) }
         recycleBuffer = {}
-        if (clearFrame) _frame.value = null
+        if (clearFrame) {
+            _frame.value = null
+            frameEpoch++
+        }
     }
 
     fun close() = stop()

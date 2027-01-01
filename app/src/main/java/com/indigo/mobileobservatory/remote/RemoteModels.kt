@@ -76,6 +76,11 @@ internal enum class RemoteCapability(val wireName: String) {
     GUIDE_CAMERA_CONNECT("guide.cameraConnect"),
     ACCESSORY_CONNECT("accessory.connect"),
     SEQUENCE_SIMPLE("sequence.simple"),
+    SEQUENCE_HISTORY("sequence.history"),
+    STAR_INSPECTION("inspection.stars"),
+    STAR_REVIEW("inspection.review"),
+    CANCEL_INSPECTION_OPEN("inspection.cancelOpen"),
+    FOCUS_FIELD("inspection.focus"),
     LIVE_STACK_CONTROL("stack.control"),
     SOLAR_SCAN("solar.scan"),
     SOLAR_ROI("solar.roi"),
@@ -144,7 +149,9 @@ internal data class RemoteCredentials(
 data class EncodedRemoteFrame(
     val sequence: Long,
     val capturedAtMs: Long,
-    val jpeg: ByteArray
+    val jpeg: ByteArray,
+    /** Host only. Still valid for focus measurements until this source is retired. */
+    internal val sourceEpoch: Long = 0L
 )
 
 data class RemotePowerSnapshot(

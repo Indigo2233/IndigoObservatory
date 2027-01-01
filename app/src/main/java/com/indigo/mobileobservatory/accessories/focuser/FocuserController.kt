@@ -3,6 +3,7 @@ package com.indigo.mobileobservatory.accessories.focuser
 import com.indigo.mobileobservatory.camera.toupcam.EAFController
 import com.indigo.mobileobservatory.camera.toupcam.EAFInfo
 import com.indigo.mobileobservatory.util.FileLogger
+import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -12,21 +13,27 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 
 interface FocuserController {
+    /** A fresh identity for each successful open, independent of USB permission requests. */
+    val connectionId: UUID?
     val isConnected: StateFlow<Boolean>
     val eafInfo: StateFlow<EAFInfo?>
     val currentPosition: StateFlow<Int>
     val isMoving: StateFlow<Boolean>
     val temperature: StateFlow<Float?>
 
-    fun moveTo(position: Int)
-    fun moveRelative(steps: Int)
-    fun halt()
-    fun setZero()
-    fun setDirection(direction: Int)
-    fun setFineStep(step: Int)
-    fun setCoarseStep(step: Int)
-    fun setMaxStep(maxStep: Int)
-    fun setBacklash(steps: Int, direction: Int)
+    fun moveTo(position: Int, current: () -> Boolean = { true })
+    fun moveRelative(steps: Int, current: () -> Boolean = { true })
+    fun halt(expectedConnection: UUID? = null)
+    /** Enqueue only. Virtual motors recheck the grant at each tick. */
+    fun releaseRemoteMotion(epoch: Long) = Unit
+
+    // Remote settings carry the original control grant until the last transport write.
+    fun setZero(grant: (() -> Boolean)? = null)
+    fun setDirection(direction: Int, grant: (() -> Boolean)? = null)
+    fun setFineStep(step: Int, grant: (() -> Boolean)? = null)
+    fun setCoarseStep(step: Int, grant: (() -> Boolean)? = null)
+    fun setMaxStep(maxStep: Int, grant: (() -> Boolean)? = null)
+    fun setBacklash(steps: Int, direction: Int, grant: (() -> Boolean)? = null)
     fun close()
     fun destroy()
 }
@@ -34,6 +41,7 @@ interface FocuserController {
 class ToupTekFocuserAdapter(
     private val controller: EAFController
 ) : FocuserController {
+    override val connectionId get() = controller.connectionId
     override val isConnected = controller.isConnected
     override val eafInfo = controller.eafInfo
     override val currentPosition = controller.currentPosition
@@ -41,16 +49,17 @@ class ToupTekFocuserAdapter(
     override val temperature = controller.temperature
     val commandFailed = controller.commandFailed
 
-    override fun moveTo(position: Int) = controller.moveTo(position)
-    override fun moveRelative(steps: Int) = controller.moveRelative(steps)
-    override fun halt() = controller.halt()
-    override fun setZero() = controller.setZero()
-    override fun setDirection(direction: Int) = controller.setDirection(direction)
-    override fun setFineStep(step: Int) = controller.setFineStep(step)
-    override fun setCoarseStep(step: Int) = controller.setCoarseStep(step)
-    override fun setMaxStep(maxStep: Int) = controller.setMaxStep(maxStep)
-    override fun setBacklash(steps: Int, direction: Int) =
-        controller.setBacklash(steps, direction)
+    override fun moveTo(position: Int, current: () -> Boolean) = controller.moveTo(position, current)
+    override fun moveRelative(steps: Int, current: () -> Boolean) = controller.moveRelative(steps, current)
+    override fun halt(expectedConnection: UUID?) = controller.halt(expectedConnection)
+    override fun releaseRemoteMotion(epoch: Long) = controller.releaseRemoteMotion(epoch)
+    override fun setZero(grant: (() -> Boolean)?) = controller.setZero(grant)
+    override fun setDirection(direction: Int, grant: (() -> Boolean)?) = controller.setDirection(direction, grant)
+    override fun setFineStep(step: Int, grant: (() -> Boolean)?) = controller.setFineStep(step, grant)
+    override fun setCoarseStep(step: Int, grant: (() -> Boolean)?) = controller.setCoarseStep(step, grant)
+    override fun setMaxStep(maxStep: Int, grant: (() -> Boolean)?) = controller.setMaxStep(maxStep, grant)
+    override fun setBacklash(steps: Int, direction: Int, grant: (() -> Boolean)?) =
+        controller.setBacklash(steps, direction, grant)
     override fun close() = controller.close()
     override fun destroy() = controller.destroy()
 }
@@ -64,6 +73,7 @@ class FocuserControllerRouter(
     private val zwoEaf: ZwoEafFocuserController
 ) : FocuserController {
     private val active = MutableStateFlow<FocuserController?>(null)
+    override val connectionId get() = active.value?.connectionId
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     override val isConnected = active
@@ -137,25 +147,30 @@ class FocuserControllerRouter(
         }
     }
 
-    override fun moveTo(position: Int) {
+    override fun moveTo(position: Int, current: () -> Boolean) {
         val controller = active.value
         if (controller == null) FileLogger.w("Focuser", "Absolute move dropped because no controller is active target=$position")
-        else controller.moveTo(position)
+        else controller.moveTo(position, current)
     }
 
-    override fun moveRelative(steps: Int) {
+    override fun moveRelative(steps: Int, current: () -> Boolean) {
         val controller = active.value
         if (controller == null) FileLogger.w("Focuser", "Relative move dropped because no controller is active steps=$steps")
-        else controller.moveRelative(steps)
+        else controller.moveRelative(steps, current)
     }
-    override fun halt() = active.value?.halt() ?: Unit
-    override fun setZero() = active.value?.setZero() ?: Unit
-    override fun setDirection(direction: Int) = active.value?.setDirection(direction) ?: Unit
-    override fun setFineStep(step: Int) = active.value?.setFineStep(step) ?: Unit
-    override fun setCoarseStep(step: Int) = active.value?.setCoarseStep(step) ?: Unit
-    override fun setMaxStep(maxStep: Int) = active.value?.setMaxStep(maxStep) ?: Unit
-    override fun setBacklash(steps: Int, direction: Int) =
-        active.value?.setBacklash(steps, direction) ?: Unit
+    override fun halt(expectedConnection: UUID?) = active.value?.halt(expectedConnection) ?: Unit
+    override fun releaseRemoteMotion(epoch: Long) = active.value?.releaseRemoteMotion(epoch) ?: Unit
+    override fun setZero(grant: (() -> Boolean)?) = active.value?.setZero(grant) ?: Unit
+    override fun setDirection(direction: Int, grant: (() -> Boolean)?) = active.value?.setDirection(direction, grant) ?: Unit
+    override fun setFineStep(step: Int, grant: (() -> Boolean)?) = active.value?.setFineStep(step, grant) ?: Unit
+    override fun setCoarseStep(step: Int, grant: (() -> Boolean)?) = active.value?.setCoarseStep(step, grant) ?: Unit
+    override fun setMaxStep(maxStep: Int, grant: (() -> Boolean)?) = active.value?.setMaxStep(maxStep, grant) ?: Unit
+    override fun setBacklash(steps: Int, direction: Int, grant: (() -> Boolean)?) =
+        active.value?.setBacklash(steps, direction, grant) ?: Unit
+
+    // A physical detach already closed the matching USB ID. Closing this
+    // adapter again could retire a new device whose handshake just finished.
+    internal fun clearDetached() { active.value = null }
 
     override fun close() {
         active.value?.close()

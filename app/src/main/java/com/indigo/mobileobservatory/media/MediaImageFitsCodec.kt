@@ -4,6 +4,7 @@ import com.indigo.mobileobservatory.util.FitsHeaderParser
 import com.indigo.mobileobservatory.camera.CameraCfaLayout
 import com.indigo.mobileobservatory.camera.FrameData
 import com.indigo.mobileobservatory.camera.PixelFormat
+import com.indigo.mobileobservatory.recording.ImagingCodecNative
 import com.indigo.mobileobservatory.stacking.PixelTraits
 import com.indigo.mobileobservatory.stacking.SampleAlignment
 import java.io.File
@@ -49,23 +50,41 @@ data class DecodedMediaImage(
 /** Uncompressed primary FITS images; Bayer samples are demosaiced at their original CFA positions. */
 object MediaImageFitsCodec {
     data class CameraImage(val snapshot: CameraCfaLayout.Snapshot, val originalWidth: Int, val originalHeight: Int,
-                           val region: MediaImageRegion)
+                           val region: MediaImageRegion, val range: MediaImageWindow? = null)
 
     /** File transport for the existing camera renderer. No display processing happens here. */
     fun readCameraImage(file: File, maximumSide: Int = 1600, region: MediaImageRegion? = null,
-                        includeHalo: Boolean = false, check: () -> Unit = {}): CameraImage = RandomAccessFile(file, "r").use { input ->
+                        includeHalo: Boolean = false, rangeHint: MediaImageWindow? = null,
+                        check: () -> Unit = {}): CameraImage = RandomAccessFile(file, "r").use { input ->
+        cameraImage(FitsSource(input, rangeHint, check), maximumSide, region, includeHalo, check)
+    }
+
+    /** Read all inspection windows with one handle, header and range. The consumer
+     * releases each tile before the next one is decoded. */
+    internal fun cameraRegions(file: File, rangeHint: MediaImageWindow?, regions: List<MediaImageRegion>,
+                               check: () -> Unit, accept: (Int, CameraImage) -> Unit) {
+        RandomAccessFile(file, "r").use { input ->
+            val source = FitsSource(input, rangeHint, check)
+            regions.forEachIndexed { index, region ->
+                check()
+                accept(index, cameraImage(source, 1600, region, true, check))
+            }
+        }
+    }
+
+    private fun cameraImage(source: FitsSource, maximumSide: Int, region: MediaImageRegion?,
+                            includeHalo: Boolean, check: () -> Unit): CameraImage {
         require(maximumSide > 0)
-        val source = FitsSource(input, null, check)
         val step = ceil(maxOf(source.width, source.height).toDouble() / maximumSide).toInt().coerceAtLeast(1)
         var selected = region ?: MediaImageRegion(0, 0, source.width, source.height, step)
         require(selected.left.toLong() + selected.width <= source.width && selected.top.toLong() + selected.height <= source.height)
-        if (includeHalo && selected.step == 1 && source.header["BAYERPAT"] != null) {
+        if (includeHalo && selected.step == 1 && source.pattern != null) {
             val left = (selected.left - 2).coerceAtLeast(0); val top = (selected.top - 2).coerceAtLeast(0)
             val right = (selected.left.toLong() + selected.width + 2).coerceAtMost(source.width.toLong()).toInt()
             val bottom = (selected.top.toLong() + selected.height + 2).coerceAtMost(source.height.toLong()).toInt()
             selected = MediaImageRegion(left, top, right - left, bottom - top)
         }
-        CameraImage(source.cameraFrame(selected, check), source.width, source.height, selected)
+        return CameraImage(source.cameraFrame(selected, check), source.width, source.height, selected, source.range)
     }
 
     fun open(file: File, rangeHint: MediaImageWindow? = null, check: () -> Unit = {}): MediaPixelSource {
@@ -94,7 +113,8 @@ object MediaImageFitsCodec {
         private val bytesPerSample = abs(bitpix) / 8
         private val scale = h.doubleValue("BSCALE") ?: 1.0
         private val zero = h.doubleValue("BZERO") ?: 0.0
-        private val pattern = h["BAYERPAT"]?.trim()?.uppercase()?.takeIf { it.isNotEmpty() }
+        val pattern = h["BAYERPAT"]?.trim()?.uppercase()
+            ?.takeUnless { it.isEmpty() || (axes == 2 && it == "MONO") }
         override val channels = if (pattern != null || planes == 3) 3 else 1
         override val displayNormalized = h["EDITED"] == "T" && h["BUNIT"] in listOf("normalized display", "display intensity")
         override val range: MediaImageWindow
@@ -139,83 +159,64 @@ object MediaImageFitsCodec {
             require(region.left.toLong() + region.width <= width && region.top.toLong() + region.height <= height)
             val rawInteger = !displayNormalized && planes == 1 && scale == 1.0 &&
                 ((bitpix == 8 && zero == 0.0) || (bitpix == 16 && zero == 32768.0))
+            if (!rawInteger) return read(region, check).cameraFrame(displayNormalized = displayNormalized, check = check)
+
             val bits = if (bitpix == 8) 8 else h.intValue("VALIDBIT")?.takeIf { it in listOf(10, 12, 14, 16) } ?: 16
-            if (rawInteger && region.step > 1) return reducedCameraFrame(region,bits,check)
-            if (rawInteger && region.step == 1) {
-                val bytes = region.width.toLong() * region.height * bytesPerSample
-                MediaImageMemory.check(bytes + region.width.toLong() * bytesPerSample)
-                require(bytes <= Int.MAX_VALUE) { "memory_budget" }
-                val data = ByteArray(bytes.toInt())
-                val row = ByteArray(region.width * bytesPerSample)
-                val view = ByteBuffer.wrap(row).order(ByteOrder.BIG_ENDIAN)
-                for (y in 0 until region.height) {
-                    check()
-                    input.seek(h.dataOffset + ((region.top + y).toLong() * width + region.left) * bytesPerSample)
-                    input.readFully(row)
-                    for (x in 0 until region.width) {
-                        val value = if (bitpix == 8) row[x].toInt() and 255 else view.getShort(x * 2).toInt() + 32768
-                        val i = (y * region.width + x) * bytesPerSample
-                        data[i] = value.toByte()
-                        if (bytesPerSample == 2) data[i + 1] = (value ushr 8).toByte()
-                    }
-                }
-                val prefix = when (pattern) { "RGGB" -> "BAYER_RG"; "GRBG" -> "BAYER_GR";
-                    "GBRG" -> "BAYER_GB"; "BGGR" -> "BAYER_BG"; else -> "MONO" }
-                val traits = PixelTraits(validBits = bits, alignment = SampleAlignment.RIGHT,
-                    roiX = region.left + (h.intValue("XBAYROFF") ?: 0), roiY = region.top + (h.intValue("YBAYROFF") ?: 0),
-                    bayerPatternAtOutput = false)
-                val format = CameraCfaLayout.displayFormat(PixelFormat.valueOf("$prefix$bits"), traits)
-                return CameraCfaLayout.Snapshot(FrameData(data, region.width, region.height, format, 0, 0),
-                    traits.copy(bayerPatternAtOutput = true))
-            }
-            // Reuse the album's bounded area sampling for reduced images and imported FITS types.
-            val image = read(region, check)
-            val gain = if (rawInteger && bitpix == 16 && bits < 16) 65535.0 / ((1 shl bits) - 1) else 1.0
-            return image.cameraFrame(gain, displayNormalized, check)
+            val size = region.outputWidth.toLong() * region.outputHeight * bytesPerSample
+            require(size <= Int.MAX_VALUE) { "memory_budget" }
+            check()
+            val band = integerBand(region, size, camera = true)
+            val data = ByteArray(size.toInt())
+            readInteger(region, band, check, camera = data)
+            val prefix = when (pattern) { "RGGB" -> "BAYER_RG"; "GRBG" -> "BAYER_GR";
+                "GBRG" -> "BAYER_GB"; "BGGR" -> "BAYER_BG"; else -> "MONO" }
+            val traits = PixelTraits(validBits = bits, alignment = SampleAlignment.RIGHT,
+                roiX = region.left + (h.intValue("XBAYROFF") ?: 0), roiY = region.top + (h.intValue("YBAYROFF") ?: 0),
+                bayerPatternAtOutput = false)
+            val format = CameraCfaLayout.displayFormat(PixelFormat.valueOf("$prefix$bits"), traits)
+            return CameraCfaLayout.Snapshot(FrameData(data, region.outputWidth, region.outputHeight, format, 0, 0),
+                traits.copy(bayerPatternAtOutput = true))
         }
 
-        /** Average each CFA parity separately so reduced camera views keep the live raw
-         * histogram, white-balance and clipping order. Only one source row is retained. */
-        private fun reducedCameraFrame(region: MediaImageRegion,bits: Int,check: () -> Unit): CameraCfaLayout.Snapshot {
-            val w=region.outputWidth; val h=region.outputHeight
-            val size=w.toLong()*h*bytesPerSample
-            require(size<=Int.MAX_VALUE) { "memory_budget" }
-            MediaImageMemory.check(size+region.width.toLong()*bytesPerSample+w*12L)
-            val data=ByteArray(size.toInt())
-            val row=ByteBuffer.allocate(region.width*bytesPerSample).order(ByteOrder.BIG_ENDIAN)
-            val sums=LongArray(w); val counts=IntArray(w)
-            val mosaic=pattern!=null
-            val period=if(mosaic) 2 else 1
-            val cell=period.toLong()*region.step
-            for(y in 0 until h) {
-                sums.fill(0); counts.fill(0)
-                val firstY=((y/period)*cell+y%period).toInt()
-                val lastY=minOf((y/period+1)*cell,region.height.toLong()).toInt()
-                for(sy in firstY until lastY step period) {
-                    check(); row.clear()
-                    input.seek(this.h.dataOffset+((region.top+sy).toLong()*width+region.left)*bytesPerSample)
-                    input.readFully(row.array())
-                    for(sx in 0 until region.width) {
-                        val x=((sx/cell)*period+sx%period).toInt()
-                        if(x>=w) continue
-                        val code=if(bitpix==8) row.get(sx).toInt() and 255 else row.getShort(sx*2).toInt()+32768
-                        sums[x]+=code.toLong(); counts[x]++
-                    }
-                }
-                for(x in 0 until w) {
-                    val code=if(counts[x]>0) ((sums[x]+counts[x]/2)/counts[x]).toInt() else 0
-                    val i=(y*w+x)*bytesPerSample
-                    data[i]=code.toByte()
-                    if(bytesPerSample==2) data[i+1]=(code ushr 8).toByte()
+        /** One reusable direct input band, independent of the downsampling factor. A partial
+         * Bayer edge may need its two neighbouring rows to supply a missing colour. */
+        private fun integerBand(region: MediaImageRegion, outputBytes: Long, camera: Boolean): ByteBuffer {
+            val halo = if (!camera && pattern != null) 2L else 0L
+            val rowBytes = minOf(width.toLong(), region.width + halo) * bytesPerSample
+            val minimum = rowBytes * (1 + halo)
+            require(minimum <= Int.MAX_VALUE) { "memory_budget" }
+            val bytes = minOf(rowBytes * height, maxOf(256L * 1024, minimum),
+                rowBytes * (region.height + halo))
+            // Rust holds one converted band for 1:1, otherwise a pair of u64 counters per
+            // channel (two output rows for raw CFA) and one encoded output row.
+            val rowSamples = region.outputWidth.toLong() * if (camera) 1 else channels
+            val scratch = if (region.step == 1) bytes else rowSamples * if (camera && pattern != null) 34L else 18L
+            MediaImageMemory.check(managedBytes = outputBytes + bytes, nativeBytes = scratch)
+            return ByteBuffer.allocateDirect(bytes.toInt())
+        }
+
+        private fun readInteger(region: MediaImageRegion, band: ByteBuffer, check: () -> Unit,
+                                camera: ByteArray? = null, pixels: ShortArray? = null) {
+            val channel = input.channel
+            fun readFully(offset: Long, length: Int) {
+                val start = band.position()
+                band.limit(start + length)
+                while (band.hasRemaining()) {
+                    check()
+                    require(channel.read(band, offset + (band.position() - start)) > 0) { "Truncated FITS row" }
                 }
             }
-            val prefix=when(pattern) { "RGGB"->"BAYER_RG"; "GRBG"->"BAYER_GR";
-                "GBRG"->"BAYER_GB"; "BGGR"->"BAYER_BG"; else->"MONO" }
-            val traits=PixelTraits(validBits=bits,alignment=SampleAlignment.RIGHT,
-                roiX=region.left+(this.h.intValue("XBAYROFF")?:0),roiY=region.top+(this.h.intValue("YBAYROFF")?:0),
-                bayerPatternAtOutput=false)
-            val format=CameraCfaLayout.displayFormat(PixelFormat.valueOf("$prefix$bits"),traits)
-            return CameraCfaLayout.Snapshot(FrameData(data,w,h,format,0,0),traits.copy(bayerPatternAtOutput=true))
+            ImagingCodecNative.fitsReadInteger(band, width, height, region.left, region.top,
+                region.width, region.height, region.step, bitpix, pattern.orEmpty(),
+                h.intValue("XBAYROFF") ?: 0, h.intValue("YBAYROFF") ?: 0, camera, pixels
+            ) { x, y, columns, rows ->
+                band.clear()
+                val offset = h.dataOffset + (y.toLong() * width + x) * bytesPerSample
+                val rowBytes = columns * bytesPerSample
+                if (columns == width) readFully(offset, rowBytes * rows)
+                else for (row in 0 until rows) readFully(offset + row.toLong() * width * bytesPerSample, rowBytes)
+            }
+            check()
         }
 
         override fun read(region: MediaImageRegion, check: () -> Unit): MediaImagePixels {
@@ -280,6 +281,21 @@ object MediaImageFitsCodec {
             val rowSamples = Math.multiplyExact(region.outputWidth, channels)
             val count = rowSamples.toLong() * region.outputHeight
             require(count <= Int.MAX_VALUE) { "memory_budget" }
+            // The default integer range maps every 8-bit sample to x257 and every
+            // signed FITS word to its unsigned code, before averaging into the album.
+            val direct = planes == 1 && scale == 1.0 && when (bitpix) {
+                8 -> zero == 0.0 && range.black == 0f && range.white == 255f
+                16 -> (zero == 32768.0 && range.black == 0f && range.white == 65535f) ||
+                    (zero == 0.0 && range.black == -32768f && range.white == 32767f)
+                else -> false
+            }
+            if (direct) {
+                check()
+                val band = integerBand(region, count * 2, camera = false)
+                val pixels = ShortArray(count.toInt())
+                readInteger(region, band, check, pixels = pixels)
+                return MediaImagePixels(region.outputWidth, region.outputHeight, channels, pixels, range)
+            }
             val rowBytes = Math.multiplyExact(region.width, bytesPerSample)
             MediaImageMemory.check(count * 2 + rowBytes + rowSamples * 12L)
             val pixels = ShortArray(count.toInt())

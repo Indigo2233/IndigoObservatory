@@ -109,10 +109,7 @@ internal fun openMp4(context: Context, file: File) {
 
 internal fun firstFitsIn(file: File): File? {
     if (file.isFile) return file
-    return file.listFiles()
-        ?.filter { it.isFile && (it.extension.equals("fit", true) || it.extension.equals("fits", true)) }
-        ?.sortedBy { it.name }
-        ?.firstOrNull()
+    return MediaLibrary.fitsRecordingMembers(file).firstOrNull()
 }
 
 @Composable
@@ -135,7 +132,7 @@ fun PlayerScreen(
     /** External file viewing has a platform Back boundary and a separate app-owned Up destination. */
     onNavigateUp: (() -> Unit)? = null,
     onFramesEdited: (File) -> Unit = {},
-    isRecordingFile: (File) -> Boolean = { it.absoluteFile == excludeFile?.absoluteFile },
+    isRecordingFile: (File) -> Boolean = { MediaUsageRegistry.overlaps(it, listOfNotNull(excludeFile)) },
     remoteClient: RemoteClientController? = null,
     onRemotePlateSolve: ((RemoteFileEntry) -> Unit)? = null,
     /** Downloaded copy for playback or optional editing. Hides local rename, delete and solve. */
@@ -156,6 +153,7 @@ fun PlayerScreen(
     val selection = selectedFile
     val leaseRevision = mediaLeaseRevision
     var selectionOpened by remember(selection) { mutableStateOf(false) }
+    var fitsRecording by remember(selection) { mutableStateOf(false) }
     var readyLeaseRevision by remember(selection) { mutableStateOf<Int?>(null) }
     var plateSolvePath by rememberSaveable { mutableStateOf<String?>(null) }
     val plateSolveFile = remember(plateSolvePath) { plateSolvePath?.let(::File) }
@@ -183,12 +181,18 @@ fun PlayerScreen(
         var lease: AutoCloseable? = null
         try {
             val jobContext = currentCoroutineContext()
-            try {
+            val recording = try {
                 runInterruptible(Dispatchers.IO) {
-                    lease = MediaUsageRegistry.acquireInterruptibly(file) { jobContext.ensureActive() }
+                    val editable = selection.format == "FITS" && file.isDirectory
+                    lease = MediaUsageRegistry.acquireInterruptibly(file, pathOnly = editable) { jobContext.ensureActive() }
+                    editable
                 }
             } catch (_: IllegalArgumentException) {
                 // The original path may have been removed while the request was waiting.
+                false
+            } catch (busy: IllegalStateException) {
+                currentCoroutineContext().ensureActive()
+                false
             }
             if (selectedFile != selection || mediaLeaseRevision != leaseRevision) return@LaunchedEffect
             if (lease == null) {
@@ -199,6 +203,7 @@ fun PlayerScreen(
                 return@LaunchedEffect
             }
             selectedMediaLease = lease
+            fitsRecording = recording
             readyLeaseRevision = leaseRevision
             selectionOpened = true
             awaitCancellation()
@@ -213,7 +218,9 @@ fun PlayerScreen(
         initialFileLoaded = true
         initialFile?.let { file ->
             val info = withContext(Dispatchers.IO) {
-                if (file.absolutePath == excludeFile?.absolutePath) null else MediaLibrary.describe(file)
+                if (file.absoluteFile == excludeFile?.absoluteFile) null
+                else if (detached || remoteActive) MediaLibrary.describe(file)
+                else MediaLibrary.describePlayerTarget(file, recordingsDir, capturesDir, excludeFile)
             }
             selectedFile = info
             showFilePicker = info == null
@@ -247,7 +254,6 @@ fun PlayerScreen(
     }
     
     val trashDir = recordingsDir?.resolve(".trash")
-    val currentExclude by rememberUpdatedState(excludeFile)
     var deletingFile by remember { mutableStateOf(false) }
     fun refreshLibrary(@Suppress("UNUSED_PARAMETER") removed: Set<File> = emptySet()) {
         refreshTrigger++
@@ -257,7 +263,7 @@ fun PlayerScreen(
         var editorLeaseHeld by remember(path) { mutableStateOf(false) }
         DisposableEffect(path) {
             val lease = runCatching {
-                MediaUsageRegistry.acquire(file, waitForExclusive = false)
+                MediaUsageRegistry.acquireForEditing(file)
             }.getOrNull()
             if (lease == null) {
                 Toast.makeText(context, R.string.media_frame_edit_unavailable, Toast.LENGTH_LONG).show()
@@ -348,6 +354,7 @@ fun PlayerScreen(
                 }
             },
             excludeFile = if (remoteActive) null else excludeFile,
+            isProtected = isRecordingFile,
             isWorkspace = isWorkspace,
             externalRefreshKey = refreshTrigger,
             fileUnavailable = directFileUnavailable,
@@ -394,7 +401,7 @@ fun PlayerScreen(
                 }
                 return
             }
-            if (info.format == "FITS" && info.file.isDirectory) {
+            if (fitsRecording) {
                 FitsSequencePreviewScreen(info.file, refreshTrigger, onNavigateUp ?: leaveFile,
                     onStackFile?.let { stack -> { stack(info.file) } },
                     if (trashDir != null) ({ frameEditPath = info.file.absolutePath }) else null)
@@ -406,6 +413,7 @@ fun PlayerScreen(
                 capturesDir = capturesDir,
                 recordingsDir = recordingsDir,
                 excludeFile = excludeFile,
+                isProtected = isRecordingFile,
                 onBack = leaveFile,
                 detached = detached,
                 onNavigateUp = onNavigateUp,
@@ -466,7 +474,8 @@ fun PlayerScreen(
                         selectedMediaLease = null
                         scope.launch {
                             val moved = withContext(Dispatchers.IO) {
-                                trashDir != null && info.file != currentExclude && MediaTrash.move(info.file, trashDir)
+                                trashDir != null && MediaTrash.move(info.file, trashDir, isRecordingFile,
+                                    MediaEditRecipeStore.forApp(context.filesDir))
                             }
                             deletingFile = false
                             if (moved) {
@@ -541,7 +550,8 @@ internal suspend fun renameLocalMediaFile(
     capturesDir: File?,
     excludeFile: File?,
     recipeStore: MediaEditRecipeStore,
-    remoteRename: (suspend (String) -> Unit)?
+    remoteRename: (suspend (String) -> Unit)?,
+    isProtected: (File) -> Boolean = { MediaUsageRegistry.overlaps(it, listOfNotNull(excludeFile)) }
 ): Result<File?> = runCatching {
     if (remoteRename != null) {
         remoteRename(name)
@@ -551,8 +561,7 @@ internal suspend fun renameLocalMediaFile(
             val indexed = indexedMedia.ifEmpty {
                 MediaLibrary.list(recordingsDir, capturesDir, MediaCategory.RECENT, excludeFile)
             }
-            MediaRename.rename(original, name, indexed, onRewritten = { recipeStore.refresh(it) })
-                .also { recipeStore.rename(original, it) }
+            MediaRename.rename(original, name, indexed, recipeStore, isProtected)
         }
     }
 }

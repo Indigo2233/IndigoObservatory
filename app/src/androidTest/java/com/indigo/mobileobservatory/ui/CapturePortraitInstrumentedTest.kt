@@ -5,7 +5,9 @@ import android.content.Context
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
@@ -27,12 +29,19 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.indigo.mobileobservatory.R
 import com.indigo.mobileobservatory.camera.ConnectionState
 import com.indigo.mobileobservatory.camera.SimulatedCamera
+import com.indigo.mobileobservatory.mount.MountAccessMode
+import com.indigo.mobileobservatory.mount.MountDirection
 import com.indigo.mobileobservatory.ui.components.RecordLimit
 import com.indigo.mobileobservatory.ui.components.RecordLimitType
 import com.indigo.mobileobservatory.ui.screens.CameraScreen
 import com.indigo.mobileobservatory.ui.theme.MobileObservatoryTheme
 import com.indigo.mobileobservatory.ui.viewmodel.CameraViewModel
 import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -50,6 +59,7 @@ class CapturePortraitInstrumentedTest {
     private lateinit var vm: CameraViewModel
     private var originalPrefs: Map<String, *> = emptyMap<String, Any>()
     private val fontScale = mutableStateOf(1f)
+    private val narrow = mutableStateOf(false)
     private val night = mutableStateOf(false)
 
     @Before fun startShell() {
@@ -61,10 +71,14 @@ class CapturePortraitInstrumentedTest {
             vm = ViewModelProvider(store, ViewModelProvider.AndroidViewModelFactory(app))[CameraViewModel::class.java]
         }
         compose.setContent {
-            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale.value)) {
-                MobileObservatoryTheme(redNightMode = night.value) {
-                    Surface(Modifier.fillMaxSize()) {
-                        CameraScreen(vm, redNightMode = night.value, onRedNightModeChange = { night.value = it })
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+                val scale = if (narrow.value) minOf(constraints.maxWidth / 320f, constraints.maxHeight / 568f)
+                    else LocalDensity.current.density
+                CompositionLocalProvider(LocalDensity provides Density(scale, fontScale.value)) {
+                    MobileObservatoryTheme(redNightMode = night.value) {
+                        Surface(if (narrow.value) Modifier.size(320.dp, 568.dp) else Modifier.fillMaxSize()) {
+                            CameraScreen(vm, redNightMode = night.value, onRedNightModeChange = { night.value = it })
+                        }
                     }
                 }
             }
@@ -98,8 +112,16 @@ class CapturePortraitInstrumentedTest {
         compose.waitUntil(5_000) { vm.exposureUs.value == 10_000_000f }
         assertTrue(vm.cameraManager.activeCamera!!.longExposureEnabled)
         compose.onNodeWithContentDescription(app.getString(R.string.close)).performClick()
-        compose.onNodeWithTag("capture-exposure").performClick()
-        compose.onNodeWithTag("capture-long-exposure").assertIsOn().performClick().assertIsOff()
+        // Reopening the same modal while Oreo is still detaching its IME window
+        // can observe the outgoing sheet instead of the newly mounted switch.
+        compose.waitUntil(3_000) {
+            compose.onAllNodesWithTag("capture-parameter-sheet").fetchSemanticsNodes().isEmpty()
+        }
+        compose.onNodeWithTag("capture-exposure").assertIsDisplayed().performClick()
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithTag("capture-long-exposure").fetchSemanticsNodes().size == 1
+        }
+        compose.onNodeWithTag("capture-long-exposure").assertIsDisplayed().assertIsOn().performClick().assertIsOff()
         compose.waitUntil(5_000) { !vm.cameraManager.activeCamera!!.longExposureEnabled }
         assertFalse(vm.longExposureEnabled.value)
     }
@@ -310,6 +332,35 @@ class CapturePortraitInstrumentedTest {
 
     @Test fun doubleFontVirtualCaptureKeepsTheViewportAndRightDockAcrossRotation() = checkVirtualCaptureLayout(2f)
 
+    private fun assertComplete(node: SemanticsNodeInteraction, value: String) {
+        node.assertIsDisplayed().assertTextContains(value)
+        val layouts = mutableListOf<TextLayoutResult>()
+        node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        val layout = layouts.single { it.layoutInput.text.text == value }
+        // Compose reconstructs the semantic paragraph inside horizontalScroll with
+        // Int.MAX_VALUE width. In this case didOverflowWidth compares the node against
+        // infinity, not its glyphs. Check the complete rendered line against both the
+        // node and its visible clip. Keep the normal overflow check for bounded text.
+        val unboundedParagraph = layout.layoutInput.constraints.maxWidth == Int.MAX_VALUE &&
+            layout.multiParagraph.width == Int.MAX_VALUE.toFloat()
+        val lineWidth = layout.multiParagraph.getLineWidth(0)
+        assertEquals(1, layout.lineCount)
+        assertEquals(value.length, layout.getLineEnd(0, visibleEnd = true))
+        assertTrue("Text wider than node: $value width=$lineWidth size=${layout.size}",
+            lineWidth > 0 && lineWidth <= layout.size.width + 1)
+        assertFalse(
+            "Clipped $value: size=${layout.size} " +
+                "mp=${layout.multiParagraph.width}x${layout.multiParagraph.height} " +
+                "bounds=${node.getUnclippedBoundsInRoot()} constraints=${layout.layoutInput.constraints} " +
+                "ellipsis=${layout.isLineEllipsized(0)}",
+            layout.didOverflowHeight || (!unboundedParagraph && layout.didOverflowWidth) ||
+                layout.isLineEllipsized(0)
+        )
+        val visible = node.fetchSemanticsNode().boundsInRoot
+        assertTrue("Partially visible $value", visible.height + 1 >= layout.size.height &&
+            visible.width + 1 >= layout.size.width)
+    }
+
     private fun checkVirtualCaptureLayout(scale: Float) {
         compose.runOnIdle { fontScale.value = scale; vm.startVirtualObservation() }
         compose.waitUntil(15_000) { vm.virtualObservation.value != null && vm.previewBitmap.value != null }
@@ -392,34 +443,6 @@ class CapturePortraitInstrumentedTest {
         landscape(true)
         if (scale >= 2f) {
             val panel = bounds("capture-parameter-panel")
-            fun assertComplete(node: SemanticsNodeInteraction, value: String) {
-                node.assertIsDisplayed().assertTextContains(value)
-                val layouts = mutableListOf<TextLayoutResult>()
-                node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
-                val layout = layouts.single { it.layoutInput.text.text == value }
-                // Compose reconstructs the semantic paragraph inside horizontalScroll with
-                // Int.MAX_VALUE width. In this case didOverflowWidth compares the node against
-                // infinity, not its glyphs. Check the complete rendered line against both the
-                // node and its visible clip. Keep the normal overflow check for bounded text.
-                val unboundedParagraph = layout.layoutInput.constraints.maxWidth == Int.MAX_VALUE &&
-                    layout.multiParagraph.width == Int.MAX_VALUE.toFloat()
-                val lineWidth = layout.multiParagraph.getLineWidth(0)
-                assertEquals(1, layout.lineCount)
-                assertEquals(value.length, layout.getLineEnd(0, visibleEnd = true))
-                assertTrue("Text wider than node: $value width=$lineWidth size=${layout.size}",
-                    lineWidth > 0 && lineWidth <= layout.size.width + 1)
-                assertFalse(
-                    "Clipped $value: size=${layout.size} " +
-                        "mp=${layout.multiParagraph.width}x${layout.multiParagraph.height} " +
-                        "bounds=${node.getUnclippedBoundsInRoot()} constraints=${layout.layoutInput.constraints} " +
-                        "ellipsis=${layout.isLineEllipsized(0)}",
-                    layout.didOverflowHeight || (!unboundedParagraph && layout.didOverflowWidth) ||
-                        layout.isLineEllipsized(0)
-                )
-                val visible = node.fetchSemanticsNode().boundsInRoot
-                assertTrue("Partially visible $value", visible.height + 1 >= layout.size.height &&
-                    visible.width + 1 >= layout.size.width)
-            }
             if (panel.width >= 280.dp && app.getString(R.string.section_info).length == 2) {
                 val label = app.getString(R.string.section_info)
                 assertComplete(compose.onNode(hasText(label) and hasAnyAncestor(hasTestTag("capture-parameter-panel")),
@@ -537,7 +560,9 @@ class CapturePortraitInstrumentedTest {
         fun visitPreview() {
             compose.onNodeWithContentDescription("${app.getString(R.string.calibration_mode_main)} status")
                 .performScrollTo().performClick()
-            compose.onNodeWithText(app.getString(R.string.wf_device_open_capture)).performScrollTo().performClick()
+            // The shared equipment panel owns the label in both languages.
+            compose.onNodeWithTag("equipment-open-capture").performScrollTo()
+                .assertIsDisplayed().assertIsEnabled().assertHasClickAction().performClick()
             compose.onNodeWithTag("workspace-CAPTURE").assertIsSelected()
             compose.onNodeWithTag("capture-preview").assertIsDisplayed()
         }
@@ -677,6 +702,248 @@ class CapturePortraitInstrumentedTest {
             assistant.disable()
         }
     }
+    // Inject touch at the laid-out screen coordinates. Semantics clicks can
+    // activate an invisible button underneath a full-screen inspection layer.
+    private fun SemanticsNodeInteraction.tapCenter() =
+        assertIsDisplayed().assertIsEnabled().performTouchInput { click(center) }
+
+    private fun openLiveInspection() {
+        compose.onNodeWithContentDescription(app.getString(R.string.camera_preview_tools)).tapCenter()
+        compose.onNodeWithTag("preview-inspect-stars").performScrollTo().tapCenter()
+        compose.waitUntil(15_000) {
+            compose.onAllNodesWithTag("star-pixels").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithTag("star-pixels").assertIsDisplayed()
+    }
+
+    @Test fun narrowDoubleFontInspectorKeepsTheLiveFieldTouchableWithoutResizingThePreview() {
+        startDemo()
+        compose.runOnIdle { narrow.value = true; fontScale.value = 2f }
+        val preview = compose.onNodeWithTag("capture-preview")
+        val before = preview.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val warning = compose.onNodeWithText(app.getString(R.string.sim_camera_badge)).assertIsDisplayed()
+        val exit = compose.onNodeWithContentDescription(app.getString(R.string.sim_camera_stop))
+        val exitBounds = exit.assertIsDisplayed().assertIsEnabled().fetchSemanticsNode().boundsInRoot
+        assertFalse(warning.fetchSemanticsNode().boundsInRoot.overlaps(exitBounds))
+        assertFalse(exitBounds.overlaps(before))
+        openLiveInspection()
+        assertEquals(before, preview.fetchSemanticsNode().boundsInRoot)
+        val pixels = compose.onNodeWithTag("star-pixels")
+        val field = pixels.fetchSemanticsNode().boundsInRoot
+        assertTrue("Field too small: $field in $before", minOf(field.width, field.height) >= before.width * 0.25f)
+        val fullSize = pixels.fetchSemanticsNode().size
+        assertTrue("Grid clipped: $field of $fullSize", field.height + 1 >= fullSize.height && field.width + 1 >= fullSize.width)
+        for (tag in listOf("capture-histogram", "capture-preview-pause", "star-back", "star-refresh")) {
+            val bounds = compose.onNodeWithTag(tag).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            assertFalse("$tag overlaps field", bounds.overlaps(field))
+        }
+        evidence("star-320x568-double")
+        pixels.tapCenter()
+        compose.waitUntil(5_000) { compose.onAllNodesWithTag("star-tile-next").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("star-back").tapCenter()
+        compose.onNodeWithTag("star-back").tapCenter()
+        compose.onNodeWithTag("star-inspection").assertDoesNotExist()
+        assertEquals(before, preview.fetchSemanticsNode().boundsInRoot)
+        exit.tapCenter()
+        compose.waitUntil(5_000) { vm.connectionState.value is ConnectionState.Disconnected }
+    }
+
+    @Test fun liveInspectionKeepsManualPressAndReleaseOnTheVirtualMount() {
+        compose.runOnIdle {
+            check(!vm.remoteClient.state.value.isRemoteActive)
+            vm.startVirtualObservation()
+        }
+        compose.waitUntil(20_000) { vm.virtualObservation.value != null && vm.previewBitmap.value != null }
+        val session = requireNotNull(vm.virtualObservation.value)
+        fun requireVirtualSession() {
+            check(!vm.remoteClient.state.value.isRemoteActive && vm.virtualObservation.value === session &&
+                vm.cameraManager.activeCamera === session.primary)
+        }
+        compose.runOnIdle {
+            requireVirtualSession()
+            vm.setMountAccessMode(MountAccessMode.READ_WRITE)
+        }
+        val pad = compose.onNodeWithTag("capture-mount-pad")
+        val before = pad.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        openLiveInspection()
+        val pixels = compose.onNodeWithTag("star-pixels").fetchSemanticsNode().boundsInRoot
+        assertFalse(pixels.overlaps(pad.fetchSemanticsNode().boundsInRoot))
+        assertEquals(before, pad.fetchSemanticsNode().boundsInRoot)
+        val west = compose.onNodeWithTag("capture-mount-west").assertIsDisplayed().assertIsEnabled()
+        requireVirtualSession()
+        west.performTouchInput { down(center) }
+        try {
+            compose.waitUntil(5_000) { vm.mountMotionState.value.manualDirection == MountDirection.WEST }
+        } finally {
+            west.performTouchInput { up() }
+        }
+        compose.waitUntil(5_000) { !vm.mountMotionState.value.isActive && !vm.mountBusy.value }
+
+        // Manual motion ends on release. The independent global STOP must still
+        // handle automatic motion above the same pinned image.
+        compose.runOnIdle {
+            requireVirtualSession()
+            session.solveLatencyMs = 60_000L
+            val position = requireNotNull(vm.mountCoordinates.value)
+            assertTrue(vm.startPrecisionGoto("Virtual inspection", position.raHours, position.decDeg, "JNOW"))
+        }
+        try {
+            compose.waitUntil(5_000) { vm.mountMotionState.value.showsGlobalStop }
+            west.assertIsNotEnabled()
+            compose.onNodeWithText("STOP").tapCenter()
+            compose.waitUntil(10_000) { !vm.mountMotionState.value.isActive && !vm.mountBusy.value }
+        } finally {
+            if (vm.mountMotionState.value.isActive) compose.runOnIdle {
+                requireVirtualSession()
+                vm.stopMountMotion()
+            }
+        }
+        compose.onNodeWithTag("star-pixels").assertIsDisplayed()
+        compose.onNodeWithTag("star-back").tapCenter()
+        compose.onNodeWithTag("star-inspection").assertDoesNotExist()
+        assertEquals(before, pad.fetchSemanticsNode().boundsInRoot)
+    }
+
+    @Test fun inspectingTheLiveStreamKeepsTheExactPreviewBoundsAndExistingProducer() {
+        startDemo()
+        val camera = vm.cameraManager.activeCamera as SimulatedCamera
+        val originals = mediaFiles()
+        if (InstrumentationRegistry.getArguments().getString("starPreviewPerf") == "true") {
+            profileInspection(camera)
+        }
+        for ((orientation, configuration) in listOf(
+            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT to Configuration.ORIENTATION_PORTRAIT,
+            ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE to Configuration.ORIENTATION_LANDSCAPE
+        )) {
+            rotate(orientation, configuration)
+            compose.runOnIdle {
+                night.value = configuration == Configuration.ORIENTATION_LANDSCAPE
+                fontScale.value = if (night.value) 2f else 1f
+            }
+            val preview = compose.onNodeWithTag("capture-preview")
+            val initial = preview.fetchSemanticsNode().boundsInRoot
+            val exposure = vm.exposureUs.value
+            val frame = camera.framesEmitted
+            val pause = compose.onNodeWithTag("capture-preview-pause")
+            val shutter = compose.onNodeWithTag("record-capture")
+            val record = compose.onNodeWithContentDescription(app.getString(R.string.start_recording))
+            val tools = compose.onNodeWithContentDescription(app.getString(R.string.camera_preview_tools))
+            val anchors = listOf(preview, pause, tools, shutter, record)
+            fun bounds() = anchors.map { it.assertIsDisplayed().fetchSemanticsNode().boundsInRoot }
+            val baseline = bounds()
+            compose.onNodeWithTag("preview-inspect-stars").assertDoesNotExist()
+            openLiveInspection()
+            val inspection = compose.onNodeWithTag("star-inspection")
+            assertEquals(initial, inspection.fetchSemanticsNode().boundsInRoot)
+            assertEquals(baseline, bounds())
+            val pixels = compose.onNodeWithTag("star-pixels")
+            val imageBounds = pixels.fetchSemanticsNode().boundsInRoot
+            val title = compose.onNodeWithTag("star-frame-label").assertIsDisplayed().fetchSemanticsNode()
+            val label = title.config[SemanticsProperties.Text].single().text
+            assertComplete(compose.onNodeWithTag("star-frame-label"), label)
+            val scope = compose.onNodeWithTag("star-frame-scope")
+            assertComplete(scope, scope.fetchSemanticsNode().config[SemanticsProperties.Text].single().text)
+            for (mode in listOf("MOSAIC", "ORIGINAL")) {
+                val chip = compose.onNodeWithTag("star-mode-$mode")
+                val visible = chip.assertIsDisplayed().fetchSemanticsNode()
+                assertTrue("Clipped $mode", visible.boundsInRoot.width + 1 >= visible.size.width)
+            }
+            assertTrue("Missing frame number or timestamp: $label", Regex("""#\d+ · \d\d:\d\d:\d\d""").matches(label))
+            val histogram = compose.onNodeWithTag("capture-histogram").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            assertFalse(imageBounds.overlaps(histogram))
+            assertFalse(title.boundsInRoot.overlaps(pause.fetchSemanticsNode().boundsInRoot))
+            assertFalse(title.boundsInRoot.overlaps(tools.fetchSemanticsNode().boundsInRoot))
+            compose.waitUntil(10_000) { camera.framesEmitted > frame + 2 }
+            evidence("star-field-$configuration")
+            // A tile tap must reach the pinned field. Back leaves that tile before leaving inspection.
+            pixels.tapCenter()
+            compose.waitUntil(5_000) {
+                compose.onAllNodesWithTag("star-tile-next").fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithTag("star-back").tapCenter()
+            compose.onNodeWithTag("star-mode-MOSAIC").assertExists()
+            pause.tapCenter()
+            compose.waitUntil(5_000) { vm.previewPaused.value }
+            tools.tapCenter()
+            compose.onNodeWithText(app.getString(R.string.toggle_overlay)).performScrollTo().assertIsDisplayed()
+            compose.onNodeWithTag("preview-inspect-stars").assertDoesNotExist()
+            systemBack()
+            inspection.assertIsDisplayed()
+            pause.tapCenter()
+            compose.waitUntil(5_000) { !vm.previewPaused.value && camera.isCapturing.value }
+            // Collect before injecting the shutter tap because the shell consumes the status as a toast.
+            runBlocking {
+                val captured = async(Dispatchers.Unconfined) {
+                    vm.statusMessage.first { it == app.getString(R.string.sim_camera_capture_done) }
+                }
+                shutter.tapCenter()
+                withTimeout(5_000) { captured.await() }
+            }
+            record.tapCenter()
+            compose.waitUntil(8_000) { vm.isRecording.value && vm.recordingFrameCount.value >= 2 }
+            compose.onNodeWithTag("star-stop-recording").assertDoesNotExist()
+            compose.onNodeWithContentDescription(app.getString(R.string.stop_recording)).tapCenter()
+            compose.waitUntil(5_000) { !vm.isRecording.value }
+            compose.onNodeWithTag("star-frame-label").assertTextEquals(label)
+            val scale = compose.onNodeWithTag("star-native-scale").performScrollTo()
+            assertFalse(scale.fetchSemanticsNode().boundsInRoot.overlaps(pixels.fetchSemanticsNode().boundsInRoot))
+            scale.tapCenter()
+            compose.onNode(hasText("100%") and hasAnyAncestor(hasTestTag("star-inspection")))
+                .performScrollTo().assertIsDisplayed()
+            compose.onNodeWithTag("star-mode-ORIGINAL").performScrollTo().tapCenter()
+            compose.onNodeWithTag("star-mode-ORIGINAL").assertIsSelected()
+            compose.waitUntil(8_000) {
+                compose.onAllNodesWithTag("star-pixels").fetchSemanticsNodes().isNotEmpty()
+            }
+            if (night.value) compose.onNodeWithTag("star-back").tapCenter() else systemBack()
+            compose.waitUntil(5_000) {
+                compose.onAllNodesWithTag("star-inspection").fetchSemanticsNodes().isEmpty()
+            }
+            assertEquals(baseline, bounds())
+            assertSame(camera, vm.cameraManager.activeCamera)
+            assertEquals(exposure, vm.exposureUs.value)
+            assertEquals(originals, mediaFiles())
+        }
+    }
+
+    /** Opt-in quiet-device replay. No production sampling, extra UI or unconditional CI delay. */
+    private fun profileInspection(camera: SimulatedCamera) {
+        val file = File(app.getExternalFilesDir(null), "capture-ui-evidence/inspection-performance.csv")
+        file.parentFile?.mkdirs()
+        file.writeText("phase,round,nanos,emitted,received,rendered,dropped,render_fps,total_avg_ms,native,heap,gc\n")
+        fun sample(phase: String, round: Int) {
+            val stats = vm.previewPerformance.value
+            file.appendText(listOf(phase, round, System.nanoTime(), camera.framesEmitted, stats.receivedFrames,
+                stats.renderedFrames, stats.droppedFrames, stats.renderedFps, stats.averageProcessingMs,
+                stats.nativeHeapBytes, stats.javaHeapBytes, stats.gcCount).joinToString(",") + "\n")
+        }
+        fun period(phase: String, round: Int) {
+            // Wait for two fresh stats samples to exclude the transition and first decode.
+            var previous = vm.previewPerformance.value.renderedFrames
+            repeat(8) {
+                compose.waitUntil(5_000) { vm.previewPerformance.value.renderedFrames > previous }
+                previous = vm.previewPerformance.value.renderedFrames
+                if (it >= 1) sample(phase, round)
+            }
+        }
+        repeat(3) { round ->
+            period("closed", round)
+            compose.onNodeWithContentDescription(app.getString(R.string.camera_preview_tools)).performClick()
+            compose.onNodeWithTag("preview-inspect-stars").performScrollTo().performClick()
+            compose.waitUntil(15_000) { compose.onAllNodesWithTag("star-pixels").fetchSemanticsNodes().isNotEmpty() }
+            period("open", round)
+            compose.onNodeWithTag("star-back").performClick()
+            compose.waitUntil(5_000) { compose.onAllNodesWithTag("star-inspection").fetchSemanticsNodes().isEmpty() }
+        }
+        val before = camera.framesEmitted
+        com.indigo.mobileobservatory.quality.profileSavedInspection(vm, app, file.parentFile!!) { round ->
+            sample("switch", round)
+        }
+        assertSame(camera, vm.cameraManager.activeCamera)
+        assertTrue(camera.framesEmitted > before)
+        period("restored", 0)
+    }
+
     private fun startDemo() {
         compose.onNodeWithText(app.getString(R.string.sim_camera_start)).performClick()
         compose.waitUntil(10_000) { vm.previewBitmap.value != null && (vm.cameraManager.activeCamera as? SimulatedCamera)?.framesEmitted?.let { it >= 4 } == true }

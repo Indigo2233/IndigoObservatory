@@ -1,0 +1,4 @@
+<resources>
+    <string name="media_sequence_frames">Sequence · %1$d frames</string>
+    <string name="media_sequence_read_only">Sequence · %1$d frames · Read only</string>
+</resources>

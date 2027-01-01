@@ -19,12 +19,41 @@ object MediaLineage {
         val sidecar = sidecar(file)
         if (sidecar.isFile && sidecar.length() <= 2 * 1024 * 1024) {
             val json = JSONObject(sidecar.readText())
-            json.keys().asSequence().associateWith { json.get(it).toString() }
+            val owner = json.optString("processedPng")
+            if (owner.isBlank() || owner == file.name) {
+                json.keys().asSequence().associateWith { json.get(it).toString() }
+            } else if (file.extension.lowercase() in listOf("fit", "fits")) StackFitsReader.readMetadata(file)
+            else emptyMap()
         } else if (file.extension.lowercase() in listOf("fit", "fits")) StackFitsReader.readMetadata(file)
         else emptyMap()
     }.getOrDefault(emptyMap())
 
     fun sidecar(file: File) = File(file.parentFile, "${file.nameWithoutExtension}.json")
+
+    internal fun reservedSidecar(notes: File) = notes.name.endsWith(".capture.json", true) ||
+        notes.name.equals("solar-scan.json", true)
+
+    // Older exports use a stem-only name. Never transfer another image's
+    // metadata on a move. With ambiguous legacy notes, leave them in place.
+    internal fun ownsSidecar(file: File): Boolean {
+        if (!file.isFile) return false
+        val notes = sidecar(file)
+        if (!notes.isFile || notes == file || reservedSidecar(notes)) return false
+        val stem = file.nameWithoutExtension
+        val sibling = file.parentFile?.listFiles { other ->
+            other != file && other != notes && other.nameWithoutExtension.equals(stem, true) && other.isFile
+        } ?: return false
+        if (sibling.isEmpty()) return true
+        val meta = if (notes.length() <= 2 * 1024 * 1024)
+            runCatching { JSONObject(notes.readText()) }.getOrNull() else null
+        val display = meta?.optString("processedPng")
+        if (!display.isNullOrBlank()) return display == file.name
+        // The app stores rendered PNG metadata alongside the image. Linear FITS
+        // metadata lives in its HDU. Unknown non-image pairs stay untouched.
+        return file.extension.equals("png", true) && sibling.all {
+            it.extension.lowercase() in setOf("fit", "fits", "fts")
+        }
+    }
 
     fun linearSource(file: File, indexed: List<VideoFileInfo>): File? {
         val display = metadata(file)
@@ -42,7 +71,11 @@ object MediaLineage {
             if (info.file.isDirectory) info.file.listFiles().orEmpty().asSequence()
                 .filter { MediaLibrary.describe(it) != null && it.canonicalFile.parentFile == info.file.canonicalFile }
             else sequenceOf(info.file)
-        }.firstOrNull { file -> runCatching { MediaImageEditing.fingerprint(file) == recipe.sourceFingerprint }.getOrDefault(false) }
+        }.firstOrNull { file ->
+            // Only read the one candidate named by this recipe, never the entire indexed library.
+            recipe.sourceFingerprint.startsWith("${file.absolutePath}:") &&
+                runCatching { MediaImageEditing.fingerprint(file) == recipe.sourceFingerprint }.getOrDefault(false)
+        }
     }
 
     fun groups(indexed: List<VideoFileInfo>, check: () -> Unit = {}): List<MediaGroup> {
@@ -61,7 +94,11 @@ object MediaLineage {
                 val identity = values["sourceIdentity"]
                 val fields = identity?.split('|')
                 fields?.takeIf { it.size >= 3 }?.let { parts ->
-                    byPath[parts[0]]?.file?.takeIf { it.length().toString() == parts[1] && it.lastModified().toString() == parts[2] }
+                    val revision = parts.getOrNull(3)?.takeIf { it.startsWith("r2-") }
+                    byPath[parts[0]]?.file?.takeIf {
+                        it.length().toString() == parts[1] && it.lastModified().toString() == parts[2] &&
+                            (revision == null || it.mediaRevision() == revision)
+                    }
                 }
             }
             source?.let { original ->
@@ -74,7 +111,9 @@ object MediaLineage {
             if (values["schema"] == "indigo-stack-1") {
                 val fitsName = values["linearFits"]
                 val matches = indexed.filter { it.file.name == fitsName }
-                if (matches.size == 1 && metadata[matches[0].file.canonicalPath]?.get("processedPng") == values["processedPng"]) {
+                val companion = matches.singleOrNull()?.let { metadata[it.file.canonicalPath] }
+                if (companion != null && companion["processedPng"] == values["processedPng"] &&
+                    companion["sourceIdentity"] == values["sourceIdentity"]) {
                     join(path, matches[0].file.canonicalPath)
                 }
             }

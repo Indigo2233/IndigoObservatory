@@ -81,6 +81,7 @@ class QhyCamera private constructor(private val cooling: QhyCooling) : Camera, C
     val supportsOverscan: Boolean get() = effectiveArea != null
     private val captureArea get() = effectiveArea?.takeUnless { includeOverscan } ?: fullArea
     private val binnedCaptureArea get() = qhyBinnedArea(captureArea, currentBin)
+    internal val readoutArea get() = binnedCaptureArea
     internal val fullFrameRoi get() = binnedCaptureArea.let { Roi(0, 0, it.width, it.height) }
     private var currentBin = 1
     private var binningStateValid = true

@@ -57,15 +57,22 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusTarget
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.indigo.mobileobservatory.remote.shared.resources.*
 import com.indigo.mobileobservatory.ui.components.ObservatoryPopupBackHandler
+import com.indigo.mobileobservatory.ui.components.ObservatoryBackButton
 import com.indigo.mobileobservatory.ui.components.ObservatoryTopAppBar
 import com.indigo.mobileobservatory.ui.model.ObservatoryTargetUi
 import com.indigo.mobileobservatory.ui.components.formatDecimal
@@ -109,7 +116,14 @@ fun ObservatoryTargetLibraryContent(
     onSelectTarget: ((ObservatoryTargetLibraryEntry) -> Unit)? = null,
     onAddToSequence: (ObservatoryTargetLibraryEntry) -> Unit = {}
 ) {
-    val focusManager = LocalFocusManager.current
+    val libraryFocus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    fun finishSearch() {
+        keyboard?.hide()
+        // On Android 8 clearing window focus can immediately refocus the
+        // editor. Keep focus on the page while the results regain their space.
+        libraryFocus.requestFocus()
+    }
     val isSolar = filter == ObservatoryTargetLibraryFilter.SOLAR
     val needle = query.filterNot { it.isWhitespace() }.lowercase()
     fun matchesQuery(text: String): Boolean =
@@ -143,17 +157,25 @@ fun ObservatoryTargetLibraryContent(
     val filterScroll = rememberScrollState()
     val listState = key(query, filter) { rememberLazyListState() }
 
-    val filters: @Composable (Modifier) -> Unit = { space ->
+    val filters: @Composable (Modifier, Boolean) -> Unit = { space, compact ->
         Column(space, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            val search = stringResource(Res.string.target_library_search)
             OutlinedTextField(
                 value = query,
                 onValueChange = onQueryChange,
-                modifier = Modifier.fillMaxWidth().testTag("target-picker-search"),
+                modifier = Modifier.fillMaxWidth().testTag("target-picker-search")
+                    .then(if (compact) Modifier.semantics { contentDescription = search } else Modifier),
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
-                label = { Text(stringResource(Res.string.target_library_search)) },
-                placeholder = { Text(stringResource(Res.string.star_map_search_hint)) }
+                keyboardActions = KeyboardActions(onSearch = { finishSearch() }),
+                label = if (compact) null else ({ Text(search) }),
+                placeholder = {
+                    Text(
+                        if (compact) search else stringResource(Res.string.star_map_search_hint),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             )
             Row(
                 Modifier.horizontalScroll(filterScroll),
@@ -199,7 +221,7 @@ fun ObservatoryTargetLibraryContent(
             }
         }
     }
-    BoxWithConstraints(modifier) {
+    BoxWithConstraints(modifier.focusRequester(libraryFocus).focusTarget()) {
         val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
         val sideBySide = maxWidth >= 400.dp && maxWidth > maxHeight &&
             maxHeight < 220.dp * fontScale
@@ -236,6 +258,7 @@ fun ObservatoryTargetLibraryContent(
                             visibilitySummary = entry.visibilitySummary,
                             isObstructedNow = entry.isObstructedNow,
                             onClick = {
+                                finishSearch()
                                 if (onSelectTarget != null) onSelectTarget(entry)
                                 else onGuideTo?.invoke(entry)
                             },
@@ -249,7 +272,10 @@ fun ObservatoryTargetLibraryContent(
                                 ) {
                                     if (onGuideTo != null) {
                                         TextButton(
-                                            onClick = { onGuideTo(entry) },
+                                            onClick = {
+                                                finishSearch()
+                                                onGuideTo(entry)
+                                            },
                                             modifier = Modifier.heightIn(min = 48.dp),
                                             contentPadding = PaddingValues(horizontal = 6.dp)
                                         ) {
@@ -258,7 +284,10 @@ fun ObservatoryTargetLibraryContent(
                                     }
                                     if (showSequenceActions) {
                                         TextButton(
-                                            onClick = { onAddToSequence(entry) },
+                                            onClick = {
+                                                finishSearch()
+                                                onAddToSequence(entry)
+                                            },
                                             modifier = Modifier.heightIn(min = 48.dp),
                                             contentPadding = PaddingValues(horizontal = 6.dp)
                                         ) {
@@ -273,13 +302,14 @@ fun ObservatoryTargetLibraryContent(
             }
         }
         if (sideBySide) {
+            val compact = maxHeight < 72.dp * fontScale
             Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                filters(Modifier.width(filterWidth).verticalScroll(rememberScrollState()))
+                filters(Modifier.width(filterWidth).verticalScroll(rememberScrollState()), compact)
                 list(Modifier.weight(1f).fillMaxHeight())
             }
         } else {
             Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                filters(Modifier.fillMaxWidth())
+                filters(Modifier.fillMaxWidth(), false)
                 list(Modifier.weight(1f).fillMaxWidth())
             }
         }
@@ -381,33 +411,40 @@ fun ObservatoryTargetLibraryPage(
         contentColor = MaterialTheme.colorScheme.onBackground
     ) {
         ObservatoryPopupBackHandler(enabled = backEnabled, onBack = onDismiss)
-        Scaffold(
-            modifier = Modifier.fillMaxSize(),
-            topBar = {
-                ObservatoryTopAppBar(
-                    title = title ?: stringResource(Res.string.target_library_title),
-                    onBack = onDismiss,
-                    backModifier = Modifier.testTag("target-library-back")
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            // In landscape an IME can leave less height than the app bar.
+            // Keep the search field mounted and the back action reachable.
+            val inlineBack = maxWidth >= 400.dp && maxHeight < 144.dp
+            val back = Modifier.testTag("target-library-back")
+            if (inlineBack) ObservatoryBackButton(onDismiss, back)
+            Scaffold(
+                modifier = Modifier.fillMaxSize().padding(start = if (inlineBack) 48.dp else 0.dp),
+                topBar = {
+                    if (!inlineBack) ObservatoryTopAppBar(
+                        title = title ?: stringResource(Res.string.target_library_title),
+                        onBack = onDismiss,
+                        backModifier = back
+                    )
+                }
+            ) { padding ->
+                ObservatoryTargetLibraryContent(
+                    entries = entries,
+                    query = state.query,
+                    onQueryChange = state::updateQuery,
+                    filter = state.filter,
+                    onFilterChange = state::selectFilter,
+                    loading = loading,
+                    showSolarFilter = showSolarFilter,
+                    showSequenceActions = showSequenceActions,
+                    onGuideTo = onGuideTo,
+                    onSelectTarget = onSelectTarget,
+                    onAddToSequence = onAddToSequence,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(padding)
+                        .padding(horizontal = 16.dp, vertical = if (inlineBack) 0.dp else 8.dp)
                 )
             }
-        ) { padding ->
-            ObservatoryTargetLibraryContent(
-                entries = entries,
-                query = state.query,
-                onQueryChange = state::updateQuery,
-                filter = state.filter,
-                onFilterChange = state::selectFilter,
-                loading = loading,
-                showSolarFilter = showSolarFilter,
-                showSequenceActions = showSequenceActions,
-                onGuideTo = onGuideTo,
-                onSelectTarget = onSelectTarget,
-                onAddToSequence = onAddToSequence,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(padding)
-                    .padding(horizontal = 16.dp, vertical = 8.dp)
-            )
         }
     }
 }

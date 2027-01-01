@@ -257,15 +257,55 @@ class RemoteApi(
         return validateDownloadTicketUrl(rootUrl, fileId, url)
     }
 
-    internal suspend fun fetchFileFrame(fileId: String, index: Int, credential: String): Pair<ByteArray, Int> {
-        require(index >= 0)
-        var response = get("/api/v1/files/${fileId.encodeURLParameter()}/preview?frame=$index", credential)
-        var retries = 0
-        while (response.status.value == 409 && retries < 2) {
+    internal suspend fun inspectGroup(body: String, epoch: Long, credential: String): String {
+        val payload = JsonObject(remoteJson.parseToJsonElement(body).jsonObject + ("epoch" to JsonPrimitive(epoch)))
+        payload.arr("items").objects().forEach { requireRemoteInspectionId(requireNotNull(it.str("id"))) }
+        val response = httpClient.post("$rootUrl/api/v1/inspection/review") {
+            applySessionHeaders(credential)
+            contentType(ContentType.Application.Json)
+            setBody(payload.toString())
+        }
+        if ((response.headers["Content-Length"]?.toLongOrNull() ?: 0L) > 2L * 1024 * 1024) {
             response.releaseBody()
-            retries++
+            throw RemoteProtocolException("Review response too large")
+        }
+        return response.bodyAsText().also { checkResponse(response, it) }
+    }
+
+    internal suspend fun inspection(
+        query: Map<String, String>, credential: String, canRetry: () -> Boolean = { true }
+    ): ByteArray {
+        val path = query.entries.joinToString("&", "/api/v1/inspection?") {
+            it.key.encodeURLParameter() + "=" + it.value.encodeURLParameter()
+        }
+        var response = get(path, credential)
+        var retries = 0
+        while (response.status.value == 409) {
+            val failure = apiFailure(409, response.bodyAsText())
+            if (!failure.inspectionBusy || retries++ >= 2) throw failure
             delay(180L)
-            response = get("/api/v1/files/${fileId.encodeURLParameter()}/preview?frame=$index", credential)
+            check(canRetry())
+            response = get(path, credential)
+        }
+        if (response.status.value != 200) checkResponse(response, response.bodyAsText())
+        if ((response.headers["Content-Length"]?.toLongOrNull() ?: 0L) > 12L * 1024 * 1024) {
+            response.releaseBody()
+            throw RemoteProtocolException("Inspection response too large")
+        }
+        return response.readRawBytes()
+    }
+
+    internal suspend fun fetchFileFrame(fileId: String, index: Int, credential: String, revision: String? = null): Pair<ByteArray, Int> {
+        require(index >= 0)
+        val path = "/api/v1/files/${fileId.encodeURLParameter()}/preview?frame=$index" +
+            revision?.let { "&revision=${it.encodeURLParameter()}" }.orEmpty()
+        var response = get(path, credential)
+        var retries = 0
+        while (response.status.value == 409) {
+            val failure = apiFailure(409, response.bodyAsText())
+            if (!failure.inspectionBusy || retries++ >= 2) throw failure
+            delay(180L)
+            response = get(path, credential)
         }
         if (response.status.value != 200) checkResponse(response, response.bodyAsText())
         val count = response.headers["X-Indigo-Frame-Count"]?.toIntOrNull()?.takeIf { it > index }
@@ -273,21 +313,17 @@ class RemoteApi(
         return response.readRawBytes() to count
     }
 
-    internal suspend fun fetchFileThumbnail(fileId: String, sizePx: Int, credential: String): ByteArray? {
+    internal suspend fun fetchFileThumbnail(fileId: String, sizePx: Int, credential: String, revision: String? = null): ByteArray? {
         require(sizePx in 64..1024)
-        var response = get(
-            "/api/v1/files/${fileId.encodeURLParameter()}/preview?frame=0&size=$sizePx",
-            credential
-        )
+        val path = "/api/v1/files/${fileId.encodeURLParameter()}/preview?frame=0&size=$sizePx" +
+            revision?.let { "&revision=${it.encodeURLParameter()}" }.orEmpty()
+        var response = get(path, credential)
         var retries = 0
-        while (response.status.value == 409 && retries < 2) {
-            response.releaseBody()
-            retries++
+        while (response.status.value == 409) {
+            val failure = apiFailure(409, response.bodyAsText())
+            if (!failure.inspectionBusy || retries++ >= 2) return null
             delay(180L)
-            response = get(
-                "/api/v1/files/${fileId.encodeURLParameter()}/preview?frame=0&size=$sizePx",
-                credential
-            )
+            response = get(path, credential)
         }
         if (response.status.value != 200) {
             response.releaseBody()
@@ -472,14 +508,19 @@ class RemoteApi(
             }
             return
         }
-        val message = parseErrorMessage(body) ?: when (code) {
+        throw apiFailure(code, body)
+    }
+
+    private fun apiFailure(code: Int, body: String): RemoteApiException {
+        val data = runCatching { remoteJson.parseToJsonElement(body).jsonObject }.getOrNull()
+        val message = data?.nonEmptyString("message") ?: when (code) {
             401 -> "连接已失效，请重新扫码"
             403 -> "当前没有此操作权限"
             404 -> "主机未提供此资源"
             409 -> "另一个控制端正在操作"
             else -> "主机请求失败（HTTP $code）"
         }
-        throw RemoteApiException(code, message, requiresNewSession = code == 401)
+        return RemoteApiException(code, message, requiresNewSession = code == 401, errorCode = data?.nonEmptyString("code"))
     }
 
     private fun RemoteApiException.isRetryableCommandFailure(): Boolean =

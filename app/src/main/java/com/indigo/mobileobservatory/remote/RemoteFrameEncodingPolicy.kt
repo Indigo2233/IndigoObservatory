@@ -201,6 +201,12 @@ internal class RemoteFrameEncodeGate(
         }
     }
 
+    fun remainingMs(kind: String, plan: RemoteFrameEncodingPlan): Long = synchronized(lock) {
+        val last = states[kind]?.lastStartedAtMs ?: return 0L
+        val interval = plan.intervalMs ?: return 0L
+        (interval - (clock() - last)).coerceIn(0L, interval)
+    }
+
     fun finish(kind: String) {
         synchronized(lock) {
             states[kind]?.inFlight = false

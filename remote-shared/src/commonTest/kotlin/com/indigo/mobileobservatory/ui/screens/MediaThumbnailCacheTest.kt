@@ -41,5 +41,7 @@ class MediaThumbnailCacheTest {
         assertNotEquals(mediaThumbnailCacheKey(base, 256), mediaThumbnailCacheKey(modified, 256))
         assertNotEquals(mediaThumbnailCacheKey(base, 256), mediaThumbnailCacheKey(resized, 256))
         assertNotEquals(mediaThumbnailCacheKey(base, 256), mediaThumbnailCacheKey(base, 128))
+        assertNotEquals(mediaThumbnailCacheKey(base.copy(contentRevision = "a")),
+            mediaThumbnailCacheKey(base.copy(contentRevision = "b")))
     }
 }

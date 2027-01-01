@@ -861,7 +861,7 @@ class RemoteClientController(
         }
     }
 
-    suspend fun fetchFileThumbnail(fileId: String, sizePx: Int = 256): ByteArray? {
+    suspend fun fetchFileThumbnail(fileId: String, sizePx: Int = 256, revision: String? = null): ByteArray? {
         val current = session ?: return null
         val currentState = _state.value
         if (!currentState.isRemoteActive || !currentState.isController) return null
@@ -869,7 +869,7 @@ class RemoteClientController(
         return thumbnailSemaphore.withPermit {
             withContext(Dispatchers.IO) {
                 try {
-                    current.fetchFileThumbnail(fileId, sizePx)
+                    current.fetchFileThumbnail(fileId, sizePx, revision)
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Throwable) {
@@ -2061,7 +2061,8 @@ internal class RemoteClientHttpSession private constructor(
                 kind = entry.optString("kind").uppercase(),
                 size = entry.optLong("size", 0L),
                 modifiedMs = entry.optLong("modifiedMs", 0L),
-                expiresAtMs = entry.optLongOrNull("expiresAtMs")
+                expiresAtMs = entry.optLongOrNull("expiresAtMs"),
+                contentRevision = entry.optString("contentRevision").takeIf { it.length in 1..128 && it != "null" }
             )
         }
         return RemoteFilePage(
@@ -2177,13 +2178,14 @@ internal class RemoteClientHttpSession private constructor(
         }
     }
 
-    fun fetchFileThumbnail(id: String, sizePx: Int): ByteArray? {
+    fun fetchFileThumbnail(id: String, sizePx: Int, revision: String? = null): ByteArray? {
         require(DOWNLOAD_ID_PATTERN.matches(id)) { "invalid Host file id" }
         require(sizePx in 64..1024) { "invalid thumbnail size" }
         repeat(3) { attempt ->
             val connection = URL(
                 baseUrl,
-                "api/v1/files/" + urlEncode(id) + "/preview?frame=0&size=$sizePx"
+                "api/v1/files/" + urlEncode(id) + "/preview?frame=0&size=$sizePx" +
+                    revision?.let { "&revision=" + urlEncode(it) }.orEmpty()
             ).openConnection() as HttpURLConnection
             connection.requestMethod = "GET"
             connection.instanceFollowRedirects = false

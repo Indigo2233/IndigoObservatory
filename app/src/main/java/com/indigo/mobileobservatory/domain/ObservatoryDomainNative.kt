@@ -17,6 +17,9 @@ internal object ObservatoryDomainNative {
     @JvmStatic
     external fun execute(operation: String, inputJson: String): String
 
+    @JvmStatic
+    external fun starQualitySample(data: ByteArray, inputJson: String): String
+
     /** Populates the caller-owned motion state without serializing each IMU event. */
     @JvmStatic
     external fun motionStep(operation: Int, state: DoubleArray, timestamp: Long, rate: Double, flag: Boolean): Int
@@ -78,6 +81,20 @@ internal fun callObservatoryDomain(operation: String, input: JSONObject): Any? {
         throw IllegalArgumentException(response.optString("error", "Observatory domain call failed"))
     }
     return response.opt("value").takeUnless { it == JSONObject.NULL }
+}
+
+/** Only the opt-in focus-field recorder calls this with a private linear exposure. */
+internal fun callObservatoryDomainFocusSample(data: ByteArray, request: JSONObject): JSONObject {
+    check(ObservatoryDomainNative.available) { "Observatory domain Rust library is unavailable" }
+    val response = try {
+        JSONObject(ObservatoryDomainNative.starQualitySample(data, request.toString()))
+    } catch (failure: LinkageError) {
+        throw IllegalStateException("Observatory domain Rust library is unavailable", failure)
+    }
+    require(response.optBoolean("ok", false)) {
+        response.optString("error", "Focus field sampling failed")
+    }
+    return response.getJSONObject("value")
 }
 
 internal fun callObservatoryDomainStarExtraction(

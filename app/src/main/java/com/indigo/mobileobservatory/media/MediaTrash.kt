@@ -2,6 +2,7 @@ package com.indigo.mobileobservatory.media
 
 import com.indigo.mobileobservatory.astrometry.SolveFailureArchive
 import java.io.File
+import java.nio.file.Files
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.CancellationException
@@ -20,12 +21,20 @@ object MediaTrash {
         fitsHeaderSidecar(file)
     )
 
+    private fun companions(from: File, to: File): List<Pair<File, File>> {
+        if (!from.isFile) return emptyList()
+        val pairs = sidecars(from).zip(sidecars(to))
+        return if (MediaLineage.ownsSidecar(from)) pairs else pairs.drop(1)
+    }
+
     private fun marker(file: File): File {
         val key = MessageDigest.getInstance("SHA-256").digest(file.name.toByteArray()).joinToString("") { "%02x".format(it.toInt() and 255) }
         return File(file.parentFile, ".entry-$key.json")
     }
 
-    fun move(source: File, trash: File): Boolean = moveIf(source, trash) { true }
+    fun move(source: File, trash: File, isProtected: (File) -> Boolean = { false },
+             recipes: MediaEditRecipeStore? = null): Boolean =
+        move(source, trash, uniqueName = false, recipes = recipes) { !isProtected(source) }
 
     internal fun moveIf(
         source: File,
@@ -34,8 +43,8 @@ object MediaTrash {
         canMove: () -> Boolean
     ): Boolean = move(source, trash, uniqueName = false, commit = commit, canMove = canMove)
 
-    internal fun moveSequenceFrame(source: File, trash: File): Boolean =
-        move(source, trash, uniqueName = true) { true }
+    internal fun moveSequenceFrame(source: File, trash: File, canMove: () -> Boolean): Boolean =
+        move(source, trash, uniqueName = true, canMove = canMove)
 
     @Synchronized
     private fun move(
@@ -43,26 +52,42 @@ object MediaTrash {
         trash: File,
         uniqueName: Boolean,
         commit: (() -> Boolean) -> Boolean = { it() },
+        recipes: MediaEditRecipeStore? = null,
         canMove: () -> Boolean
     ): Boolean =
         MediaUsageRegistry.withExclusiveAccess(source) {
-            canMove() && moveExclusive(source, trash, uniqueName, commit)
+            canMove() && moveExclusive(source, trash, uniqueName, commit, recipes)
         } == ExclusiveAccessResult.SUCCESS
 
     private fun moveExclusive(
         source: File,
         trash: File,
         uniqueName: Boolean,
-        commit: (() -> Boolean) -> Boolean
+        commit: (() -> Boolean) -> Boolean,
+        recipes: MediaEditRecipeStore?
     ): Boolean = runCatching {
-        val name = if (uniqueName)
+        // A.jpg and A.png share A.json, even if only the second file brings a
+        // sidecar. Only look for siblings when we are about to add such a file.
+        val plain = File(trash, source.name)
+        if (!uniqueName && plain.exists()) return false
+        val disambiguate = uniqueName || source.isFile && trash.isDirectory && (
+            MediaLineage.sidecar(plain).exists() ||
+                MediaLineage.sidecar(source).isFile && Files.newDirectoryStream(trash.toPath()).use { entries ->
+                    val stem = source.nameWithoutExtension
+                    entries.any { it.toFile().nameWithoutExtension.equals(stem, ignoreCase = true) }
+                }
+            )
+        val name = if (disambiguate)
             "${source.nameWithoutExtension.take(40)}-${UUID.randomUUID().toString().take(12)}.${source.extension}"
         else source.name
         val target = File(trash, name)
-        val companions = sidecars(source).zip(sidecars(target))
+        val companions = companions(source, target)
         if (!source.exists() || target.exists() || companions.any { it.second.exists() }) return false
+        val saved = recipes?.load(source)?.sourceFingerprint
         check(trash.isDirectory || trash.mkdirs())
         val metadata = marker(target)
+        var movedSource = false
+        val moved = mutableListOf<Pair<File, File>>()
         if (metadata.exists()) {
             // A timestamped marker without its target is left by a stop before the rename.
             metadata.delete()
@@ -72,46 +97,68 @@ object MediaTrash {
                 .put("original", source.canonicalPath)
                 .put("trashedAtUtc", System.currentTimeMillis())
                 .apply {
-                    if (uniqueName) put("storedName", name)
+                    if (disambiguate) put("storedName", name).put("sequenceFrame", uniqueName)
                 }.toString())
-            check(commit { source.renameTo(target) })
-            if (source.isFile || target.isFile) {
-                companions.forEach { (from, to) -> if (from.isFile) check(from.renameTo(to)) }
+            check(commit { source.renameTo(target).also { movedSource = it } } && movedSource)
+            for ((from, to) in companions) {
+                if (!from.isFile) continue
+                check(!to.exists() && from.renameTo(to))
+                moved += from to to
             }
+            if (saved != null) recipes.rename(source, target, saved)
             true
         } catch (failure: Exception) {
-            if (target.exists()) target.renameTo(source)
-            companions.forEach { (from, to) -> if (to.exists()) to.renameTo(from) }
-            metadata.delete()
+            moved.asReversed().forEach { (from, to) -> if (!from.exists()) to.renameTo(from) }
+            val restored = movedSource && !source.exists() && target.renameTo(source)
+            if (!movedSource || restored) metadata.delete()
+            if (restored && saved != null) runCatching { recipes.refresh(source, saved) }
             if (failure is CancellationException) throw failure
             false
         }
     }.getOrElse { if (it is CancellationException) throw it else false }
 
     @Synchronized
-    fun restore(source: File, fallback: File, roots: List<File>): Boolean = runCatching {
+    fun restore(source: File, fallback: File, roots: List<File>,
+                isProtected: (File) -> Boolean = { false },
+                recipes: MediaEditRecipeStore? = null): Boolean = runCatching {
         val metadata = marker(source)
         val entry = if (metadata.isFile && metadata.length() < 16 * 1024) JSONObject(metadata.readText()) else null
         val path = entry?.getString("original")
         val target = path?.let(::File) ?: File(fallback, source.name)
         val canonical = target.canonicalFile
         require(roots.any { root -> canonical.toPath().startsWith(root.canonicalFile.toPath()) && canonical != root.canonicalFile })
-        require((target.name == source.name || entry?.optString("storedName") == source.name) && !target.exists())
-        val companions = sidecars(source).zip(sidecars(target))
-        require(companions.none { it.first.isFile && it.second.exists() })
-        check(target.parentFile!!.isDirectory || target.parentFile!!.mkdirs())
-        check(source.renameTo(target))
-        val moved = mutableListOf<Pair<File, File>>()
-        for ((from, to) in companions) {
-            if (!from.isFile) continue
-            if (!from.renameTo(to)) {
+        require(target.name == source.name || entry?.optString("storedName") == source.name)
+        val companions = companions(source, target)
+        // A frame removed from a FITS recording also changes the directory's member list.
+        val recording = target.parentFile.takeIf {
+            entry != null && entry.optString("storedName") == source.name && entry.optBoolean("sequenceFrame", true)
+        }
+        val paths = listOfNotNull(source, target, recording) + companions.flatMap { listOf(it.first, it.second) }
+        MediaUsageRegistry.withExclusiveMedia(paths) {
+            // Recheck the destination inside the same lease as the rename, even if it was
+            // missing when the user opened the trash. Never replace an occupied path.
+            require(target.canonicalFile == canonical && !isProtected(target) && !target.exists())
+            require(companions.none { it.first.isFile && it.second.exists() })
+            val saved = recipes?.load(source)?.sourceFingerprint
+            check(target.parentFile!!.isDirectory || target.parentFile!!.mkdirs())
+            val moved = mutableListOf<Pair<File, File>>()
+            check(source.renameTo(target))
+            try {
+                for ((from, to) in companions) {
+                    if (!from.isFile) continue
+                    check(from.renameTo(to))
+                    moved += from to to
+                }
+                if (saved != null) recipes.rename(source, target, saved)
+            } catch (failure: Throwable) {
                 moved.asReversed().forEach { (old, restored) -> restored.renameTo(old) }
                 target.renameTo(source)
-                return false
+                if (saved != null) runCatching { recipes.refresh(source, saved) }
+                throw failure
             }
-            moved += from to to
+            metadata.delete()
+            true
         }
-        metadata.delete(); true
     }.getOrDefault(false)
 
     fun delete(source: File): Boolean = deleteIf(source) { true }
@@ -127,8 +174,13 @@ object MediaTrash {
         } == ExclusiveAccessResult.SUCCESS
 
     private fun deleteExclusive(source: File, commit: (() -> Boolean) -> Boolean): Boolean {
+        val owned = when {
+            !source.isFile -> emptyList()
+            MediaLineage.ownsSidecar(source) -> sidecars(source)
+            else -> sidecars(source).drop(1)
+        }
         if (!commit { source.deleteRecursively() }) return false
-        sidecars(source).forEach { it.delete() }
+        owned.forEach { it.delete() }
         marker(source).delete()
         return true
     }

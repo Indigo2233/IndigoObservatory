@@ -47,7 +47,15 @@ object CameraCfaLayout {
         return PixelFormat.valueOf("BAYER_$prefix${format.nativeBits}")
     }
 
-    data class Snapshot(val frame: FrameData, val traits: PixelTraits?)
+    data class Snapshot(val frame: FrameData, val traits: PixelTraits?) {
+        val verifiedSamples: Boolean get() = verifiedSamples(frame, traits)
+    }
+
+    /** A FITS container alone does not turn processed or unverified SDK output into raw samples. */
+    internal fun verifiedSamples(frame: FrameData, traits: PixelTraits?): Boolean =
+        !frame.previewOnly && !frame.pixelFormat.isRgb && traits != null && traits.bayerPatternAtOutput &&
+            traits.alignment == SampleAlignment.RIGHT &&
+            (traits.validBits == null || traits.validBits == frame.pixelFormat.nativeBits)
 
     /** A private still owns its bytes and exact frame-time traits. Canonicalize known layouts
      * once, preserving every sensor code; downstream JPEG/FITS need not reread live settings. */

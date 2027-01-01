@@ -42,6 +42,9 @@ import com.indigo.mobileobservatory.astro.FovInstrumentMode
 import com.indigo.mobileobservatory.astro.EquatorialCoordinates
 import com.indigo.mobileobservatory.camera.ConnectionState
 import com.indigo.mobileobservatory.remote.RemoteHostPhase
+import com.indigo.mobileobservatory.quality.LocalFocusField
+import com.indigo.mobileobservatory.quality.LocalStarWorkspace
+import com.indigo.mobileobservatory.quality.StarWorkspaceLayer
 import com.indigo.mobileobservatory.remote.RemoteCommand
 import com.indigo.mobileobservatory.pointing.PointingCameraSource
 import com.indigo.mobileobservatory.polar.RemotePolarSolveRequest
@@ -386,7 +389,14 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
     // the user as a short toast, so nothing covers the live view.
     StatusMessageToast(viewModel)
 
-    CompositionLocalProvider(LocalSettingsExitRegistry provides settingsExits, LocalObservatoryImmersion provides immersion,
+    val inspection = rememberAndroidStarInspector(
+        viewModel, "$workspace:$pageId",
+        onLibrary = { select(ObservatoryWorkspace.MEDIA) },
+        onPrepared = { openStack(StackMode.PLANETARY) }
+    )
+    CompositionLocalProvider(LocalStarWorkspace provides inspection,
+        LocalFocusField provides inspection?.let { viewModel.focusFieldHistory },
+        LocalSettingsExitRegistry provides settingsExits, LocalObservatoryImmersion provides immersion,
         LocalPushCaptureCovered provides (quickDevice != null || (irisEnabled && irisExpanded) ||
             (updateState.promptVisible && updateState.manifest != null))) {
     ObservatoryWorkspaceFrame(
@@ -499,6 +509,8 @@ fun CameraScreen(viewModel: CameraViewModel, redNightMode: Boolean = false,
                     }
                     }
                     }
+                    InspectionWithTaskControls(inspection, viewModel, navigation.current,
+                        navigation.workspace == ObservatoryWorkspace.CAPTURE, open)
                     if (irisEnabled && !immersion.pictureFullScreen && quickDevice == null) {
                         val locales = LocalConfiguration.current.locales.toLanguageTags()
                         val tools = remember(context, viewModel, irisPage, locales) {
@@ -900,7 +912,7 @@ private fun ObservatoryContent(
                 onPlateSolve = { routeActions.openPlateSolve() },
                 onPlateSolveFile = { file -> openPlateSolve(file.absolutePath, null) },
                 onFramesEdited = vm.stacking::refreshEditedSource,
-                isRecordingFile = { it.absoluteFile == vm.getActiveRecordingFile()?.absoluteFile },
+                isRecordingFile = vm::protectsMedia,
                 remoteClient = vm.remoteClient,
                 onRemotePlateSolve = { entry ->
                     openPlateSolve(entry.id, "remote-file:${entry.name}")
@@ -1251,6 +1263,24 @@ private fun NativePreparationRoute(
             actions = session.actions,
             onOpenHorizonProfile = onOpenHorizonProfile
         )
+    }
+}
+
+@Composable
+private fun InspectionWithTaskControls(
+    workspace: com.indigo.mobileobservatory.quality.StarWorkspace?,
+    vm: CameraViewModel, current: ObservatoryDestination?, capture: Boolean,
+    open: (ObservatoryDestination) -> Unit
+) {
+    if (workspace == null) return
+    val recording by vm.isRecording.collectAsStateWithPageLifecycle()
+    StarWorkspaceLayer(workspace, if (recording) vm::stopRecording else null) {
+        if (current == ObservatoryDestination.SEQUENCE || capture && current == null) {
+            ObservatorySequenceSummary(vm, null) { destination ->
+                workspace.dismiss()
+                if (current != destination) open(destination)
+            }
+        }
     }
 }
 

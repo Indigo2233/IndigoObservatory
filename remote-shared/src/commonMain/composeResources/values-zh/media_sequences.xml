@@ -1,0 +1,4 @@
+<resources>
+    <string name="media_sequence_frames">序列 · %1$d 张</string>
+    <string name="media_sequence_read_only">序列 · %1$d 张 · 只读</string>
+</resources>

@@ -232,7 +232,10 @@ data class RemoteGuideInfo(
     val reverseDec: Boolean = false
 )
 
+data class SequenceArchiveInfo(val run: String, val count: Int, val revision: Long)
+
 data class RemoteSequenceInfo(
+    val archive: SequenceArchiveInfo? = null,
     val treeEditor: Boolean = false,
     val runNodeId: String? = null,
     val nodeStatus: Map<String, String> = emptyMap(),
@@ -316,7 +319,8 @@ data class RemoteAutofocusInfo(
     val plannedPositions: Int = 0,
     val positionRestored: Boolean = false,
     val issue: String? = null,
-    val detail: String? = null
+    val detail: String? = null,
+    val fieldRevision: Long = 0L
 ) {
     val running: Boolean
         get() = phase.uppercase() in RUNNING_REMOTE_AUTOFOCUS_PHASES
@@ -628,7 +632,9 @@ data class RemoteFileEntry(
     val kind: String,
     val size: Long,
     val modifiedMs: Long,
-    val expiresAtMs: Long? = null
+    val expiresAtMs: Long? = null,
+    val archive: SequenceArchiveInfo? = null,
+    val contentRevision: String? = null
 )
 
 data class RemoteFilesState(
@@ -642,7 +648,8 @@ data class RemoteFilesState(
     val files: List<RemoteFileEntry> = emptyList(),
     val importBusy: Boolean = false,
     val importError: String? = null,
-    val error: String? = null
+    val error: String? = null,
+    val refreshGeneration: Long = 0L
 )
 
 data class RemoteFeedback(
@@ -659,7 +666,8 @@ data class RemoteMediaPreview(
     val loading: Boolean = false,
     val error: String? = null,
     val frameIndex: Int = 0,
-    val frameCount: Int = 1
+    val frameCount: Int = 1,
+    val contentRevision: String? = null
 )
 
 data class RemoteUiState(

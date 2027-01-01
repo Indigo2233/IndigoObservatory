@@ -1,5 +1,7 @@
 package com.indigo.mobileobservatory.remote.shared
 
+import com.indigo.mobileobservatory.ui.components.LocalSingleSurface
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.window.ComposeViewport
 import kotlinx.browser.document
@@ -11,7 +13,7 @@ fun main() {
         if (window.location.pathname == "/live") {
             RemoteLiveApp()
         } else {
-            RemoteWorkspaceApp()
+            CompositionLocalProvider(LocalSingleSurface provides true) { RemoteWorkspaceApp() }
         }
     }
 }

@@ -281,7 +281,7 @@ private fun PostStackHost(
                     excludeFile = viewModel.getActiveRecordingFile(),
                     onBack = onClosePlayer,
                     onFramesEdited = viewModel.stacking::refreshEditedSource,
-                    isRecordingFile = { it.absoluteFile == viewModel.getActiveRecordingFile()?.absoluteFile }
+                    isRecordingFile = viewModel::protectsMedia
                 )
             }
         }

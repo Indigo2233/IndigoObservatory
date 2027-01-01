@@ -7,6 +7,7 @@ import com.indigo.mobileobservatory.ui.model.ObservatoryMediaItem
  * Host-rendered preview frames cover images, FITS/FTS, SER, PSER and MP4.
  */
 const val MEDIA_FITS_SEQUENCE_SCOPE: String = "fits-sequence"
+const val MEDIA_SEQUENCE_GROUP_SCOPE: String = "sequence-group"
 
 const val MEDIA_LEGACY_PREVIEW_MAX_BYTES: Long = 32L * 1024L * 1024L
 const val MEDIA_FRAME_MIN_INTERVAL_MS: Long = 33L
@@ -67,8 +68,24 @@ fun mediaKindSupportsImageZoom(kind: String): Boolean =
 fun mediaItemIsDirectory(item: ObservatoryMediaItem): Boolean =
     item.scope.equals(MEDIA_FITS_SEQUENCE_SCOPE, ignoreCase = true)
 
-/** File-only actions stay hidden for sequence folders while browsing and batch archiving remain. */
-fun mediaItemIsFile(item: ObservatoryMediaItem): Boolean = !mediaItemIsDirectory(item)
+/** Completed deep-sky sessions are virtual histories, never writable FITS recordings. */
+fun mediaItemIsSequenceGroup(item: ObservatoryMediaItem): Boolean =
+    item.scope.equals(MEDIA_SEQUENCE_GROUP_SCOPE, ignoreCase = true) ||
+        item.kind.equals("SEQUENCE", ignoreCase = true)
+
+fun mediaItemIsFile(item: ObservatoryMediaItem): Boolean =
+    !mediaItemIsDirectory(item) && !mediaItemIsSequenceGroup(item)
+
+/** A FITS recording can be reviewed on its own. Mixed batches must contain only stills. */
+internal fun mediaReviewable(item: ObservatoryMediaItem, allowRecording: Boolean): Boolean =
+    !mediaItemIsSequenceGroup(item) && !item.scope.equals("trash", true) &&
+        (item.kind.equals("FIT", true) || item.kind.equals("FITS", true)) &&
+        (allowRecording || mediaItemIsFile(item))
+
+internal const val MEDIA_REVIEW_LIMIT = 256
+
+internal fun mediaReviewableBatch(items: List<ObservatoryMediaItem>): Boolean =
+    items.size in 1..MEDIA_REVIEW_LIMIT && items.all { mediaReviewable(it, allowRecording = false) }
 
 fun mediaItemSupportsPlateSolve(item: ObservatoryMediaItem): Boolean =
     mediaItemIsFile(item) && mediaKindSupportsPlateSolve(item.kind)

@@ -832,7 +832,12 @@ private fun mapMedia(snapshot: RemoteSnapshot?, state: RemoteUiState): Observato
         "trash" -> ObservatoryMediaCategory.TRASH
         else -> ObservatoryMediaCategory.RECENT
     }
-    val items = files.files.map { entry ->
+    val items = files.files.mapNotNull { entry ->
+        val group = entry.sequenceGroup()
+        if (entry.isVirtualSequence() && (group == null || !state.canControl ||
+            snapshot?.supports("sequence.history") != true || !snapshot.supports("files.browse") ||
+            category == ObservatoryMediaCategory.TRASH)
+        ) return@mapNotNull null
         ObservatoryMediaItem(
             id = entry.id,
             name = entry.name,
@@ -840,7 +845,10 @@ private fun mapMedia(snapshot: RemoteSnapshot?, state: RemoteUiState): Observato
             sizeBytes = entry.size,
             modifiedMs = entry.modifiedMs,
             expiresAtMs = entry.expiresAtMs,
-            scope = entry.scope
+            contentRevision = entry.contentRevision,
+            scope = entry.scope,
+            sequenceCount = group?.count ?: 0,
+            sequenceRevision = group?.revision ?: 0L
         )
     }
     val canControl = state.canControl
@@ -850,6 +858,8 @@ private fun mapMedia(snapshot: RemoteSnapshot?, state: RemoteUiState): Observato
         category = category,
         query = files.query,
         total = files.total,
+        thumbnailRefresh = files.refreshGeneration,
+        foreground = state.pointingForeground,
         items = if (category == ObservatoryMediaCategory.TRASH) emptyList() else items,
         trashItems = if (category == ObservatoryMediaCategory.TRASH) items else emptyList(),
         error = files.error,
@@ -861,7 +871,9 @@ private fun mapMedia(snapshot: RemoteSnapshot?, state: RemoteUiState): Observato
         canEdit = false,
         canPostStack = false,
         canPlateSolve = canControl && snapshot?.supports("plate.solve") == true,
-        canDownload = canControl && snapshot?.supports("files.browse") == true
+        canDownload = canControl && snapshot?.supports("files.browse") == true,
+        connectionId = state.connectedAtMs,
+        controlEpoch = snapshot?.control?.epoch ?: 0L
     )
 }
 

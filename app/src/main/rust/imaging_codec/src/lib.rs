@@ -8,6 +8,7 @@ mod bayer8;
 mod binning;
 mod daheng_frame;
 mod display;
+mod fits_integer;
 mod fits_preview;
 mod lp700;
 mod mp4_yuv;

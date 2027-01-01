@@ -385,6 +385,7 @@ internal fun rememberAndroidObservatorySession(
             sequenceDocument?.textField("Name").orEmpty().take(80)
         else -> sequenceDraft.title
     }
+    val sequenceCatalog = rememberSequenceTemplateCatalog(viewModel.sequenceRuntime)
     val sequence = ObservatorySequenceUi(
         phase = sequenceRun.phase.name.lowercase(),
         message = sequenceRun.message,
@@ -409,9 +410,9 @@ internal fun rememberAndroidObservatorySession(
         centerBefore = sequenceDraft.centerBefore,
         guideBefore = sequenceDraft.guideBefore,
         autofocusBefore = sequenceDraft.autofocusBefore,
-        templates = viewModel.sequenceRuntime.templateNames(),
-        setTemplates = viewModel.sequenceRuntime.setTemplateNames(),
-        savedTargets = viewModel.sequenceRuntime.savedTargetNames(),
+        templates = sequenceCatalog.templates,
+        setTemplates = sequenceCatalog.setTemplates,
+        savedTargets = sequenceCatalog.savedTargets,
         autofocusProgress = ObservatoryAutofocusProgressUi(
             phase = autofocusProgress.phase.name,
             samples = autofocusProgress.samples.map {

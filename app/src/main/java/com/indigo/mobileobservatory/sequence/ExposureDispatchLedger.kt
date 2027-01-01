@@ -37,7 +37,7 @@ internal class ExposureDispatchLedger(private val directory: File) {
 
         fun recover(directory: File, root: NinaNode, frames: List<SessionFrame>, manifestFrames: Int): RemainingExposures? {
             val file = File(directory, FILENAME)
-            if (!file.isFile || frames.size != manifestFrames || frames.any { it.instructionId == null }) return null
+            if (!file.isFile || frames.size != manifestFrames || frames.any { it.instructionId == null || !it.available }) return null
             // An unindexed or unreadable FITS, or a duplicate/missing entry, makes row attribution ambiguous.
             val fits = directory.listFiles { f -> f.isFile && f.extension.equals("fits", ignoreCase = true) } ?: return null
             if (fits.size != manifestFrames || fits.map { it.name }.toSet() != frames.map { it.name }.toSet()) return null

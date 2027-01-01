@@ -19,7 +19,10 @@ import com.indigo.mobileobservatory.accessories.power.PowerOutputKind
 import com.indigo.mobileobservatory.accessories.rotator.RotatorController
 import com.indigo.mobileobservatory.camera.toupcam.EAFInfo
 import com.indigo.mobileobservatory.camera.toupcam.FilterWheelInfo
+import java.util.UUID
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -37,9 +40,10 @@ import kotlin.math.roundToInt
  * In-process virtual focuser coupled to [VirtualObservatory] optical defocus and mechanical backlash.
  */
 class VirtualFocuserController(
-    private val observatory: VirtualObservatory
+    private val observatory: VirtualObservatory,
+    dispatcher: CoroutineDispatcher = Dispatchers.Default
 ) : FocuserController {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val _isConnected = MutableStateFlow(true)
     override val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
 
@@ -68,18 +72,25 @@ class VirtualFocuserController(
     private val _temperature = MutableStateFlow<Float?>(18.5f)
     override val temperature: StateFlow<Float?> = _temperature.asStateFlow()
 
+    private val connection = UUID.randomUUID()
+    override val connectionId get() = connection.takeIf { _isConnected.value }
     private var moveJob: Job? = null
+    private var pendingTarget = 0
+    private var pendingValid: (() -> Boolean)? = null
 
     internal fun syncFromObservatory() {
         _currentPosition.value = observatory.focuserPosition()
     }
 
     @Synchronized
-    override fun moveTo(position: Int) {
-        if (!_isConnected.value) return
+    override fun moveTo(position: Int, current: () -> Boolean) {
+        if (!_isConnected.value || !current()) return
         val info = _eafInfo.value ?: return
         val target = position.coerceIn(info.minPosition, info.maxPosition)
-        moveJob?.cancel()
+        val previous = moveJob
+        moveJob = null
+        pendingValid = null
+        previous?.cancel()
         val start = _currentPosition.value
         if (target == start) {
             _isMoving.value = false
@@ -90,59 +101,88 @@ class VirtualFocuserController(
         val durationMs = (totalSteps / 4.0).roundToInt().coerceIn(50, 450)
         val ticks = (durationMs / 25).coerceIn(2, 18)
         val tickMs = (durationMs / ticks).coerceAtLeast(15).toLong()
-        moveJob = scope.launch {
+        val next = scope.launch(start = CoroutineStart.LAZY) {
+            val owner = coroutineContext[Job]
             try {
                 for (tick in 1..ticks) {
                     if (!isActive) return@launch
                     delay(tickMs)
                     val pos = if (tick == ticks) target
-                    else start + ((target - start) * tick) / ticks
-                    observatory.moveFocuserStepTo(pos)
-                    _currentPosition.value = pos
+                    else start + ((target - start).toLong() * tick / ticks).toInt()
+                    synchronized(this@VirtualFocuserController) {
+                        if (moveJob !== owner || !isActive || !current()) return@launch
+                        observatory.moveFocuserStepTo(pos)
+                        _currentPosition.value = pos
+                    }
                 }
             } finally {
-                _isMoving.value = false
+                synchronized(this@VirtualFocuserController) {
+                    if (moveJob === owner) {
+                        moveJob = null
+                        pendingValid = null
+                        _isMoving.value = false
+                    }
+                }
             }
         }
-    }
-
-    override fun moveRelative(steps: Int) {
-        moveTo(_currentPosition.value + steps)
+        moveJob = next
+        pendingTarget = target
+        pendingValid = current
+        next.start()
     }
 
     @Synchronized
-    override fun halt() {
+    override fun moveRelative(steps: Int, current: () -> Boolean) {
+        val base = if (pendingValid?.invoke() == true) pendingTarget else _currentPosition.value
+        val target = (base.toLong() + steps).coerceIn(0L, Int.MAX_VALUE.toLong())
+        moveTo(target.toInt(), current)
+    }
+
+    @Synchronized
+    override fun halt(expectedConnection: UUID?) {
+        if (expectedConnection != null && connectionId != expectedConnection) return
         moveJob?.cancel()
         moveJob = null
+        pendingValid = null
         _isMoving.value = false
     }
 
     @Synchronized
-    override fun setZero() {
-        if (!_isConnected.value) return
+    override fun setZero(grant: (() -> Boolean)?) {
+        if (!_isConnected.value || grant?.invoke() == false) return
         halt()
         observatory.zeroFocuserEncoder()
         _currentPosition.value = 0
     }
 
-    override fun setDirection(direction: Int) {
+    @Synchronized
+    override fun setDirection(direction: Int, grant: (() -> Boolean)?) {
+        if (!_isConnected.value || grant?.invoke() == false) return
         _eafInfo.value = _eafInfo.value?.copy(direction = direction)
     }
 
-    override fun setFineStep(step: Int) {
+    @Synchronized
+    override fun setFineStep(step: Int, grant: (() -> Boolean)?) {
+        if (!_isConnected.value || grant?.invoke() == false) return
         _eafInfo.value = _eafInfo.value?.copy(fineStep = step.coerceAtLeast(1))
     }
 
-    override fun setCoarseStep(step: Int) {
+    @Synchronized
+    override fun setCoarseStep(step: Int, grant: (() -> Boolean)?) {
+        if (!_isConnected.value || grant?.invoke() == false) return
         _eafInfo.value = _eafInfo.value?.copy(coarseStep = step.coerceAtLeast(1))
     }
 
-    override fun setMaxStep(maxStep: Int) {
+    @Synchronized
+    override fun setMaxStep(maxStep: Int, grant: (() -> Boolean)?) {
+        if (!_isConnected.value || grant?.invoke() == false) return
         val clamped = maxStep.coerceAtLeast(100)
         _eafInfo.value = _eafInfo.value?.copy(maxPosition = clamped, maxStep = clamped)
     }
 
-    override fun setBacklash(steps: Int, direction: Int) {
+    @Synchronized
+    override fun setBacklash(steps: Int, direction: Int, grant: (() -> Boolean)?) {
+        if (!_isConnected.value || grant?.invoke() == false) return
         val clamped = steps.coerceAtLeast(0)
         observatory.focuserBacklashSteps = clamped
         observatory.focuserBacklashDirection = direction

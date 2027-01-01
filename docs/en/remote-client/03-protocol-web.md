@@ -37,6 +37,15 @@ Changing slew rate requires active control, `mount.rate` in Host state and manua
 
 Client-local state stays outside the remote protocol. The current session retains new or edited simple sequence drafts in the order Host baseline, original draft, user draft. When offline, show only a notice that the draft is retained. Changes to the Host revision or baseline draft invalidate the old draft. Phone orientation drives only client-side map following. It creates no pointing source and has no effect on Host optical path verification. The site and time form uses an inline `MountSiteTimePanel`. Reading, applying, canceling, system Back and Escape all stay within the shared composition. On the web, `StarMapPreferenceStore` writes only allowlisted star map preferences to `localStorage`, falls back gracefully on storage errors and keeps these preferences separate from the Host's observing site and task state.
 
+## Frame inspection and review
+
+Only the active controller can use these endpoints. Include the control credential and current `epoch` on every request. The host checks the grant before reading and again before returning data. Discard identifiers after a control change. Viewers, public streams and older hosts without the relevant capability do not expose these tools. The host computes all results.
+
+- `GET /api/v1/inspection?action=…&epoch=…` takes opaque IDs, never file paths. With `sequence.history`, use `history` to page backwards by `run` and a one-based `end`, `preview` to fetch a JPEG by `run` and `frame`, or `cover` for a completed group.
+- With `inspection.stars`, use `pin` and pass its `key` to `layout`, `measure`, or the PNG actions `overview`, `atlas` and `window`. Cancel a measurement with `cancelMeasurement` and call `release` on exit. With `inspection.cancelOpen`, use `cancelOpen` for a pending open. Match cancellation by `request` even if it arrives first. With `inspection.focus`, use `focusList` and `focusReport` to read field scans.
+- With `inspection.review`, send same-origin JSON to `POST /api/v1/inspection/review` with `action` and `epoch` (96 KiB maximum). Use `open` for a completed group or selection, then pass the group `key` for `page`, `mark`, `begin`, sequential `next`, `stop` and `close`. Fetch thumbnails with GET action `reviewThumb` by `group` and `id`. Use `submit` for kept frames. Replacing a draft requires explicit confirmation and the exact `proposal` returned by the conflict. Use `cancelReplacement` to discard it. This never starts stacking.
+- Expect 400 for invalid input, 401/403 for missing session or role, 404 for missing, released or cancelled work, and 503 for temporary read failures. On 409 check `code` for `busy`, `source_changed` or `control_lost`. Limit retries to idempotent reads that returned busy. Discard results for stale sources.
+
 ## Shared navigation and session integration
 
 - **Local Android** — `ObservatoryShell` and `CameraScreen` organize local pages and the local Host. `AndroidObservatorySession`, `AndroidCapturePageAdapter`, `AndroidSequenceWorkspace` and related adapters map `CameraViewModel` and device modules to shared state and actions.

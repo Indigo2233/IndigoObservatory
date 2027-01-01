@@ -28,6 +28,7 @@ import com.indigo.mobileobservatory.util.FileLogger
 import com.indigo.mobileobservatory.media.MediaNavigationContract
 import com.indigo.mobileobservatory.media.MediaNavigationRequest
 import com.indigo.mobileobservatory.remote.RemoteHostPhase
+import com.indigo.mobileobservatory.quality.ProvideStarCsvDestination
 import com.indigo.mobileobservatory.remote.shared.RemoteWorkspaceController
 import com.indigo.mobileobservatory.remote.shared.SharedRemoteWorkspace
 import com.indigo.mobileobservatory.remote.shared.ProvideAndroidRemoteMediaPicker
@@ -80,7 +81,7 @@ class MainActivity : ComponentActivity() {
             val prefs = remember { getSharedPreferences("mobile_observatory", MODE_PRIVATE) }
             var redNightMode by remember { mutableStateOf(prefs.getBoolean("red_night_mode", false)) }
             MobileObservatoryTheme(redNightMode = redNightMode) {
-                Surface(modifier = Modifier.fillMaxSize()) {
+                ProvideStarCsvDestination { Surface(modifier = Modifier.fillMaxSize()) {
                     val viewModel: CameraViewModel = viewModel()
                     LaunchedEffect(viewModel) {
                         viewModel.cameraManager.uvcPermission.bind(this@MainActivity)
@@ -153,7 +154,7 @@ class MainActivity : ComponentActivity() {
                             }
                         )
                     }
-                }
+                } }
             }
         }
     }

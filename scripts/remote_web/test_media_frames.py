@@ -30,7 +30,8 @@ PREVIEW_PATH = re.compile(r"^/api/v1/files/([^/]+)/preview$")
 ITEMS = [
     {"id": "ser-01", "name": "M42_lightning.ser", "kind": "SER", "scope": "recordings", "size": 4096},
     {"id": "mp4-01", "name": "Jupiter.mp4", "kind": "MP4", "scope": "recordings", "size": 4096},
-    {"id": "fit-01", "name": "NGC7000.fits", "kind": "FITS", "scope": "captures", "size": 8192},
+    {"id": "fit-01", "name": "NGC7000.fits", "kind": "FITS", "scope": "captures", "size": 8192,
+     "contentRevision": "r2-" + "A" * 43},
     {"id": "jpg-01", "name": "Andromeda.jpg", "kind": "JPG", "scope": "captures", "size": 2048},
 ]
 FRAME_COUNTS = {"ser-01": 100, "mp4-01": 20, "fit-01": 1, "jpg-01": 1}
@@ -79,6 +80,9 @@ class FramesHost(MockRemoteHost):
                 if not host.state.observe_control(grant, self.headers.get(CONTROL_HEADER))["isController"]:
                     return self._send_json(409, {"ok": False, "message": "claim control first"})
                 query = urllib.parse.parse_qs(parsed.query)
+                expected = next((item.get("contentRevision") for item in ITEMS if item["id"] == file_id), None)
+                if query.get("revision") != ([expected] if expected else None):
+                    return self._send_json(404, {"ok": False, "message": "wrong file revision"})
                 raw = (query.get("frame") or [None])[0]
                 try:
                     frame = int(raw) if raw is not None else -1

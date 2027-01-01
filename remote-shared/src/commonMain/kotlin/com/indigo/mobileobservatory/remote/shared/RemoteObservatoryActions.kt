@@ -40,13 +40,15 @@ import com.indigo.mobileobservatory.ui.model.ObservatoryTargetUi
 import com.indigo.mobileobservatory.ui.model.sequenceAllowsEditing
 import androidx.compose.ui.graphics.ImageBitmap
 import com.indigo.mobileobservatory.ui.screens.mediaItemIsFile
+import com.indigo.mobileobservatory.ui.screens.mediaItemIsSequenceGroup
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
 fun remoteObservatoryActions(
     controller: RemoteWorkspaceController,
-    navigation: ObservatoryNavigationActions
+    navigation: ObservatoryNavigationActions,
+    recordField: () -> Boolean = { false }
 ): ObservatoryActions {
     fun sequenceBusyBlocks(
         state: RemoteUiState,
@@ -1175,7 +1177,8 @@ fun remoteObservatoryActions(
                     exposureSeconds = exposureSeconds,
                     stepSize = stepSize,
                     offsetSteps = offsetSteps,
-                    framesPerPosition = framesPerPosition
+                    framesPerPosition = framesPerPosition,
+                    recordField = recordField()
                 )
             )
         }
@@ -1292,45 +1295,71 @@ fun remoteObservatoryActions(
             controller.loadFiles("trash", "")
         }
         override fun openItem(item: ObservatoryMediaItem) {
-            navigation.openMediaItem(item)
+            if (!mediaItemIsSequenceGroup(item)) navigation.openMediaItem(item)
+        }
+        private fun group(item: ObservatoryMediaItem): SequenceArchiveInfo? =
+            controller.findEntry(item.id)?.sequenceGroup()?.takeIf {
+                mediaItemIsSequenceGroup(item) && it.revision == item.sequenceRevision && it.count == item.sequenceCount
+            }
+
+        override fun sequenceHistory(item: ObservatoryMediaItem): RemoteSequenceHistory? {
+            val archive = group(item) ?: return null
+            val reader = controller.inspectionReader("sequence.history") ?: return null
+            return RemoteSequenceHistory(archive, reader)
         }
         override fun preview(item: ObservatoryMediaItem) {
+            if (mediaItemIsSequenceGroup(item)) return
             controller.findEntry(item.id)?.let { controller.openMediaPreview(it) }
         }
         override fun previewFrame(item: ObservatoryMediaItem, index: Int) {
+            if (mediaItemIsSequenceGroup(item)) return
             controller.findEntry(item.id)?.let { controller.openMediaPreview(it, index) }
         }
         override suspend fun loadThumbnail(item: ObservatoryMediaItem, sizePx: Int): ImageBitmap? {
+            if (mediaItemIsSequenceGroup(item)) {
+                val archive = group(item) ?: return null
+                val reader = controller.inspectionReader("sequence.history") ?: return null
+                return try {
+                    reader.image(mapOf("action" to "cover", "run" to archive.run))
+                        ?.takeIf { group(item) == archive }
+                } catch (cancel: kotlinx.coroutines.CancellationException) {
+                    throw cancel
+                } catch (_: Exception) { null }
+            }
             if (!mediaItemIsFile(item)) return null
+            if (controller.findEntry(item.id)?.contentRevision != item.contentRevision) return null
             return controller.loadFileThumbnail(item.id, sizePx)
         }
         override fun rename(item: ObservatoryMediaItem, stem: String) {
-            controller.renameFile(item.id, stem)
+            if (mediaItemIsFile(item)) controller.renameFile(item.id, stem)
         }
         override fun moveToTrash(item: ObservatoryMediaItem) {
+            if (mediaItemIsSequenceGroup(item)) return
             if (!trashAvailable()) return
             controller.deleteFile(item.id)
         }
         override fun restoreFromTrash(item: ObservatoryMediaItem) {
+            if (mediaItemIsSequenceGroup(item)) return
             if (!trashAvailable()) return
             controller.restoreTrashFile(item.id)
         }
         override fun deleteFromTrash(item: ObservatoryMediaItem) {
+            if (mediaItemIsSequenceGroup(item)) return
             if (!trashAvailable()) return
             controller.deleteTrashFile(item.id)
         }
         override fun download(item: ObservatoryMediaItem) {
-            controller.findEntry(item.id)?.let(controller::downloadFile)
+            if (mediaItemIsFile(item)) controller.findEntry(item.id)?.let(controller::downloadFile)
         }
         override fun edit(item: ObservatoryMediaItem) {
-            if (controller.state.value.canControl) navigation.openMediaEditor(item)
+            if (controller.state.value.canControl && mediaItemIsFile(item)) navigation.openMediaEditor(item)
         }
         override fun postStack(item: ObservatoryMediaItem) {
-            if (controller.state.value.canControl && item.kind.uppercase() in setOf("SER", "PSER"))
+            if (controller.state.value.canControl && !mediaItemIsSequenceGroup(item) && item.kind.uppercase() in setOf("SER", "PSER"))
                 navigation.openPostStackFile(item)
         }
         override fun plateSolve(item: ObservatoryMediaItem) {
-            navigation.openPlateSolveFile(item.id, item.name)
+            if (mediaItemIsFile(item)) navigation.openPlateSolveFile(item.id, item.name)
         }
         override fun openCamera() = navigation.openCapture()
         override fun goBack() = navigation.closePage()

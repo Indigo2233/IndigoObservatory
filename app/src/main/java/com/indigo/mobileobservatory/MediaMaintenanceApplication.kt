@@ -7,6 +7,7 @@ import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
+import com.indigo.mobileobservatory.media.MediaImageMemory
 import com.indigo.mobileobservatory.media.MediaTrashCleanupWorker
 import com.indigo.mobileobservatory.remote.shared.AndroidRemotePlatformRuntime
 import java.util.concurrent.TimeUnit
@@ -14,6 +15,8 @@ import java.util.concurrent.TimeUnit
 class MediaMaintenanceApplication : Application() {
     override fun onCreate() {
         super.onCreate()
+        // Host, capture and sequence measurements can run before any media page is opened.
+        MediaImageMemory.configure(this)
         AndroidRemotePlatformRuntime.initialize(this)
         runCatching {
             val manager = WorkManager.getInstance(this)

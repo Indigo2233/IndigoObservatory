@@ -33,6 +33,15 @@
 
 客户端本地状态不进入远程协议：简单序列的新增或编辑草稿保存在当前会话，保持 Host 基线、原草稿与用户草稿的顺序，连接离线时只显示保留提示，Host 修订或基线草稿变化会使旧草稿失效；手机姿态只用于客户端浏览跟随，不生成指向源，也不影响 Host 光路验证；地点与时间表单使用内联 `MountSiteTimePanel`，读取、应用、取消、系统返回和 Escape 都保留在共享组合中。Web 星图偏好由 `StarMapPreferenceStore` 以白名单键值写入 `localStorage`，存储异常时降级，和 Host 观测地点及任务状态分离。
 
+## 原片检查与筛片
+
+仅当前控制端可用。每次请求均须携带控制凭据和当前 `epoch`，读取前和返回前均检查授权。切换控制权后丢弃旧标识。观看端、公开直播和不具备相应能力的旧主机不提供这些入口。浏览器只显示主机计算的结果。
+
+- `GET /api/v1/inspection?action=…&epoch=…` 使用不透明标识，不传文件路径。声明 `sequence.history` 后，`history` 按 `run` 和一基的 `end` 向前分页，`preview` 按 `run`、`frame` 取 JPEG，`cover` 取已完成组的封面。
+- `inspection.stars` 支持 `pin` 锁定一张，持返回的 `key` 取 `layout`、`measure` 或 PNG 图像 `overview`、`atlas`、`window`。通过 `cancelMeasurement` 取消指定请求，离开时 `release`。具备 `inspection.cancelOpen` 时可用 `cancelOpen` 取消尚未完成的打开请求。取消请求可先于读取抵达，使用相同的 `request` 配对。具备 `inspection.focus` 时用 `focusList` 和 `focusReport` 查焦面记录。
+- `inspection.review` 支持同源 `POST /api/v1/inspection/review`，JSON 请求体最大 96 KiB，包含 `action` 与 `epoch`。用 `open` 按已完成组或选片列表建组，凭组 `key` 执行 `page`、`mark`、`begin`、按顺序 `next`、`stop`、`close`。缩略图用 GET 的 `reviewThumb`，参数为 `group` 和 `id`。用 `submit` 提交保留项，替换已有叠加草稿时须回传本次冲突返回的 `proposal` 并二次确认，可用 `cancelReplacement` 撤销。不会启动叠加。
+- 400 表示请求无效，401/403 表示没有对应会话或角色，404 表示对象不存在、已释放或请求已取消。409 按 `code` 区分 `busy`、`source_changed`、`control_lost`，仅忙碌的幂等读取可限次重试。503 表示暂时无法读取。客户端不得在错误后沿用旧原片的结果。
+
 ## 导星相机定位与居中
 
 协议 v2 通过 `pointing.auxiliary` 协商。主机和用户当前可用的相机是两项独立条件。缺少能力时保留原主镜解析和 `mount.precisionGoto.start`，不得用旧命令兜底发送辅助请求。状态只给活动控制席。主机拒绝陌生字段、自带光学证据、无效轴或目标条件。授权校验、幂等与原有设备占用规则照常生效。

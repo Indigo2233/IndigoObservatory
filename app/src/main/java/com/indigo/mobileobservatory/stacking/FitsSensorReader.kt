@@ -2,6 +2,8 @@ package com.indigo.mobileobservatory.stacking
 
 import com.indigo.mobileobservatory.camera.PixelFormat
 import com.indigo.mobileobservatory.util.FitsHeader
+import com.indigo.mobileobservatory.util.FitsSubframeMetadata
+import com.indigo.mobileobservatory.util.subframe
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 
@@ -67,16 +69,19 @@ internal class FitsSensorReader(val layout: Layout, private val checkCancelled: 
     data class Layout(
         val width: Int, val height: Int, val planes: Int, val bitpix: Int, val validBits: Int,
         val scale: Double, val zero: Double, val format: PixelFormat, val xPhase: Int, val yPhase: Int,
-        val normalizedFloat: Boolean, val floatAdu: Boolean
+        val normalizedFloat: Boolean, val floatAdu: Boolean, val subframe: FitsSubframeMetadata
     ) {
         constructor(header: FitsHeader) : this(
             header.intValue("NAXIS1") ?: 0, header.intValue("NAXIS2") ?: 0,
             if (header["NAXIS"] == "3") header.intValue("NAXIS3") ?: 0 else 1,
-            header.intValue("BITPIX") ?: 0, header.intValue("VALIDBIT") ?: header.intValue("BITDEPTH") ?: 0,
+            header.intValue("BITPIX") ?: 0,
+            // BITDEPTH is an ADU scale for floating-point inputs only. Integer samples
+            // can be left-shifted, so never infer a narrower white point from it.
+            header.intValue("VALIDBIT") ?: (if (header["BITPIX"] == "-32") header.intValue("BITDEPTH") else null) ?: 0,
             header.doubleValue("BSCALE") ?: 1.0, header.doubleValue("BZERO") ?: 0.0,
             format(header), (header.intValue("XBAYROFF") ?: 0) and 1, (header.intValue("YBAYROFF") ?: 0) and 1,
             header["BUNIT"]?.equals("normalized linear", true) == true,
-            header["BUNIT"]?.trim()?.uppercase() in setOf("ADU", "COUNT", "COUNTS")
+            header["BUNIT"]?.trim()?.uppercase() in setOf("ADU", "COUNT", "COUNTS"), header.subframe
         ) {
             require(header["SIMPLE"] == "T" && (header.intValue("NAXIS") ?: 0) in 2..3) { "stack_fits_invalid" }
             require(header["EDITED"] != "T") { "stack_fits_display_only" }
@@ -113,7 +118,7 @@ internal class FitsSensorReader(val layout: Layout, private val checkCancelled: 
                 return if (eightBit) PixelFormat.RGB24 else PixelFormat.RGB48
             }
             val prefix = when (pattern) {
-                null, "" -> "MONO"
+                null, "", "MONO" -> "MONO"
                 "RGGB" -> "BAYER_RG"
                 "GRBG" -> "BAYER_GR"
                 "GBRG" -> "BAYER_GB"

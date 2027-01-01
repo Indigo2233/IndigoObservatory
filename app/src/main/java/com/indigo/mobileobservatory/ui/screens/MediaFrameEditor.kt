@@ -3,33 +3,23 @@ import com.indigo.mobileobservatory.ui.components.ObservatoryPrimaryButton
 import com.indigo.mobileobservatory.ui.components.ObservatorySecondaryButton
 
 import android.graphics.Bitmap
-import android.widget.Toast
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
-import androidx.compose.material.icons.filled.ChevronLeft
-import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.indigo.mobileobservatory.R
 import com.indigo.mobileobservatory.media.MediaTrash
+import com.indigo.mobileobservatory.media.mediaRevision
 import com.indigo.mobileobservatory.recording.RecordingFrameSelection
 import com.indigo.mobileobservatory.recording.SERReader
 import com.indigo.mobileobservatory.recording.SerFrameEditor
@@ -42,7 +32,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-private data class FitsMember(val file: File, val bytes: Long = file.length(), val modified: Long = file.lastModified())
+private data class FitsMember(val file: File, val revision: String = checkNotNull(file.mediaRevision()) { "source_changed" }) {
+    fun current() = file.mediaRevision() == revision
+}
 
 @Composable
 internal fun MediaFrameEditor(
@@ -55,12 +47,11 @@ internal fun MediaFrameEditor(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val sourceBusy by rememberUpdatedState(isRecording)
-    val directory = remember(file) { file.isDirectory }
     val snapshot by produceState<Result<Pair<SerFrameEditor.Layout?, List<FitsMember>>>?>(null, file) {
         value = withContext(Dispatchers.IO) {
             runCatching {
                 check(!sourceBusy(file)) { "recording_active" }
-                if (directory) {
+                if (file.isDirectory) {
                     checkNotNull(trash) { "storage_unavailable" }
                     val frames = fitsSequenceMembers(file).map { FitsMember(it) }
                     check(frames.isNotEmpty()) { "stack_fits_empty" }
@@ -82,6 +73,7 @@ internal fun MediaFrameEditor(
     }
 
     val (recording, members) = info
+    val directory = recording == null
     val total = recording?.frames ?: members.size.toLong()
     val identity = "${file.absolutePath}|${info.hashCode()}"
     var pending by remember(identity) { mutableStateOf<RecordingFrameSelection?>(null) }
@@ -93,7 +85,16 @@ internal fun MediaFrameEditor(
         FrameReview(total, filenames, working, progress, operationError,
             load = { index -> withContext(Dispatchers.IO) {
                 check(!sourceBusy(file)) { "recording_active" }
-                if (directory) previewFitsFrame(members[index.toInt()].file) { ensureActive() }
+                if (directory) {
+                    val member = members[index.toInt()]
+                    check(member.current()) { "source_changed" }
+                    previewFitsFrame(member.file) { ensureActive() }.also {
+                        if (!member.current()) {
+                            it.recycle()
+                            error("source_changed")
+                        }
+                    }
+                }
                 else SERReader(file).use { reader ->
                     check(reader.open()) { reader.lastError ?: "frame_edit_invalid_ser" }
                     reader.readPreviewBitmap(index.toInt(), maxPixels = 262_144) { ensureActive() }
@@ -129,8 +130,11 @@ internal fun MediaFrameEditor(
                                     for (range in selection.excluded) for (index in range) {
                                         ensureActive()
                                         val member = members[index.toInt()]
-                                        if (sourceBusy(file) || FitsMember(member.file) != member ||
-                                            !MediaTrash.moveSequenceFrame(member.file, target)) failedFrames++
+                                        val moved = MediaTrash.moveSequenceFrame(member.file, target) {
+                                            ensureActive()
+                                            !sourceBusy(file) && member.current()
+                                        }
+                                        if (!moved) failedFrames++
                                         completed++
                                         progress = (100.0 * completed / (selection.total - selection.count)).toInt()
                                     }
@@ -196,8 +200,10 @@ private fun FrameReview(
                     LinearProgressIndicator(progress = progress / 100f, modifier = Modifier.fillMaxWidth())
                     Text(stringResource(R.string.frame_edit_writing))
                 } else {
-                FramePreview(frame, Modifier.fillMaxWidth().heightIn(min = 140.dp, max = 280.dp), load)
-                FrameNavigation(frame, total, { frame = it }, filenames.getOrNull(frame.toInt()))
+                RecordingFramePreview(frame, Modifier.fillMaxWidth().heightIn(min = 140.dp, max = 280.dp)) {
+                    decodedRecordingFrame { load(it) }
+                }
+                RecordingFrameNavigation(frame, total, { frame = it }, filenames.getOrNull(frame.toInt()))
                 val excluded = selection.isExcluded(frame)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically) {
@@ -246,8 +252,8 @@ private fun FrameRangeDialog(frame: Long, total: Long, onDismiss: () -> Unit,
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(stringResource(R.string.stack_frame_range_hint, total))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FrameNumberField(start, { start = it }, R.string.stack_frame_start, Modifier.weight(1f))
-                    FrameNumberField(end, { end = it }, R.string.stack_frame_end, Modifier.weight(1f))
+                    RecordingFrameNumberField(start, { start = it }, stringResource(R.string.stack_frame_start), Modifier.weight(1f))
+                    RecordingFrameNumberField(end, { end = it }, stringResource(R.string.stack_frame_end), Modifier.weight(1f))
                 }
             }
         },
@@ -262,105 +268,4 @@ private fun FrameRangeDialog(frame: Long, total: Long, onDismiss: () -> Unit,
             }
         }
     )
-}
-
-@Composable
-internal fun FitsSequencePreviewScreen(directory: File, revision: Int, onBack: () -> Unit,
-    onStack: (() -> Unit)?, onEdit: (() -> Unit)?) {
-    val context = LocalContext.current
-    val shareFiles = rememberMediaShareLauncher(leaseDirectory = directory) {
-        Toast.makeText(context, R.string.media_share_failed, Toast.LENGTH_LONG).show()
-    }
-    val members by produceState<List<File>?>(null, directory, revision) {
-        value = withContext(Dispatchers.IO) { fitsSequenceMembers(directory) }
-    }
-    var index by rememberSaveable(directory.absolutePath) { mutableLongStateOf(0) }
-    Column(Modifier.fillMaxSize().padding(8.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, stringResource(R.string.back)) }
-            Text(directory.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.titleMedium)
-            if (onStack != null) TextButton(onClick = onStack, enabled = members?.isNotEmpty() == true) {
-                Text(stringResource(R.string.stack_offline_title))
-            }
-            MediaActionsMenu(stringResource(R.string.media_more_actions), enabled = members?.isNotEmpty() == true) { close ->
-                DropdownMenuItem(text = { Text(stringResource(R.string.media_share_first_frame)) },
-                    onClick = {
-                        close()
-                        members?.firstOrNull()?.let { shareFiles(listOf(it)) }
-                    })
-                if (onEdit != null) {
-                    DropdownMenuItem(text = { Text(stringResource(R.string.stack_review_frames)) },
-                        onClick = { close(); onEdit() })
-                }
-            }
-        }
-        val files = members
-        if (files.isNullOrEmpty()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                if (files == null) CircularProgressIndicator()
-                else Text(stringResource(R.string.stack_fits_empty))
-            }
-        } else {
-            val position = index.coerceIn(0, files.lastIndex.toLong())
-            key(revision, files[position.toInt()]) {
-                FramePreview(position, Modifier.fillMaxWidth().weight(1f)) { frame ->
-                    withContext(Dispatchers.IO) { previewFitsFrame(files[frame.toInt()]) { ensureActive() } }
-                }
-            }
-            FrameNavigation(position, files.size.toLong(), { index = it }, files[position.toInt()].name)
-        }
-    }
-}
-
-@Composable
-private fun FrameNavigation(index: Long, total: Long, onMove: (Long) -> Unit, filename: String?) {
-    var number by rememberSaveable(index) { mutableStateOf((index + 1).toString()) }
-    val destination = number.toLongOrNull()?.takeIf { it in 1..total }
-    Column {
-        Text(stringResource(R.string.frame_counter, index + 1, total), style = MaterialTheme.typography.labelLarge)
-        if (filename != null) Text(filename, style = MaterialTheme.typography.bodySmall,
-            maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            IconButton(onClick = { onMove(index - 1) }, enabled = index > 0) {
-                Icon(Icons.Default.ChevronLeft, stringResource(R.string.stack_previous_frame))
-            }
-            IconButton(onClick = { onMove(index + 1) }, enabled = index + 1 < total) {
-                Icon(Icons.Default.ChevronRight, stringResource(R.string.stack_next_frame))
-            }
-            FrameNumberField(number, { number = it }, R.string.stack_frame_number, Modifier.weight(1f))
-            TextButton(onClick = { destination?.let { onMove(it - 1) } }, enabled = destination != null) {
-                Text(stringResource(R.string.go))
-            }
-        }
-    }
-}
-
-@Composable
-private fun FrameNumberField(value: String, onChange: (String) -> Unit, label: Int, modifier: Modifier) {
-    OutlinedTextField(value, { onChange(it.filter(Char::isDigit).take(18)) }, modifier,
-        label = { Text(stringResource(label)) }, singleLine = true,
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
-}
-
-@Composable
-private fun FramePreview(index: Long, modifier: Modifier, load: suspend (Long) -> Bitmap) {
-    val currentLoad by rememberUpdatedState(load)
-    val preview by produceState<Result<Bitmap>?>(null, index) {
-        value = null
-        value = try { Result.success(currentLoad(index)) }
-        catch (cancelled: CancellationException) { throw cancelled }
-        catch (_: OutOfMemoryError) { Result.failure(IllegalStateException("memory_budget")) }
-        catch (failure: Exception) { Result.failure(failure) }
-    }
-    Box(modifier, contentAlignment = Alignment.Center) {
-        val result = preview
-        val bitmap = result?.getOrNull()
-        when {
-            bitmap != null -> Image(bitmap.asImageBitmap(), stringResource(R.string.frame_desc, index + 1),
-                Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
-            result == null -> CircularProgressIndicator()
-            else -> Text(stringResource(R.string.stack_frame_preview_failed))
-        }
-    }
 }

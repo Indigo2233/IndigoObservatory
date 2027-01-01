@@ -24,6 +24,33 @@ class GsAafHidProtocolTest {
     }
 
     @Test
+    fun stopDuringStatusReadOrAnySetupRegisterNeverStartsTheMotor() {
+        for (afterWrites in 0..3) {
+            val device = Device()
+            assertTrue(device.protocol.moveTo(100) { device.writes.size < afterWrites } < 0)
+            assertEquals(afterWrites, device.writes.size)
+            assertFalse(device.writes.contains(0x02 to 1))
+            assertEquals(0, device.protocol.command(ToupcamJni.AAF_HALT, 0, null))
+            assertEquals(0x02 to 0, device.writes.last())
+        }
+    }
+
+    @Test
+    fun lostGrantDuringIdleReadCannotWriteASetting() {
+        for ((action, value) in listOf(
+            ToupcamJni.AAF_SETZERO to 0, ToupcamJni.AAF_SETDIRECTION to 1,
+            ToupcamJni.AAF_SETFINE to 5, ToupcamJni.AAF_SETCOARSE to 50,
+            ToupcamJni.AAF_SETMAXSTEP to 40_000
+        )) {
+            val device = Device()
+            val result = device.protocol.command(action, value, null) { device.reports.isEmpty() }
+            assertTrue(result < 0)
+            assertTrue(device.reports.isNotEmpty())
+            assertTrue(device.writes.isEmpty())
+        }
+    }
+
+    @Test
     fun rejectsUnconfirmedPositionAndNeverStartsAfterFailedSetup() {
         val device = Device()
         device.invalidPosition = true

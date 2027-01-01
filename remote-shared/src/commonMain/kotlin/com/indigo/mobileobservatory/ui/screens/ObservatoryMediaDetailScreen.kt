@@ -1108,6 +1108,7 @@ private fun MediaDetailActionItems(
             Text(stringResource(Res.string.observatory_media_plate_solve), color = onImage)
         }
     }
+    MediaDetailInspectionAction(ui, actions)
     if (ui.metadata.fitsHeader != null && !ui.edit.active) {
         TextButton(
             onClick = onShowFitsHeader,
@@ -1162,6 +1163,33 @@ private fun MediaDetailActionItems(
     if (ui.metadata.details.isNotBlank() && !ui.edit.active) {
         TextButton(onClick = onShowMetadata, enabled = !ui.edit.exporting) {
             Text(stringResource(Res.string.media_detail_info), color = onImage)
+        }
+    }
+}
+
+@Composable
+private fun MediaDetailInspectionAction(ui: ObservatoryMediaDetailUi, actions: ObservatoryMediaDetailActions) {
+    val inspector = com.indigo.mobileobservatory.quality.LocalStarWorkspace.current
+    // The Android remote editor holds a private copy. Never supply its path to a host.
+    val hostOriginal = com.indigo.mobileobservatory.quality.LocalInspectionOriginal.current
+    val original = ui.inspectionOriginal
+    if (inspector != null && ui.readAllowed && ui.canControl && mediaKindSupportsImageZoom(ui.item.kind) &&
+        (!ui.detachedEditor || hostOriginal != null)) {
+        TextButton(
+            onClick = {
+                if (ui.playing) actions.onTogglePlay()
+                when {
+                    hostOriginal != null -> inspector.open(hostOriginal, ui.frameIndex)
+                    original != null -> inspector.open(original)
+                    else -> inspector.open(ui.item, ui.frameIndex)
+                }
+            },
+            enabled = !ui.edit.exporting && !ui.edit.preparing && !ui.deleting && !ui.waitingForMediaLease,
+            modifier = Modifier.testTag("media-inspect-stars")
+        ) {
+            Text(stringResource(if (ui.edit.active && ui.edit.notice != ObservatoryMediaEditNotice.RECIPE_MISSING_SOURCE)
+                Res.string.star_inspect_original else Res.string.star_inspect),
+                color = ObservatoryTheme.colors.onImage)
         }
     }
 }
@@ -1278,6 +1306,7 @@ private fun MediaDetailLandscapePanel(
                 )
             }
             if (editingInline) {
+                MediaDetailInspectionAction(ui, actions)
                 MediaDetailEditPanel(
                     edit = ui.edit,
                     actions = actions,

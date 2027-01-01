@@ -1,6 +1,5 @@
 package com.indigo.mobileobservatory.ui.screens
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -38,19 +37,20 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.indigo.mobileobservatory.remote.shared.resources.*
@@ -271,7 +271,8 @@ data class SequenceWorkspaceUi(
     val advancedConflict: Boolean = false,
     val advanced: SequenceAdvancedUi? = null,
     val sessionKey: String? = null,
-    val controlEpoch: Long = 0L
+    val controlEpoch: Long = 0L,
+    val history: SequenceCaptureHistorySource? = null
 )
 
 data class SequenceWorkspaceActions(
@@ -332,10 +333,24 @@ fun SequencePage(
     notificationOption: @Composable () -> Unit = {}
 ) {
     var compactChrome by rememberSaveable { mutableStateOf(true) }
+    val history = state.visibleCaptureHistory()
+    var historyOpen by key(state.sessionKey, state.controlEpoch, history?.runId) {
+        rememberSaveable { mutableStateOf(false) }
+    }
+    val focus = LocalFocusManager.current
     BoxWithConstraints(modifier.fillMaxWidth()) {
         val bounded = constraints.hasBoundedHeight
+        val page = if (bounded) Modifier.fillMaxSize() else Modifier.fillMaxWidth()
+        // Keep unsaved fields and editor scroll positions composed without putting
+        // their controls underneath the read-only view in the hit-test tree.
+        val editor = if (historyOpen && history != null) {
+            page.clearAndSetSemantics {}.layout { measurable, constraints ->
+                val placeable = measurable.measure(constraints)
+                layout(placeable.width, placeable.height) {}
+            }
+        } else page
         Column(
-            if (bounded) Modifier.fillMaxSize() else Modifier.fillMaxWidth(),
+            editor,
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             if (!compactChrome) actions.onBack?.let { onBack ->
@@ -352,8 +367,31 @@ fun SequencePage(
                 notificationOption = notificationOption,
                 compactChrome = compactChrome,
                 onToggleCompactChrome = { compactChrome = !compactChrome },
-                onBack = actions.onBack
+                onBack = actions.onBack,
+                history = history,
+                onHistory = {
+                    focus.clearFocus()
+                    historyOpen = true
+                }
             )
+        }
+        if (historyOpen && history != null) {
+            key(state.sessionKey, state.controlEpoch, history.runId) {
+                Column(if (bounded) page else page.height(520.dp)) {
+                    SequenceFrameHistory(
+                        source = history,
+                        chartColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        onDismiss = { historyOpen = false },
+                        modifier = Modifier.weight(1f).fillMaxWidth()
+                    )
+                    if (state.isActive() && state.canControl) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End)
+                        ) { SequenceRunControls(state, actions) }
+                    }
+                }
+            }
         }
     }
 }
@@ -366,7 +404,9 @@ private fun ColumnScope.SequenceWorkspaceContent(
     notificationOption: @Composable () -> Unit,
     compactChrome: Boolean,
     onToggleCompactChrome: () -> Unit,
-    onBack: (() -> Unit)?
+    onBack: (() -> Unit)?,
+    history: SequenceCaptureHistorySource?,
+    onHistory: () -> Unit
 ) {
     val active = state.isActive()
     val interrupted = sequencePhaseKind(state.phase) == SequencePhaseKind.Interrupted
@@ -499,9 +539,13 @@ private fun ColumnScope.SequenceWorkspaceContent(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    message?.takeIf(String::isNotBlank) ?: stringResource(Res.string.sequence_interrupted),
-                    style = MaterialTheme.typography.bodySmall
+                SequenceProgressSummary(
+                    text = message?.takeIf(String::isNotBlank) ?: stringResource(Res.string.sequence_interrupted),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    history = history,
+                    planned = state.plannedFrames,
+                    important = true,
+                    onHistory = onHistory
                 )
                 if (state.unconfirmedExposure) {
                     Text(
@@ -512,7 +556,10 @@ private fun ColumnScope.SequenceWorkspaceContent(
                 }
             }
             state.remainingDraft?.takeIf { state.canControl }?.let { remainder ->
-                TextButton(onClick = { actions.prepareRemainingDraft() }) {
+                TextButton(
+                    onClick = { actions.prepareRemainingDraft() },
+                    modifier = if (history == null) Modifier else Modifier.weight(1f, fill = false)
+                ) {
                     Text(stringResource(Res.string.seq_prepare_remaining, remainder.plannedFrames()))
                 }
             }
@@ -521,7 +568,7 @@ private fun ColumnScope.SequenceWorkspaceContent(
         val progressText = buildString {
             if (state.statusTitle.isNotBlank()) append(state.statusTitle)
             val total = state.plannedFrames
-            if (total != null && total > 0) {
+            if (history == null && total != null && total > 0) {
                 if (isNotEmpty()) append(" · ")
                 append("${state.framesDone}/$total")
             }
@@ -530,10 +577,13 @@ private fun ColumnScope.SequenceWorkspaceContent(
                 append(it)
             }
         }
-        Text(
-            progressText.ifBlank { stringResource(Res.string.sequence_running_readonly) },
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.primary
+        SequenceProgressSummary(
+            text = progressText.ifBlank { stringResource(Res.string.sequence_running_readonly) },
+            color = MaterialTheme.colorScheme.primary,
+            history = history,
+            planned = state.plannedFrames,
+            important = state.requiresSkip,
+            onHistory = onHistory
         )
         if (state.canControl) {
             notificationOption()
@@ -566,11 +616,14 @@ private fun ColumnScope.SequenceWorkspaceContent(
                 message?.takeIf(String::isNotBlank)
             ).joinToString(" · ")
             if (summary.isNotBlank()) {
-                Text(
-                    summary,
-                    style = MaterialTheme.typography.bodySmall,
+                SequenceProgressSummary(
+                    text = summary,
                     color = if (kind == SequencePhaseKind.Failed) MaterialTheme.colorScheme.error
-                    else MaterialTheme.colorScheme.onSurfaceVariant
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                    history = history,
+                    planned = state.plannedFrames,
+                    important = kind == SequencePhaseKind.Failed,
+                    onHistory = onHistory
                 )
             }
         }
@@ -716,21 +769,7 @@ private fun ColumnScope.SequenceWorkspaceContent(
                 style = MaterialTheme.typography.bodyMedium
             )
             if (active) {
-                if (state.isPaused()) {
-                    ObservatoryPrimaryButton(
-                        onClick = { actions.resume() },
-                        enabled = state.canControl && !state.applying && !state.requiresSkip
-                    ) { Text(stringResource(Res.string.resume)) }
-                } else {
-                    ObservatorySecondaryButton(
-                        onClick = { actions.pause() },
-                        enabled = state.canControl && !state.applying
-                    ) { Text(stringResource(Res.string.pause)) }
-                }
-                ObservatorySecondaryButton(
-                    onClick = { actions.stop() },
-                    enabled = state.canControl
-                ) { Text(stringResource(Res.string.sequence_stop)) }
+                SequenceRunControls(state, actions)
             } else {
                 ObservatoryPrimaryButton(
                     onClick = { handleStart(false) },
@@ -1520,59 +1559,22 @@ fun SequenceDeviceStatusCard(
 }
 
 @Composable
-fun SequenceFrameHistory(frames: List<SessionFrame>, chartColor: Color) {
-    val latest = frames.lastOrNull() ?: return
-    SequenceDisclosure(stringResource(Res.string.sequence_history), latest.name) {
-        val pageSize = 12
-        var endAt by rememberSaveable { mutableStateOf<Int?>(null) }
-        val end = endAt?.coerceIn(1, frames.size) ?: frames.size
-        val start = (end - pageSize).coerceAtLeast(0)
-        val pageFrames = frames.subList(start, end)
-        if (frames.size > pageSize) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = { endAt = start }, enabled = start > 0) {
-                    Text(stringResource(Res.string.seq_earlier))
-                }
-                Text(stringResource(Res.string.seq_frame_range, start + 1, end, frames.size))
-                TextButton(onClick = { endAt = (end + pageSize).takeIf { it < frames.size } }, enabled = end < frames.size) {
-                    Text(stringResource(Res.string.seq_newer))
-                }
-            }
-        }
-        pageFrames.asReversed().forEach { frame ->
-            Text("${frame.name}  ${frame.filter.orEmpty()}  ${simpleNumber(frame.exposureSeconds)} s  HFR ${frame.hfr ?: "–"}")
-            frame.starCount?.let { Text(stringResource(Res.string.seq_stars, it), style = MaterialTheme.typography.bodySmall) }
-        }
-        val hfr = remember(frames) { sessionHfrPoints(frames) }
-        if (hfr.isNotEmpty()) {
-            Text(stringResource(Res.string.seq_session_hfr), style = MaterialTheme.typography.labelMedium)
-            SequenceMetricChart(hfr, frames.size, chartColor, Modifier.fillMaxWidth().height(100.dp))
-        }
+private fun SequenceRunControls(state: SequenceWorkspaceUi, actions: SequenceWorkspaceActions) {
+    if (state.isPaused()) {
+        ObservatoryPrimaryButton(
+            onClick = { actions.resume() },
+            enabled = state.canControl && !state.applying && !state.requiresSkip
+        ) { Text(stringResource(Res.string.resume)) }
+    } else {
+        ObservatorySecondaryButton(
+            onClick = { actions.pause() },
+            enabled = state.canControl && !state.applying
+        ) { Text(stringResource(Res.string.pause)) }
     }
-}
-
-internal fun sessionHfrPoints(frames: List<SessionFrame>): List<Pair<Int, Double>> = buildList {
-    if (frames.isEmpty()) return@buildList
-    frames.first().hfr?.takeIf { it.isFinite() }?.let { add(0 to it) }
-    val stride = 1 + (frames.size - 1) / 96
-    for (start in 1 until frames.lastIndex step stride) {
-        val end = start + minOf(stride, frames.lastIndex - start)
-        var low = Double.POSITIVE_INFINITY
-        var high = Double.NEGATIVE_INFINITY
-        var lowIndex = -1
-        var highIndex = -1
-        for (index in start until end) {
-            val value = frames[index].hfr ?: continue
-            if (!value.isFinite()) continue
-            if (value < low) { low = value; lowIndex = index }
-            if (value >= high) { high = value; highIndex = index }
-        }
-        if (lowIndex < 0) continue
-        if (highIndex < lowIndex) add(highIndex to high)
-        add(lowIndex to low)
-        if (highIndex > lowIndex) add(highIndex to high)
-    }
-    if (frames.size > 1) frames.last().hfr?.takeIf { it.isFinite() }?.let { add(frames.lastIndex to it) }
+    ObservatorySecondaryButton(
+        onClick = { actions.stop() },
+        enabled = state.canControl
+    ) { Text(stringResource(Res.string.sequence_stop)) }
 }
 
 private fun autofocusProgressLine(progress: ObservatoryAutofocusProgressUi): String {
@@ -1587,87 +1589,6 @@ private fun autofocusProgressLine(progress: ObservatoryAutofocusProgressUi): Str
     progress.issue?.takeIf(String::isNotBlank)?.let { parts += it }
     progress.detail?.takeIf(String::isNotBlank)?.let { parts += it.take(120) }
     return parts.joinToString(" · ")
-}
-
-@Composable
-private fun SequenceMetricChart(
-    values: List<Double?>,
-    color: Color,
-    modifier: Modifier,
-    horizonValues: List<Double?> = emptyList()
-) {
-    val points = values.mapIndexedNotNull { index, value -> value?.let { index to it } }
-    val horizonPoints = if (horizonValues.size == values.size) {
-        horizonValues.mapIndexedNotNull { index, value -> value?.let { index to it } }
-    } else {
-        emptyList()
-    }
-    SequenceMetricChart(points, values.size, color, modifier, horizonPoints)
-}
-
-@Composable
-private fun SequenceMetricChart(
-    points: List<Pair<Int, Double>>,
-    sampleCount: Int,
-    color: Color,
-    modifier: Modifier,
-    horizonPoints: List<Pair<Int, Double>> = emptyList()
-) {
-    val redNight = com.indigo.mobileobservatory.ui.theme.ObservatoryTheme.redNight
-    val horizonFillColor = if (redNight) {
-        com.indigo.mobileobservatory.ui.theme.ObservatoryTheme.colors.status.active.copy(alpha = 0.28f)
-    } else {
-        Color(0x55E65100)
-    }
-    val horizonRidgeColor = if (redNight) {
-        com.indigo.mobileobservatory.ui.theme.ObservatoryTheme.colors.status.ready.copy(alpha = 0.85f)
-    } else {
-        Color(0xCCFF9800)
-    }
-    Canvas(modifier) {
-        if (points.size < 2) return@Canvas
-        val allValues = points.map { it.second } + horizonPoints.map { it.second }
-        val min = allValues.min()
-        val max = allValues.max()
-        val span = (max - min).takeIf { it > 1e-6 } ?: 1.0
-        if (horizonPoints.size >= 2) {
-            val fillPath = Path()
-            val ridgePath = Path()
-            var firstX = 0f
-            var lastX = 0f
-            horizonPoints.forEachIndexed { drawn, (index, value) ->
-                val x = size.width * index / (sampleCount - 1).coerceAtLeast(1)
-                val y = size.height - ((value - min) / span).toFloat() * size.height
-                if (drawn == 0) {
-                    firstX = x
-                    fillPath.moveTo(x, size.height)
-                    fillPath.lineTo(x, y)
-                    ridgePath.moveTo(x, y)
-                } else {
-                    fillPath.lineTo(x, y)
-                    ridgePath.lineTo(x, y)
-                }
-                lastX = x
-            }
-            fillPath.lineTo(lastX, size.height)
-            fillPath.lineTo(firstX, size.height)
-            fillPath.close()
-            drawPath(fillPath, horizonFillColor)
-            drawPath(ridgePath, horizonRidgeColor, style = Stroke(width = 2f))
-        }
-        val path = Path()
-        points.forEachIndexed { drawn, (index, value) ->
-            val x = size.width * index / (sampleCount - 1).coerceAtLeast(1)
-            val y = size.height - ((value - min) / span).toFloat() * size.height
-            if (drawn == 0) path.moveTo(x, y) else path.lineTo(x, y)
-        }
-        drawPath(path, color, style = Stroke(width = 3f))
-        points.forEach { (index, value) ->
-            val x = size.width * index / (sampleCount - 1).coerceAtLeast(1)
-            val y = size.height - ((value - min) / span).toFloat() * size.height
-            drawCircle(color, radius = 4f, center = Offset(x, y))
-        }
-    }
 }
 
 @Composable

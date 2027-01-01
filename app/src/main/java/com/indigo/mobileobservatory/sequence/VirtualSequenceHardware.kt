@@ -65,7 +65,6 @@ class VirtualSequenceHardware(
     private val frameCounter = AtomicLong(0)
     private val _status = MutableStateFlow(VirtualSequenceStatus())
     val status: StateFlow<VirtualSequenceStatus> = _status.asStateFlow()
-    private var lastFrameHfr: Double? = null
     private var currentGain = 120
     private var currentOffset = 10
 
@@ -107,14 +106,17 @@ class VirtualSequenceHardware(
                 imageType = normalizedType
             )
         }
-        val hfr = 2.0 + (frameId % 5) * 0.08
-        lastFrameHfr = hfr
+        val hfr = if (normalizedType == "LIGHT") 2.0 + (frameId % 5) * 0.08 else null
         return SessionFrame(
             name = file.name,
             filter = filter,
             exposureSeconds = seconds,
             hfr = hfr,
-            starCount = 36
+            starCount = hfr?.let { 36 }, measurement = "simulated", filterKnown = true,
+            imageType = normalizedType,
+            acquisition = FrameAcquisition(camera = "Indigo Virtual Camera", bin = safeBin,
+                gain = currentGain.toDouble(), width = width, height = height,
+                pixelFormat = frame.pixelFormat.name, simulated = true)
         )
     }
 
@@ -262,7 +264,6 @@ class VirtualSequenceHardware(
     override fun altitudeRising(): Boolean = true
     override fun minutesToMeridian(): Double = 90.0
     override fun temperatureC(): Double = _status.value.sensorTemperatureTenths / 10.0
-    override fun lastHfr(): Double? = lastFrameHfr
     override fun filterName(): String = _status.value.filterName
     override fun sunAltitudeDeg(): Double = -24.0
     override fun moonAltitudeDeg(): Double = -10.0

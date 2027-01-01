@@ -161,6 +161,7 @@ class RemoteWorkspaceController(
         api = null
         _state.value = RemoteUiState(
             phase = RemoteConnectionPhase.CONNECTING,
+            pointingForeground = foreground,
             message = "正在连接主机…"
         )
         connectionJob = scope.launch { runConnection(link) }
@@ -1013,6 +1014,7 @@ class RemoteWorkspaceController(
                         offset = page.offset,
                         limit = page.limit,
                         files = page.files,
+                        refreshGeneration = generation,
                         error = null
                     )
                 }
@@ -1097,6 +1099,124 @@ class RemoteWorkspaceController(
         }
     }
 
+    internal fun starTransport(): com.indigo.mobileobservatory.quality.StarTransport? {
+        val reader = inspectionReader("inspection.stars") ?: return null
+        val boundApi = api ?: return null
+        val boundCredential = controlCredential ?: return null
+        val grant = _state.value.snapshot?.control?.epoch ?: return null
+        val groups = _state.value.snapshot?.supports("inspection.review") == true
+        return object : com.indigo.mobileobservatory.quality.StarTransport {
+            override val canReview = groups
+            override val canCancelOpen = _state.value.snapshot?.supports("inspection.cancelOpen") == true
+            private fun current(): Boolean {
+                val state = _state.value
+                return !closed && foreground && boundApi === api && state.canControl &&
+                    boundCredential == controlCredential && grant == state.snapshot?.control?.epoch &&
+                    state.snapshot.supports("inspection.stars") && state.snapshot.supports("inspection.review")
+            }
+            override suspend fun review(body: String): String {
+                check(current())
+                return boundApi.inspectGroup(body, grant, boundCredential).also { check(current()) }
+            }
+            // Local disposal can happen *after* losing the foreground. Only these
+            // idempotent cleanup messages may outlive the page. Never replay a mutation,
+            // attach a new credential or deliver a private response to the abandoned page.
+            private fun cleanup(send: suspend () -> Unit) {
+                scope.launch {
+                    for (backoff in listOf(0L, 400L, 1_500L)) {
+                        if (backoff != 0L) delay(backoff)
+                        val state = _state.value
+                        if (closed || boundApi !== api || controlCredential != boundCredential ||
+                            !state.isController || state.snapshot?.control?.epoch != grant) return@launch
+                        try {
+                            if (withTimeoutOrNull(3_000) { send(); true } == true) return@launch
+                        } catch (cancel: CancellationException) { throw cancel }
+                        catch (failure: RemoteApiException) {
+                            if (!failure.inspectionBusy && failure.statusCode in 400..499) return@launch
+                        }
+                        catch (_: Exception) { /* A short connection loss can preserve the same grant. */ }
+                    }
+                }
+            }
+            override fun endReview(key: String, batch: String?) {
+                if (!groups) return
+                cleanup {
+                    boundApi.inspectGroup(kotlinx.serialization.json.buildJsonObject {
+                        put("action", kotlinx.serialization.json.JsonPrimitive(if (batch == null) "close" else "stop"))
+                        put("key", kotlinx.serialization.json.JsonPrimitive(key))
+                        batch?.let { put("batch", kotlinx.serialization.json.JsonPrimitive(it)) }
+                    }.toString(), grant, boundCredential)
+                }
+            }
+            override fun cancelReplacement(key: String, proposal: String) {
+                if (!groups) return
+                cleanup {
+                    boundApi.inspectGroup(kotlinx.serialization.json.buildJsonObject {
+                        put("action", kotlinx.serialization.json.JsonPrimitive("cancelReplacement"))
+                        put("key", kotlinx.serialization.json.JsonPrimitive(key))
+                        put("proposal", kotlinx.serialization.json.JsonPrimitive(proposal))
+                    }.toString(), grant, boundCredential)
+                }
+            }
+            override suspend fun record(parameters: Map<String, String>): String {
+                if (parameters["source"] == "saved") requireRemoteInspectionId(parameters.getValue("id"))
+                return reader.text(parameters)
+            }
+            override suspend fun image(parameters: Map<String, String>) = reader.image(parameters)
+            override fun cancelOpen(request: String) {
+                if (canCancelOpen) cleanup {
+                    boundApi.inspection(mapOf("action" to "cancelOpen", "epoch" to grant.toString(),
+                        "request" to request), boundCredential)
+                }
+            }
+            override fun cancelMeasurement(key: String, request: String) {
+                cleanup {
+                    boundApi.inspection(mapOf("action" to "cancelMeasurement", "epoch" to grant.toString(),
+                        "key" to key, "request" to request), boundCredential)
+                }
+            }
+            override fun close(key: String) {
+                cleanup {
+                    boundApi.inspection(mapOf("action" to "release", "key" to key,
+                        "epoch" to grant.toString()), boundCredential)
+                }
+            }
+        }
+    }
+
+    private val inspectionPermit = Semaphore(1)
+    private val reviewThumbnailPermit = Semaphore(1)
+
+    /** Bind each request to one connection and lease, including decode completion. */
+    internal fun inspectionReader(capability: String, run: String? = null): InspectionReader? {
+        val currentApi = api ?: return null
+        val credential = controlCredential ?: return null
+        val epoch = _state.value.snapshot?.control?.epoch ?: return null
+        fun authorized(): Boolean {
+            val s = _state.value
+            return !closed && api === currentApi && controlCredential == credential &&
+                s.canControl && s.snapshot?.control?.epoch == epoch && s.snapshot.control.isController &&
+                s.snapshot.supports(capability) &&
+                (run == null || s.snapshot.sequence.archive?.run == run)
+        }
+        // A grant can arrive behind a system picker or in a hidden tab. Keep the
+        // binding stable, but require visibility for every read, retry and result.
+        if (!authorized()) return null
+        fun current() = foreground && authorized()
+        return InspectionReader(::current, decodePreviewImage) { query ->
+            suspend fun read(): ByteArray {
+                check(current())
+                return currentApi.inspection(query + ("epoch" to epoch.toString()), credential, ::current)
+                    .also { check(current()) }
+            }
+            when (query["action"]) {
+                "release", "cancelMeasurement", "cancelOpen" -> read()
+                "reviewThumb" -> reviewThumbnailPermit.withPermit { read() }
+                else -> inspectionPermit.withPermit { read() }
+            }
+        }
+    }
+
     private var filePreviewJob: Job? = null
 
     fun openMediaPreview(entry: RemoteFileEntry, index: Int = 0) {
@@ -1109,10 +1229,12 @@ class RemoteWorkspaceController(
             state.snapshot?.supports("files.preview") == true
         val previewable = frames || kind in setOf("JPG", "JPEG", "PNG", "WEBP")
         if (index > 0 && !frames) return
-        val previous = state.mediaPreview?.takeIf { it.itemId == entry.id }
+        val previous = state.mediaPreview?.takeIf {
+            it.itemId == entry.id && it.contentRevision == entry.contentRevision
+        }
         val request = RemoteMediaPreview(entry.id, entry.name, entry.kind,
             bitmap = previous?.bitmap, loading = previewable, frameIndex = index,
-            frameCount = previous?.frameCount ?: 1)
+            frameCount = previous?.frameCount ?: 1, contentRevision = entry.contentRevision)
         // StateFlow compares structurally. Keep an in-flight identical request, while a
         // settled or failed frame at the same index still retries.
         if (previous == request && filePreviewJob?.isActive == true) return
@@ -1131,7 +1253,7 @@ class RemoteWorkspaceController(
             val result = try {
                 val (bytes, count) = if (frames) {
                     previewSemaphore.withPermit {
-                        currentApi.fetchFileFrame(entry.id, index, credential)
+                        currentApi.fetchFileFrame(entry.id, index, credential, entry.contentRevision)
                     }
                 } else {
                     currentApi.fetchFileBytes(entry.id, credential) to 1
@@ -1159,21 +1281,28 @@ class RemoteWorkspaceController(
         val currentApi = api ?: return null
         val credential = controlCredential ?: return null
         val current = _state.value
-        if (!current.canControl || sizePx !in 64..1024) return null
+        if (!foreground || !current.canControl || sizePx !in 64..1024) return null
         if (current.snapshot?.supports("files.preview") != true) return null
         val entry = current.files.files.firstOrNull { it.id == fileId } ?: return null
+        fun stillCurrent(): Boolean {
+            val state = _state.value
+            return !closed && foreground && currentApi === api && controlCredential == credential &&
+                state.canControl && state.snapshot?.control?.epoch == current.snapshot.control.epoch &&
+                (state.files.files === current.files.files || state.files.files.any {
+                    it.id == fileId && it.contentRevision == entry.contentRevision
+                })
+        }
         val kind = entry.kind.uppercase()
         val previewable = kind in setOf("FIT", "FITS", "FTS", "SER", "PSER", "MP4", "JPG", "JPEG", "PNG", "WEBP")
         if (!previewable) return null
         foregroundPreviewActive.first { !it }
         return previewSemaphore.withPermit {
-            if (api !== currentApi || controlCredential != credential || !_state.value.canControl) {
-                return@withPermit null
-            }
+            if (!stillCurrent()) return@withPermit null
             try {
-                val bytes = currentApi.fetchFileThumbnail(entry.id, sizePx, credential)
+                val bytes = currentApi.fetchFileThumbnail(entry.id, sizePx, credential, entry.contentRevision)
                     ?: return@withPermit null
-                decodeThumbnailImage(bytes, sizePx)
+                if (!stillCurrent()) return@withPermit null
+                decodeThumbnailImage(bytes, sizePx)?.takeIf { stillCurrent() }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Throwable) {

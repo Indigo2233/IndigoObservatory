@@ -18,6 +18,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -85,13 +86,16 @@ fun SequenceScreen(
     val mode by runtime.mode.collectAsStateWithPageLifecycle()
     val draft by runtime.draft.collectAsStateWithPageLifecycle()
     val document by runtime.document.collectAsStateWithPageLifecycle()
-    val frames by runtime.frames.collectAsStateWithPageLifecycle()
+    val archive = runtime.archive.collectAsStateWithPageLifecycle()
+    val historyInfo by remember(archive) {
+        derivedStateOf { archive.value?.let { it.runId to it.frames.size } }
+    }
     val autofocus by runtime.autofocus.collectAsStateWithPageLifecycle()
     val remainingDraft by runtime.remainingDraft.collectAsStateWithPageLifecycle()
     val unconfirmedExposure by runtime.unconfirmedExposure.collectAsStateWithPageLifecycle()
     val locked by runtime.locked.collectAsStateWithPageLifecycle()
     val showSavedDraft by runtime.showSavedDraft.collectAsStateWithPageLifecycle()
-    val templateCatalog by runtime.templateCatalog.collectAsStateWithPageLifecycle()
+    val templateCatalog = rememberSequenceTemplateCatalog(runtime)
 
     val remote by viewModel.remoteClient.state.collectAsStateWithPageLifecycle()
     val remoteActive by viewModel.remoteSessionActive.collectAsStateWithPageLifecycle()
@@ -171,7 +175,8 @@ fun SequenceScreen(
                 }
                 prepared.fold(
                     onSuccess = { (name, stem, json) ->
-                        val existing = templateCatalog?.templates ?: runtime.templateNames()
+                        // The displayed list may still be loading after returning from the picker.
+                        val existing = withContext(Dispatchers.IO) { runtime.templateNames() }
                         if (existing.any { it.equals(stem, ignoreCase = true) }) {
                             pendingImportOverwrite = PendingAndroidSequenceImport(name, stem, json)
                         } else {
@@ -264,7 +269,6 @@ fun SequenceScreen(
     val displayGuideRms = virtualStatus?.guideRmsPx ?: guideRms
     val displayGuideRunning = virtualStatus?.guiding ?: guideRunning
     val displayFilterNames = viewModel.virtualSequenceHardwareSnapshot?.filterNames ?: filterNames
-    val plannedFrameCount = if (mode == SequenceEditorMode.Simple) draft.plannedFrames() else document?.plannedFrames()
     val pointing = remember(displayCoordinates, virtualStatus != null) {
         displayCoordinates?.let { value ->
             if (virtualStatus != null) value else {
@@ -302,8 +306,12 @@ fun SequenceScreen(
         hardware = hardware,
         latitudeDeg = site?.latitudeDeg,
         longitudeDeg = site?.longitudeDeg,
+        catalog = templateCatalog,
         onFileError = { error -> fileMessage = fileErrorText.format(error.message.orEmpty()) }
     )
+    val plannedFrameCount = remember(mode, draft, document, advancedBinding.ui?.generation) {
+        if (mode == SequenceEditorMode.Simple) draft.plannedFrames() else document?.plannedFrames()
+    }
     val virtualUi = virtualStatus?.let { status ->
         SequenceVirtualStatusUi(
             dewHeaterOn = status.dewHeaterOn,
@@ -338,9 +346,9 @@ fun SequenceScreen(
         locked = locked,
         requiresSkip = requiresSkip,
         applying = false,
-        templates = templateCatalog?.templates ?: runtime.templateNames(),
-        setTemplates = templateCatalog?.setTemplates ?: runtime.setTemplateNames(),
-        savedTargets = templateCatalog?.savedTargets ?: runtime.savedTargetNames(),
+        templates = templateCatalog.templates,
+        setTemplates = templateCatalog.setTemplates,
+        savedTargets = templateCatalog.savedTargets,
         showEditTemplates = false,
         skyTarget = skyTarget,
         hardware = hardware,
@@ -369,8 +377,12 @@ fun SequenceScreen(
         siteLongitudeDeg = site?.longitudeDeg,
         pointingRaHours = pointing?.raHours,
         pointingDecDeg = pointing?.decDeg,
-        frames = frames,
-        autofocus = autofocus,
+        history = if (remoteActive || remote.isRemoteActive) null else remember(runtime, historyInfo) {
+            historyInfo?.let { (runId, total) ->
+                AndroidSequenceHistory(runtime, runId, total, archive, viewModel::cameraPreviewSettings)
+            }
+        },
+        autofocus = if (remoteActive || remote.isRemoteActive) emptyList() else autofocus,
         altitudeCurve = altitudeCurves.altitude,
         horizonCurve = altitudeCurves.horizon,
         virtualStatus = virtualUi,

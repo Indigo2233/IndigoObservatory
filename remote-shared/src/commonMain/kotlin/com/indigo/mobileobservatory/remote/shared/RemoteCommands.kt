@@ -125,13 +125,15 @@ object RemoteCommands {
         exposureSeconds: Double,
         stepSize: Int,
         offsetSteps: Int,
-        framesPerPosition: Int
+        framesPerPosition: Int,
+        recordField: Boolean = false
     ): JsonObject = buildJsonObject {
         put("type", "focuser.autofocus.start")
         put("exposureSeconds", exposureSeconds)
         put("stepSize", stepSize)
         put("offsetSteps", offsetSteps)
         put("framesPerPosition", framesPerPosition)
+        if (recordField) put("recordField", true)
     }
 
     fun stopAutofocus(): JsonObject = buildJsonObject {

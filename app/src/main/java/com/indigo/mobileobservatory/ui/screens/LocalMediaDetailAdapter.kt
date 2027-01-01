@@ -31,11 +31,11 @@ import com.indigo.mobileobservatory.media.MediaImageEditSettings
 import com.indigo.mobileobservatory.media.MediaImageEditing
 import com.indigo.mobileobservatory.media.MediaImageExportFormat
 import com.indigo.mobileobservatory.media.MediaImageEditViewModel
-import com.indigo.mobileobservatory.media.MediaImageMemory
 import com.indigo.mobileobservatory.media.MediaLineage
 import com.indigo.mobileobservatory.media.PreparedMediaImage
 import com.indigo.mobileobservatory.media.StillFitsInspection
 import com.indigo.mobileobservatory.media.StillFitsMetadata
+import com.indigo.mobileobservatory.quality.InspectionSource
 import com.indigo.mobileobservatory.recording.MediaCategory
 import com.indigo.mobileobservatory.recording.MediaLibrary
 import com.indigo.mobileobservatory.recording.SERReader
@@ -47,8 +47,7 @@ import com.indigo.mobileobservatory.ui.model.ObservatoryMediaItem
 import com.indigo.mobileobservatory.util.FileLogger
 import com.indigo.mobileobservatory.util.FitsDisplayStretch
 import com.indigo.mobileobservatory.util.FitsHeaderParser
-import com.indigo.mobileobservatory.util.FitsIntegerPreview
-import com.indigo.mobileobservatory.util.FitsIntegerPreviewDecoder
+import java.util.concurrent.atomic.AtomicReference
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -85,6 +84,7 @@ internal fun LocalMediaDetailHost(
     onImageExported: () -> Unit = {},
     onViewExported: (File) -> Unit = {},
     detached: Boolean = false,
+    isProtected: (File) -> Boolean = { false },
     startInEdit: Boolean = false,
     onStartInEditConsumed: () -> Unit = {}
 ) {
@@ -102,6 +102,7 @@ internal fun LocalMediaDetailHost(
             capturesDir = capturesDir,
             recordingsDir = recordingsDir,
             excludeFile = excludeFile,
+            isProtected = isProtected,
             onBack = onNavigateUp ?: onBack,
             onSolve = onSolve,
             onDelete = onDelete,
@@ -449,12 +450,21 @@ private fun LocalFrameDetailHost(
     )
 }
 
+private data class PreparedGalleryImage(
+    val image: PreparedMediaImage,
+    val recipe: MediaEditRecipe?,
+    val missingSource: Boolean,
+    val linkedLinear: File?,
+    val inspectionOriginal: InspectionSource.Saved?
+)
+
 @Composable
 private fun LocalImageDetailHost(
     fileInfo: VideoFileInfo,
     capturesDir: File?,
     recordingsDir: File?,
     excludeFile: File?,
+    isProtected: (File) -> Boolean,
     onBack: () -> Unit,
     onSolve: () -> Unit,
     onDelete: () -> Unit,
@@ -485,7 +495,14 @@ private fun LocalImageDetailHost(
     var indexedMedia by remember(fileInfo, recordingsDir, capturesDir) {
         mutableStateOf(emptyList<VideoFileInfo>())
     }
-    var fitsCache by remember(fileInfo) { mutableStateOf<FitsViewCache?>(null) }
+    // Preview and editor load concurrently. Neither may bind a different file
+    // generation to the same detail screen, even if the path and date match.
+    val openedFingerprint = remember(fileInfo) { AtomicReference<String?>() }
+    fun verifyOpened(source: File) {
+        val current = MediaImageEditing.fingerprint(source)
+        openedFingerprint.compareAndSet(null, current)
+        require(openedFingerprint.get() == current) { "source_changed" }
+    }
     var colorSource by remember(fileInfo) { mutableStateOf(true) }
     var editing by rememberSaveable(fileInfo.file.absolutePath) { mutableStateOf(false) }
     var editPreviewActive by rememberSaveable(fileInfo.file.absolutePath) { mutableStateOf(false) }
@@ -501,13 +518,14 @@ private fun LocalImageDetailHost(
     val savedSettings by editor.checkpoint.collectAsStateWithPageLifecycle()
     val dirty = editSettings != savedSettings
     var preparedImage by remember(fileInfo) { mutableStateOf<PreparedMediaImage?>(null) }
-    var preparing by remember(fileInfo) { mutableStateOf(false) }
+    var inspectionOriginal by remember(fileInfo) { mutableStateOf<InspectionSource.Saved?>(null) }
+    var preparing by remember(fileInfo) { mutableStateOf(true) }
     var prepareRetry by remember(fileInfo) { mutableIntStateOf(0) }
     var recipeSaving by remember(fileInfo) { mutableStateOf(false) }
     var linearSource by remember(fileInfo) { mutableStateOf<File?>(null) }
     var beforeBitmap by remember(fileInfo) { mutableStateOf<Bitmap?>(null) }
     val recipeStore = remember(context) {
-        MediaEditRecipeStore(File(context.filesDir, "image-recipes"))
+        MediaEditRecipeStore.forApp(context.filesDir)
     }
     val inspectionNavigation = remember(fileInfo) { MediaInspectionNavigation() }
     val nativePreview = remember(fileInfo) { MediaNativePreview() }
@@ -540,6 +558,7 @@ private fun LocalImageDetailHost(
                     val startedAt = SystemClock.elapsedRealtime()
                     val source = firstFitsIn(fileInfo.file)
                         ?: throw IllegalArgumentException("Empty FITS session")
+                    verifyOpened(source)
                     val sourceHeader = FitsHeaderParser.read(source)
                     val displayImage = MediaImageEditing.isEditedFits(source)
                     val largeImage = (sourceHeader.intValue("NAXIS1") ?: 0).toLong() *
@@ -555,6 +574,7 @@ private fun LocalImageDetailHost(
                         val inspection = runCatching {
                             StillFitsMetadata.inspectForViewer(source, prepared)
                         }.getOrNull()
+                        verifyOpened(source)
                         withContext(Dispatchers.Main) {
                             sourceBitmap = decoded
                             bitmap = decoded
@@ -569,49 +589,11 @@ private fun LocalImageDetailHost(
                         }
                         return@withContext
                     }
-                    val sourceKey = "${source.absolutePath}:${source.length()}:${source.lastModified()}"
-                    var workingCache = fitsCache?.takeIf { it.sourceKey == sourceKey }
-                    val sourceCacheHit = workingCache != null
-                    if (workingCache == null) {
-                        val normalized = StackFitsReader.isNormalizedStack(source)
-                        val integerPreview = if (normalized) null else {
-                            FitsIntegerPreviewDecoder.read(source) { !taskContext.isActive }
-                        }
-                        val metadata = if (StackFitsReader.isFloatingPoint(source)) {
-                            StackFitsReader.readMetadata(source)
-                        } else {
-                            emptyMap()
-                        }
-                        workingCache = FitsViewCache(
-                            sourceKey = sourceKey,
-                            normalized = normalized,
-                            integerPreview = integerPreview,
-                            metadata = metadata
-                        )
-                    }
-                    val cached = workingCache.bitmaps[false]
-                    val decoded = if (cached != null) {
-                        cached to workingCache.infoByMode.getValue(false)
-                    } else if (workingCache.normalized) {
-                        decodeNormalizedFits(source, false) { !taskContext.isActive }
-                    } else {
-                        renderIntegerFits(
-                            requireNotNull(workingCache.integerPreview),
-                            false
-                        ) { !taskContext.isActive }
-                    }
-                    val updatedCache = if (cached != null) {
-                        workingCache
-                    } else {
-                        workingCache.copy(
-                            bitmaps = workingCache.bitmaps + (false to decoded.first),
-                            infoByMode = workingCache.infoByMode + (false to decoded.second)
-                        )
-                    }
+                    val metadata = StackFitsReader.readMetadata(source)
+                    val decoded = decodeNormalizedFits(source, false) { !taskContext.isActive }
                     FileLogger.i(
                         "FitsPreview",
-                        "file=${source.name} sourceCacheHit=$sourceCacheHit " +
-                            "bitmapCacheHit=${cached != null} size=${decoded.first.width}x${decoded.first.height} " +
+                        "file=${source.name} size=${decoded.first.width}x${decoded.first.height} " +
                             "elapsedMs=${SystemClock.elapsedRealtime() - startedAt}"
                     )
                     val extra = if (fileInfo.file.isDirectory) {
@@ -624,8 +606,8 @@ private fun LocalImageDetailHost(
                     val inspection = runCatching {
                         StillFitsMetadata.inspectForViewer(source)
                     }.getOrNull()
+                    verifyOpened(source)
                     withContext(Dispatchers.Main) {
-                        fitsCache = updatedCache
                         sourceBitmap = decoded.first
                         bitmap = decoded.first
                         fitsInspection = inspection
@@ -634,12 +616,13 @@ private fun LocalImageDetailHost(
                         fitsInfo = baseHeadline + extra
                         colorSource = decoded.second.contains(" RGB") ||
                             decoded.second.contains("Bayer(")
-                        resultMetadata = if (updatedCache.metadata.isEmpty()) "" else {
-                            JSONObject(updatedCache.metadata).toString(2).take(20000)
+                        resultMetadata = if (metadata.isEmpty()) "" else {
+                            JSONObject(metadata).toString(2).take(20000)
                         }
                         previewError = null
                     }
                 } else {
+                    verifyOpened(fileInfo.file)
                     val prepared = MediaImageEditing.prepare(fileInfo.file) { !taskContext.isActive }
                     val bmp = MediaImageEditing.renderPreview(
                         prepared,
@@ -653,6 +636,7 @@ private fun LocalImageDetailHost(
                         runCatching { JSONObject(sidecar.readText()).toString(2).take(20000) }
                             .getOrDefault("")
                     } else ""
+                    verifyOpened(fileInfo.file)
                     withContext(Dispatchers.Main) {
                         sourceBitmap = bmp
                         bitmap = bmp
@@ -673,13 +657,14 @@ private fun LocalImageDetailHost(
         }
     }
 
-    LaunchedEffect(fileInfo, prepareRetry) {
-        MediaImageMemory.configure(context)
+    val hostEditor = detached || remoteRename != null
+    LaunchedEffect(fileInfo, hostEditor, prepareRetry) {
         preparing = true
         try {
             val taskContext = currentCoroutineContext()
-            val (restored, linkedLinear) = withContext(Dispatchers.IO) {
+            val restored = withContext(Dispatchers.IO) {
                 val opened = firstFitsIn(fileInfo.file) ?: fileInfo.file
+                verifyOpened(opened)
                 val indexed = MediaLibrary.list(
                     recordingsDir,
                     capturesDir,
@@ -688,20 +673,33 @@ private fun LocalImageDetailHost(
                 )
                 withContext(Dispatchers.Main) { indexedMedia = indexed }
                 val exportedRecipe = MediaEditRecipe.parse(MediaLineage.metadata(opened))
-                val original = exportedRecipe?.let { MediaLineage.recipeSource(it, indexed) }
+                val original = if (hostEditor) null else exportedRecipe?.let { MediaLineage.recipeSource(it, indexed) }
                 val source = original ?: opened
                 val recipe = exportedRecipe?.takeIf { original != null } ?: recipeStore.load(source)
+                val snapshot = if (hostEditor) null else source.inspectionSnapshot()
                 val prepared = MediaImageEditing.prepare(source, recipe) { !taskContext.isActive }
-                Triple(prepared, recipe, exportedRecipe != null && original == null) to
-                    MediaLineage.linearSource(source, indexed)
+                verifyOpened(opened)
+                if (snapshot != null) {
+                    require(prepared.sourceFingerprint == "${source.absolutePath}:${snapshot.originals?.single()?.revision}") {
+                        "source_changed"
+                    }
+                }
+                PreparedGalleryImage(
+                    image = prepared,
+                    recipe = recipe,
+                    missingSource = exportedRecipe != null && original == null,
+                    linkedLinear = if (hostEditor) null else MediaLineage.linearSource(source, indexed),
+                    inspectionOriginal = snapshot
+                )
             }
-            linearSource = linkedLinear
-            val prepared = restored.first
+            linearSource = restored.linkedLinear
+            inspectionOriginal = restored.inspectionOriginal
+            val prepared = restored.image
             editor.bind(
                 prepared.sourceFingerprint,
-                restored.second?.settings ?: MediaImageEditSettings()
+                restored.recipe?.settings ?: MediaImageEditSettings()
             )
-            if (restored.second != null && !restored.third) editPreviewActive = true
+            if (restored.recipe != null && !restored.missingSource) editPreviewActive = true
             preparedImage = prepared
             beforeBitmap = withContext(Dispatchers.Default) {
                 MediaImageEditing.renderPreview(
@@ -710,8 +708,8 @@ private fun LocalImageDetailHost(
                 ) { !taskContext.isActive }
             }
             editNotice = when {
-                restored.third -> ObservatoryMediaEditNotice.RECIPE_MISSING_SOURCE
-                restored.second != null -> ObservatoryMediaEditNotice.RECIPE_RESTORED
+                restored.missingSource -> ObservatoryMediaEditNotice.RECIPE_MISSING_SOURCE
+                restored.recipe != null -> ObservatoryMediaEditNotice.RECIPE_RESTORED
                 else -> editNotice
             }
             colorSource = prepared.preview.channels == 3
@@ -869,6 +867,8 @@ private fun LocalImageDetailHost(
             fitsHeader = fitsHeaderUi
         ),
         edit = editUi,
+        inspectionOriginal = inspectionOriginal,
+        detachedEditor = hostEditor,
         canShare = shareSource.isFile,
         canEnterEdit = mediaKindSupportsClientEdit(fileInfo.format),
         canPlateSolve = !detached && mediaKindSupportsPlateSolve(fileInfo.format),
@@ -1027,6 +1027,7 @@ private fun LocalImageDetailHost(
                     capturesDir = capturesDir,
                     excludeFile = excludeFile,
                     recipeStore = recipeStore,
+                    isProtected = isProtected,
                     remoteRename = remoteRename
                 )
                 result.fold(
@@ -1096,15 +1097,6 @@ private fun editErrorCodeFor(message: String?): String = when (message) {
     else -> "save_failed"
 }
 
-private data class FitsViewCache(
-    val sourceKey: String,
-    val normalized: Boolean,
-    val integerPreview: FitsIntegerPreview?,
-    val metadata: Map<String, String>,
-    val bitmaps: Map<Boolean, Bitmap> = emptyMap(),
-    val infoByMode: Map<Boolean, String> = emptyMap()
-)
-
 private fun decodeNormalizedFits(
     file: File,
     applyLp750: Boolean,
@@ -1131,15 +1123,4 @@ private fun decodeNormalizedFits(
     }
     return bitmap to "${image.width}×${image.height} Float32 " +
         "${if (image.channels == 3) "RGB" else "Mono"}"
-}
-
-private fun renderIntegerFits(
-    preview: FitsIntegerPreview,
-    applyLp750: Boolean,
-    cancelled: () -> Boolean
-): Pair<Bitmap, String> {
-    val pixels = preview.render(applyLp750, cancelled)
-    val bitmap = Bitmap.createBitmap(preview.width, preview.height, Bitmap.Config.ARGB_8888)
-    bitmap.setPixels(pixels, 0, preview.width, 0, 0, preview.width, preview.height)
-    return bitmap to preview.info
 }

@@ -34,10 +34,13 @@ import com.indigo.mobileobservatory.media.MediaBatchViewModel
 import com.indigo.mobileobservatory.media.MediaEditRecipeStore
 import com.indigo.mobileobservatory.media.MediaRename
 import com.indigo.mobileobservatory.media.MediaThumbnailLoader
+import com.indigo.mobileobservatory.media.mediaDisplayRevision
 import com.indigo.mobileobservatory.media.MediaTrash
+import com.indigo.mobileobservatory.media.MediaUsageRegistry
 import com.indigo.mobileobservatory.recording.MediaCategory
 import com.indigo.mobileobservatory.recording.MediaLibrary
 import com.indigo.mobileobservatory.recording.VideoFileInfo
+import com.indigo.mobileobservatory.sequence.SequenceFeature
 import com.indigo.mobileobservatory.remote.RemoteClientController
 import com.indigo.mobileobservatory.remote.RemoteClientPhase
 import com.indigo.mobileobservatory.remote.RemoteClientState
@@ -64,6 +67,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+/** Re-read ownership on the I/O thread at mutation time, including during recorder drain. */
+internal fun CameraViewModel.protectsMedia(file: File) = MediaUsageRegistry.overlaps(
+    file, listOfNotNull(getActiveRecordingFile(), getActiveSequenceSessionDirectory())
+)
+
 @Suppress("UNUSED_PARAMETER")
 @Composable
 internal fun AndroidMediaWorkspace(
@@ -81,7 +89,9 @@ internal fun AndroidMediaWorkspace(
 ) {
     val recordingsDir = remember(viewModel) { viewModel.getRecordingsDir() }
     val capturesDir = remember(viewModel) { viewModel.getCapturesDir() }
-    val activeRecording = remember(viewModel) { viewModel.getActiveRecordingFile() }
+    val recording by viewModel.isRecording.collectAsStateWithPageLifecycle()
+    val finishing by viewModel.recordingFinalizing.collectAsStateWithPageLifecycle()
+    val activeRecording = remember(viewModel, recording, finishing) { viewModel.getActiveRecordingFile() }
     var category by rememberSaveable {
         mutableStateOf(ObservatoryMediaCategory.RECENT)
     }
@@ -92,6 +102,12 @@ internal fun AndroidMediaWorkspace(
         onCategoryChanged = { category = it },
         onOpenLocal = { info, nativeCategory -> onOpenFile(info.file, nativeCategory) },
         excludeFile = activeRecording,
+        isProtected = viewModel::protectsMedia,
+        sequences = remember(viewModel) {
+            if (SequenceFeature.ENABLED) AndroidCompletedSequenceMedia(
+                viewModel.completedSequences, viewModel::cameraPreviewSettings
+            ) else null
+        },
         isWorkspace = true,
         onEditFile = { file, nativeCategory -> onEditFile(file, nativeCategory) },
         onPostStackFile = { file -> onPostStackFile(file) },
@@ -130,7 +146,9 @@ internal fun AndroidMediaLibraryHost(
     onBack: (() -> Unit)? = null,
     onRetry: () -> Unit = {},
     openMp4Externally: Boolean = false,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    sequences: AndroidCompletedSequenceMedia? = null,
+    isProtected: (File) -> Boolean = { MediaUsageRegistry.overlaps(it, listOfNotNull(excludeFile)) }
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -141,7 +159,7 @@ internal fun AndroidMediaLibraryHost(
     )
     val batchState by batchTask.state.collectAsStateWithPageLifecycle()
     val recipeStore = remember(context) {
-        MediaEditRecipeStore(File(context.filesDir, "image-recipes"))
+        MediaEditRecipeStore.forApp(context.filesDir)
     }
     val trashDir = remember(recordingsDir) { recordingsDir?.resolve(".trash") }
 
@@ -161,6 +179,7 @@ internal fun AndroidMediaLibraryHost(
 
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var revision by remember { mutableIntStateOf(0) }
+    var thumbnailRefresh by remember { mutableLongStateOf(0L) }
     var mutating by remember { mutableStateOf(false) }
     var batchFailed by remember { mutableStateOf(false) }
     var batchFailedCount by remember { mutableStateOf<Int?>(null) }
@@ -236,7 +255,9 @@ internal fun AndroidMediaLibraryHost(
         category,
         searchQuery,
         revision,
+        excludeFile,
         externalRefreshKey,
+        sequences,
         importState.revision
     ) {
         if (remoteActive) {
@@ -250,7 +271,7 @@ internal fun AndroidMediaLibraryHost(
                     .filter { file ->
                         !file.name.startsWith('.') &&
                             !file.extension.equals("json", true) &&
-                            !file.name.endsWith(".fits.hdr", true)
+                            !file.name.endsWith(".fits.hdr", true) && !file.name.endsWith(".solve.txt", true)
                     }
                     .sortedByDescending(File::lastModified)
                     .filter { needle.isEmpty() || it.name.contains(needle, ignoreCase = true) }
@@ -281,9 +302,15 @@ internal fun AndroidMediaLibraryHost(
                             else category.name.lowercase()
                         )
                     }
-                category to items
+                val groups = MediaLibrary.browseSequences(sequences?.index, mapped)
+                    .filter { needle.isEmpty() || it.name.contains(needle, ignoreCase = true) }
+                    .map { it.mediaItem() }
+                category to if (groups.isEmpty()) items else (items + groups)
+                    .sortedWith(compareByDescending<ObservatoryMediaItem> { it.modifiedMs }.thenBy { it.name })
             }
         }
+        // A reload can produce a structurally identical list after an in-place rewrite.
+        thumbnailRefresh++
     }
 
     val remoteExpectedScope = if (category == ObservatoryMediaCategory.TRASH) {
@@ -308,6 +335,8 @@ internal fun AndroidMediaLibraryHost(
         } else {
             val needle = searchQuery.trim()
             remoteSource.files
+                // The legacy file picker has no access to the shared private history reader.
+                .filterNot { it.scope == MEDIA_SEQUENCE_GROUP_SCOPE || it.kind.equals("SEQUENCE", true) }
                 .filter { entry ->
                     category == ObservatoryMediaCategory.TRASH ||
                         remoteKindMatches(category, entry.kind)
@@ -324,6 +353,7 @@ internal fun AndroidMediaLibraryHost(
                         sizeBytes = entry.size,
                         modifiedMs = entry.modifiedMs,
                         expiresAtMs = entry.expiresAtMs,
+                        contentRevision = entry.contentRevision,
                         scope = if (category == ObservatoryMediaCategory.TRASH) "trash" else entry.scope
                     )
                 }
@@ -404,6 +434,7 @@ internal fun AndroidMediaLibraryHost(
         importBusy = importBusy,
         importError = importError,
         importRevision = importRevision,
+        thumbnailRefresh = if (remoteActive) revision.toLong() else thumbnailRefresh,
         canImport = if (remoteActive) canRemoteImport else canLocalImport,
         canShare = canShare,
         canEdit = canEdit,
@@ -432,7 +463,7 @@ internal fun AndroidMediaLibraryHost(
     )
 
     fun performMoveManyToTrash(items: List<ObservatoryMediaItem>) {
-        if (busy || items.isEmpty()) return
+        if (busy || items.isEmpty() || items.any(::mediaItemIsSequenceGroup)) return
         batchFailed = false
         batchFailedCount = null
         if (remoteActive) {
@@ -461,7 +492,6 @@ internal fun AndroidMediaLibraryHost(
             return
         }
         val trash = trashDir ?: return
-        val excluded = excludeFile?.absoluteFile
         mutating = true
         scope.launch {
             var failed = 0
@@ -470,7 +500,7 @@ internal fun AndroidMediaLibraryHost(
                     var failures = 0
                     for (item in items) {
                         val file = File(item.id)
-                        if (file.absoluteFile == excluded || !MediaTrash.move(file, trash)) {
+                        if (!MediaTrash.move(file, trash, isProtected, recipeStore)) {
                             failures++
                         }
                     }
@@ -486,7 +516,7 @@ internal fun AndroidMediaLibraryHost(
     }
 
     fun performRestoreManyFromTrash(items: List<ObservatoryMediaItem>) {
-        if (busy || items.isEmpty()) return
+        if (busy || items.isEmpty() || items.any(::mediaItemIsSequenceGroup)) return
         batchFailed = false
         batchFailedCount = null
         if (remoteActive) {
@@ -535,7 +565,9 @@ internal fun AndroidMediaLibraryHost(
                         if (fallback == null || !MediaTrash.restore(
                                 file,
                                 fallback,
-                                listOfNotNull(recordingsDir, capturesDir)
+                                listOfNotNull(recordingsDir, capturesDir),
+                                isProtected,
+                                recipeStore
                             )
                         ) {
                             failures++
@@ -553,7 +585,7 @@ internal fun AndroidMediaLibraryHost(
     }
 
     fun performDeleteManyFromTrash(items: List<ObservatoryMediaItem>) {
-        if (busy || items.isEmpty()) return
+        if (busy || items.isEmpty() || items.any(::mediaItemIsSequenceGroup)) return
         batchFailed = false
         batchFailedCount = null
         if (remoteActive) {
@@ -625,7 +657,11 @@ internal fun AndroidMediaLibraryHost(
             revision++
         }
 
+        override fun sequenceHistory(item: ObservatoryMediaItem): SequenceCaptureHistorySource? =
+            if (remoteActive) null else sequences?.history(item)
+
         override fun openItem(item: ObservatoryMediaItem) {
+            if (mediaItemIsSequenceGroup(item)) return
             if (remoteActive) {
                 val entry = remoteEntriesById[item.id] ?: return
                 if (!remoteCanRead) return
@@ -649,15 +685,23 @@ internal fun AndroidMediaLibraryHost(
             }
         }
 
+        override suspend fun thumbnailRevision(item: ObservatoryMediaItem): String? {
+            if (remoteActive || !mediaItemIsFile(item)) return item.contentRevision
+            return withContext(Dispatchers.IO) { File(item.id).mediaDisplayRevision() }
+        }
+
         override suspend fun loadThumbnail(item: ObservatoryMediaItem, sizePx: Int): ImageBitmap? {
+            if (mediaItemIsSequenceGroup(item)) {
+                return if (remoteActive) null else sequences?.cover(context, item, sizePx)
+            }
             if (!mediaItemIsFile(item)) return null
             return if (remoteActive) {
                 val client = remoteClient ?: return null
                 if (!remoteCanRead) return null
-                val bytes = client.fetchFileThumbnail(item.id, sizePx) ?: return null
+                val bytes = client.fetchFileThumbnail(item.id, sizePx, item.contentRevision) ?: return null
                 MediaThumbnailLoader.decodeSquareThumbnailBytes(bytes, sizePx)
             } else {
-                MediaThumbnailLoader.loadSquareThumbnail(context, File(item.id), sizePx)
+                MediaThumbnailLoader.loadSquareThumbnail(context, File(item.id), sizePx, item.contentRevision)
             }
         }
 
@@ -678,6 +722,7 @@ internal fun AndroidMediaLibraryHost(
         }
 
         override fun rename(item: ObservatoryMediaItem, stem: String) {
+            if (mediaItemIsSequenceGroup(item)) return
             if (busy || stem.isBlank() || mediaItemIsDirectory(item)) return
             if (remoteActive && !remoteCanTrash) return
             if (!remoteActive && !File(item.id).isFile) return
@@ -696,12 +741,7 @@ internal fun AndroidMediaLibraryHost(
                                 MediaCategory.RECENT,
                                 excludeFile
                             )
-                            MediaRename.rename(
-                                file,
-                                stem,
-                                indexed,
-                                onRewritten = { recipeStore.refresh(it) }
-                            ).also { recipeStore.rename(file, it) }
+                            MediaRename.rename(file, stem, indexed, recipeStore, isProtected)
                         }
                         onRetry()
                     }
@@ -733,6 +773,7 @@ internal fun AndroidMediaLibraryHost(
         }
 
         override fun share(item: ObservatoryMediaItem) {
+            if (mediaItemIsSequenceGroup(item)) return
             if (remoteActive || mediaItemIsDirectory(item)) return
             val file = File(item.id)
             if (!file.isFile) {
@@ -745,6 +786,7 @@ internal fun AndroidMediaLibraryHost(
 
         override fun edit(item: ObservatoryMediaItem) {
             if (remoteActive) return
+            if (mediaItemIsSequenceGroup(item)) return
             val file = File(item.id)
             val nativeCategory = nativeCategoryFor(category)
             if (file.isFile && mediaItemIsFile(item) && mediaKindSupportsClientEdit(item.kind)) {
@@ -764,7 +806,7 @@ internal fun AndroidMediaLibraryHost(
         }
 
         override fun postStack(item: ObservatoryMediaItem) {
-            if (remoteActive) return
+            if (remoteActive || mediaItemIsSequenceGroup(item)) return
             if (item.kind.uppercase() !in setOf("SER", "PSER", "FIT", "FITS")) return
             if (onPostStackFile != null) onPostStackFile(File(item.id))
         }
@@ -776,7 +818,7 @@ internal fun AndroidMediaLibraryHost(
         }
 
         override fun solarReconstruct(item: ObservatoryMediaItem) {
-            if (remoteActive || !item.kind.equals("SER", ignoreCase = true)) return
+            if (remoteActive || mediaItemIsSequenceGroup(item) || !item.kind.equals("SER", ignoreCase = true)) return
             onSolarScanFile?.invoke(File(item.id))
         }
 
@@ -795,7 +837,7 @@ internal fun AndroidMediaLibraryHost(
 
     val libraryActions = object : ObservatoryMediaLibraryActions {
         override fun shareMany(items: List<ObservatoryMediaItem>) {
-            if (remoteActive || busy || items.isEmpty()) return
+            if (remoteActive || busy || items.isEmpty() || items.any(::mediaItemIsSequenceGroup)) return
             shareFailed = false
             batchFailed = false
             batchFailedCount = null
@@ -808,7 +850,7 @@ internal fun AndroidMediaLibraryHost(
         }
 
         override fun exportMany(items: List<ObservatoryMediaItem>) {
-            if (remoteActive || busy || items.isEmpty()) return
+            if (remoteActive || busy || items.isEmpty() || items.any(::mediaItemIsSequenceGroup)) return
             shareFailed = false
             batchFailed = false
             batchFailedCount = null
@@ -828,7 +870,7 @@ internal fun AndroidMediaLibraryHost(
         }
 
         override fun reviewFrames(item: ObservatoryMediaItem) {
-            if (remoteActive) return
+            if (remoteActive || mediaItemIsSequenceGroup(item)) return
             onReviewFrames?.invoke(File(item.id))
         }
 

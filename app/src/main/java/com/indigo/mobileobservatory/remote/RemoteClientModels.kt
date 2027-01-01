@@ -822,7 +822,8 @@ data class RemoteFileEntry(
     val kind: String,
     val size: Long,
     val modifiedMs: Long,
-    val expiresAtMs: Long? = null
+    val expiresAtMs: Long? = null,
+    val contentRevision: String? = null
 )
 
 data class RemoteMediaImportResult(

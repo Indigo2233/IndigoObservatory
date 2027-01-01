@@ -77,7 +77,7 @@ class FrameFileEditingTest {
             }
             val trash = File(directory, ".trash")
             val excluded = fitsSequenceMembers(directory)[1]
-            assertTrue(MediaTrash.moveSequenceFrame(excluded, trash))
+            assertTrue(MediaTrash.moveSequenceFrame(excluded, trash) { true })
             val frames = fitsSequenceMembers(directory)
             assertFalse(excluded.exists())
             assertEquals(2, frames.size)

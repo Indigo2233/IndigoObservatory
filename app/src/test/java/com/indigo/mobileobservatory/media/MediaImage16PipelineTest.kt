@@ -170,6 +170,14 @@ class MediaImage16PipelineTest {
         assertFalse(MediaImageMemory.admitted(96 * mb, 0, 32 * mb, 1024 * mb))
         assertFalse(MediaImageMemory.admitted(4 * mb, 96 * mb, 32 * mb, 64 * mb))
         assertTrue(MediaImageMemory.admitted(4 * mb, 96 * mb, 32 * mb, null))
+        assertTrue(MediaImageMemory.admitted(4 * mb, 96 * mb, 32 * mb, 256 * mb,
+            nativeLimit = 1024 * mb, nativeAllocated = 928 * mb))
+        assertFalse(MediaImageMemory.admitted(4 * mb, 96 * mb, 32 * mb, 4096 * mb,
+            nativeLimit = 1024 * mb, nativeAllocated = 929 * mb))
+        assertFalse(MediaImageMemory.admitted(0, 50, 0, null, nativeLimit = Long.MAX_VALUE,
+            nativeAllocated = Long.MAX_VALUE - 1))
+        assertTrue(MediaImageMemory.admitted(mb, 0, 32 * mb, 128 * mb,
+            nativeLimit = 1024 * mb, nativeAllocated = 1100 * mb))
     }
 
     @Test fun bayerTileEdgesReadTheirNeighborsOutsideTheRegion() = directory { root ->
