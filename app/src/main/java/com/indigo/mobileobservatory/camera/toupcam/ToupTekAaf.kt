@@ -8,9 +8,15 @@ internal class ToupTekAaf(
         ToupcamJni.eafCommand(action, argument, result)
     }
 ) {
+    // Some SDK devices explicitly do not implement ISMOVING. A transient I/O
+    // failure is different: it must never be interpreted as proof of rest.
+    var movingUnsupported = false
+        private set
+
     fun read(action: Int, argument: Int = 0, logFailure: Boolean = true): Int? {
         val result = IntArray(1)
         val status = command(action, argument, result)
+        if (action == ToupcamJni.AAF_ISMOVING) movingUnsupported = status == 0x80004001u.toInt()
         if (status >= 0) return result[0]
         if (logFailure) FileLogger.w(TAG, "AAF read ${describe(action, argument, status)}")
         return null

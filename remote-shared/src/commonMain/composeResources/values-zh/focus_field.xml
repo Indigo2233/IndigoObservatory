@@ -38,6 +38,7 @@
     <string name="focus_field_setup">扫描时光路发生变化</string>
     <string name="focus_field_metadata">缺少光路或方向信息</string>
     <string name="focus_field_position">未能确认实际焦位</string>
+    <string name="focus_field_direction_changed">未能从高步数侧到达该点，请检查剩余行程</string>
     <string name="focus_field_cancelled">扫描已停止</string>
     <string name="focus_field_offline">扫描时设备断开连接</string>
     <string name="focus_field_timeout">扫描超时</string>

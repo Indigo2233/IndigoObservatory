@@ -11,7 +11,7 @@ internal class SerialFocuserMotion(
     private val queue: FocuserCommandQueue,
     private val info: () -> EAFInfo?,
     private val position: () -> Int,
-    private val send: (target: Int, valid: () -> Boolean) -> Boolean
+    private val send: (target: Int, valid: () -> Boolean, onWritten: () -> Unit) -> Boolean
 ) {
     private class Jog(val steps: Int, val valid: () -> Boolean)
     private var afterHalt: MutableList<Jog>? = null
@@ -62,13 +62,17 @@ internal class SerialFocuserMotion(
         }
         val target = (base.toLong() + value)
             .coerceIn(limits.minPosition.toLong(), limits.maxPosition.toLong()).toInt()
-        if (valid() && send(target, valid)) {
+        if (!valid()) return
+        val confirmed = send(target, valid) {
+            // Ownership starts at the physical write, even if the reply is lost or
+            // the grant expired during write(). Never claim a move skipped before it.
             queue.motionSent(valid)
-            // A newer absolute destination supersedes any jogs awaiting a stopped position.
-            afterHalt = null
+            // Invalidate old jogs and any idle poll started before this write.
+            reset()
+        }
+        if (confirmed) {
             pendingTarget = target
             pendingValid = valid
-            revision++
         }
     }
 }

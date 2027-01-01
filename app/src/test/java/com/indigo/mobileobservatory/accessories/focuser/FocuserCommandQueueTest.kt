@@ -73,10 +73,11 @@ class FocuserCommandQueueTest {
         val sent = mutableListOf<Int>()
         var measured = 100
         var epoch = 1
-        val moves = SerialFocuserMotion(queue, { limits }, { measured }) { target, valid ->
+        val moves = SerialFocuserMotion(queue, { limits }, { measured }) { target, valid, onWritten ->
             assertTrue(Thread.holdsLock(transport))
             assertTrue(valid())
             sent += target
+            onWritten()
             true
         }
         queue.connected()
@@ -104,6 +105,41 @@ class FocuserCommandQueueTest {
         assertEquals(245, sent.last())
     }
 
+    @Test fun lostSerialReplyStillStopsTheWriterButNeverClaimsAnUnsentMove() = runTest {
+        val queue = FocuserCommandQueue(this, Any())
+        val stops = mutableListOf<Long>()
+        val limits = EAFInfo("serial", 0, 60_000, 60_000, 1)
+        var granted = true
+        fun release(epoch: Long) = queue.submit(Kind.Released(epoch)) { stops += epoch }
+        val moves = SerialFocuserMotion(queue, { limits }, { 500 }) { target, valid, onWritten ->
+            when (target) {
+                100 -> {
+                    granted = false // revoked while the driver was writing
+                    release(1)
+                    onWritten()
+                }
+                200 -> onWritten() // malformed response, followed by a later revocation
+                300 -> {
+                    granted = false
+                    if (valid()) onWritten()
+                }
+                400 -> Unit // failed write
+            }
+            false
+        }
+        queue.connected()
+        for (epoch in 1L..4L) {
+            granted = true
+            moves.move(100 * epoch.toInt(), false, RemoteFocuserGrant(epoch) { granted })
+            testScheduler.runCurrent()
+            granted = false
+            release(epoch)
+            testScheduler.runCurrent()
+        }
+        assertEquals(listOf(1L, 2L), stops)
+        assertEquals(2L, moves.revision)
+    }
+
     @Test fun serialJogAfterStopWaitsForMeasuredRestPositionAndKeepsOriginalGrant() = runTest {
         val transport = Any()
         val queue = FocuserCommandQueue(this, transport)
@@ -111,10 +147,11 @@ class FocuserCommandQueueTest {
         val sent = mutableListOf<Int>()
         var measured = 500
         var epoch = 1
-        val moves = SerialFocuserMotion(queue, { limits }, { measured }) { target, valid ->
+        val moves = SerialFocuserMotion(queue, { limits }, { measured }) { target, valid, onWritten ->
             assertTrue(Thread.holdsLock(transport))
             assertTrue(valid())
             sent += target
+            onWritten()
             true
         }
         fun halt() = queue.submit(Kind.HALT) { moves.haltRequested() }

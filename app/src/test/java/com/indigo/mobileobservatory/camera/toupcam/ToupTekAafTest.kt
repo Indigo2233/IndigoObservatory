@@ -8,7 +8,13 @@ import com.indigo.mobileobservatory.remote.focuserMotionGuard
 import com.indigo.mobileobservatory.sequence.SequenceControl
 import com.indigo.mobileobservatory.ui.viewmodel.AutofocusMotion
 import com.indigo.mobileobservatory.ui.viewmodel.SequenceFocuserMove
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -245,7 +251,116 @@ class ToupTekAafTest {
         runCurrent()
         assertEquals(2, sdk.halts)
         assertFalse(controller.commandFailed.value)
+        assertTrue(controller.isMoving.value)
+        advanceTimeBy(1_000)
+        runCurrent()
+        // Legacy E_NOTIMPL requires a real encoder read even without ISMOVING.
+        assertEquals(50, controller.currentPosition.value)
         assertFalse(controller.isMoving.value)
+    }
+
+    @Test(timeout = 10_000)
+    fun unplugWhilePollingImmediatelyRetiresTheConnectionAndDropsTheQueuedMove() {
+        val sdk = FocuserSdk()
+        val polling = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        var reads = 0
+        sdk.onPositionRead = {
+            if (++reads == 2) {
+                polling.countDown()
+                release.await()
+            }
+        }
+        val owner = SupervisorJob()
+        val controller = EAFController(sdk.aaf, CoroutineScope(owner + Dispatchers.IO)) { 0L }
+        val caller = Executors.newSingleThreadExecutor()
+        try {
+            assertTrue(controller.initialize("GS-AAF", "test"))
+            assertTrue(polling.await(3, TimeUnit.SECONDS))
+            controller.moveTo(777)
+            caller.submit { controller.close() }.get(3, TimeUnit.SECONDS)
+            assertNull(controller.connectionId)
+            assertFalse(controller.isConnected.value)
+            release.countDown()
+            // Re-open through the same driver's transport monitor, before or
+            // after the deferred USB release has had a chance to run.
+            assertTrue(controller.initialize("GS-AAF", "test"))
+            assertTrue(controller.isConnected.value)
+            assertTrue(sdk.targets.isEmpty())
+        } finally {
+            release.countDown()
+            caller.shutdownNow()
+            controller.destroy()
+            owner.cancel()
+        }
+    }
+
+    @Test
+    fun retiredSdkOwnerCannotCloseOrMoveAReplacementInAnotherViewModel() = runTest {
+        val events = mutableListOf<String>()
+        val sdk = EAFController.SdkHandle { events += "close" }
+        val first = FocuserSdk()
+        val next = FocuserSdk().apply { onPositionRead = { events += "read next" } }
+        val previous = EAFController(first.aaf, backgroundScope, sdk) { testScheduler.currentTime }
+        val replacement = EAFController(next.aaf, backgroundScope, sdk) { testScheduler.currentTime }
+        assertTrue(previous.initialize("ToupTek", "old"))
+        assertFalse(replacement.initialize("ToupTek", "new"))
+        assertTrue(previous.isConnected.value)
+        assertTrue(events.isEmpty())
+        previous.moveTo(100)
+        previous.close()
+        assertNull(previous.connectionId)
+        assertTrue(events.isEmpty()) // release job is still queued
+        assertTrue(replacement.initialize("ToupTek", "new"))
+        assertEquals(listOf("close", "read next"), events)
+        replacement.moveTo(200)
+        runCurrent()
+        assertTrue(first.targets.isEmpty())
+        assertEquals(listOf(200), next.targets)
+        assertEquals(1, events.count { it == "close" })
+        assertTrue(replacement.isConnected.value)
+        replacement.close()
+        runCurrent()
+        assertEquals(2, events.count { it == "close" })
+    }
+
+    @Test
+    fun haltDoesNotPermitAFReturnUntilBothMotionAndEncoderAreFresh() = runTest {
+        val sdk = FocuserSdk().apply { moving = false }
+        val controller = EAFController(sdk.aaf, backgroundScope) { testScheduler.currentTime }
+        assertTrue(controller.initialize("GS-AAF", "test"))
+        runCurrent()
+        controller.moveTo(300)
+        runCurrent()
+        sdk.moving = true
+        controller.halt()
+        runCurrent()
+        assertTrue(controller.isMoving.value)
+        sdk.position = 100
+        advanceTimeBy(1_000)
+        runCurrent()
+        assertTrue(controller.isMoving.value)
+        assertEquals(100, controller.currentPosition.value)
+
+        sdk.moving = false
+        sdk.positionStatus = -1
+        advanceTimeBy(200)
+        runCurrent()
+        assertTrue(controller.isMoving.value)
+        sdk.positionStatus = 0
+        sdk.position = 40
+        sdk.motionStatus = -1
+        advanceTimeBy(200)
+        runCurrent()
+        assertTrue(controller.isMoving.value)
+        sdk.motionStatus = 0
+        advanceTimeBy(200)
+        runCurrent()
+        assertFalse(controller.isMoving.value)
+        assertEquals(40, controller.currentPosition.value)
+        controller.moveTo(0)
+        runCurrent()
+        assertEquals(listOf(300, 0), sdk.targets)
     }
 
     @Test
@@ -464,7 +579,9 @@ class ToupTekAafTest {
     }
 
     private class FocuserSdk {
-        private var position = 0
+        var position = 0
+        var moving: Boolean? = null
+        var motionStatus = 0
         var moveStatus = 0
         var haltStatus = 0
         val settings = mutableListOf<Int>()
@@ -481,7 +598,10 @@ class ToupTekAafTest {
                     if (moveStatus == 0) position = argument
                     moveStatus
                 }
-                ToupcamJni.AAF_ISMOVING -> 0x80004001u.toInt()
+                ToupcamJni.AAF_ISMOVING -> moving?.let {
+                    result!![0] = if (it) 1 else 0
+                    motionStatus
+                } ?: 0x80004001u.toInt()
                 ToupcamJni.AAF_GETPOSITION -> {
                     onPositionRead()
                     result!![0] = position

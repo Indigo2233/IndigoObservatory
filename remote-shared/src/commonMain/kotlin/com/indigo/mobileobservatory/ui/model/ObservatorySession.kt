@@ -708,7 +708,8 @@ data class ObservatoryMediaUi(
     val canDownload: Boolean = false,
     val connectionId: Long? = null,
     val controlEpoch: Long = 0L,
-    val thumbnailRefresh: Long = 0L
+    val thumbnailRefresh: Long = 0L,
+    val foreground: Boolean = true
 )
 
 data class ObservatoryMediaPreviewUi(

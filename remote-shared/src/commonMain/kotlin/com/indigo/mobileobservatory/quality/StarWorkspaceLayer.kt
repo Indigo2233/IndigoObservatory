@@ -120,13 +120,20 @@ private fun InspectionScreen(
     var zoom by remember { mutableStateOf(ObservatoryImageZoomState()) }
     var stepping by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val navigation = workspace.navigation?.takeIf { source is InspectionSource.Review }
+    // A page refresh changes the comparison order. Defer it to the user's
+    // return, never to disposal of a sibling during Activity destruction.
+    val updated = remember(navigation) { mutableStateOf(false) }
 
     fun back() {
         when {
             showDetails -> showDetails = false
             zoom.resetZoomIfTransformed() -> Unit
             position != null -> { position = null; selection = null }
-            else -> dismiss()
+            else -> {
+                if (updated.value) navigation?.refreshAfterInspection()
+                dismiss()
+            }
         }
     }
     ObservatoryPopupBackHandler { back() }
@@ -178,14 +185,6 @@ private fun InspectionScreen(
 
     val active = frame?.takeUnless { loading || error != null }
     val current = active ?: frame
-    val navigation = workspace.navigation?.takeIf { source is InspectionSource.Review }
-    // Keep the current comparison order across adjacent frames. Only one page
-    // refresh is needed when returning from a viewer that added measurements.
-    val updated = remember(navigation) { mutableStateOf(false) }
-    DisposableEffect(navigation) {
-        onDispose { if (updated.value) navigation?.refreshAfterInspection() }
-    }
-    if (!workspace.visible) return
     // A very quick stop/start can coalesce into a single composition. Invalidate
     // the decoded surface even then, retaining only the selection and zoom.
     val epoch = workspace.viewingGeneration
@@ -288,7 +287,7 @@ private fun InspectionScreen(
         }
     }
     val live = liveFieldPadding != null
-    Column(Modifier.fillMaxSize()) {
+    if (workspace.visible) Column(Modifier.fillMaxSize()) {
         // The title shares the top row with pause and camera tools. Keep Back,
         // Refresh and Options fixed while modes and scale slide between them.
         if (live) {

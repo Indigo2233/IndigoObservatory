@@ -5,6 +5,7 @@ import com.indigo.mobileobservatory.camera.PixelFormat
 import com.indigo.mobileobservatory.recording.FITSWriter
 import com.indigo.mobileobservatory.sequence.catalog.SequenceCatalog
 import com.indigo.mobileobservatory.sequence.catalog.attachChildren
+import com.indigo.mobileobservatory.sequence.catalog.triggerRunner
 import java.io.File
 import kotlin.math.exp
 import kotlin.math.roundToInt
@@ -108,6 +109,89 @@ class SequenceHfrRotationIntegrationTest {
                 assertFalse(row.has("hfrFilterKey"))
             }
         }
+    }
+
+    @Test fun mixedBinningPersistsEachSlotsBaselineAndOnlyFocusesBeforeItsOwnLight() = runBlocking {
+        // Degrade just one filter at a time. One successful sweep resets all siblings.
+        for (filter in listOf("L", "R", "G", "B")) exerciseMixedRotation(filter)
+        exerciseMixedRotation("L", switchToFocusFilter = true)
+        exerciseMixedRotation("L", breakContinuity = true)
+    }
+
+    private suspend fun exerciseMixedRotation(
+        degraded: String, switchToFocusFilter: Boolean = false, breakContinuity: Boolean = false
+    ) = withTimeout(30_000) {
+        val filters = listOf("L", "R", "G", "B")
+        val rows = filters.map {
+            val bin = if (it == "L") 1 else 2
+            SimpleExposureRow(it, 2.0, 120, 0, 1, bin, bin)
+        }
+        val target = SimpleSequenceTarget("Field", 1.5, 36.0, loopExposures = true, loopCount = 3)
+        val root = SimpleSequenceDraft("Field", 1.5, 36.0, rows, targets = listOf(target)).toNinaSequence()
+        val trigger = SequenceCatalog.create(HFR_TRIGGER).apply { putExpression(fields, "SampleSize", 1.0) }
+        if (switchToFocusFilter) {
+            fun switch(name: String) = SequenceCatalog.create("SwitchFilter").apply {
+                fields["ComboBoxText"] = NinaValue.Text(name)
+            }
+            trigger.fields["TriggerRunner"] = NinaValue.Obj(triggerRunner(
+                listOf(switch("Ha"), SequenceCatalog.create("RunAutofocus"), switch(degraded))
+            ))
+        }
+        attachChildren(root.find("DeepSkyObjectContainer").single(), "Triggers", listOf(trigger))
+        var filter = "L"
+        var bin = 1
+        val taken = mutableListOf<String>()
+        val sweeps = mutableListOf<Pair<Int, String>>()
+        lateinit var runtime: SequenceRuntime
+        val world = object : SequenceWorld {
+            override fun filterName() = filter
+            override fun hfrFilterKey() = "slot:$filter"
+        }
+        val hardware = object : SequenceHardware by VirtualSequenceHardware() {
+            override fun opticalSignature() = "camera/roi/$bin"
+
+            override suspend fun switchFilter(name: String, fallbackPosition: Int?) {
+                // Simulate the wheel settling after the preceding measurement.
+                runtime.frames.first { it.lastOrNull()?.measurement != "pending" }
+                filter = name
+            }
+
+            override suspend fun takeExposure(
+                seconds: Double, gain: Int, offset: Int, destDir: File, binning: Int, imageType: String
+            ): SessionFrame {
+                val prior = if (breakContinuity && taken.size == 5) "replaced-camera" else opticalSignature()
+                val changed = bin != binning
+                bin = binning
+                val bad = taken.size in 4..7 && filter == degraded
+                taken += filter
+                val file = writeSequenceFits(destDir, "mixed") {
+                    FITSWriter().write(it, nineStars(if (bad) 3.1 else 2.0), 2f, 120f,
+                        imageType = imageType, filterName = filter, binning = binning)
+                }
+                return SessionFrame(file.name, filter, seconds, null, filterKnown = true,
+                    opticalSignature = opticalSignature(), hfrFilterKey = world.hfrFilterKey(),
+                    acquisition = FrameAcquisition(bin = binning), hfrLayoutBeforeBinChange = prior.takeIf { changed })
+            }
+
+            override suspend fun autofocus(destDir: File): AutofocusRun {
+                val decision = checkNotNull(currentCoroutineContext()[SequenceTriggerTarget]?.hfrDecision)
+                assertEquals(degraded, decision.frame.filter)
+                assertEquals(opticalSignature(), decision.dispatchSignature)
+                assertEquals(runtime.frames.value.last().frameId, decision.precedingFrameId)
+                assertEquals(world.hfrFilterKey(), decision.filterName)
+                sweeps += taken.size to filter
+                return AutofocusRun(1L, null, filter, 3200, 2.0, emptyList())
+            }
+        }
+        runtime = SequenceRuntime(temporary.newFolder(), temporary.newFolder(), this, hardware, world)
+        runtime.importUnsavedDocument(root.toJson())
+        runtime.start()
+        val done = runtime.state.first { it.phase != SequencePhase.Running }
+        assertEquals(done.message, SequencePhase.Completed, done.phase)
+        assertEquals(filters + filters + filters, taken)
+        assertTrue(runtime.frames.value.all { it.measurement == "valid" && !it.decisionMissed })
+        val expected = (8 + filters.indexOf(degraded)) to if (switchToFocusFilter) "Ha" else degraded
+        assertEquals(if (breakContinuity) emptyList() else listOf(expected), sweeps)
     }
 
     private fun nineStars(sigma: Double): FrameData {

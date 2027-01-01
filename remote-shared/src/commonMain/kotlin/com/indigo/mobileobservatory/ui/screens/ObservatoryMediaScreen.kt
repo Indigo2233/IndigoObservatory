@@ -323,7 +323,9 @@ fun ObservatoryMediaScreen(
     // A session/lease change discards both the reader and any already decoded images.
     val group = groupId?.let { id -> shown.firstOrNull { it.id == id && mediaItemIsSequenceGroup(it) } }
     if (group != null && state.canControl) {
-        val history = remember(thumbnailCache, group) { actions.media.sequenceHistory(group) }
+        val history = remember(thumbnailCache, group, media.foreground) {
+            if (media.foreground) actions.media.sequenceHistory(group) else null
+        }
         if (history != null && history.total > 0 && history.runId == group.id) {
             key(state.role.name, state.baseUrl, media.connectionId, media.controlEpoch, group.id, group.sequenceRevision) {
                 SequenceFrameHistory(
@@ -336,7 +338,7 @@ fun ObservatoryMediaScreen(
             return
         }
     }
-    if (groupId != null && media.loaded && !media.loading) {
+    if (groupId != null && media.foreground && media.loaded && !media.loading) {
         LaunchedEffect(groupId) { groupId = null }
     }
     fun openItem(item: ObservatoryMediaItem) {
@@ -958,6 +960,7 @@ fun ObservatoryMediaScreen(
                         thumbnailCache = thumbnailCache,
                         thumbnailSemaphore = thumbnailSemaphore,
                         thumbnailRefresh = media.thumbnailRefresh,
+                        foreground = media.foreground,
                         thumbnailRevision = { actions.media.thumbnailRevision(it) },
                         loadThumbnail = { actions.media.loadThumbnail(it, MEDIA_GRID_THUMBNAIL_PX) },
                         canControl = state.canControl,
@@ -1183,6 +1186,7 @@ private fun MediaGridTile(
     thumbnailCache: MediaThumbnailCache<ImageBitmap>,
     thumbnailSemaphore: Semaphore,
     thumbnailRefresh: Long,
+    foreground: Boolean,
     thumbnailRevision: suspend (ObservatoryMediaItem) -> String?,
     loadThumbnail: suspend (ObservatoryMediaItem) -> ImageBitmap?,
     canControl: Boolean,
@@ -1221,7 +1225,8 @@ private fun MediaGridTile(
     val canRename = canControl && canWrite && isFileEntry
     val shape = RoundedCornerShape(6.dp)
 
-    LaunchedEffect(thumbnailCache, cacheKey, thumbnailRefresh) {
+    LaunchedEffect(thumbnailCache, cacheKey, thumbnailRefresh, foreground) {
+        if (!foreground) return@LaunchedEffect
         val loaded = try {
             thumbnailSemaphore.withPermit {
                 thumbnailCache.getOrLoad(item, thumbnailRevision, loadThumbnail)

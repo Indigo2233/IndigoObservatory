@@ -20,7 +20,8 @@ class StarReviewClientTest {
         override fun cancelReplacement(key: String, proposal: String) { dismissed.add(key to proposal) }
         override suspend fun review(body: String): String {
             val input = Json.parseToJsonElement(body).jsonObject
-            assertEquals("group", input.getValue("key").jsonPrimitive.content)
+            if (input.getValue("action").jsonPrimitive.content != "open")
+                assertEquals("group", input.getValue("key").jsonPrimitive.content)
             return respond(input.getValue("action").jsonPrimitive.content, input)
         }
         override fun endReview(key: String, batch: String?) { stops.add(key to requireNotNull(batch)) }
@@ -30,6 +31,28 @@ class StarReviewClientTest {
     }
 
     private val query = ReviewQuery()
+
+    @Test fun retryOnlyBusyOpensAndPagesAndKeepTheGroupAfterTransientIo() = runBlocking<Unit> {
+        val sent = mutableListOf<JsonObject>()
+        val host = Transport { action, input ->
+            sent.add(input)
+            when (sent.size) {
+                1, 3, 6 -> throw RemoteApiException(409, "wait", errorCode = "busy")
+                2 -> """{"key":"group"}"""
+                4 -> page(null)
+                5 -> throw RemoteApiException(503, "read failed")
+                else -> error("Unexpected replay of $action")
+            }
+        }
+        val client = StarReviewClient.open(StarWorkspace(host) {}, StarWorkspace.Group("run", emptyList()))
+        assertEquals(1, client.page(query, 0).total)
+        assertEquals(sent[0], sent[1])
+        assertEquals(sent[2], sent[3])
+        assertFailsWith<RemoteApiException> { client.page(query, 0) }
+        assertFalse(client.unavailable)
+        assertFailsWith<RemoteApiException> { client.mark("f", true) }
+        assertEquals(6, sent.size)
+    }
 
     @Test fun missingGroupRequiresExplicitReopenWithoutReplayingTheFailedMark() = runBlocking<Unit> {
         val actions = mutableListOf<String>()

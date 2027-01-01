@@ -5,6 +5,10 @@ import java.security.SecureRandom
 import java.util.Base64
 import java.util.concurrent.CancellationException
 import java.util.concurrent.CountDownLatch
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 internal const val REMOTE_PROTOCOL_VERSION = 2
 internal const val REMOTE_MINIMUM_CLIENT_PROTOCOL_VERSION = 2
@@ -80,7 +84,8 @@ internal class RemoteControlAuthority(
     private val leaseDurationMs: Long = 30_000L,
     private val clock: () -> Long = { System.nanoTime() / 1_000_000L },
     private val wallClock: () -> Long = System::currentTimeMillis,
-    private val credentialFactory: () -> String = ::newRemoteControlCredential
+    private val credentialFactory: () -> String = ::newRemoteControlCredential,
+    private val expiryScope: CoroutineScope? = null
 ) {
     private data class Holder(
         val sessionId: String,
@@ -92,6 +97,24 @@ internal class RemoteControlAuthority(
 
     private var holder: Holder? = null
     private var epochCounter: Long = 0L
+    private var expiry: Job? = null
+
+    // A disconnected client may never issue another request. Wake only at the
+    // original deadline, then follow extensions without a timer per heartbeat.
+    private fun watchLease(epoch: Long) {
+        expiry = expiryScope?.launch {
+            while (true) {
+                val remaining = synchronized(this@RemoteControlAuthority) {
+                    val current = holder?.takeIf { it.epoch == epoch } ?: return@launch
+                    val now = clock()
+                    expireIfNeeded(now)
+                    current.expiresAtMonotonicMs - now
+                }
+                if (remaining <= 0) break
+                delay(remaining)
+            }
+        }
+    }
 
     /**
      * Invoked after ownership ends for a reason other than a harmless observe.
@@ -123,10 +146,16 @@ internal class RemoteControlAuthority(
         sessionId: String,
         role: RemoteSessionRole,
         instanceId: String,
-        takeover: Boolean = false
+        takeover: Boolean = false,
+        acceptsControl: () -> Boolean = { true }
     ): RemoteControlGrant {
         val now = clock()
         expireIfNeeded(now)
+        // An HTTP worker can finish reading a takeover after this server was retired.
+        // Check inside the same monitor as revoke(), before displacing any new lease.
+        if (!acceptsControl()) {
+            return RemoteControlGrant(false, null, snapshot(null, false, now), "host stopped")
+        }
         if (role != RemoteSessionRole.CONTROL) {
             return RemoteControlGrant(
                 granted = false,
@@ -159,6 +188,7 @@ internal class RemoteControlAuthority(
         if (existing != null) {
             notifyLeaseLost(existing)
         }
+        watchLease(epoch)
         return RemoteControlGrant(
             granted = true,
             credential = credential,
@@ -268,6 +298,8 @@ internal class RemoteControlAuthority(
     }
 
     private fun notifyLeaseLost(previous: Holder) {
+        expiry?.cancel()
+        expiry = null
         onLeaseLost?.invoke(previous.sessionId, previous.epoch)
     }
 }

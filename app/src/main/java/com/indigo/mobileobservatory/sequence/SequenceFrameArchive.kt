@@ -73,9 +73,10 @@ internal fun SessionFrame.indexed(
         frameId = UUID.randomUUID().toString(), instructionId = instruction,
         // Distinguish duplicate target/filter labels across a restart and remote pagination.
         // Only this run-scoped token leaves the host. No slot number or optics ID is disclosed.
-        trendGroup = reviewId(runId, targetId, opticalSignature, hfrFilterKey, filterKnown,
-            sample.bin, sample.softwareBin, sample.width, sample.height, sample.roiX, sample.roiY,
-            sample.pixelFormat, sample.cropped, sample.simulated),
+        trendGroup = if (!filterKnown || opticalSignature.isNullOrBlank()) null else
+            reviewId(runId, targetId, opticalSignature, hfrFilterKey, filterKnown,
+                sample.bin, sample.softwareBin, sample.width, sample.height, sample.roiX, sample.roiY,
+                sample.pixelFormat, sample.cropped, sample.simulated),
         target = objectName, targetId = targetId, focusSegment = segment, imageType = type, available = revision != null,
         capturedAtMillis = timestamp, capturedTime = timestamp?.let { shortTime.format(Instant.ofEpochMilli(it).atZone(zone)) },
         acquisition = sample, measurementVersion = if (measure) com.indigo.mobileobservatory.quality.StarQualityReader.VERSION else 0,
@@ -134,7 +135,10 @@ internal fun JSONObject.sessionFrame(file: File?): SessionFrame {
         measurementVersion = optInt("measurementVersion"), focusSegment = optInt("focusSegment"),
         target = text("target"), targetId = text("targetId"), available = actual != null && (recorded == null || recorded == actual),
         decisionMissed = optBoolean("decisionMissed"), opticalSignature = text("opticalSignature"),
-        trendGroup = text("trendGroup")?.takeIf { runCatching { UUID.fromString(it).toString() == it }.getOrDefault(false) },
+        trendGroup = text("trendGroup")?.takeIf {
+            optBoolean("filterKnown") && !text("opticalSignature").isNullOrBlank() &&
+                runCatching { UUID.fromString(it).toString() == it }.getOrDefault(false)
+        },
         filterKnown = optBoolean("filterKnown"), imageType = text("imageType") ?: "UNKNOWN",
         acquisition = FrameAcquisition(
             revision = recorded ?: actual, zoneId = meta?.text("zoneId"), camera = meta?.text("camera"),

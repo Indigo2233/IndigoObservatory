@@ -15,6 +15,10 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runTest
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -26,6 +30,54 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RemoteHttpServerTest {
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun idleExpiryReleasesTheInspectionSlotWithoutWaitingForAnotherHttpRequest() = runTest {
+        val authority = RemoteControlAuthority(leaseDurationMs = 100, clock = { testScheduler.currentTime },
+            expiryScope = backgroundScope)
+        val reading = CountDownLatch(1)
+        val cancelled = CountDownLatch(1)
+        val host = object : RemoteHostPort {
+            override fun statusJson(context: RemoteRequestContext, clients: Int) = "{}"
+            override fun frame(kind: String): EncodedRemoteFrame? = null
+            override fun execute(context: RemoteRequestContext, command: RemoteCommandEnvelope) = error("Unused")
+            override fun clientsChanged(clients: Int) = Unit
+        }
+        val server = RemoteHttpServer(0, RemoteCredentials("control-token", "view-token"), host, "",
+            controlAuthority = authority, inspect = { context, query ->
+                if (query["action"] == "measure") runBlocking {
+                    val active = coroutineContext[Job]!!
+                    authority.onLeaseLost = { _, epoch -> if (context.control.epoch == epoch) active.cancel() }
+                    reading.countDown()
+                    try { awaitCancellation() } finally { cancelled.countDown() }
+                }
+                RemoteInspectionPayload(JSONObject().put("ok", true))
+            })
+        val pool = Executors.newSingleThreadExecutor()
+        server.start(3_000, true)
+        try {
+            val base = "http://127.0.0.1:${server.listeningPort}"
+            val session = request("$base/session?token=control-token", followRedirects = false)
+            val cookie = checkNotNull(session.second["Set-Cookie"]?.singleOrNull())
+            fun claim() = JSONObject(controlRequest("$base/api/v1/control", cookie, "test", "claim").second.body)
+            fun inspect(grant: JSONObject, action: String) = request(
+                "$base/api/v1/inspection?action=$action&epoch=${grant.getJSONObject("control").getLong("epoch")}",
+                cookie = cookie, headers = mapOf("X-Indigo-Control" to grant.getString("credential")))
+            val first = claim()
+            val pending = pool.submit(Callable { inspect(first, "measure") })
+            assertTrue(reading.await(3, TimeUnit.SECONDS))
+            testScheduler.advanceTimeBy(101)
+            assertTrue(cancelled.await(2, TimeUnit.SECONDS))
+            val failed = pending.get(2, TimeUnit.SECONDS)
+            assertEquals(409, failed.first)
+            assertEquals("control_lost", JSONObject(failed.second.body).getString("code"))
+            assertEquals(200, inspect(claim(), "pin").first)
+        } finally {
+            authority.revoke()
+            pool.shutdownNow()
+            server.stop()
+        }
+    }
+
     @Test
     fun pendingInspectionCanBeCancelledWhileTheReadSlotIsBusyOnlyByItsCurrentLease() {
         val entered = CountDownLatch(1)
@@ -40,6 +92,13 @@ class RemoteHttpServerTest {
             0, RemoteCredentials("control-token", "view-token"), host, "<html></html>",
             inspect = { _, query ->
                 check(query["request"] == "pin-a")
+                when (query["action"]) {
+                    "io" -> throw java.io.IOException("private file")
+                    "budget" -> throw IllegalArgumentException("memory_budget")
+                    "missing" -> throw NoSuchElementException()
+                    "invalid" -> throw IllegalArgumentException()
+                    "cancelled" -> throw java.util.concurrent.CancellationException()
+                }
                 if (query["action"] == "cancelOpen") released.countDown()
                 else {
                     entered.countDown()
@@ -73,6 +132,13 @@ class RemoteHttpServerTest {
             assertEquals(200, send("cancelOpen").first)
             assertEquals(200, send("pin").first)
             assertEquals(200, pending.get(3, TimeUnit.SECONDS))
+            assertEquals(404, send("missing").first)
+            assertEquals(404, send("cancelled").first)
+            assertEquals(400, send("invalid").first)
+            assertEquals(503, send("budget").first)
+            val failed = send("io")
+            assertEquals(503, failed.first)
+            assertFalse(failed.second.body.contains("private file"))
         } finally {
             released.countDown()
             pool.shutdownNow()
@@ -96,6 +162,8 @@ class RemoteHttpServerTest {
             liveBroadcast = live,
             review = { _, data ->
                 when (data.getString("action")) {
+                    "io" -> throw java.io.IOException()
+                    "expired" -> throw NoSuchElementException()
                     "submit" -> JSONObject().put("status", "conflict").put("proposal", "private-proposal")
                     "page" -> {
                         reading.countDown()
@@ -128,6 +196,8 @@ class RemoteHttpServerTest {
                 JSONObject().put("action", action).put("key", "private-review").put("epoch", grant)
                     .put("proposal", "private-proposal").toString(), headers = control
             )
+            assertEquals(503, send("io").first)
+            assertEquals(404, send("expired").first)
             val conflict = send("submit")
             assertEquals(200, conflict.first)
             assertEquals("private-proposal", JSONObject(conflict.second.body).getString("proposal"))
@@ -649,7 +719,13 @@ class RemoteHttpServerTest {
                 offset: Int,
                 limit: Int,
                 query: String?
-            ): String = RemoteFileRepository.pageJson(repository.list(scope, offset, limit, query))
+            ): String {
+                if (query == "revoke") {
+                    authority.revoke()
+                    require(context.checkControl())
+                }
+                return RemoteFileRepository.pageJson(repository.list(scope, offset, limit, query))
+            }
 
             override fun openRemoteFile(context: RemoteRequestContext, id: String): RemoteFileDownload? {
                 if (revokeOnOpen.get()) authority.revoke()
@@ -803,6 +879,15 @@ class RemoteHttpServerTest {
             val denied = request(base + JSONObject(newTicket.second.body).getString("url"), cookie = controlCookie)
             assertEquals(409, denied.first)
             assertFalse(denied.second.body.contains("file-content"))
+            val next = claimCredential(base, controlCookie, "preview-next")
+            val lost = request("$preview?frame=0&revision=stale", cookie = controlCookie,
+                headers = mapOf("X-Indigo-Control" to next))
+            assertEquals(409, lost.first)
+            val listingGrant = claimCredential(base, controlCookie, "list-next")
+            val lostList = request("$base/api/v1/files?q=revoke", cookie = controlCookie,
+                headers = mapOf("X-Indigo-Control" to listingGrant))
+            assertEquals(409, lostList.first)
+            assertEquals("control_lost", JSONObject(lostList.second.body).getString("code"))
             fun legacyClaim() = request("$base/api/v1/control", method = "POST", cookie = controlCookie,
                 body = """{"action":"claim"}""").first
             assertEquals(200, legacyClaim())

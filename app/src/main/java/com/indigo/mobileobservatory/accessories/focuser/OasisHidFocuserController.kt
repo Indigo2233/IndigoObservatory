@@ -40,6 +40,7 @@ class OasisHidFocuserController internal constructor(private val transport: Oasi
     private val lifecycle = Any()
     @Volatile private var generationId = 0L
     private var destroyed = false
+    private var openingDevice: Int? = null
     override val connectionId get() = commands.connectionId
     private var pollingJob: Job? = null
     private var generation = OasisFocuserGeneration.FIRST
@@ -73,7 +74,7 @@ class OasisHidFocuserController internal constructor(private val transport: Oasi
         }
         val ticket = synchronized(lifecycle) {
             if (destroyed || !wanted()) return null
-            retire()
+            retire().also { openingDevice = device.deviceId }
         }
         // AccessoryDeviceManager opens on IO. Never let an older open or queued
         // close release the USB handle of a subsequent connection.
@@ -176,6 +177,7 @@ class OasisHidFocuserController internal constructor(private val transport: Oasi
 
     private fun retire(): Long {
         generationId++
+        openingDevice = null
         commands.disconnected()
         pollingJob?.cancel()
         pollingJob = null
@@ -189,8 +191,9 @@ class OasisHidFocuserController internal constructor(private val transport: Oasi
     override fun close() = disconnect()
     override fun destroy() = disconnect(destroy = true)
 
-    internal fun disconnect(expected: UUID? = null, destroy: Boolean = false) {
+    internal fun disconnect(expected: UUID? = null, destroy: Boolean = false, device: Int? = null) {
         val ticket = synchronized(lifecycle) {
+            if (device != null && device != openingDevice) return
             if (destroyed || expected != null && expected != connectionId) return
             destroyed = destroy
             retire()

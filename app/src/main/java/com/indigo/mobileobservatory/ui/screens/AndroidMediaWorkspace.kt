@@ -36,6 +36,7 @@ import com.indigo.mobileobservatory.media.MediaRename
 import com.indigo.mobileobservatory.media.MediaThumbnailLoader
 import com.indigo.mobileobservatory.media.mediaRevision
 import com.indigo.mobileobservatory.media.MediaTrash
+import com.indigo.mobileobservatory.media.MediaUsageRegistry
 import com.indigo.mobileobservatory.recording.MediaCategory
 import com.indigo.mobileobservatory.recording.MediaLibrary
 import com.indigo.mobileobservatory.recording.VideoFileInfo
@@ -66,6 +67,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+/** Re-read ownership on the I/O thread at mutation time, including during recorder drain. */
+internal fun CameraViewModel.protectsMedia(file: File) = MediaUsageRegistry.overlaps(
+    file, listOfNotNull(getActiveRecordingFile(), getActiveSequenceSessionDirectory())
+)
+
 @Suppress("UNUSED_PARAMETER")
 @Composable
 internal fun AndroidMediaWorkspace(
@@ -83,7 +89,9 @@ internal fun AndroidMediaWorkspace(
 ) {
     val recordingsDir = remember(viewModel) { viewModel.getRecordingsDir() }
     val capturesDir = remember(viewModel) { viewModel.getCapturesDir() }
-    val activeRecording = remember(viewModel) { viewModel.getActiveRecordingFile() }
+    val recording by viewModel.isRecording.collectAsStateWithPageLifecycle()
+    val finishing by viewModel.recordingFinalizing.collectAsStateWithPageLifecycle()
+    val activeRecording = remember(viewModel, recording, finishing) { viewModel.getActiveRecordingFile() }
     var category by rememberSaveable {
         mutableStateOf(ObservatoryMediaCategory.RECENT)
     }
@@ -94,6 +102,7 @@ internal fun AndroidMediaWorkspace(
         onCategoryChanged = { category = it },
         onOpenLocal = { info, nativeCategory -> onOpenFile(info.file, nativeCategory) },
         excludeFile = activeRecording,
+        isProtected = viewModel::protectsMedia,
         sequences = remember(viewModel) {
             if (SequenceFeature.ENABLED) AndroidCompletedSequenceMedia(
                 viewModel.completedSequences, viewModel::cameraPreviewSettings
@@ -138,7 +147,8 @@ internal fun AndroidMediaLibraryHost(
     onRetry: () -> Unit = {},
     openMp4Externally: Boolean = false,
     modifier: Modifier = Modifier,
-    sequences: AndroidCompletedSequenceMedia? = null
+    sequences: AndroidCompletedSequenceMedia? = null,
+    isProtected: (File) -> Boolean = { MediaUsageRegistry.overlaps(it, listOfNotNull(excludeFile)) }
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -149,7 +159,7 @@ internal fun AndroidMediaLibraryHost(
     )
     val batchState by batchTask.state.collectAsStateWithPageLifecycle()
     val recipeStore = remember(context) {
-        MediaEditRecipeStore(File(context.filesDir, "image-recipes"))
+        MediaEditRecipeStore.forApp(context.filesDir)
     }
     val trashDir = remember(recordingsDir) { recordingsDir?.resolve(".trash") }
 
@@ -245,6 +255,7 @@ internal fun AndroidMediaLibraryHost(
         category,
         searchQuery,
         revision,
+        excludeFile,
         externalRefreshKey,
         sequences,
         importState.revision
@@ -481,7 +492,6 @@ internal fun AndroidMediaLibraryHost(
             return
         }
         val trash = trashDir ?: return
-        val excluded = excludeFile?.absoluteFile
         mutating = true
         scope.launch {
             var failed = 0
@@ -490,7 +500,7 @@ internal fun AndroidMediaLibraryHost(
                     var failures = 0
                     for (item in items) {
                         val file = File(item.id)
-                        if (file.absoluteFile == excluded || !MediaTrash.move(file, trash)) {
+                        if (!MediaTrash.move(file, trash, isProtected, recipeStore)) {
                             failures++
                         }
                     }
@@ -555,7 +565,9 @@ internal fun AndroidMediaLibraryHost(
                         if (fallback == null || !MediaTrash.restore(
                                 file,
                                 fallback,
-                                listOfNotNull(recordingsDir, capturesDir)
+                                listOfNotNull(recordingsDir, capturesDir),
+                                isProtected,
+                                recipeStore
                             )
                         ) {
                             failures++
@@ -729,7 +741,7 @@ internal fun AndroidMediaLibraryHost(
                                 MediaCategory.RECENT,
                                 excludeFile
                             )
-                            MediaRename.rename(file, stem, indexed, recipeStore)
+                            MediaRename.rename(file, stem, indexed, recipeStore, isProtected)
                         }
                         onRetry()
                     }

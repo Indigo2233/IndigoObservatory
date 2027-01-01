@@ -200,7 +200,7 @@ class SequenceRuntime(
     private val opticalPathMutex = Mutex()
     private var runId = ""
     private var manifestRows = SequenceManifestRows()
-    private var qualityQueue: SequenceQualityQueue? = null
+    @Volatile private var qualityQueue: SequenceQualityQueue? = null
     private var delayedCheckpoint: Job? = null
     private var latestTarget: NinaNode? = null
     private val _archive = MutableStateFlow<SequenceFrameArchive?>(null)
@@ -987,9 +987,13 @@ class SequenceRuntime(
 
     fun stop() {
         remote()?.let { it.stop(); return }
-        control.stop()
+        stopLocal()
     }
-    fun stopLocal() = control.stop()
+
+    fun stopLocal() {
+        control.stop()
+        qualityQueue?.stop()
+    }
     fun skip() {
         remote()?.let { it.skip(); return }
         control.requestSkip()
@@ -1189,7 +1193,9 @@ class SequenceRuntime(
                                     publishFrames(_frames.value + row)
                                     runRoot?.let { checkpoint(it, SequencePhase.Running) }
                                 }
-                                if (row.measurement == "pending" && runRoot != null) scheduleMeasurement(dir, row)
+                                if (row.measurement == "pending" && runRoot != null && !control.isStopped) {
+                                    scheduleMeasurement(dir, row)
+                                }
                             } catch (failure: Exception) {
                                 throwNonRetryable(failure)
                             }
@@ -1200,7 +1206,11 @@ class SequenceRuntime(
             "SwitchFilter" -> {
                 val oldFilter = (instruction.fields["Filter"] as? NinaValue.Obj)?.node
                 val name = instruction.textField("ComboBoxText")?.takeIf(String::isNotBlank) ?: oldFilter?.textField("_name")
+                // A custom HFR runner may switch to a focus filter and then restore the
+                // original. Only its own successful switch advances the expected slot.
+                if (trigger?.hfrDecision != null) verifyHfrDecision(trigger, switchingFilter = true)
                 hardware.switchFilter(name.orEmpty(), oldFilter?.intField("_position"))
+                trigger?.hfrDecision?.switchedFilter(world.hfrFilterKey() ?: throw DeviceUnavailable("filter wheel"))
             }
             "CoolCamera" -> hardware.cool(
                 targetC = expressionNumber(instruction, "Temperature") ?: 0.0,
@@ -1286,16 +1296,11 @@ class SequenceRuntime(
             "RunAutofocus" -> {
                 // A parallel branch may have focused, changed filters or replaced the optical
                 // path while the runner waited. Recheck under the lock, without polling quality again.
-                trigger?.hfrDecision?.let { decision ->
-                    val frame = decision.frame
-                    if (frame.focusSegment != _autofocus.value.size || trigger.dso !== latestTarget ||
-                        decision.precedingFrameId != _frames.value.lastOrNull()?.frameId ||
-                        frame.opticalSignature != hardware.opticalSignature() || decision.filterName != world.hfrFilterKey()
-                    ) throw SequenceInstructionSkipped()
-                }
+                if (trigger?.hfrDecision != null) verifyHfrDecision(trigger)
                 val run = hardware.autofocus(File(sessionDir ?: sessionsDir, "autofocus"))
                 manifestMutex.withLock {
                     _autofocus.value = _autofocus.value + run
+                    trigger?.hfrDecision?.committedFocus(_autofocus.value.size)
                     runRoot?.let { checkpoint(it, SequencePhase.Running) }
                 }
             }
@@ -1772,10 +1777,20 @@ class SequenceRuntime(
 
     override fun committedFocusSegment(): Int = _autofocus.value.size
 
+    private fun verifyHfrDecision(trigger: SequenceTriggerTarget, switchingFilter: Boolean = false) {
+        val decision = checkNotNull(trigger.hfrDecision)
+        val segment = if (switchingFilter) decision.committedSegment ?: decision.frame.focusSegment
+            else decision.frame.focusSegment
+        if (segment != _autofocus.value.size || trigger.dso !== latestTarget ||
+            decision.precedingFrameId != _frames.value.lastOrNull()?.frameId ||
+            decision.dispatchSignature == null || decision.dispatchSignature != hardware.opticalSignature() ||
+            decision.filterName != world.hfrFilterKey()
+        ) throw SequenceInstructionSkipped()
+    }
+
     override suspend fun hfrFrameBeforeLight(next: NinaNode, target: NinaNode?): SessionFrame? {
         val last = _frames.value.lastOrNull() ?: return null
-        val bin = (next.fields["Binning"] as? NinaValue.Obj)?.node?.intField("X") ?: 1
-        if (last.imageType != "LIGHT" || latestTarget !== target || last.acquisition?.bin != bin ||
+        if (last.imageType != "LIGHT" || latestTarget !== target || last.acquisition?.bin == null ||
             last.focusSegment != _autofocus.value.size || last.opticalSignature == null ||
             last.opticalSignature != hardware.opticalSignature()) return null
         val expired = last.measurement == "pending" && withTimeoutOrNull(70L) {
@@ -1808,11 +1823,13 @@ class SequenceRuntime(
     }
 
     private fun markMissedDecision(owner: String, frameId: String) {
-        if (owner != runId || runRoot == null) return
+        val root = runRoot ?: return
+        if (owner != runId) return
         val rows = _frames.value
         val index = rows.indexOfLast { it.frameId == frameId }
         if (index >= 0 && !rows[index].decisionMissed) {
             publishFrames(rows.toMutableList().apply { this[index] = rows[index].copy(decisionMissed = true) })
+            scheduleCheckpoint(owner, root)
         }
     }
 
@@ -1821,12 +1838,13 @@ class SequenceRuntime(
         val queue = qualityQueue ?: SequenceQualityQueue(scope, directory) { result ->
             mergeMeasurement(owner, result)
         }.also { qualityQueue = it }
-        if (!queue.offer(row)) mergeMeasurement(owner, row.copy(measurement = "timeout"))
+        if (control.isStopped) queue.stop()
+        else if (!queue.offer(row)) mergeMeasurement(owner, row.copy(measurement = "timeout"))
     }
 
     private suspend fun mergeMeasurement(owner: String, result: SessionFrame) = manifestMutex.withLock {
         val root = runRoot ?: return@withLock
-        if (owner != runId || qualityQueue == null) return@withLock
+        if (owner != runId || qualityQueue == null || control.isStopped) return@withLock
         val rows = _frames.value
         val index = rows.indexOfLast { it.frameId == result.frameId }
         if (index < 0) return@withLock
@@ -1834,6 +1852,10 @@ class SequenceRuntime(
         if (old.measurement != "pending" || old.measurementVersion != result.measurementVersion ||
             old.acquisition?.revision != result.acquisition?.revision) return@withLock
         publishFrames(rows.toMutableList().apply { this[index] = result.copy(decisionMissed = old.decisionMissed) })
+        scheduleCheckpoint(owner, root)
+    }
+
+    private fun scheduleCheckpoint(owner: String, root: NinaNode) {
         // Coalesce fast streams with the next mandatory checkpoint. Never delay an exposure
         // just to persist a statistic, or revive a run after its terminal checkpoint.
         delayedCheckpoint?.cancel()
@@ -1851,7 +1873,7 @@ class SequenceRuntime(
     }
 
     private suspend fun finishMeasurements(drain: Boolean) {
-        qualityQueue?.finish(drain)
+        qualityQueue?.finish(drain && !control.isStopped)
         manifestMutex.withLock {
             qualityQueue = null
             delayedCheckpoint?.cancel()

@@ -859,6 +859,7 @@ private fun mapMedia(snapshot: RemoteSnapshot?, state: RemoteUiState): Observato
         query = files.query,
         total = files.total,
         thumbnailRefresh = files.refreshGeneration,
+        foreground = state.pointingForeground,
         items = if (category == ObservatoryMediaCategory.TRASH) emptyList() else items,
         trashItems = if (category == ObservatoryMediaCategory.TRASH) items else emptyList(),
         error = files.error,

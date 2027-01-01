@@ -40,7 +40,7 @@ class FocusFieldSurveyTest {
         simulated.completed = true
         assertNull(simulated.link())
 
-        val history = FocusFieldHistory { files.root }
+        val history = FocusFieldHistory(kotlinx.coroutines.Dispatchers.Unconfined) { files.root }
         val photo = files.newFile("one.fits").apply { writeText("first") }
         val revision = requireNotNull(photo.starRevision())
         history.attach(photo, scan.id)
@@ -93,7 +93,7 @@ class FocusFieldSurveyTest {
     }
 
     @Test fun capturesOnlyTheExistingSweepAndComparesLikeForLike() = runBlocking {
-        val history = FocusFieldHistory { files.root }
+        val history = FocusFieldHistory(kotlinx.coroutines.Dispatchers.Unconfined) { files.root }
         assertFalse(history.recording)
         history.setRecording(true)
         assertTrue(history.recording)
@@ -127,6 +127,8 @@ class FocusFieldSurveyTest {
         val frame = snapshot(1000)
         scan.moved(990, 1000)
         scan.sample(frame, 1000, true, true) // outward, preload not possible
+        assertEquals("non_monotonic", scan.report(JSONArray()).getJSONArray("regions")
+            .getJSONObject(0).getJSONArray("omitted").getJSONObject(0).getString("reason"))
         scan.moved(1050, 1000)
         scan.sample(frame, 999, true, true)
         scan.sample(frame, 1000, false, true)
@@ -140,7 +142,7 @@ class FocusFieldSurveyTest {
     }
 
     @Test fun stoppingMidSweepKeepsTheMeasuredPointsButDoesNotLinkLaterPhotos() = runBlocking {
-        val history = FocusFieldHistory { files.root }
+        val history = FocusFieldHistory(kotlinx.coroutines.Dispatchers.Unconfined) { files.root }
         val scan = FocusFieldSurvey("scope-L", "L", 1, opticalKey = "scope", filterKey = "slot-L")
         scan.sampling = true
         for (p in 1_100 downTo 1_000 step 50) {
@@ -163,7 +165,7 @@ class FocusFieldSurveyTest {
     }
 
     @Test fun interruptedAndSimulatedReportsStayBoundedAndCannotBeBaselines() = runBlocking {
-        val history = FocusFieldHistory { files.root }
+        val history = FocusFieldHistory(kotlinx.coroutines.Dispatchers.Unconfined) { files.root }
         val interrupted = sweep().apply { completed = false; interruption = "cancelled" }
         history.publish(interrupted)
         val report = JSONObject(requireNotNull(history.report(interrupted.id)))

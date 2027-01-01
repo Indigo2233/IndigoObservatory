@@ -443,6 +443,8 @@ class StarReviewSessionTest {
         advanceTimeBy(60_000L)
         runCurrent()
         assertFalse(session.current())
+        assertTrue(runCatching { session.call("page", JSONObject().put("offset", 0)) }
+            .exceptionOrNull() is NoSuchElementException)
         assertNull(drafts.staged)
         assertTrue(local.current())
         local.close()

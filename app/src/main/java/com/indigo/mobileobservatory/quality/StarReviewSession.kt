@@ -78,7 +78,7 @@ internal class StarReviewSession(
     }
 
     @Synchronized private fun touch() {
-        check(!closed)
+        if (closed) throw NoSuchElementException()
         if (expiry != null) touchedAt = clock()
     }
 
@@ -177,7 +177,7 @@ internal class StarReviewSession(
     fun inspect(id: String): InspectionFile {
         touch()
         val member = index.byId.getValue(id)
-        check(current() && member.available)
+        if (!current() || !member.available) throw NoSuchElementException()
         return InspectionFile(requireNotNull(member.file), cropped = member.cropped, focusScan = member.focusScan,
             summary = member.savedSummary(), stamp = member.stamp, expectedRevision = requireNotNull(member.revision),
             sourceCurrent = { current() && member.available })
@@ -216,14 +216,14 @@ internal class StarReviewSession(
         if (ticket == null) batch?.takeIf { it.legacy }?.let { stop(it.token) }
         fun available() = !closed && batch == null && (ticket == null || ticket == batchTicket)
         // A delayed begin must not evict the active viewer's saved order.
-        synchronized(this) { check(available()) }
+        synchronized(this) { require(available()) }
         val entries = index.select(query).getJSONArray("ids").strings().map(index.byId::getValue)
             .filter { it.status == "unmeasured" && it.available && it.light }
         val work = Batch(entries, ticket)
         synchronized(this) {
             // Selection can take time. Check the ticket at publication, after a
             // concurrent stop has had a chance to revoke it without blocking.
-            check(available())
+            require(available())
             batchTicket = null
             batch = work.takeIf { entries.isNotEmpty() }
         }
@@ -329,7 +329,8 @@ internal class StarReviewSession(
     }
 
     suspend fun handle(request: JSONObject, allowed: () -> Boolean): JSONObject {
-        check(current() && allowed() && request.getString("key") == key)
+        if (!current() || request.getString("key") != key) throw NoSuchElementException()
+        check(allowed())
         touch()
         // A legacy client cannot know a lost begin token. Returning to the list
         // ends that abandoned batch only. Ticketed clients must name their batch.
@@ -358,9 +359,10 @@ internal class StarReviewSession(
                 try { submit(request, allowed) }
                 finally { if (confirmation.isNotEmpty()) forgetPending(confirmation) }
             }
-            else -> error("unknown review action")
+            else -> throw IllegalArgumentException("unknown review action")
         }
-        check(allowed() && !closed)
+        if (closed) throw NoSuchElementException()
+        check(allowed())
         return result
     }
 }

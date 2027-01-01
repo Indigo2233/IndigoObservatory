@@ -82,17 +82,28 @@ private fun ReviewContent(
     }
     val mainList = rememberLazyListState(initialFirstVisibleItemIndex = state.initialRow)
     val keptList = rememberLazyListState()
-    val preview = state.query.keptOnly
-    val list = if (preview) keptList else mainList
-    var filters by rememberSaveable { mutableStateOf(false) }
+    val filterPanel = rememberSaveable { mutableStateOf(false) }
     val workspace = LocalStarWorkspace.current
     if (workspace?.visible == false) {
         LaunchedEffect(state) { state.cancelMeasurement(); state.dismissConflict() }
-        return
+    } else {
+        VisibleReview(state, mainList, keptList, filterPanel, workspace?.viewingGeneration,
+            onDismiss, modifier, onReturnFrame)
     }
+}
+
+@Composable
+private fun VisibleReview(
+    state: StarReviewState, mainList: LazyListState, keptList: LazyListState,
+    filterPanel: androidx.compose.runtime.MutableState<Boolean>, generation: Int?,
+    onDismiss: () -> Unit, modifier: Modifier, onReturnFrame: ((Int) -> Unit)?
+) {
+    val preview = state.query.keptOnly
+    val list = if (preview) keptList else mainList
+    var filters by filterPanel
     val scope = rememberCoroutineScope()
-    val thumbnails = remember(workspace?.viewingGeneration) { ReviewThumbnails(source) }
-    LaunchedEffect(state.request, workspace?.viewingGeneration) { state.load() }
+    val thumbnails = remember(state.source, generation) { ReviewThumbnails(state.source) }
+    LaunchedEffect(state.request, generation) { state.load() }
     fun back() {
         when {
             state.conflict -> state.dismissConflict()

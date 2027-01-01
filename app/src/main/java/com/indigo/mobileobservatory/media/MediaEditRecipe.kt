@@ -51,18 +51,22 @@ data class MediaEditRecipe(
 
 /** Explicitly saved recipes survive process death. Each file is replaced atomically. */
 class MediaEditRecipeStore(private val directory: File) {
+    companion object {
+        internal fun forApp(filesDir: File) = MediaEditRecipeStore(filesDir.resolve("image-recipes"))
+    }
+
     private fun file(source: File): File {
         val digest = MessageDigest.getInstance("SHA-256").digest(source.canonicalPath.toByteArray())
         return File(directory, digest.joinToString("") { "%02x".format(it.toInt() and 255) } + ".json")
     }
     /** Keep a saved recipe attached when the source file is renamed. */
-    internal fun rename(source: File, destination: File, revision: String) {
+    internal fun rename(source: File, destination: File, sourceFingerprint: String) {
         val previous = file(source)
         val target = file(destination)
-        if (!previous.isFile || target.exists()) return
+        if (!previous.isFile) return
         val json = runCatching { JSONObject(previous.readText(Charsets.UTF_8)) }.getOrNull() ?: return
         val fingerprint = json.optString("sourceFingerprint")
-        if (fingerprint != "${source.absolutePath}:$revision") return
+        if (fingerprint != sourceFingerprint) return
         val temporary = File(directory, ".${target.name}.partial")
         try {
             // Use the renamed file's current attributes: a FITS metadata rewrite changes
@@ -72,7 +76,10 @@ class MediaEditRecipeStore(private val directory: File) {
                 output.write(json.toString(2).toByteArray(Charsets.UTF_8))
                 output.fd.sync()
             }
-            Files.move(temporary.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
+            // The media destination was vacant under its exclusive lease. A recipe keyed
+            // to this path can only be stale (e.g. a previously purged trash entry).
+            Files.move(temporary.toPath(), target.toPath(),
+                StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
             previous.delete()
         } finally {
             temporary.delete()

@@ -55,6 +55,7 @@ internal class RemoteHttpServer(
     private val inspect: ((RemoteRequestContext, Map<String, String>) -> RemoteInspectionPayload?)? = null,
     private val review: ((RemoteRequestContext, JSONObject) -> JSONObject?)? = null,
     private val irisViewerSecret: ByteArray = ByteArray(32).also { SecureRandom().nextBytes(it) },
+    private val acceptsControl: () -> Boolean = { true },
 ) : NanoHTTPD(port) {
     init {
         require(irisViewerSecret.size >= 16) { "Iris viewer secret must be at least 16 bytes." }
@@ -773,7 +774,8 @@ internal class RemoteHttpServer(
                     sessionId = context.sessionId,
                     role = context.role,
                     instanceId = instanceId,
-                    takeover = action == "takeover"
+                    takeover = action == "takeover",
+                    acceptsControl = acceptsControl
                 )
                 val status = if (grant.granted) Response.Status.OK else Response.Status.CONFLICT
                 secure(noStore(newFixedLengthResponse(
@@ -912,10 +914,17 @@ internal class RemoteHttpServer(
         val offset = session.parameters["offset"]?.firstOrNull()?.toIntOrNull() ?: 0
         val limit = session.parameters["limit"]?.firstOrNull()?.toIntOrNull() ?: 100
         val query = session.parameters["q"]?.firstOrNull()
+        val data = try {
+            port.listRemoteFiles(context, scope, offset, limit, query)
+        } catch (failure: Exception) {
+            if (!context.checkControl()) return inspectionConflict(context)
+            throw failure
+        }
+        if (!context.checkControl()) return inspectionConflict(context)
         return secure(noStore(newFixedLengthResponse(
             Response.Status.OK,
             "application/json; charset=utf-8",
-            port.listRemoteFiles(context, scope, offset, limit, query)
+            data
         )))
     }
 
@@ -972,6 +981,22 @@ internal class RemoteHttpServer(
             controlAuthority.isEpochActive(context.sessionId, context.control.epoch)
     })
 
+    // A missing group asks the client to discard its keys. Never report a
+    // transient read failure as disappearance, or expose host paths in errors.
+    private fun inspectionFailure(context: RemoteRequestContext, failure: Exception): Response {
+        if (!context.checkControl()) return inspectionConflict(context)
+        return when {
+            failure is java.util.concurrent.CancellationException ||
+                failure is NoSuchElementException || failure is java.io.FileNotFoundException -> notFound()
+            failure.message == "memory_budget" || failure is IOException ->
+                secure(noStore(newFixedLengthResponse(Response.Status.SERVICE_UNAVAILABLE,
+                    "application/json", RemoteCommandCodec.failure("inspection unavailable"))))
+            failure is IllegalArgumentException || failure is org.json.JSONException -> badRequest("invalid inspection")
+            else -> secure(noStore(newFixedLengthResponse(Response.Status.INTERNAL_ERROR,
+                "application/json", RemoteCommandCodec.failure("inspection failed"))))
+        }
+    }
+
     private fun reviewGroup(session: IHTTPSession, request: RemoteRequestContext, input: PostBody): Response {
         val context = inspectionGrant(request)
         if (context.role != RemoteSessionRole.CONTROL) return forbidden("control session required")
@@ -988,7 +1013,7 @@ internal class RemoteHttpServer(
             return inspectionConflict(context, "review busy".takeIf { context.checkControl() })
         try {
             if (!context.checkControl()) return inspectionConflict(context)
-            val result = try { handler(context, data) } catch (_: Exception) { null }
+            val result = try { handler(context, data) } catch (e: Exception) { return inspectionFailure(context, e) }
             if (!context.checkControl() || !request.checkControl()) return inspectionConflict(context)
             if (result == null) return notFound()
             return secure(noStore(newFixedLengthResponse(Response.Status.OK, "application/json", result.toString())))
@@ -1012,7 +1037,7 @@ internal class RemoteHttpServer(
             return inspectionConflict(context, "inspection busy".takeIf { context.checkControl() })
         try {
             if (!context.checkControl()) return inspectionConflict(context)
-            val payload = try { read(context, query) } catch (_: Exception) { null }
+            val payload = try { read(context, query) } catch (e: Exception) { return inspectionFailure(context, e) }
             if (!context.checkControl() || !request.checkControl()) return inspectionConflict(context)
             if (payload == null) return notFound()
             return secure(noStore(newFixedLengthResponse(Response.Status.OK, payload.type,
@@ -1040,8 +1065,12 @@ internal class RemoteHttpServer(
         }
         if (!previewSlot.tryAcquire()) return conflict("preview busy")
         try {
-            val source = (host as? RemoteFilePort)?.openRemoteFile(context, id) ?: return notFound()
-            if (expected != null && expected != source.file.mediaRevision()) return notFound()
+            val source = (host as? RemoteFilePort)?.openRemoteFile(context, id)
+            fun current() = context.checkControl() && request.checkControl()
+            if (!current()) return inspectionConflict(context)
+            if (source == null) return notFound()
+            if (expected != null && expected != source.file.mediaRevision())
+                return if (current()) notFound() else inspectionConflict(context)
             val frame = try {
                 when {
                     renderSizedPreview != null ->
@@ -1054,8 +1083,10 @@ internal class RemoteHttpServer(
             } catch (_: Exception) {
                 null
             }
-            if (expected != null && expected != source.file.mediaRevision()) return notFound()
-            if (!context.checkControl() || !request.checkControl()) return conflict(controlRequiredMessage(context))
+            if (!current()) return inspectionConflict(context)
+            val changed = expected != null && expected != source.file.mediaRevision()
+            if (!current()) return inspectionConflict(context)
+            if (changed) return notFound()
             if (frame == null || index >= frame.count) return notFound()
             return secure(noStore(newFixedLengthResponse(
                 Response.Status.OK, "image/jpeg", ByteArrayInputStream(frame.jpeg), frame.jpeg.size.toLong()

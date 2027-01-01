@@ -209,6 +209,7 @@ class StrictCspSuiteTest(unittest.TestCase):
             ":app:prepareRemoteWebAssets",
             "scripts/tests/test_verify_remote_web_bundle.py",
             "scripts/tests/test_run_strict_csp_suite.py",
+            "scripts/tests/test_star_quality_fixture.py",
             "scripts/verify_remote_web_bundle.py",
             "scripts/remote_web/run_strict_csp_suite.py",
             "scripts/remote_web/test_webkit_smoke.py",

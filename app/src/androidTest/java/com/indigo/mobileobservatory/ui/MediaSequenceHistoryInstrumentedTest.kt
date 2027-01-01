@@ -107,6 +107,25 @@ class MediaSequenceHistoryInstrumentedTest {
     }
 
     @Test
+    fun returningToForegroundReopensTheSameGroupWithoutLoadingInBackground() {
+        show()
+        compose.onNodeWithTag("media-item-${group.id}").performClick()
+        compose.onNodeWithTag("sequence-history-row-60").assertIsDisplayed()
+        compose.runOnIdle {
+            state.value = state.value.copy(media = state.value.media.copy(foreground = false))
+        }
+        compose.onNodeWithTag("sequence-history").assertDoesNotExist()
+        compose.runOnIdle { state.value = state.value.copy(message = "background poll") }
+        compose.runOnIdle {
+            assertEquals(listOf(60), pages)
+            assertEquals(0, covers)
+            state.value = state.value.copy(media = state.value.media.copy(foreground = true))
+        }
+        compose.onNodeWithTag("sequence-history-row-60").assertIsDisplayed()
+        compose.runOnIdle { assertEquals(listOf(60, 60), pages) }
+    }
+
+    @Test
     fun listAndGridReusePrivateHistoryWithoutOpeningOrDownloadingTheDirectory() {
         show()
         compose.onNodeWithTag("media-file-menu-M31").assertDoesNotExist()

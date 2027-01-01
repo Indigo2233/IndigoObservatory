@@ -14,15 +14,11 @@ import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
@@ -48,15 +44,13 @@ class GeminiEafSerialFocuserController : FocuserController {
     }
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
-    private val commands = FocuserCommandQueue(scope, this)
+    private val link = FocuserConnection(scope, this, ::setConnected, ::releaseTransport, ::pollLoop)
+    private val commands get() = link.commands
     override val connectionId get() = commands.connectionId
-    private var pollingJob: Job? = null
     private var usbConnection: UsbDeviceConnection? = null
     private var serialPort: UsbSerialPort? = null
 
-    @Volatile
-    var connectedDeviceId: Int? = null
-        private set
+    val connectedDeviceId get() = link.deviceId
 
     private val _isConnected = MutableStateFlow(false)
     override val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
@@ -79,88 +73,90 @@ class GeminiEafSerialFocuserController : FocuserController {
     private var temperatureAvailable = false
 
     suspend fun open(context: Context, device: UsbDevice): Boolean = withContext(Dispatchers.IO) {
-        close()
         _lastError.value = null
-        val usbManager = context.getSystemService(Context.USB_SERVICE) as UsbManager
-        val driver = UsbSerialProber.getDefaultProber()
-            .findAllDrivers(usbManager)
-            .firstOrNull { it.device.deviceId == device.deviceId }
-            ?: return@withContext fail("Unsupported USB serial adapter")
-        val connection = usbManager.openDevice(device)
-            ?: return@withContext fail("Unable to open USB serial device")
-        val port = driver.ports.firstOrNull()
-            ?: run {
-                connection.close()
-                return@withContext fail("USB serial device has no port")
-            }
-
         try {
-            port.open(connection)
-            port.setParameters(
-                BAUD_RATE,
-                UsbSerialPort.DATABITS_8,
-                UsbSerialPort.STOPBITS_1,
-                UsbSerialPort.PARITY_NONE
-            )
-            runCatching { port.setDTR(false) }
-            runCatching { port.setRTS(false) }
-            usbConnection = connection
-            serialPort = port
-            connectedDeviceId = device.deviceId
+            link.openSerial(device.deviceId, 1000, { setup(context, device) }) { current ->
+                drainInput(checkNotNull(serialPort))
+                if (!current()) return@openSerial false
 
-            delay(1000)
-            drainInput(port)
+                val identity = command(":03#")
+                val version = SerialAccessoryIdentity.geminiEafVersion(identity)
+                    ?: error("Device did not identify as Gemini EAF: $identity")
 
-            val identity = command(":03#")
-            val version = SerialAccessoryIdentity.geminiEafVersion(identity)
-                ?: error("Device did not identify as Gemini EAF: $identity")
+                if (!current()) return@openSerial false
+                var maxSteps = 128000
+                runCatching { command(":08#") }.getOrNull()?.let { response ->
+                    MAX_POS_PATTERN.matchEntire(response)?.groupValues?.getOrNull(1)
+                        ?.toIntOrNull()
+                        ?.takeIf { it > 0 }
+                        ?.let { maxSteps = it }
+                }
 
-            var maxSteps = 128000
-            runCatching { command(":08#") }.getOrNull()?.let { response ->
-                MAX_POS_PATTERN.matchEntire(response)?.groupValues?.getOrNull(1)
-                    ?.toIntOrNull()
-                    ?.takeIf { it > 0 }
-                    ?.let { maxSteps = it }
+                if (!current()) return@openSerial false
+                temperatureAvailable = runCatching { command(":83#") }.getOrNull()
+                    ?.let { TEMP_AVAIL_PATTERN.matchEntire(it)?.groupValues?.getOrNull(1)?.toIntOrNull() }
+                    ?.let { it != 0 }
+                    ?: false
+                if (temperatureAvailable) {
+                    refreshTemperature()
+                }
+
+                if (!current()) return@openSerial false
+                updatePosition(command(":00#"))
+                if (!current()) return@openSerial false
+                updateMoving(command(":01#"))
+
+                _eafInfo.value = EAFInfo(
+                    name = "Gemini EAF ver $version",
+                    minPosition = 0,
+                    maxPosition = maxSteps,
+                    maxStep = maxSteps,
+                    stepSize = 1,
+                    fineStep = 10,
+                    coarseStep = 50
+                )
+                Log.i(TAG, "Connected deviceId=${device.deviceId}: firmware $version")
+                true
             }
-
-            temperatureAvailable = runCatching { command(":83#") }.getOrNull()
-                ?.let { TEMP_AVAIL_PATTERN.matchEntire(it)?.groupValues?.getOrNull(1)?.toIntOrNull() }
-                ?.let { it != 0 }
-                ?: false
-            if (temperatureAvailable) {
-                refreshTemperature()
-            }
-
-            updatePosition(command(":00#"))
-            updateMoving(command(":01#"))
-
-            _eafInfo.value = EAFInfo(
-                name = "Gemini EAF ver $version",
-                minPosition = 0,
-                maxPosition = maxSteps,
-                maxStep = maxSteps,
-                stepSize = 1,
-                fineStep = 10,
-                coarseStep = 50
-            )
-            commands.connected()
-            _isConnected.value = true
-            startPolling()
-            Log.i(TAG, "Connected deviceId=${device.deviceId}: firmware $version")
-            true
         } catch (e: CancellationException) {
-            close()
             throw e
         } catch (e: Throwable) {
             Log.e(TAG, "Open failed", e)
-            close()
             fail(e.message ?: "Gemini EAF connection failed")
         }
     }
 
-    private val motion = SerialFocuserMotion(commands, { _eafInfo.value }, { _currentPosition.value }) { target, valid ->
+    private fun setup(context: Context, device: UsbDevice): Boolean {
+        val usbManager = context.getSystemService(Context.USB_SERVICE) as UsbManager
+        val driver = UsbSerialProber.getDefaultProber()
+            .findAllDrivers(usbManager)
+            .firstOrNull { it.device.deviceId == device.deviceId }
+            ?: return fail("Unsupported USB serial adapter")
+        val connection = usbManager.openDevice(device)
+            ?: return fail("Unable to open USB serial device")
+        val port = driver.ports.firstOrNull()
+            ?: run {
+                connection.close()
+                return fail("USB serial device has no port")
+            }
+
+        usbConnection = connection
+        serialPort = port
+        port.open(connection)
+        port.setParameters(
+            BAUD_RATE,
+            UsbSerialPort.DATABITS_8,
+            UsbSerialPort.STOPBITS_1,
+            UsbSerialPort.PARITY_NONE
+        )
+        runCatching { port.setDTR(false) }
+        runCatching { port.setRTS(false) }
+        return true
+    }
+
+    private val motion = SerialFocuserMotion(commands, { _eafInfo.value }, { _currentPosition.value }) { target, valid, onWritten ->
         try {
-            writeOnly(":05$target#", valid).also { if (it) _isMoving.value = true }
+            writeOnly(":05$target#", valid, onWritten).also { if (it) _isMoving.value = true }
         } catch (failure: Exception) {
             _lastError.value = failure.message
             Log.e(TAG, "Move failed: $target", failure)
@@ -229,59 +225,58 @@ class GeminiEafSerialFocuserController : FocuserController {
         }
     }
 
-    @Synchronized
-    override fun close() {
-        commands.disconnected()
+    internal fun detach(deviceId: Int) = link.close(device = deviceId)
+    override fun close() = link.close()
+    override fun destroy() = link.close(destroy = true)
+
+    private fun releaseTransport() {
         motion.reset()
-        pollingJob?.cancel()
-        pollingJob = null
         runCatching { serialPort?.close() }
         runCatching { usbConnection?.close() }
         serialPort = null
         usbConnection = null
-        connectedDeviceId = null
         temperatureAvailable = false
-        _isConnected.value = false
+    }
+
+    private fun setConnected(connected: Boolean) {
+        _isConnected.value = connected
+        if (connected) return
         _isMoving.value = false
         _eafInfo.value = null
         _currentPosition.value = 0
         _temperature.value = null
     }
 
-    override fun destroy() {
-        close()
-        scope.cancel()
-    }
-
-    private fun startPolling() {
-        pollingJob?.cancel()
-        pollingJob = scope.launch {
-            while (isActive && _isConnected.value) {
-                try {
-                    // Query moving first so an idle observation is followed by a fresh position.
-                    // Release the monitor between exchanges to let STOP through.
-                    val (moving, revision) = synchronized(this@GeminiEafSerialFocuserController) {
-                        command(":01#") to motion.revision
-                    }
-                    synchronized(this@GeminiEafSerialFocuserController) {
-                        updatePosition(command(":00#"))
-                        // Do not publish a stale idle flag after an interleaved move.
-                        if (motion.revision == revision) {
-                            updateMoving(moving)
-                            if (!_isMoving.value) motion.idlePositionReceived()
-                        }
-                    }
-                    if (temperatureAvailable) {
-                        refreshTemperature()
-                    }
-                } catch (e: Throwable) {
-                    _lastError.value = e.message
-                    Log.e(TAG, "Polling failed", e)
-                    close()
-                    break
+    private suspend fun pollLoop(current: () -> Boolean) {
+        while (current()) {
+            try {
+                // Release the monitor between exchanges to let STOP through.
+                val (moving, revision) = synchronized(this) {
+                    if (!current()) return
+                    command(":01#") to motion.revision
                 }
-                delay(if (_isMoving.value) 200 else 1000)
+                synchronized(this) {
+                    if (!current()) return
+                    val position = command(":00#")
+                    if (!current()) return
+                    updatePosition(position)
+                    // Do not publish stale idle after an interleaved move.
+                    if (motion.revision == revision) {
+                        updateMoving(moving)
+                        if (!_isMoving.value) motion.idlePositionReceived()
+                    }
+                }
+                synchronized(this) {
+                    if (!current()) return
+                    if (temperatureAvailable) refreshTemperature()
+                }
+            } catch (e: Throwable) {
+                if (!current()) return
+                _lastError.value = e.message
+                Log.e(TAG, "Polling failed", e)
+                return
             }
+            delay(if (_isMoving.value) 200 else 1000)
         }
     }
 
@@ -305,6 +300,7 @@ class GeminiEafSerialFocuserController : FocuserController {
 
     @Synchronized
     private fun command(rawCommand: String): String {
+        if (link.deviceId == null) throw CancellationException("Focuser disconnected")
         val port = serialPort ?: error("Gemini EAF serial connection is closed")
         val framed = if (rawCommand.endsWith("#")) rawCommand else "$rawCommand#"
         port.write(framed.toByteArray(Charsets.US_ASCII), COMMAND_TIMEOUT_MS)
@@ -314,6 +310,7 @@ class GeminiEafSerialFocuserController : FocuserController {
         val buffer = ByteArray(256)
         val deadline = System.currentTimeMillis() + COMMAND_TIMEOUT_MS
         while (System.currentTimeMillis() < deadline) {
+            if (link.deviceId == null) throw CancellationException("Focuser disconnected")
             val timeout = (deadline - System.currentTimeMillis()).toInt().coerceIn(50, 250)
             val count = port.read(buffer, timeout)
             if (count <= 0) continue
@@ -332,12 +329,13 @@ class GeminiEafSerialFocuserController : FocuserController {
     }
 
     @Synchronized
-    private fun writeOnly(rawCommand: String, current: () -> Boolean): Boolean {
+    private fun writeOnly(rawCommand: String, current: () -> Boolean, onWritten: (() -> Unit)? = null): Boolean {
         val port = serialPort ?: error("Gemini EAF serial connection is closed")
         val framed = if (rawCommand.endsWith("#")) rawCommand else "$rawCommand#"
         val bytes = framed.toByteArray(Charsets.US_ASCII)
         if (!current()) return false
         port.write(bytes, COMMAND_TIMEOUT_MS)
+        onWritten?.invoke()
         Thread.sleep(WRITE_SETTLE_MS)
         drainInput(port)
         return true
@@ -365,6 +363,7 @@ class GeminiEafSerialFocuserController : FocuserController {
     private fun drainInput(port: UsbSerialPort) {
         val buffer = ByteArray(256)
         repeat(8) {
+            if (link.deviceId == null) return
             val count = runCatching { port.read(buffer, 80) }.getOrDefault(0)
             if (count <= 0) return
         }

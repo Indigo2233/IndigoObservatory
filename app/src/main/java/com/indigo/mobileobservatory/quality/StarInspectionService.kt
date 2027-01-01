@@ -90,8 +90,9 @@ internal class StarInspectionService(
             val current = { job.isActive && allowed() }
             task = Task(owner, parameters["key"], job, parameters["request"])
             try {
-                val active = requireNotNull(frame)
-                require(active.owner == owner && parameters["key"] == active.key && active.file.matches())
+                val active = frame?.takeIf { it.owner == owner && parameters["key"] == it.key && it.file.matches() }
+                    ?: throw NoSuchElementException()
+                check(current())
                 active.file.reacquire()
                 openings.claim(owner, active.key)
                 val result = work(active) { !current() }
@@ -225,7 +226,7 @@ internal class StarInspectionService(
                 discard(owner, requireNotNull(q["key"]))
                 JSONObject().put("ok", true)
             }
-            else -> error("unknown action")
+            else -> throw IllegalArgumentException("unknown action")
         }
 
     suspend fun <R> image(

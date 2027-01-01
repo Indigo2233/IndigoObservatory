@@ -28,6 +28,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -119,6 +120,7 @@ internal data class CaptureHistoryWindow(
     val revision: Long
 ) {
     val start: Int get() = end - frames.size
+    val pending = frames.any { it.measurement == "pending" }
 
     fun covers(pageEnd: Int): Boolean =
         pageEnd in 1..end && start <= (pageEnd - HISTORY_PAGE).coerceAtLeast(0)
@@ -149,35 +151,46 @@ internal fun SequenceFrameHistory(
     var returningNumber by rememberSaveable { mutableStateOf<Int?>(null) }
     var inspecting by rememberSaveable { mutableStateOf(false) }
     var revealSelection by rememberSaveable { mutableStateOf(false) }
-    val end = (anchor ?: total).coerceIn(1, total)
-    val start = (end - HISTORY_PAGE).coerceAtLeast(0)
     val list = rememberLazyListState()
     var loaded by remember { mutableStateOf<CaptureHistoryWindow?>(null) }
     var retry by remember { mutableStateOf(0) }
     var failed by remember { mutableStateOf(false) }
-    val window = loaded?.takeIf { it.covers(end) && it.end <= total }
+    val requestedEnd = (anchor ?: total).coerceIn(1, total)
+    // While the tail advances, keep drawing the last coherent page, using its own
+    // offsets for taps and labels. Explicit navigation never borrows an unrelated page.
+    val window = loaded?.takeIf { it.end <= total && (anchor == null || it.covers(requestedEnd)) }
+    val end = if (anchor == null && window != null) window.end else requestedEnd
+    val start = (end - HISTORY_PAGE).coerceAtLeast(0)
     val zoomSaver = remember { ObservatoryImageZoomState.saver() }
     val zoom = rememberSaveable(selectedId, saver = zoomSaver) {
         ObservatoryImageZoomState()
     }
 
-    // A preview is pinned to one saved frame. Do not fetch newer summaries
-    // behind it. The first return to the list consumes any newer revision.
-    val refreshRevision = if (inspecting && window != null) window.revision else source.revision
-    LaunchedEffect(end, refreshRevision, retry) {
-        if (window != null && window.revision == refreshRevision && !failed) return@LaunchedEffect
-        failed = false
-        // Refresh the loaded window in place when a pending HFR is filled in.
-        val requestEnd = window?.end ?: end
-        val page = try {
-            captureHistoryWindow(requestEnd, source.page(requestEnd), refreshRevision)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            null
+    val currentSource by rememberUpdatedState(source)
+    val pinned = anchor
+    LaunchedEffect(source.runId, pinned, inspecting, retry) {
+        // Sequential collection coalesces updates during slow HTTP reads instead of
+        // cancelling each request before it can publish. A changed anchor cancels it.
+        snapshotFlow { currentSource.total to currentSource.revision }.collect { (count, revision) ->
+            val wanted = (pinned ?: count).coerceIn(1, count)
+            val cached = loaded?.takeIf { it.end <= count && it.covers(wanted) }
+            if (cached != null && (inspecting || (pinned != null && !cached.pending) ||
+                    (cached.revision == revision && !failed))) {
+                failed = false
+                return@collect
+            }
+            val requestEnd = cached?.end ?: wanted
+            val page = try {
+                captureHistoryWindow(requestEnd, currentSource.page(requestEnd), revision)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
+            ensureActive()
+            failed = page == null
+            if (page != null) loaded = page
         }
-        ensureActive()
-        if (page == null) failed = true else loaded = page
     }
 
     fun back() {
@@ -241,6 +254,11 @@ internal fun SequenceFrameHistory(
                 style = MaterialTheme.typography.titleMedium,
                 maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)
             )
+            if (!inspecting && failed && window != null) {
+                InspectionAction(onClick = { retry++ }, modifier = Modifier.testTag("sequence-history-retry")) {
+                    Text(stringResource(Res.string.observatory_retry))
+                }
+            }
             if (!inspecting && !historyOnly && source.runId.startsWith("sg-")) {
                 val review = com.indigo.mobileobservatory.quality.LocalStarWorkspace.current
                 if (review?.canReview == true) {
@@ -257,7 +275,7 @@ internal fun SequenceFrameHistory(
             }
         }
         when {
-            failed -> HistoryProblem(Res.string.seq_history_load_failed) { retry++ }
+            failed && window == null -> HistoryProblem(Res.string.seq_history_load_failed) { retry++ }
             window == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
             inspecting && selected == null -> Text(stringResource(Res.string.seq_history_missing))
             inspecting && selected != null -> {
@@ -440,8 +458,10 @@ private fun SessionFrame.historyHfr(): Double? = when (measurement) {
 }
 
 private fun SessionFrame.sameTrend(other: SessionFrame) =
-    measurement == other.measurement && measurementVersion == other.measurementVersion &&
-        focusSegment == other.focusSegment && filter == other.filter && filterKnown == other.filterKnown &&
+    measurement != "legacy" && filterKnown && other.filterKnown &&
+        (!trendGroup.isNullOrBlank() || !opticalSignature.isNullOrBlank()) &&
+        measurement == other.measurement && measurementVersion == other.measurementVersion &&
+        focusSegment == other.focusSegment && filter == other.filter &&
         target == other.target && targetId == other.targetId && trendGroup == other.trendGroup &&
         opticalSignature == other.opticalSignature && hfrFilterKey == other.hfrFilterKey &&
         acquisition?.simulated == other.acquisition?.simulated

@@ -50,7 +50,7 @@ internal class StarReviewService(private val sources: InspectionSources, private
     }
 
     private fun active(owner: Long, key: String): StarReviewSession =
-        requireNotNull(group.get()).also { require(it.owner == owner && it.key == key) }
+        group.get()?.takeIf { it.owner == owner && it.key == key } ?: throw NoSuchElementException()
 
     fun cancelReplacement(owner: Long, key: String, proposal: String) {
         group.get()?.takeIf { it.owner == owner && it.key == key }?.cancelReplacement(proposal)
@@ -74,10 +74,13 @@ internal class StarReviewService(private val sources: InspectionSources, private
         check(allowed())
         session.inspect(query.getValue("id")).use { member ->
             check(member.matches() && allowed())
-            val image = requireNotNull(MediaThumbnailLoader.loadSquareThumbnail(app, member.file, 192))
-            ensureActive()
-            check(member.matches() && allowed())
-            consume(image.asAndroidBitmap())
+            val image = requireNotNull(MediaThumbnailLoader.loadSquareThumbnail(app, member.file, 192)).asAndroidBitmap()
+            MediaThumbnailLoader.transfer(image) {
+                ensureActive()
+                check(group.get() === session && member.matches() && allowed())
+                it
+            }
+            consume(image)
         }
     }
 
@@ -91,7 +94,7 @@ internal class StarReviewService(private val sources: InspectionSources, private
         if (run.isNotBlank()) {
             require(CompletedSequenceIndex.isReviewGroupId(run) && !request.has("items"))
             val job = currentCoroutineContext().job
-            val archive = requireNotNull(sources.groups.resolve(run) { job.isActive })
+            val archive = sources.groups.resolve(run) { job.isActive } ?: throw NoSuchElementException()
             if (request.has("history")) archive.requireReviewHistory(request.getJSONObject("history"))
             current = sources.groups.reviewGuard(archive)
             admit(archive.frames.size)
@@ -110,7 +113,7 @@ internal class StarReviewService(private val sources: InspectionSources, private
             repeat(array.length()) { i ->
                 checkActive()
                 val input = array.getJSONObject(i)
-                val file = requireNotNull(sources.saved(input.getString("id")))
+                val file = sources.saved(input.getString("id")) ?: throw NoSuchElementException()
                 val stamp = file.lastModified()
                 if (input.has("modified")) require(input.getLong("modified") == stamp)
                 if (file.isDirectory) {

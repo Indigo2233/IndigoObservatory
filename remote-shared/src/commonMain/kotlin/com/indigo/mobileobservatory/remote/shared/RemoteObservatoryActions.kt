@@ -1319,8 +1319,12 @@ fun remoteObservatoryActions(
             if (mediaItemIsSequenceGroup(item)) {
                 val archive = group(item) ?: return null
                 val reader = controller.inspectionReader("sequence.history") ?: return null
-                return reader.image(mapOf("action" to "cover", "run" to archive.run))
-                    ?.takeIf { group(item) == archive }
+                return try {
+                    reader.image(mapOf("action" to "cover", "run" to archive.run))
+                        ?.takeIf { group(item) == archive }
+                } catch (cancel: kotlinx.coroutines.CancellationException) {
+                    throw cancel
+                } catch (_: Exception) { null }
             }
             if (!mediaItemIsFile(item)) return null
             if (controller.findEntry(item.id)?.contentRevision != item.contentRevision) return null

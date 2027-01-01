@@ -5,6 +5,14 @@ import kotlin.test.*
 import kotlinx.serialization.json.JsonObject
 
 class StarDiagnosticContractTest {
+    @Test fun axisLabelMatchesClockwiseRotationThenDisplayMirrors() {
+        val frame = StarFrame("k", 100, 80, true, false, false, 90, true, false, "star", 0, 1, null)
+        assertEquals(60.0, frame.displayAxis(30.0))
+        assertEquals(120.0, frame.copy(flipV = true).displayAxis(30.0))
+        assertEquals(0.0, frame.displayAxis(90.0))
+        assertEquals(150.0, frame.copy(rotation = 180).displayAxis(30.0))
+    }
+
     @Test fun theSingleFrameCsvSeparatesMomentsAndFitsWithoutLeakingPrivatePaths() {
         val frame = StarFrame("private-key", 4000, 3000, true, true, false,
             90, false, true, """C:\private\=1+1.fits""", 35, 60, "camera-signature")

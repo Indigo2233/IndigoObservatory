@@ -4,7 +4,9 @@ import com.indigo.mobileobservatory.stacking.LinearImage
 import com.indigo.mobileobservatory.stacking.StackFitsReader
 import com.indigo.mobileobservatory.stacking.StackFitsWriter
 import com.indigo.mobileobservatory.recording.MediaLibrary
+import com.indigo.mobileobservatory.util.FitsHeaderParser
 import java.io.File
+import java.io.RandomAccessFile
 import java.nio.file.Files
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -94,6 +96,27 @@ class MediaRenameTest {
         assertTrue(StackFitsReader.readMetadata(linear)["sourceIdentity"]!!.startsWith("${renamed.canonicalPath}|"))
     }
 
+    @Test fun shorterMetadataKeepsFollowingFitsExtensionAtItsDeclaredOffset() = directory { root ->
+        val source = File(root, "A".repeat(96) + ".ser").apply { writeText("frames") }
+        val image = File(root, "stack.fits")
+        StackFitsWriter.write(image, LinearImage(2, 2, 1, FloatArray(4)), mapOf(
+            "source" to source.name, "padding" to "x".repeat(2800)))
+        val nextHeader = listOf("XTENSION= 'IMAGE   '", "BITPIX  = 8", "NAXIS   = 0", "PCOUNT  = 0",
+            "GCOUNT  = 1", "EXTNAME = 'NEXT'", "END").joinToString("") { it.padEnd(80) }.padEnd(2880)
+        val expected = image.length()
+        image.appendText(nextHeader, Charsets.US_ASCII)
+        val renamed = MediaRename.rename(source, "b", listOf(requireNotNull(MediaLibrary.describe(image))))
+        assertEquals(renamed.name, StackFitsReader.readMetadata(image)["source"])
+        RandomAccessFile(image, "r").use { input ->
+            input.seek(2 * 2880L) // primary header and pixels
+            val size = requireNotNull(FitsHeaderParser.read(input)["NAXIS1"]).toLong()
+            val next = input.filePointer + ((size + 2879L) / 2880L) * 2880L
+            assertEquals(expected, next)
+            input.seek(next)
+            assertEquals("NEXT", FitsHeaderParser.read(input)["EXTNAME"])
+        }
+    }
+
     @Test fun renameKeepsSavedEditRecipeLoadableForRewrittenFits() = directory { root ->
         val linear = File(root, "stack-linear.fits")
         val identity = "${linear.canonicalPath}|1|1|prefix-sha256:abc"
@@ -126,5 +149,58 @@ class MediaRenameTest {
         MediaRename.rename(recording, "M42 Light", indexed, store)
 
         assertEquals(settings, store.load(linear)!!.settings)
+    }
+
+    @Test fun renameLeasesOnlyTheDependenciesThatItRewrites() = directory { root ->
+        val source = File(root, "capture.ser").apply { writeText("recording") }
+        val stack = File(root, "stack.fits")
+        StackFitsWriter.write(stack, LinearImage(2, 2, 1, FloatArray(4)), mapOf("source" to source.name))
+        val image = File(root, "derived.png").apply { writeText("pixels") }
+        val json = MediaLineage.sidecar(image).apply { writeText("""{"source":"capture.ser"}""") }
+        val unrelated = File(root, "other.png").apply { writeText("other") }
+        MediaLineage.sidecar(unrelated).writeText("""{"source":"other.ser"}""")
+        val indexed = listOf(image, stack, unrelated).map { requireNotNull(MediaLibrary.describe(it)) }
+        for (held in listOf(stack, image, json)) {
+            MediaUsageRegistry.acquire(held).use {
+                val failure = runCatching { MediaRename.rename(source, "renamed", indexed) }.exceptionOrNull()
+                assertEquals(held.name, MediaRename.BUSY, failure?.message)
+                assertTrue(source.exists())
+                assertEquals(source.name, StackFitsReader.readMetadata(stack)["source"])
+                assertEquals(source.name, JSONObject(json.readText()).getString("source"))
+            }
+        }
+        MediaUsageRegistry.acquire(unrelated).use {
+            val renamed = MediaRename.rename(source, "renamed", indexed)
+            assertEquals(renamed.name, StackFitsReader.readMetadata(stack)["source"])
+            assertEquals(renamed.name, JSONObject(json.readText()).getString("source"))
+        }
+    }
+
+    @Test fun lateSidecarFailureRestoresFitsBytesSidecarsAndSavedRecipes() = directory { root ->
+        val source = File(root, "capture.ser").apply { writeText("recording") }
+        val notes = MediaLineage.sidecar(source).apply { writeText("""{"source":"capture.ser"}""") }
+        val stack = File(root, "stack.fits")
+        StackFitsWriter.write(stack, LinearImage(4, 4, 1, FloatArray(16) { it / 16f }),
+            mapOf("schema" to "indigo-stack-1", "source" to source.name))
+        val store = MediaEditRecipeStore(File(root, "recipes"))
+        val settings = MediaImageEditSettings(gamma = 1.35f)
+        store.save(MediaImageEditing.prepare(stack), settings)
+        val first = File(root, "first.png").apply { writeText("pixels") }
+        val last = File(root, "last.png").apply { writeText("pixels") }
+        val sidecars = listOf(first, last).map { image ->
+            MediaLineage.sidecar(image).apply { writeText("""{"source":"capture.ser"}""") }
+        }
+        val original = (sidecars + listOf(notes, source, stack)).associateWith(File::readBytes)
+        val indexed = listOf(stack, first, last).map { requireNotNull(MediaLibrary.describe(it)) }
+        // Make the last atomic write fail after the FITS extension and two JSON files changed.
+        val blocked = root.resolve(".last.json.rename.partial").apply { mkdir() }
+        assertTrue(runCatching { MediaRename.rename(source, "renamed", indexed, store) }.isFailure)
+        original.forEach { (file, bytes) -> assertArrayEquals(file.name, bytes, file.readBytes()) }
+        assertFalse(root.resolve("renamed.ser").exists())
+        assertFalse(root.resolve("renamed.json").exists())
+        assertEquals(settings, store.load(stack)!!.settings)
+        assertTrue(root.listFiles()!!.none { it.name.startsWith(".rename-") })
+        blocked.delete()
+        assertTrue(MediaRename.rename(source, "renamed", indexed, store).exists())
     }
 }

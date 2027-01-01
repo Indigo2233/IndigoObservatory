@@ -390,7 +390,25 @@ fn software_bin_uses_actual_sample_dimensions_without_silently_cropping_a_row() 
     input["fieldCoverage"] = full;
     input["fieldCoverage"]["height"] = json!(1201);
     input["fieldCoverage"]["sensorHeight"] = json!(1201);
+    assert_eq!(solve(&input)["status"], "valid");
+    input["fieldCoverage"]["height"] = json!(1202);
+    input["fieldCoverage"]["sensorHeight"] = json!(1202);
     only_roi(&solve(&input));
+}
+
+#[test]
+fn incomplete_bins_at_sensor_edges_are_not_subframes() {
+    let mut source = json!({"fieldCoverage": {
+        "x":0, "y":0, "cropX":0, "cropY":0, "scale":1, "softwareBin":3,
+        "width":3008, "height":3008, "sensorWidth":3008, "sensorHeight":3008,
+        "outputWidth":1002, "outputHeight":1002
+    }});
+    assert!(full_coverage(&source, Some((1002, 1002))));
+    assert!(!full_coverage(&source, Some((1000, 1002))));
+    source["fieldCoverage"]["outputWidth"] = json!(1000);
+    assert!(!full_coverage(&source, Some((1000, 1002))));
+    source["fieldCoverage"]["width"] = json!(3002);
+    assert!(!full_coverage(&source, Some((1000, 1002))));
 }
 
 #[test]

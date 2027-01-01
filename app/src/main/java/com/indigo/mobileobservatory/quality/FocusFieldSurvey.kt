@@ -59,6 +59,7 @@ internal class FocusFieldSurvey(
         if (samples.length() == 0) fieldCoverage?.put("outputWidth", frame.width)?.put("outputHeight", frame.height)
         val reason = when {
             setupChanged -> "setup_changed"
+            stable && requested == actual && !descending -> "non_monotonic"
             !verified -> "invalid_position"
             frame.pixelFormat.isRgb -> "unsupported_format"
             !snapshot.verifiedSamples -> "missing_metadata"

@@ -123,7 +123,8 @@ fn full_coverage(source: &Value, size: Option<(usize, usize)>) -> bool {
         let Some(delivered) = geometry[output].as_u64().filter(|&v| v >= 4) else {
             return false;
         };
-        delivered.checked_mul(software_bin) == Some(n)
+        // SoftwareBinning drops only the incomplete final bin on each edge.
+        delivered == n / software_bin
             && actual.is_none_or(|v| v as u64 == delivered)
             && n.checked_mul(scale)
                 .is_some_and(|pixels| geometry[sensor].as_u64() == Some(pixels))
@@ -151,6 +152,7 @@ fn sample_issue(row: &Value) -> Option<&'static str> {
         Some("memory_budget") => "memory_budget",
         Some("missing_metadata" | "invalid_metadata") => "missing_metadata",
         Some("invalid_position") => "invalid_position",
+        Some("non_monotonic") => "non_monotonic",
         Some("unsupported_format") => "unsupported_format",
         Some("invalid_sample" | "invalid_samples") => "invalid_sample",
         Some("read_error") => "read_error",

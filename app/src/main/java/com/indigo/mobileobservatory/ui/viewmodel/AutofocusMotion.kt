@@ -1,6 +1,7 @@
 package com.indigo.mobileobservatory.ui.viewmodel
 
 import com.indigo.mobileobservatory.accessories.focuser.FocuserController
+import com.indigo.mobileobservatory.accessories.focuser.RemoteFocuserGrant
 import com.indigo.mobileobservatory.mount.MountMotionStopped
 import com.indigo.mobileobservatory.sequence.DeviceUnavailable
 import com.indigo.mobileobservatory.sequence.SequenceControl
@@ -19,11 +20,18 @@ import kotlinx.coroutines.withTimeoutOrNull
 internal class AutofocusMotion(
     private val focuser: FocuserController,
     private val owner: Job,
+    private val grant: RemoteFocuserGrant? = null,
     private val mountStopped: () -> Boolean
 ) {
     val connectionId = focuser.connectionId
     val sameFocuser get() = connectionId != null && focuser.connectionId == connectionId
-    val interrupted get() = cancelled || !owner.isActive || mountStopped()
+    val interrupted get() = cancelled || !owner.isActive || mountStopped() || grant?.invoke() == false
+
+    // Lease cleanup has already queued an epoch-specific release. Do not issue
+    // an unconditional STOP here: another client may now own this connection.
+    fun leaseLost(epoch: Long) {
+        if (grant?.epoch == epoch) owner.cancel()
+    }
     private var needsHalt = false
     @Volatile private var cancelled = false
     var moved = false
@@ -36,13 +44,15 @@ internal class AutofocusMotion(
         needsHalt = true
         // A STOP can win between this call and enqueue, during a status read or
         // between backlash legs. The adapter rechecks at each physical write.
-        focuser.moveTo(position) { sameFocuser && sameSetup() && !interrupted }
+        val valid = { sameFocuser && sameSetup() && !interrupted }
+        focuser.moveTo(position, if (grant == null) valid else RemoteFocuserGrant(grant.epoch, valid))
     }
 
     @Synchronized
     fun halt(retry: Boolean = false) {
         if (connectionId == null || !(needsHalt || retry)) return
-        focuser.halt(connectionId)
+        if (grant != null && !grant()) focuser.releaseRemoteMotion(grant.epoch)
+        else focuser.halt(connectionId)
         needsHalt = false
     }
 
@@ -79,7 +89,7 @@ internal class SequenceFocuserMove(private val focuser: FocuserController) {
         mountStopped: () -> Boolean,
         available: () -> Boolean
     ) = coroutineScope {
-        val motion = AutofocusMotion(focuser, coroutineContext.job, mountStopped)
+        val motion = AutofocusMotion(focuser, coroutineContext.job, mountStopped = mountStopped)
         val info = focuser.eafInfo.value ?: throw DeviceUnavailable("focuser")
         fun sameSetup() = available() && focuser.isConnected.value && focuser.eafInfo.value == info &&
             control?.isStopped != true && control?.peekSkipToEnd() != true

@@ -8,7 +8,14 @@ import android.hardware.usb.UsbInterface
 import android.hardware.usb.UsbManager
 import com.indigo.mobileobservatory.util.FileLogger
 
-class ZwoEafHidTransport {
+internal interface ZwoEafPort {
+    fun open(context: Context, device: UsbDevice): Boolean
+    fun query(selector: Int, current: () -> Boolean): ByteArray?
+    fun command(report: ByteArray, description: String, current: () -> Boolean): Boolean
+    fun close()
+}
+
+internal class ZwoEafHidTransport : ZwoEafPort {
     companion object {
         private const val tag = "ZWO-EAF-HID"
         private const val hidSetReportRequestType = 0x21
@@ -25,7 +32,7 @@ class ZwoEafHidTransport {
     private var claimedInterface: UsbInterface? = null
 
     @Synchronized
-    fun open(context: Context, device: UsbDevice): Boolean {
+    override fun open(context: Context, device: UsbDevice): Boolean {
         close()
         if (!ZwoEafUsbIds.isEaf(device.vendorId, device.productId)) return false
         FileLogger.i(
@@ -55,7 +62,7 @@ class ZwoEafHidTransport {
     }
 
     @Synchronized
-    fun query(selector: Int, current: () -> Boolean = { true }): ByteArray? {
+    override fun query(selector: Int, current: () -> Boolean): ByteArray? {
         val query = ZwoEafProtocol.query(selector)
         repeat(3) { queryAttempt ->
             if (!writeOnce(query, "query selector=0x${selector.toString(16)}", current)) {
@@ -84,11 +91,11 @@ class ZwoEafHidTransport {
 
     /** Sends a state-changing packet exactly once. */
     @Synchronized
-    fun command(report: ByteArray, description: String, current: () -> Boolean = { true }): Boolean =
+    override fun command(report: ByteArray, description: String, current: () -> Boolean): Boolean =
         writeOnce(report, description, current)
 
     @Synchronized
-    fun close() {
+    override fun close() {
         val activeConnection = connection
         val activeInterface = claimedInterface
         connection = null

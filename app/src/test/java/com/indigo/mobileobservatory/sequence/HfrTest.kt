@@ -58,8 +58,8 @@ class HfrTest {
             assertEquals("valid", result.getString("status"))
             assertEquals(9, result.getInt("validStars"))
             assertEquals(9, result.getInt("coverage"))
-            assertEquals(expected, result.getDouble("hfr"), 0.25)
-            assertEquals(2 * expected, result.getDouble("fwhm"), 0.55)
+            assertEquals(expected, result.getDouble("hfr"), 0.1)
+            assertEquals(2 * expected, result.getDouble("fwhm"), 0.2)
             assertEquals(9, result.getJSONArray("regions").length())
             RandomAccessFile(file, "rw").use { it.setLength(2_880L + 321L * 314 * bits / 8) }
             assertNull(StarQualityReader.fitsRequest(file))
@@ -89,17 +89,37 @@ class HfrTest {
         assertTrue(result.isNull("hfr"))
         assertEquals(1, result.getInt("validStars"))
         val star = result.getJSONArray("stars").getJSONObject(0)
-        assertEquals(2.5 * sqrt(2 * ln(2.0)), star.getDouble("hfr"), 0.4)
+        assertEquals(2.5 * sqrt(2 * ln(2.0)), star.getDouble("hfr"), 0.1)
         assertEquals(160.0, star.getDouble("x"), 0.1)
         assertEquals(157.0, star.getDouble("y"), 0.1)
     }
 
     @Test fun blankFrameNeverBecomesAZeroRadiusOrBaseline() = runBlocking {
-        val file = sandbox.newFile("blank.fits")
-        writeStarFixture(file, stars = 0)
-        val result = read(file)
-        assertTrue(result.isNull("hfr"))
-        assertEquals(0, result.getInt("validStars"))
+        for (bits in listOf(8, 16)) {
+            val file = sandbox.newFile("blank-$bits.fits")
+            writeStarFixture(file, bits, stars = 0)
+            val result = read(file)
+            assertEquals("few_stars", result.getString("status"))
+            assertTrue(result.isNull("hfr"))
+            assertTrue(result.isNull("fwhm"))
+            assertEquals(0, result.getInt("validStars"))
+            val pending = SessionFrame(file.name, null, 30.0, null, filterKnown = true)
+                .indexed(sandbox.root, "light", "M42", "LIGHT", 1, 0)
+            assertNull(pending.trendGroup)
+            val row = StarQualityReader.measureFrame(file, pending)
+            assertEquals("few", row.measurement)
+            assertNull(row.hfr)
+            assertFalse(row.historyJson().has("trendGroup"))
+        }
+        val empty = sandbox.newFile("empty.fits")
+        assertNull(StarQualityReader.fitsRequest(empty))
+        assertNull(empty.starRevision())
+        val row = SessionFrame(empty.name, null, 30.0, null)
+            .indexed(sandbox.root, "light", "M42", "LIGHT", 1, 0)
+        assertFalse(row.available)
+        assertEquals("unmeasured", row.measurement)
+        empty.writeText("SIMPLE  =                    T")
+        assertNull(StarQualityReader.fitsRequest(empty))
     }
 
     @Test fun captureCommitThenMeasureKeepsDistinctExposureIdsAndAStableTerminalState() = runBlocking {
@@ -156,6 +176,8 @@ class HfrTest {
         assertEquals(token, row().trendGroup)
         assertEquals(token, first.historyJson().getString("trendGroup"))
         assertEquals(token, first.manifestJson().sessionFrame(source).trendGroup)
+        assertNull(first.manifestJson().put("filterKnown", false).sessionFrame(source).trendGroup)
+        assertNull(first.manifestJson().put("opticalSignature", JSONObject.NULL).sessionFrame(source).trendGroup)
         val scan = java.util.UUID.randomUUID().toString()
         val linked = first.copy(acquisition = requireNotNull(first.acquisition).copy(focusScan = scan))
         assertEquals(scan, linked.manifestJson().sessionFrame(source).acquisition?.focusScan)

@@ -107,6 +107,19 @@ object MediaUsageRegistry {
         }
     }
 
+    /** A directory mutation also affects a protected member, and vice versa. Fail closed
+     * if storage is changing and the paths cannot be resolved. Called on the I/O thread. */
+    internal fun overlaps(file: File, guarded: Collection<File>): Boolean {
+        if (guarded.isEmpty()) return false
+        return runCatching {
+            val candidate = file.canonicalFile.toPath()
+            guarded.any {
+                val root = it.canonicalFile.toPath()
+                candidate.startsWith(root) || root.startsWith(candidate)
+            }
+        }.getOrDefault(true)
+    }
+
     fun withExclusiveAccess(
         file: File,
         action: () -> Boolean
@@ -134,8 +147,10 @@ object MediaUsageRegistry {
                     return false
                 }
                 acquired += entry
-                if (hasUsage(entry)) return false
+                if (entry.leases > 0) return false
             }
+            // Scan process descriptors once even when many dependent images are renamed.
+            if (hasOpenDescriptor(keys.toHashSet())) return false
             action()
         } finally {
             acquired.asReversed().forEach {
@@ -145,16 +160,18 @@ object MediaUsageRegistry {
         }
     }
 
-    private fun hasUsage(entry: Entry): Boolean {
-        if (entry.leases > 0) return true
-        val key = entry.key
+    private fun hasUsage(entry: Entry): Boolean =
+        entry.leases > 0 || hasOpenDescriptor(setOf(entry.key))
+
+    private fun hasOpenDescriptor(keys: Set<String>): Boolean {
+        if (keys.isEmpty()) return false
         val descriptors = File("/proc/self/fd").listFiles() ?: return false
         return descriptors.any { descriptor ->
             val target = runCatching {
                 Files.readSymbolicLink(descriptor.toPath()).toString()
                     .removeSuffix(" (deleted)")
             }.getOrNull() ?: return@any false
-            runCatching { identity(File(target)) == key }.getOrDefault(false)
+            runCatching { identity(File(target)) in keys }.getOrDefault(false)
         }
     }
 

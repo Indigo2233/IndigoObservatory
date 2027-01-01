@@ -54,6 +54,7 @@ import com.indigo.mobileobservatory.solar.SOLAR_REPEAT_SWEEP_COUNTS
 import com.indigo.mobileobservatory.solar.SolarReconstructionSettingsCodec
 import com.indigo.mobileobservatory.solar.SolarSlitMode
 import com.indigo.mobileobservatory.media.MediaRename
+import com.indigo.mobileobservatory.media.MediaEditRecipeStore
 import com.indigo.mobileobservatory.media.ExternalMediaImporter
 import com.indigo.mobileobservatory.media.ExternalMediaImportError
 import com.indigo.mobileobservatory.media.ExternalMediaImportException
@@ -113,7 +114,7 @@ import org.json.JSONObject
 
 // Retain only the original session and epoch for writes deferred by polling or backlash.
 // A new claim by the same client must not revive an old move or settings change.
-internal fun RemoteControlAuthority.focuserMotionGuard(sessionId: String, epoch: Long): () -> Boolean =
+internal fun RemoteControlAuthority.focuserMotionGuard(sessionId: String, epoch: Long) =
     com.indigo.mobileobservatory.accessories.focuser.RemoteFocuserGrant(epoch) { isEpochActive(sessionId, epoch) }
 
 class RemoteObservatoryController internal constructor(
@@ -174,7 +175,9 @@ class RemoteObservatoryController internal constructor(
     @Volatile private var localUiVisible = true
     private var credentials: RemoteCredentials? = null
     private var server: RemoteHttpServer? = null
-    private val controlAuthority = RemoteControlAuthority()
+    private val controlAuthority = RemoteControlAuthority(
+        expiryScope = CoroutineScope(scope.coroutineContext + Dispatchers.Default)
+    )
     private var hotspotReservation: WifiManager.LocalOnlyHotspotReservation? = null
     private var networkJob: Job? = null
     private val frameJobs = mutableListOf<Job>()
@@ -234,15 +237,15 @@ class RemoteObservatoryController internal constructor(
     private var closed = false
 
     fun start(useHotspot: Boolean) {
+        if (closed) return
         if (_state.value.phase in setOf(
                 RemoteHostPhase.STARTING, RemoteHostPhase.RUNNING, RemoteHostPhase.STOPPING
             )
         ) return
         startupFailure = null
-        closed = false
         _state.value = RemoteObservatoryState(phase = RemoteHostPhase.STARTING, useHotspot = useHotspot)
         RemoteObservatoryRegistry.attach(this)
-        runCatching { RemoteObservatoryService.start(context, useHotspot) }
+        runCatching { RemoteObservatoryService.start(context) }
             .onFailure { failure ->
                 RemoteObservatoryRegistry.detach(this)
                 _state.update {
@@ -252,23 +255,26 @@ class RemoteObservatoryController internal constructor(
     }
 
     fun stop() {
-        liveBroadcast.stop()
         if (_state.value.phase in setOf(RemoteHostPhase.STOPPED, RemoteHostPhase.STOPPING)) return
-        _state.update { it.copy(phase = RemoteHostPhase.STOPPING, message = null) }
-        runCatching { RemoteObservatoryService.stop(context) }
-            .onFailure { failure ->
-                _state.update {
-                    it.copy(phase = RemoteHostPhase.ERROR, message = failure.message ?: "remote service stop failed")
-                }
-            }
+        onServiceStopRequested()
+        retireService()
+    }
+
+    private fun retireService() {
+        // No service callback is guaranteed while START is still in transit.
+        if (RemoteObservatoryRegistry.get() === this) {
+            runCatching { RemoteObservatoryService.stop(context) }
+                .onFailure { startupFailure = it.message ?: "remote service stop failed" }
+        }
+        onServiceStopped()
     }
 
     // Binding a socket can outlive cancellation. Only the main thread may adopt
     // a candidate or retire a generation, and it never waits for a pending bind.
     private val serviceGeneration = AtomicLong()
+    internal val serviceSession get() = serviceGeneration.get()
 
-    internal suspend fun onServiceStarted(useHotspot: Boolean) {
-        val generation = serviceGeneration.get()
+    internal suspend fun onServiceStarted(useHotspot: Boolean, generation: Long = serviceSession) {
         fun starting() = generation == serviceGeneration.get() && _state.value.phase == RemoteHostPhase.STARTING
         if (!starting()) return
         try {
@@ -293,7 +299,7 @@ class RemoteObservatoryController internal constructor(
             var pending: RemoteHttpServer? = null
             var adopted = false
             try {
-                val candidate = startServer(tokens, gateway, ::starting)
+                val candidate = startServer(tokens, gateway, generation, ::starting)
                 pending = candidate
                 withContext(Dispatchers.Main.immediate) {
                     if (!starting()) return@withContext
@@ -330,13 +336,13 @@ class RemoteObservatoryController internal constructor(
                 _state.update {
                     it.copy(phase = RemoteHostPhase.ERROR, message = startupFailure)
                 }
-                RemoteObservatoryService.stop(context)
+                stop()
             }
         }
     }
 
     internal fun onServiceStopRequested() {
-        serviceGeneration.incrementAndGet()
+        _state.update { it.copy(phase = RemoteHostPhase.STOPPING) }
         controlAuthority.revoke()
         liveBroadcast.stop()
         polarSolveJob?.cancel()
@@ -344,11 +350,11 @@ class RemoteObservatoryController internal constructor(
         solveCaptures.release()
         releaseMountLease()
         releaseSolarManualLease()
-        _state.update { it.copy(phase = RemoteHostPhase.STOPPING) }
     }
 
     internal fun onServiceStopped() {
         serviceGeneration.incrementAndGet()
+        controlAuthority.revoke()
         channels = emptyMap()
         releaseMountLease()
         releaseSolarManualLease()
@@ -371,7 +377,7 @@ class RemoteObservatoryController internal constructor(
         irisActionBroker.clear()
         controlAuthority.clear()
         controlAuthority.onLeaseLost = null
-        hotspotReservation?.close()
+        runCatching { hotspotReservation?.close() }
         hotspotReservation = null
         credentials = null
         clients = 0
@@ -2152,20 +2158,9 @@ class RemoteObservatoryController internal constructor(
                 RecordLimit(RecordLimitType.valueOf(command.type), command.value)
             )
             is RemoteCommand.DeleteRemoteFile -> {
-                val entry = fileRepository.find(command.fileId) ?: error("file not found")
-                check(!entry.id.startsWith("t-")) { "file cannot be deleted" }
-                check(!fileRepository.isExcluded(entry.file)) { "file is in use" }
-                val root = managedMediaRoot(entry.scope) ?: error("file is outside managed storage")
-                val file = entry.file.canonicalFile
-                check(file.path.startsWith(root.canonicalPath + java.io.File.separator)) {
-                    "file is outside managed storage"
+                withContext(Dispatchers.IO) {
+                    fileRepository.moveToTrash(command.fileId, MediaEditRecipeStore.forApp(context.filesDir))
                 }
-                val moved = withContext(Dispatchers.IO) {
-                    check(!fileRepository.isExcluded(file)) { "file is in use" }
-                    MediaTrash.move(file, java.io.File(root.canonicalFile, ".trash"))
-                }
-                check(moved) { "file delete failed" }
-                fileRepository.invalidate()
             }
             is RemoteCommand.RenameRemoteFile -> {
                 val entry = fileRepository.find(command.fileId) ?: error("file not found")
@@ -2184,7 +2179,8 @@ class RemoteObservatoryController internal constructor(
                         MediaCategory.RECENT,
                         viewModel.getActiveRecordingFile()
                     )
-                    MediaRename.rename(file, command.stem, indexed)
+                    MediaRename.rename(file, command.stem, indexed,
+                        MediaEditRecipeStore.forApp(context.filesDir), fileRepository::isExcluded)
                 }
                 fileRepository.invalidate()
                 val renamedEntry = fileRepository.findByFile(renamed, entry.scope)
@@ -2199,7 +2195,8 @@ class RemoteObservatoryController internal constructor(
                 val fallback = remoteTrashRestoreFallback(entry, recordings, captures)
                     ?: error("storage unavailable")
                 val restored = withContext(Dispatchers.IO) {
-                    MediaTrash.restore(entry.file, fallback, listOfNotNull(recordings, captures))
+                    MediaTrash.restore(entry.file, fallback, listOfNotNull(recordings, captures),
+                        fileRepository::isExcluded, MediaEditRecipeStore.forApp(context.filesDir))
                 }
                 check(restored) { "restore failed" }
                 fileRepository.invalidate()
@@ -2211,13 +2208,12 @@ class RemoteObservatoryController internal constructor(
                 fileRepository.invalidate()
             }
             is RemoteCommand.StartAutofocus -> {
-                requireIdleFocuser()
                 viewModel.startStandaloneAutofocus(AutofocusSettings(
                     exposureSeconds = command.exposureSeconds,
                     stepSize = command.stepSize,
                     offsetSteps = command.offsetSteps,
                     framesPerPosition = command.framesPerPosition
-                ), recordField = command.recordField)
+                ), recordField = command.recordField, grant = focuserGrant(request))
             }
             RemoteCommand.StopAutofocus -> viewModel.stopStandaloneAutofocus()
             is RemoteCommand.ConfigurePlanetTracking -> {
@@ -3133,8 +3129,10 @@ class RemoteObservatoryController internal constructor(
             // The authority invokes this callback under its monitor. Staging a stack checks
             // that same grant under the stack lock, so cleanup must never acquire it inline.
             // Grant checks already fail synchronously. Never discard a newer owner's work.
-            if (inspection.isInitialized()) scope.launch(Dispatchers.IO) { inspectionService.discard(epoch) }
-            scope.launch {
+            if (inspection.isInitialized()) scope.launch(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
+                inspectionService.discard(epoch)
+            }
+            scope.launch(Dispatchers.Main) {
                 auxiliaryProjection.clear(epoch)
                 plateSolves.release(epoch)
                 solveCaptures.release(epoch)
@@ -3156,6 +3154,7 @@ class RemoteObservatoryController internal constructor(
     private fun startServer(
         tokens: RemoteCredentials,
         gateway: RemoteIrisGateway,
+        generation: Long,
         starting: () -> Boolean
     ): RemoteHttpServer {
         val legacyPage = runCatching {
@@ -3171,6 +3170,7 @@ class RemoteObservatoryController internal constructor(
                 host = this,
                 pageHtml = legacyPage,
                 controlAuthority = controlAuthority,
+                acceptsControl = { serviceSession == generation && _state.value.phase == RemoteHostPhase.RUNNING },
                 webAssets = webAssets,
                 liveBroadcast = liveBroadcast,
                 liveStackStats = { liveStackStats() },
@@ -3279,8 +3279,14 @@ class RemoteObservatoryController internal constructor(
             throw SecurityException("Nearby Wi-Fi permission is required for the offline hotspot")
         }
         val wifi = context.getSystemService(WifiManager::class.java)
+        val generation = serviceSession
+        fun current() = generation == serviceSession && _state.value.phase == RemoteHostPhase.RUNNING
         wifi.startLocalOnlyHotspot(object : WifiManager.LocalOnlyHotspotCallback() {
             override fun onStarted(reservation: WifiManager.LocalOnlyHotspotReservation) {
+                if (!current()) {
+                    runCatching { reservation.close() }
+                    return
+                }
                 hotspotReservation?.close()
                 hotspotReservation = reservation
                 @Suppress("DEPRECATION")
@@ -3300,11 +3306,12 @@ class RemoteObservatoryController internal constructor(
                 }
                 scope.launch {
                     delay(750)
-                    refreshAddresses()
+                    if (current()) refreshAddresses()
                 }
             }
 
             override fun onStopped() {
+                if (!current()) return
                 hotspotReservation = null
                 _state.update {
                     it.copy(
@@ -3316,6 +3323,7 @@ class RemoteObservatoryController internal constructor(
             }
 
             override fun onFailed(reason: Int) {
+                if (!current()) return
                 _state.update {
                     it.copy(message = "Offline hotspot failed with code $reason")
                 }
@@ -3326,19 +3334,13 @@ class RemoteObservatoryController internal constructor(
     override fun close() {
         if (closed) return
         closed = true
-        releaseMountLease()
-        releaseSolarManualLease()
-        polarSolveJob?.cancel()
-        polarSolveJob = null
-        plateSolves.release()
-        solveCaptures.release()
-        stop()
-        if (_state.value.phase == RemoteHostPhase.ERROR) {
-            onServiceStopped()
+        try {
+            // Even if the notification already requested STOP, retire all
+            // ownership before cancelling the scope used by the callbacks.
+            retireService()
+        } finally {
+            scope.cancel()
         }
-        irisGateway?.close()
-        irisGateway = null
-        scope.cancel()
     }
 
     private fun imageFps(thermalStatus: Int): Double =
@@ -3388,7 +3390,7 @@ class RemoteObservatoryController internal constructor(
     private fun requireVirtualObservatory(): com.indigo.mobileobservatory.simulation.VirtualObservatorySession =
         viewModel.virtualObservation.value ?: error("virtual observation is not active")
 
-    private fun focuserGrant(request: RemoteRequestContext): () -> Boolean {
+    private fun focuserGrant(request: RemoteRequestContext): com.indigo.mobileobservatory.accessories.focuser.RemoteFocuserGrant {
         requireIdleFocuser()
         return controlAuthority.focuserMotionGuard(request.sessionId, request.control.epoch)
     }

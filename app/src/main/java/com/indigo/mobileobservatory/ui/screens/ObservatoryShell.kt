@@ -912,7 +912,7 @@ private fun ObservatoryContent(
                 onPlateSolve = { routeActions.openPlateSolve() },
                 onPlateSolveFile = { file -> openPlateSolve(file.absolutePath, null) },
                 onFramesEdited = vm.stacking::refreshEditedSource,
-                isRecordingFile = { it.absoluteFile == vm.getActiveRecordingFile()?.absoluteFile },
+                isRecordingFile = vm::protectsMedia,
                 remoteClient = vm.remoteClient,
                 onRemotePlateSolve = { entry ->
                     openPlateSolve(entry.id, "remote-file:${entry.name}")

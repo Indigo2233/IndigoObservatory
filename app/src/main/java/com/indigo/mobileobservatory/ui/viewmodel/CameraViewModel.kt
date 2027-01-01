@@ -7124,7 +7124,12 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         return if (grant is RemoteFocuserGrant) RemoteFocuserGrant(grant.epoch, current) else current
     }
 
-    internal fun releaseRemoteFocusMotion(epoch: Long) = eafCtrl.releaseRemoteMotion(epoch)
+    internal fun releaseRemoteFocusMotion(epoch: Long) {
+        eafCtrl.releaseRemoteMotion(epoch)
+        // The caller holds the authority monitor. Cancel camera work outside it.
+        val motion = activeAutofocus.get() ?: return
+        viewModelScope.launch(Dispatchers.Main) { motion.leaseLost(epoch) }
+    }
 
     fun eafMoveRelative(steps: Int, grant: (() -> Boolean)? = null) {
         if (remoteActive()) {
@@ -9023,13 +9028,15 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         return "$slot:$label"
     }
 
-    internal fun sequenceOpticalSignature(): String? {
+    internal fun sequenceOpticalSignature(includeSampling: Boolean = true): String? {
         val cam = cameraManager.activeCamera?.takeIf { it.isOpen.value } ?: return null
         val wheel = fwController
         if (rotatorMoving.value || (wheel.isConnected.value && currentHfrFilterKey() == null)) return null
         // Stable only for this connection and optical configuration. Never persist a serial number.
+        val layout = if (includeSampling) cameraCfaLayoutIdentity(cam) else
+            "${cam.currentPixelFormat}|${cam.currentReadoutMode}|${(cam as? CameraNativeReadoutModeCapable)?.currentNativeReadoutModeId}"
         val identity = listOf(CameraReferenceIdentity.of(cam), System.identityHashCode(cam),
-            cameraCfaLayoutIdentity(cam), _cameraCfa.value, qualityOpticsRevision.get(),
+            layout, _cameraCfa.value, qualityOpticsRevision.get(),
             wheel.isConnected.value, activeFilterWheelDeviceId.value, eafCtrl.connectionId).joinToString("|")
         return java.util.UUID.nameUUIDFromBytes(identity.toByteArray()).toString()
     }
@@ -9072,7 +9079,14 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 currentCoroutineContext().ensureActive()
                 check(cam.isCaptureStopped) { app.getString(R.string.polar_capture_stop_failed) }
                 invalidateStackSettings(layoutChanged = binning != _binning.value)
-                if (binningNeedsApply(cam, binning)) applyBinning(cam, binning)
+                // Only this explicit switch may bridge two distinct sampling signatures.
+                // An intervening camera, ROI, focuser or wheel change breaks that chain.
+                val priorLayout = if (binningNeedsApply(cam, binning)) {
+                    val before = sequenceOpticalSignature()
+                    val train = sequenceOpticalSignature(includeSampling = false)
+                    applyBinning(cam, binning)
+                    before?.takeIf { train != null && train == sequenceOpticalSignature(includeSampling = false) }
+                } else null
                 cam.longExposureEnabled = exposureUs > ExposureLimits.SHORT_MAX_US
                 _longExposureEnabled.value = cam.longExposureEnabled
                 exposureWriteMutex.withLock { cam.setExposureTime(exposureUs) }
@@ -9134,7 +9148,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     measurement = if (verified) "unmeasured" else "unsupported",
                     opticalSignature = signature, filterKnown = signature != null &&
                         (!fwController.isConnected.value || filterName == currentFilterName() && !filterName.isNullOrBlank()),
-                    imageType = normalizedImageType, acquisition = sample, hfrFilterKey = filterKey
+                    imageType = normalizedImageType, acquisition = sample, hfrFilterKey = filterKey,
+                    hfrLayoutBeforeBinChange = priorLayout
                 ).also { commit?.saved = it }
             } finally {
                 try {
@@ -9170,9 +9185,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
 
     internal fun startStandaloneAutofocus(
         settings: AutofocusSettings,
-        recordField: Boolean = !remoteActive() && focusFieldHistory.recording
+        recordField: Boolean = !remoteActive() && focusFieldHistory.recording,
+        grant: RemoteFocuserGrant? = null
     ) {
         if (!settings.valid) return
+        if (grant != null && (remoteActive() || !grant())) return
         if (remoteActive()) {
             remoteSubmit(RemoteCommand.StartAutofocus(
                 exposureSeconds = settings.exposureSeconds,
@@ -9191,7 +9208,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
             var survey: FocusFieldSurvey? = null
             try {
-                val result = captureAutofocusSweep(settings, stopSignal, onField = if (recordField) { scan -> survey = scan } else null)
+                val result = captureAutofocusSweep(settings, stopSignal, grant = grant,
+                    onField = if (recordField) { scan -> survey = scan } else null)
                 survey?.completed = true
                 recordedField = survey?.link()
                 _autofocusProgress.value = result.copy(detail = _autofocusProgress.value.detail)
@@ -9250,10 +9268,11 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         settings: AutofocusSettings,
         stopSignal: Long,
         allowDuringSequence: Boolean = false,
+        grant: RemoteFocuserGrant? = null,
         onField: ((FocusFieldSurvey) -> Unit)? = null
     ): AutofocusProgress = coroutineScope {
         // Publish the cancellable owner before dispatching to IO, also for sequence sweeps.
-        val motion = AutofocusMotion(eafCtrl, coroutineContext.job) { _mountStopSignal.value != stopSignal }
+        val motion = AutofocusMotion(eafCtrl, coroutineContext.job, grant) { _mountStopSignal.value != stopSignal }
         requireAutofocusDevice(activeAutofocus.compareAndSet(null, motion)) { app.getString(R.string.autofocus_capture_busy) }
         try {
             _autofocusProgress.value = AutofocusProgress(AutofocusPhase.BASELINE)
@@ -9279,7 +9298,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         // The capture mutex can outlive the sequence dispatch check. Never apply a
         // decision from an earlier focuser connection to the replacement device.
         currentCoroutineContext()[SequenceTriggerTarget]?.hfrDecision?.let { decision ->
-            if (decision.frame.opticalSignature != sequenceOpticalSignature() ||
+            if (decision.dispatchSignature != sequenceOpticalSignature() ||
                 decision.filterName != currentHfrFilterKey()) throw SequenceInstructionSkipped()
         }
         val cam = cameraManager.activeCamera ?: throw DeviceUnavailable(app.getString(R.string.autofocus_connect_camera))
@@ -9352,7 +9371,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             checkOptics()
             requireAutofocusDevice(cameraManager.activeCamera === cam && cam.isOpen.value) { app.getString(R.string.autofocus_connect_camera) }
             cam.longExposureEnabled = oldLongExposure || exposureUs > ExposureLimits.SHORT_MAX_US
-            exposureWriteMutex.withLock { cam.setExposureTime(exposureUs) }
+            exposureWriteMutex.withLock {
+                checkOptics()
+                cam.setExposureTime(exposureUs)
+            }
             val exposure = cam.currentExposureUs
             requireAutofocusDevice(com.indigo.mobileobservatory.polar.PolarExposure.matchesReadback(exposureUs, exposure)) {
                 app.getString(R.string.polar_exposure_not_applied, exposureUs / 1_000_000f, exposure / 1_000_000f)

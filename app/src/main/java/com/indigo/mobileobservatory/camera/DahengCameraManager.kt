@@ -207,7 +207,7 @@ class DahengCameraManager(
     val filterWheelController = FilterWheelController()
     val eafController = EAFController()
     private var pendingFilterWheelDevice: UsbDevice? = null
-    private var pendingEafDevice: UsbDevice? = null
+    @Volatile private var pendingEafDevice: UsbDevice? = null
 
     private var pendingToupcamDevice: UsbDevice? = null
     @Volatile private var toupcamUsbConnection: UsbDeviceConnection? = null
@@ -264,7 +264,8 @@ class DahengCameraManager(
                             }
                         } else if (ToupTekDevices.isVendor(usbDevice.vendorId) &&
                             ToupcamJni.isAutoFocuser(usbDevice.vendorId, usbDevice.productId)) {
-                            eafController.close()
+                            if (pendingEafDevice?.deviceId == usbDevice.deviceId) pendingEafDevice = null
+                            eafController.detach(usbDevice.deviceId)
                             _accessoryDevices.value = _accessoryDevices.value.filterNot {
                                 it.usbDevice.deviceId == usbDevice.deviceId
                             }
@@ -356,9 +357,11 @@ class DahengCameraManager(
                 actionUsbPermissionEaf -> {
                     val usbDevice = intent.getParcelableExtra<UsbDevice>(UsbManager.EXTRA_DEVICE)
                     val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
-                    if (granted && usbDevice != null) {
+                    if (usbDevice == null || pendingEafDevice?.deviceId != usbDevice.deviceId) return
+                    pendingEafDevice = null
+                    if (granted) {
                         Log.i(TAG, "USB permission granted for EAF ${usbDevice.deviceName}")
-                        eafController.open(ctx, usbDevice)
+                        eafController.openAsync(context, usbDevice)
                     } else {
                         Log.w(TAG, "EAF USB permission denied")
                     }
@@ -485,7 +488,6 @@ class DahengCameraManager(
                         ToupTekDevices.Kind.FOCUSER -> {
                             Log.i(TAG, "Found ToupTek EAF: VID=0x${vid.toString(16)} PID=0x${pid.toString(16)}")
                             if (enableAccessories && !eafController.isConnected.value) {
-                                pendingEafDevice = usbDev
                                 connectEAF(usbDev)
                             }
                         }
@@ -1634,7 +1636,8 @@ class DahengCameraManager(
     fun connectEAF(usbDevice: UsbDevice) {
         val usbManager = context.getSystemService(Context.USB_SERVICE) as UsbManager
         if (usbManager.hasPermission(usbDevice)) {
-            eafController.open(context, usbDevice)
+            pendingEafDevice = null
+            eafController.openAsync(context, usbDevice)
         } else {
             pendingEafDevice = usbDevice
             val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
@@ -1646,6 +1649,7 @@ class DahengCameraManager(
     }
 
     fun disconnectEAF() {
+        pendingEafDevice = null
         eafController.close()
     }
 }

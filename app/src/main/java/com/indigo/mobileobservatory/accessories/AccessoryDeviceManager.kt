@@ -18,6 +18,7 @@ import com.indigo.mobileobservatory.accessories.filterwheel.FilterWheelControlle
 import com.indigo.mobileobservatory.accessories.filterwheel.OasisHidFilterWheelController
 import com.indigo.mobileobservatory.accessories.filterwheel.ToupTekFilterWheelAdapter
 import com.indigo.mobileobservatory.accessories.focuser.EFucoserSerialFocuserController
+import com.indigo.mobileobservatory.accessories.focuser.FocuserConnectJobs
 import com.indigo.mobileobservatory.accessories.focuser.FocuserControllerRouter
 import com.indigo.mobileobservatory.accessories.focuser.GeminiEafSerialFocuserController
 import com.indigo.mobileobservatory.accessories.focuser.OasisHidFocuserController
@@ -53,7 +54,6 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
 import kotlin.coroutines.cancellation.CancellationException
 
 class AccessoryDeviceManager(context: Context) {
@@ -85,7 +85,6 @@ class AccessoryDeviceManager(context: Context) {
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private var registered = false
     private val probeMutex = Mutex()
-    private val gsAafConnectMutex = Mutex()
     private var probeJob: Job? = null
     private var probeGeneration = 0
     @Volatile
@@ -147,12 +146,17 @@ class AccessoryDeviceManager(context: Context) {
     private var pendingRotatorDeviceId: Int? = null
     private var pendingPowerBoxDeviceId: Int? = null
     private var pendingSerialAutoDeviceId: Int? = null
-    private var connectingFocuserDeviceId: Int? = null
     private var serialAutoJob: Job? = null
-    private var focuserConnectJob: Job? = null
-    // Only invalidates in-flight connection attempts. A permission prompt leaves the existing
-    // focuser connected. Active sweeps and optical signatures use focuserController.connectionId.
-    @Volatile private var focuserConnectGeneration = 0
+    private val focuserAttempts = FocuserConnectJobs(scope, detach = ::detachFocuser)
+
+    private fun detachFocuser(deviceId: Int) {
+        toupTekFocuser.detach(deviceId)
+        efucoserFocuser.detach(deviceId)
+        geminiEafFocuser.detach(deviceId)
+        oasisFocuser.disconnect(device = deviceId)
+        zwoEafFocuser.detach(deviceId)
+    }
+
     private var coverConnectJob: Job? = null
     private var rotatorConnectJob: Job? = null
     private var powerBoxConnectJob: Job? = null
@@ -171,9 +175,19 @@ class AccessoryDeviceManager(context: Context) {
                 UsbManager.ACTION_USB_DEVICE_DETACHED -> {
                     val device = intent.getParcelableExtra<UsbDevice>(UsbManager.EXTRA_DEVICE) ?: return
                     if (_activeFocuserDeviceId.value == device.deviceId ||
-                        pendingFocuserDeviceId == device.deviceId || connectingFocuserDeviceId == device.deviceId) {
+                        pendingFocuserDeviceId == device.deviceId || focuserAttempts.deviceId == device.deviceId) {
                         FileLogger.i(TAG, "Focuser USB detached ${ToupTekDevices.focuserUsbIdentity(device)} " +
                             "active=${_activeFocuserDeviceId.value} pending=$pendingFocuserDeviceId")
+                    }
+                    // A rescan may already have removed this entry. The open
+                    // attempt still owns the USB ID regardless of serial role.
+                    if (pendingFocuserDeviceId == device.deviceId) pendingFocuserDeviceId = null
+                    if (pendingEfucoserDeviceId == device.deviceId) pendingEfucoserDeviceId = null
+                    focuserAttempts.cancel(device.deviceId)
+                    if (_activeFocuserDeviceId.value == device.deviceId) {
+                        detachFocuser(device.deviceId)
+                        focuserController.clearDetached()
+                        _activeFocuserDeviceId.value = null
                     }
                     val detached = _devices.value.firstOrNull {
                         it.usbDevice.deviceId == device.deviceId
@@ -184,24 +198,8 @@ class AccessoryDeviceManager(context: Context) {
                             if (_activeFilterWheelDeviceId.value == device.deviceId) disconnectFilterWheel()
                         }
                         AccessoryType.FOCUSER,
-                        AccessoryType.EFUCOSER_FOCUSER -> {
-                            if (connectingFocuserDeviceId == device.deviceId) {
-                                focuserConnectJob?.cancel()
-                                focuserConnectGeneration++
-                                focuserConnectJob = null
-                                connectingFocuserDeviceId = null
-                                efucoserFocuser.close()
-                                geminiEafFocuser.close()
-                                oasisFocuser.close()
-                                zwoEafFocuser.close()
-                            }
-                            if (_activeFocuserDeviceId.value == device.deviceId) {
-                                focuserController.close()
-                                _activeFocuserDeviceId.value = null
-                            }
-                        }
+                        AccessoryType.EFUCOSER_FOCUSER -> Unit
                         AccessoryType.SERIAL_DEVICE -> {
-                            if (_activeFocuserDeviceId.value == device.deviceId) disconnectFocuser()
                             if (_activeCoverDeviceId.value == device.deviceId) disconnectCover()
                             if (_activeRotatorDeviceId.value == device.deviceId) disconnectRotator()
                             if (_activePowerBoxDeviceId.value == device.deviceId) disconnectPowerBox()
@@ -227,8 +225,8 @@ class AccessoryDeviceManager(context: Context) {
                     val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
                     FileLogger.i(TAG, "Focuser USB permission response granted=$granted pending=$pendingFocuserDeviceId " +
                         "device=${device?.let(ToupTekDevices::focuserUsbIdentity)}")
-                    if (granted && device != null &&
-                        pendingFocuserDeviceId == device.deviceId) {
+                    if (device == null || pendingFocuserDeviceId != device.deviceId) return
+                    if (granted) {
                         connectFocuserGranted(device)
                     } else {
                         _scanError.value = "Focuser USB permission denied"
@@ -238,8 +236,8 @@ class AccessoryDeviceManager(context: Context) {
                 ACTION_EFUCOSER_PERMISSION -> {
                     val device = intent.getParcelableExtra<UsbDevice>(UsbManager.EXTRA_DEVICE)
                     val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
-                    if (granted && device != null &&
-                        pendingEfucoserDeviceId == device.deviceId) {
+                    if (device == null || pendingEfucoserDeviceId != device.deviceId) return
+                    if (granted) {
                         connectSerialFocuserByRole(device)
                     } else {
                         _scanError.value = "EFucoser USB permission denied"
@@ -409,10 +407,7 @@ class AccessoryDeviceManager(context: Context) {
     fun connect(device: AccessoryDeviceEntry) {
         if (device.type == AccessoryType.FOCUSER ||
             device.type == AccessoryType.EFUCOSER_FOCUSER) {
-            focuserConnectJob?.cancel()
-            focuserConnectGeneration++
-            focuserConnectJob = null
-            connectingFocuserDeviceId = null
+            focuserAttempts.cancel()
         }
         when (device.type) {
             AccessoryType.FILTER_WHEEL -> {
@@ -538,125 +533,47 @@ class AccessoryDeviceManager(context: Context) {
     }
 
     private fun connectFocuserGranted(device: UsbDevice) {
-        if (ZwoEafUsbIds.isEaf(device.vendorId, device.productId)) {
-            connectZwoEaf(device)
-            return
-        }
-        if (device.vendorId == OasisUsbIds.vendorId && OasisUsbIds.isFocuser(device.productId)) {
-            connectOasisFocuser(device)
-            return
-        }
-        if (ToupTekDevices.isGsAaf(device.vendorId, device.productId)) {
-            connectGsAaf(device)
-            return
-        }
+        val zwo = ZwoEafUsbIds.isEaf(device.vendorId, device.productId)
+        val oasis = device.vendorId == OasisUsbIds.vendorId && OasisUsbIds.isFocuser(device.productId)
+        val gsAaf = ToupTekDevices.isGsAaf(device.vendorId, device.productId)
         _scanError.value = null
-        if (toupTekFocuser.open(appContext, device)) {
-            focuserController.useToupTek()
-            _activeFocuserDeviceId.value = device.deviceId
-            FileLogger.i(TAG, "Focuser controller activated deviceId=${device.deviceId} driver=ToupTek")
-        } else {
-            if (!focuserController.isConnected.value || _activeFocuserDeviceId.value == device.deviceId) {
-                _activeFocuserDeviceId.value = null
-            }
-            _scanError.value = "Failed to connect focuser"
-        }
-    }
-
-    private fun connectGsAaf(device: UsbDevice) {
-        focuserConnectJob?.cancel()
-        val generation = ++focuserConnectGeneration
-        connectingFocuserDeviceId = device.deviceId
-        _scanError.value = null
-        focuserConnectJob = scope.launch {
-            gsAafConnectMutex.withLock {
-                var activated = false
-                try {
-                    val connected = toupTekFocuser.open(appContext, device)
-                    withContext(Dispatchers.Main.immediate) {
-                        if (focuserConnectGeneration != generation) return@withContext
-                        if (connected) {
-                            focuserController.useToupTek()
-                            _activeFocuserDeviceId.value = device.deviceId
-                            activated = true
-                            FileLogger.i(TAG, "Focuser controller activated deviceId=${device.deviceId} driver=GS-AAF-HID")
-                        } else {
-                            if (!focuserController.isConnected.value || _activeFocuserDeviceId.value == device.deviceId) {
-                                _activeFocuserDeviceId.value = null
-                            }
-                            _scanError.value = "Failed to connect GS-AAF. Export the diagnostic log for details."
-                        }
-                        connectingFocuserDeviceId = null
-                        focuserConnectJob = null
-                    }
-                } finally {
-                    if (!activated) toupTekFocuser.closeGsAaf(device.deviceId)
-                }
-            }
-        }
-    }
-
-    private fun connectZwoEaf(device: UsbDevice) {
-        focuserConnectJob?.cancel()
-        val generation = ++focuserConnectGeneration
-        connectingFocuserDeviceId = device.deviceId
-        focuserConnectJob = scope.launch {
+        focuserAttempts.start(device.deviceId, {
             try {
-                val connected = try {
-                    zwoEafFocuser.open(appContext, device)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (error: Throwable) {
-                    FileLogger.e(TAG, "ZWO EAF connection crashed", error)
-                    false
+                val wanted = { isActive }
+                when {
+                    zwo -> zwoEafFocuser.open(appContext, device, wanted)
+                    oasis -> oasisFocuser.open(appContext, device, wanted) != null
+                    else -> toupTekFocuser.open(appContext, device, wanted)
                 }
-                if (!isActive || focuserConnectGeneration != generation) {
-                    if (connected) zwoEafFocuser.close()
-                    return@launch
-                }
-                if (connected) {
-                    focuserController.useZwoEaf()
-                    _activeFocuserDeviceId.value = device.deviceId
-                } else {
-                    _scanError.value = "Failed to connect ZWO EAF"
-                }
-            } finally {
-                if (focuserConnectGeneration == generation) {
-                    connectingFocuserDeviceId = null
-                    focuserConnectJob = null
-                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                FileLogger.e(TAG, "Focuser connection crashed", error)
+                false
             }
-        }
-    }
-
-    private fun connectOasisFocuser(device: UsbDevice) {
-        focuserConnectJob?.cancel()
-        val generation = ++focuserConnectGeneration
-        connectingFocuserDeviceId = device.deviceId
-        focuserConnectJob = scope.launch {
-            try {
-                val connected = try {
-                    oasisFocuser.open(appContext, device) { isActive && focuserConnectGeneration == generation }
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (error: Throwable) {
-                    FileLogger.e(TAG, "Oasis focuser connection crashed", error)
-                    null
+        }) { connected ->
+            val ready = when {
+                zwo -> zwoEafFocuser.connectionId
+                oasis -> oasisFocuser.connectionId
+                else -> toupTekFocuser.connectionId
+            }
+            if (connected && ready != null) {
+                when {
+                    zwo -> focuserController.useZwoEaf()
+                    oasis -> focuserController.useOasis()
+                    else -> focuserController.useToupTek()
                 }
-                if (!isActive || focuserConnectGeneration != generation) {
-                    if (connected != null) oasisFocuser.disconnect(connected)
-                    return@launch
+                _activeFocuserDeviceId.value = device.deviceId
+                FileLogger.i(TAG, "Focuser controller activated deviceId=${device.deviceId}")
+            } else {
+                if (!focuserController.isConnected.value || _activeFocuserDeviceId.value == device.deviceId) {
+                    _activeFocuserDeviceId.value = null
                 }
-                if (connected != null && oasisFocuser.connectionId == connected) {
-                    focuserController.useOasis()
-                    _activeFocuserDeviceId.value = device.deviceId
-                } else {
-                    _scanError.value = "Failed to connect Oasis focuser"
-                }
-            } finally {
-                if (focuserConnectGeneration == generation) {
-                    connectingFocuserDeviceId = null
-                    focuserConnectJob = null
+                _scanError.value = when {
+                    zwo -> "Failed to connect ZWO EAF"
+                    oasis -> "Failed to connect Oasis focuser"
+                    gsAaf -> "Failed to connect GS-AAF. Export the diagnostic log for details."
+                    else -> "Failed to connect focuser"
                 }
             }
         }
@@ -672,10 +589,9 @@ class AccessoryDeviceManager(context: Context) {
     }
 
     fun disconnectFocuser() {
-        focuserConnectJob?.cancel()
-        focuserConnectGeneration++
-        focuserConnectJob = null
-        connectingFocuserDeviceId = null
+        pendingFocuserDeviceId = null
+        pendingEfucoserDeviceId = null
+        focuserAttempts.cancel()
         focuserController.close()
         efucoserFocuser.close()
         geminiEafFocuser.close()
@@ -750,10 +666,7 @@ class AccessoryDeviceManager(context: Context) {
         probeGeneration++
         serialAutoJob?.cancel()
         serialAutoJob = null
-        focuserConnectJob?.cancel()
-        focuserConnectGeneration++
-        focuserConnectJob = null
-        connectingFocuserDeviceId = null
+        focuserAttempts.cancel()
         _activeFilterWheelDeviceId.value = null
         filterWheelController.destroy()
         focuserController.destroy()
@@ -817,7 +730,7 @@ class AccessoryDeviceManager(context: Context) {
                         pendingCoverDeviceId == entry.usbDevice.deviceId ||
                         pendingRotatorDeviceId == entry.usbDevice.deviceId ||
                         pendingSerialAutoDeviceId == entry.usbDevice.deviceId ||
-                        connectingFocuserDeviceId == entry.usbDevice.deviceId
+                        focuserAttempts.deviceId == entry.usbDevice.deviceId
                     ) {
                         updateDeviceRoles(entry.usbDevice.deviceId, emptySet())
                         continue
@@ -934,7 +847,7 @@ class AccessoryDeviceManager(context: Context) {
             (_activeCoverDeviceId.value == deviceId) ||
             (_activeRotatorDeviceId.value == deviceId) ||
             (_activePowerBoxDeviceId.value == deviceId) ||
-            (connectingFocuserDeviceId == deviceId) ||
+            (focuserAttempts.deviceId == deviceId) ||
             (pendingEfucoserDeviceId == deviceId) ||
             (pendingCoverDeviceId == deviceId) ||
             (pendingRotatorDeviceId == deviceId) ||
@@ -966,91 +879,44 @@ class AccessoryDeviceManager(context: Context) {
         when {
             roles == setOf(SerialAccessoryRole.GEMINI_EAF) -> connectGeminiEaf(device)
             roles == setOf(SerialAccessoryRole.FOCUSER) -> connectEfucoser(device)
-            else -> connectSerialFocuserAuto(device)
+            else -> connectSerialFocuser(device, null)
         }
     }
 
-    private fun connectEfucoser(device: UsbDevice) {
-        focuserConnectJob?.cancel()
-        val generation = ++focuserConnectGeneration
-        connectingFocuserDeviceId = device.deviceId
-        focuserConnectJob = scope.launch {
-            try {
-                awaitProbeIdle()
-                geminiEafFocuser.close()
-                if (efucoserFocuser.open(appContext, device)) {
+    private fun connectEfucoser(device: UsbDevice) = connectSerialFocuser(device, SerialAccessoryRole.FOCUSER)
+
+    private fun connectGeminiEaf(device: UsbDevice) = connectSerialFocuser(device, SerialAccessoryRole.GEMINI_EAF)
+
+    private fun connectSerialFocuser(device: UsbDevice, role: SerialAccessoryRole?) {
+        focuserAttempts.start(device.deviceId, {
+            awaitProbeIdle()
+            // EFucoser first for unknown roles. A failed open releases the
+            // port before the next driver probes the same serial adapter.
+            when {
+                role != SerialAccessoryRole.GEMINI_EAF && efucoserFocuser.open(appContext, device) ->
+                    SerialAccessoryRole.FOCUSER
+                role != SerialAccessoryRole.FOCUSER && isActive && geminiEafFocuser.open(appContext, device) ->
+                    SerialAccessoryRole.GEMINI_EAF
+                else -> null
+            }
+        }) { connected ->
+            when {
+                connected == SerialAccessoryRole.FOCUSER && efucoserFocuser.connectionId != null -> {
                     focuserController.useEfucoser()
                     _activeFocuserDeviceId.value = device.deviceId
-                } else {
-                    _scanError.value = efucoserFocuser.lastError.value
-                        ?: "EFucoser identification failed"
                 }
-            } finally {
-                if (focuserConnectGeneration == generation) {
-                    connectingFocuserDeviceId = null
-                    focuserConnectJob = null
-                }
-            }
-        }
-    }
-
-    private fun connectGeminiEaf(device: UsbDevice) {
-        focuserConnectJob?.cancel()
-        val generation = ++focuserConnectGeneration
-        connectingFocuserDeviceId = device.deviceId
-        focuserConnectJob = scope.launch {
-            try {
-                awaitProbeIdle()
-                efucoserFocuser.close()
-                if (geminiEafFocuser.open(appContext, device)) {
+                connected == SerialAccessoryRole.GEMINI_EAF && geminiEafFocuser.connectionId != null -> {
                     focuserController.useGeminiEaf()
                     _activeFocuserDeviceId.value = device.deviceId
-                } else {
-                    _scanError.value = geminiEafFocuser.lastError.value
-                        ?: "Gemini EAF identification failed"
                 }
-            } finally {
-                if (focuserConnectGeneration == generation) {
-                    connectingFocuserDeviceId = null
-                    focuserConnectJob = null
-                }
-            }
-        }
-    }
-
-    private fun connectSerialFocuserAuto(device: UsbDevice) {
-        focuserConnectJob?.cancel()
-        val generation = ++focuserConnectGeneration
-        connectingFocuserDeviceId = device.deviceId
-        focuserConnectJob = scope.launch {
-            try {
-                awaitProbeIdle()
-                efucoserFocuser.close()
-                geminiEafFocuser.close()
-                when {
-                    // EFucoser first: its empty-command banner is unambiguous,
-                    // whereas trying Gemini first makes its handshake failure the
-                    // reported error even when the device is an EFucoser.
-                    efucoserFocuser.open(appContext, device) -> {
-                        focuserController.useEfucoser()
-                        _activeFocuserDeviceId.value = device.deviceId
+                else -> {
+                    if (_activeFocuserDeviceId.value == device.deviceId) _activeFocuserDeviceId.value = null
+                    _scanError.value = when (role) {
+                        SerialAccessoryRole.FOCUSER -> efucoserFocuser.lastError.value ?: "EFucoser identification failed"
+                        SerialAccessoryRole.GEMINI_EAF -> geminiEafFocuser.lastError.value ?: "Gemini EAF identification failed"
+                        else -> listOfNotNull(efucoserFocuser.lastError.value, geminiEafFocuser.lastError.value)
+                            .joinToString(" / ").ifEmpty { "Serial focuser identification failed" }
                     }
-                    geminiEafFocuser.open(appContext, device) -> {
-                        focuserController.useGeminiEaf()
-                        _activeFocuserDeviceId.value = device.deviceId
-                    }
-                    else -> {
-                        _scanError.value = listOfNotNull(
-                            efucoserFocuser.lastError.value,
-                            geminiEafFocuser.lastError.value
-                        ).joinToString(" / ")
-                            .ifEmpty { "Serial focuser identification failed" }
-                    }
-                }
-            } finally {
-                if (focuserConnectGeneration == generation) {
-                    connectingFocuserDeviceId = null
-                    focuserConnectJob = null
                 }
             }
         }

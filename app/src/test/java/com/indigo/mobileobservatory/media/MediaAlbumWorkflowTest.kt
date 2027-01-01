@@ -183,6 +183,86 @@ class MediaAlbumWorkflowTest {
         assertTrue(trash.listFiles()!!.isEmpty())
     }
 
+    @Test fun trashKeepsSameStemSidecarsSeparateInEitherOrder() = directory { root ->
+        val trash = root.resolve(".trash")
+        for (imageFirst in listOf(false, true)) {
+            val image = root.resolve("A.png").apply { writeText("image") }
+            val sidecar = MediaLineage.sidecar(image).apply { writeText("notes") }
+            val photo = root.resolve("other/A.jpg").apply { parentFile!!.mkdirs(); writeText("photo") }
+            val order = if (imageFirst) listOf(image, photo) else listOf(photo, image)
+            order.forEach { assertTrue(MediaTrash.move(it, trash)) }
+            val discarded = trash.listFiles()!!.single { it.extension == "jpg" }
+            val kept = trash.listFiles()!!.single { it.extension == "png" }
+            assertTrue(MediaTrash.delete(discarded))
+            assertEquals("notes", MediaLineage.sidecar(kept).readText())
+            assertTrue(MediaTrash.restore(kept, trash, listOf(root)))
+            assertEquals("image", image.readText())
+            assertEquals("notes", sidecar.readText())
+            assertTrue(trash.listFiles()!!.isEmpty())
+        }
+    }
+
+    @Test fun recordingOrResumableDirectoryProtectsBothDirectionsAndRestoreRechecksEachTime() = directory { root ->
+        val folder = root.resolve("Sequences/run-1").apply { mkdirs() }
+        val frame = folder.resolve("first.fit").apply { writeText("first") }
+        val sidecar = MediaLineage.sidecar(frame).apply { writeText("notes") }
+        val trash = root.resolve(".trash")
+        var guarded = listOf(root.resolve("Sequences/./other/../run-1"))
+        fun busy(file: File) = MediaUsageRegistry.overlaps(file, guarded)
+        assertTrue(busy(folder))
+        assertTrue(busy(frame))
+        assertTrue(busy(root.resolve("Sequences")))
+        assertFalse(busy(root.resolve("Sequences/run-10")))
+        assertFalse(MediaTrash.move(frame, trash, ::busy))
+        guarded = listOf(frame)
+        assertFalse(MediaTrash.move(folder, trash, ::busy))
+        guarded = emptyList()
+        assertTrue(MediaTrash.move(frame, trash, ::busy))
+        val deleted = trash.resolve(frame.name)
+        val timestamp = requireNotNull(MediaTrash.trashedAtUtcMs(deleted))
+        fun restore() = MediaTrash.restore(deleted, root, listOf(root), ::busy)
+        guarded = listOf(folder)
+        assertFalse(restore())
+        guarded = emptyList()
+        MediaUsageRegistry.acquire(deleted).use { assertFalse(restore()) }
+        // A lease on the missing destination can remain after an external unlink.
+        frame.writeText("temporary")
+        MediaUsageRegistry.acquire(frame).use {
+            assertTrue(frame.delete())
+            assertFalse(restore())
+        }
+        assertEquals(timestamp, MediaTrash.trashedAtUtcMs(deleted))
+        assertFalse(frame.exists())
+        assertEquals("notes", MediaLineage.sidecar(deleted).readText())
+        assertTrue(restore())
+        assertEquals("first", frame.readText())
+        assertEquals("notes", sidecar.readText())
+        assertTrue(MediaTrash.moveSequenceFrame(frame, trash))
+        val removed = trash.listFiles()!!.single { it.extension == "fit" }
+        MediaUsageRegistry.acquire(folder).use {
+            assertFalse(MediaTrash.restore(removed, root, listOf(root)))
+        }
+        assertTrue(MediaTrash.restore(removed, root, listOf(root)))
+        assertTrue(frame.isFile)
+    }
+
+    @Test fun trashTransfersAValidRecipeButNeverRebindsItToAnExternallyReplacedImage() = directory { root ->
+        val source = root.resolve("image.fit").apply { writeText("pixels") }
+        val trash = root.resolve(".trash")
+        val deleted = trash.resolve(source.name)
+        val store = MediaEditRecipeStore(root.resolve("recipes"))
+        val settings = MediaImageEditSettings(gamma = 1.55f)
+        store.save(prepared(source), settings)
+        assertTrue(MediaTrash.move(source, trash, recipes = store))
+        assertEquals(settings, store.load(deleted)?.settings)
+        assertTrue(MediaTrash.restore(deleted, root, listOf(root), recipes = store))
+        assertEquals(settings, store.load(source)?.settings)
+        assertTrue(MediaTrash.move(source, trash, recipes = store))
+        deleted.writeText("edited")
+        assertTrue(MediaTrash.restore(deleted, root, listOf(root), recipes = store))
+        assertNull(store.load(source))
+    }
+
     private fun prepared(source: File) = PreparedMediaImage(source, MediaImageEditing.fingerprint(source), 1, 1,
         MediaImagePixels(1, 1, 3, shortArrayOf(6554, 13107, 19661)), MediaImageWindow(-100f, 64000f), floatArrayOf(.8f, 1.1f, 1.5f), emptyMap())
 

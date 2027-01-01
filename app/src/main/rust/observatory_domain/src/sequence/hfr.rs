@@ -62,6 +62,21 @@ impl Settings {
         };
         let key = group(filter);
         let next_key = group(next_filter.map(str::trim));
+        // The caller supplies a separate baseline per sampling layout. Pending
+        // actions may span a verified bin switch, so address them by bin as well.
+        let bin = |field: &str| match sample.get(field) {
+            None => Some(1),
+            Some(n) => n.as_u64().filter(|b| *b > 0),
+        };
+        let pending_key = |bin, key: &str| {
+            if bin == 1 {
+                key.to_owned()
+            } else {
+                format!("bin:{bin}:{key}")
+            }
+        };
+        let observed = pending_key(bin("bin")?, &key);
+        let upcoming = pending_key(bin("nextBin")?, &next_key);
         let mut windows = sample.get("windows")?.as_object()?.clone();
         let previous = windows.get(&key);
         let (baseline, mut values) = match previous {
@@ -88,12 +103,12 @@ impl Settings {
         // the next exposure through that filter. A newer sample supersedes it.
         let mut pending = sample.get("pending")?.as_object()?.clone();
         if qualifies {
-            pending.insert(key.clone(), json!(frame_id));
+            pending.insert(observed, json!(frame_id));
         } else {
-            pending.remove(&key);
+            pending.remove(&observed);
         }
         let source = pending
-            .remove(&next_key)
+            .remove(&upcoming)
             .and_then(|id| id.as_str().map(str::to_owned));
         windows.insert(key, json!({"baseline": baseline, "values": values}));
         Some(Update {
@@ -252,6 +267,27 @@ mod tests {
         // A skipped or failed runner cannot reissue the same decision.
         assert_eq!(advance("B2", "B", 7.0, "L"), None);
         assert!(pending.as_object().unwrap().is_empty());
+    }
+
+    #[test]
+    fn even_a_shared_filter_trend_only_dispatches_at_the_matching_bin() {
+        let config = json!({"SampleSize": 1, "TrendPerFilter": false});
+        let mut state = json!({});
+        assert!(!step(&config, &mut state, 2.0, None));
+        let mut first = request(config.clone(), &state, 3.0, Some("L"));
+        first["triggers"][0]["hfrSample"]["nextBin"] = json!(2);
+        let plan = dispatch(&first).unwrap();
+        assert_eq!(plan["due"], json!([]));
+        let mut second = request(config, &json!({}), 1.0, Some("L"));
+        let sample = &mut second["triggers"][0]["hfrSample"];
+        sample["pending"] = plan["hfrUpdates"][0]["pending"].clone();
+        sample["frameId"] = json!("binned");
+        sample["bin"] = json!(2);
+        sample["nextBin"] = json!(1);
+        let plan = dispatch(&second).unwrap();
+        assert_eq!(plan["due"], json!([0]));
+        assert_eq!(plan["hfrUpdates"][0]["source"], "current");
+        assert_eq!(plan["hfrUpdates"][0]["pending"], json!({}));
     }
 
     #[test]

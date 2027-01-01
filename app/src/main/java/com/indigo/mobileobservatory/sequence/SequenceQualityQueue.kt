@@ -3,9 +3,11 @@ package com.indigo.mobileobservatory.sequence
 import com.indigo.mobileobservatory.quality.StarQualityReader
 import com.indigo.mobileobservatory.quality.starRevision
 import java.io.File
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
 
 /** Bounded, run-local and independent of the optical path. Never queues pixel arrays. */
@@ -15,6 +17,7 @@ internal class SequenceQualityQueue(
     publish: suspend (SessionFrame) -> Unit
 ) {
     private val queue = Channel<SessionFrame>(capacity = 2)
+    private val stopped = CompletableDeferred<Unit>()
     private val worker = scope.launch(StarQualityReader.fastLane) {
         for (row in queue) {
             val file = File(directory, row.name)
@@ -26,11 +29,22 @@ internal class SequenceQualityQueue(
 
     fun offer(frame: SessionFrame) = queue.trySend(frame).isSuccess
 
+    fun stop() {
+        stopped.complete(Unit)
+        queue.close()
+        worker.cancel()
+    }
+
     suspend fun finish(drain: Boolean) {
         queue.close()
         try {
             // Natural completion has no next exposure. STOP and disconnect never wait for the solver.
-            if (drain) withTimeoutOrNull(1_600) { worker.join() }
+            if (drain) withTimeoutOrNull(1_600) {
+                select<Unit> {
+                    worker.onJoin { }
+                    stopped.onAwait { }
+                }
+            }
         } finally {
             worker.cancel()
         }

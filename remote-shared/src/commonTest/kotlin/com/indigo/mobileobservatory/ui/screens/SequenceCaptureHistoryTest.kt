@@ -12,7 +12,7 @@ import kotlin.test.assertTrue
 class SequenceCaptureHistoryTest {
     private val valid = SessionFrame(
         "same.fits", "L", 30.0, 2.0, 10, instructionId = "loop",
-        frameId = "frame", measurement = "valid", measurementVersion = 1, filterKnown = true
+        frameId = "frame", measurement = "valid", measurementVersion = 1, filterKnown = true, trendGroup = "train"
     )
 
     private class Source(
@@ -99,6 +99,21 @@ class SequenceCaptureHistoryTest {
             assertEquals(listOf(listOf(0 to 2.0), listOf(2 to 2.0)), sessionHfrSegments(listOf(valid, gap, valid)))
         }
         assertTrue(sessionHfrSegments(emptyList()).isEmpty())
+    }
+
+    @Test
+    fun legacyOrUnknownAcquisitionNeverImpliesComparableSamples() {
+        for (row in listOf(
+            valid.copy(measurement = "legacy"),
+            valid.copy(filterKnown = false),
+            valid.copy(trendGroup = null),
+            valid.copy(trendGroup = " ")
+        )) {
+            assertEquals(listOf(listOf(0 to 2.0), listOf(1 to 2.0)), sessionHfrSegments(listOf(row, row)))
+        }
+        val local = valid.copy(trendGroup = null, opticalSignature = "layout")
+        assertEquals(1, sessionHfrSegments(listOf(local, local)).size)
+        assertEquals(1, sessionHfrSegments(listOf(valid, valid)).size)
     }
 
     @Test

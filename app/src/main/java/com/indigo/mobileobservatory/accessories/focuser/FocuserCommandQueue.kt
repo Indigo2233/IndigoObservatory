@@ -28,7 +28,7 @@ internal class FocuserCommandQueue(
         class Released(val epoch: Long) : Kind(true)
     }
 
-    private class Command(val localSetting: Boolean, val execute: () -> Unit)
+    private class Command(val localSetting: Boolean, val kind: Kind, val execute: () -> Unit)
     private val pending = ArrayDeque<Command>()
     private var scheduled = false
     @Volatile private var stopRevision = 0L
@@ -48,6 +48,20 @@ internal class FocuserCommandQueue(
         moving = guard?.epoch?.let { Motion(guard.connection, it) }
     }
     fun observedIdle() { moving = null }
+
+    // Multi-transfer HID queries should yield to STOP before their next retry.
+    // Called under transportLock. A release for an unrelated epoch must
+    // never interrupt a valid move being prepared for the next owner.
+    fun stopPending(): Boolean = synchronized(pending) {
+        for (command in pending) {
+            val stop = command.kind
+            if (stop == Kind.HALT) return true
+            if (stop !is Kind.Released) break
+            val owner = moving
+            if (owner?.epoch == stop.epoch && owner.connection == connectionId) return true
+        }
+        false
+    }
 
     fun connected() = synchronized(pending) { connectionId = UUID.randomUUID() }
 
@@ -76,7 +90,7 @@ internal class FocuserCommandQueue(
                 allowed?.invoke() != false && connectionId == connection &&
                     (localSetting || kind == Kind.HALT || stopRevision == revision)
             }
-            val command = Command(localSetting) {
+            val command = Command(localSetting, kind) {
                 if (!current()) return@Command
                 // Lease cleanup queues behind an in-flight transfer but before
                 // later moves. Unlike global STOP it cannot flush another owner.

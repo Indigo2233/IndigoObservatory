@@ -27,6 +27,32 @@ internal object MediaThumbnailLoader {
     private const val PRUNE_TARGET_FILES = 240
     private const val JPEG_QUALITY = 85
 
+    /** The caller owns the returned bitmap. Release any input left behind on failure,
+     * cancellation, revision mismatch, or replacement with a differently sized result. */
+    internal inline fun transfer(source: Bitmap, next: (Bitmap) -> Bitmap?): Bitmap? {
+        var result: Bitmap? = null
+        try {
+            result = next(source)
+            return result
+        } finally {
+            if (result !== source) source.recycle()
+        }
+    }
+
+    // withContext can discard a successful decode if the calling job is cancelled before
+    // dispatch back to the UI. Keep ownership until the handoff actually completes.
+    private suspend fun decodeOwned(decode: suspend () -> Bitmap?): ImageBitmap? {
+        var pending: Bitmap? = null
+        try {
+            withContext(Dispatchers.IO) { pending = decode() }
+            currentCoroutineContext().ensureActive()
+            return pending?.asImageBitmap()
+        } catch (failure: Throwable) {
+            pending?.recycle()
+            throw failure
+        }
+    }
+
     internal fun centerCropSquareBitmap(source: Bitmap, sizePx: Int): Bitmap {
         require(sizePx > 0) { "sizePx must be positive" }
         val width = source.width
@@ -39,9 +65,11 @@ internal object MediaThumbnailLoader {
         val srcRect = Rect(left, top, left + side, top + side)
         val dstRect = Rect(0, 0, sizePx, sizePx)
         val out = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-        Canvas(out).drawBitmap(source, srcRect, dstRect, paint)
-        return out
+        return checkNotNull(transfer(out) {
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+            Canvas(out).drawBitmap(source, srcRect, dstRect, paint)
+            out
+        })
     }
 
     internal fun decodeSubsampledBitmap(file: File, minSidePx: Int): Bitmap? {
@@ -87,20 +115,20 @@ internal object MediaThumbnailLoader {
             ExifInterface.ORIENTATION_ROTATE_270 -> matrix.setRotate(270f)
             else -> return source
         }
-        val rotated = Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
-        if (rotated !== source) source.recycle()
-        return rotated
+        return checkNotNull(transfer(source) {
+            Bitmap.createBitmap(source, 0, 0, source.width, source.height, matrix, true)
+        })
     }
 
     suspend fun decodeSquareThumbnailBytes(bytes: ByteArray, sizePx: Int = 256): ImageBitmap? {
         if (bytes.isEmpty() || sizePx !in 64..1024) return null
-        return withContext(Dispatchers.IO) {
+        return decodeOwned {
             currentCoroutineContext().ensureActive()
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
             val width = bounds.outWidth
             val height = bounds.outHeight
-            if (width <= 0 || height <= 0) return@withContext null
+            if (width <= 0 || height <= 0) return@decodeOwned null
             val shortSide = minOf(width, height)
             var sample = 1
             while (shortSide / (sample * 2) >= sizePx) {
@@ -114,10 +142,11 @@ internal object MediaThumbnailLoader {
                     inSampleSize = sample
                     inPreferredConfig = Bitmap.Config.ARGB_8888
                 }
-            ) ?: return@withContext null
-            val square = centerCropSquareBitmap(decoded, sizePx)
-            if (square !== decoded) decoded.recycle()
-            square.asImageBitmap()
+            ) ?: return@decodeOwned null
+            transfer(decoded) {
+                currentCoroutineContext().ensureActive()
+                centerCropSquareBitmap(it, sizePx)
+            }
         }
     }
 
@@ -128,20 +157,18 @@ internal object MediaThumbnailLoader {
         expectedRevision: String? = null
     ): ImageBitmap? {
         if (sizePx !in 64..1024) return null
-        return withContext(Dispatchers.IO) {
+        return decodeOwned {
             val ctx = currentCoroutineContext()
             ctx.ensureActive()
-            val revision = file.mediaRevision() ?: return@withContext null
-            if (expectedRevision != null && expectedRevision != revision) return@withContext null
+            val revision = file.mediaRevision() ?: return@decodeOwned null
+            if (expectedRevision != null && expectedRevision != revision) return@decodeOwned null
             val cacheDir = File(context.cacheDir, "media_thumbs_$sizePx")
             val cacheFile = File(cacheDir, "${diskCacheKey(file, revision, sizePx)}.jpg")
             if (cacheFile.isFile) {
                 val cached = BitmapFactory.decodeFile(cacheFile.absolutePath)
                 if (cached != null) {
                     if (cached.width == sizePx && cached.height == sizePx) {
-                        if (file.mediaRevision() == revision) return@withContext cached.asImageBitmap()
-                        cached.recycle()
-                        return@withContext null
+                        return@decodeOwned transfer(cached) { it.takeIf { file.mediaRevision() == revision } }
                     }
                     cached.recycle()
                 }
@@ -153,22 +180,18 @@ internal object MediaThumbnailLoader {
                 throw cancelled
             } catch (_: Throwable) {
                 null
-            } ?: return@withContext null
+            } ?: return@decodeOwned null
 
-            ctx.ensureActive()
-            val square = try {
-                centerCropSquareBitmap(raw, sizePx)
-            } finally {
-                // Recycle only when a new bitmap was allocated below.
+            val square = transfer(raw) {
+                ctx.ensureActive()
+                centerCropSquareBitmap(it, sizePx)
+            } ?: return@decodeOwned null
+            transfer(square) {
+                ctx.ensureActive()
+                if (file.mediaRevision() != revision) return@transfer null
+                writeDiskCache(cacheDir, cacheFile, it)
+                it
             }
-            if (square !== raw) raw.recycle()
-
-            if (file.mediaRevision() != revision) {
-                square.recycle()
-                return@withContext null
-            }
-            writeDiskCache(cacheDir, cacheFile, square)
-            square.asImageBitmap()
         }
     }
 

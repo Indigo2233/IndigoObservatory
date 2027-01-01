@@ -168,10 +168,7 @@ internal fun RegionMap(
                             }
                             Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(4.dp)) {
                                 if (directions && angle != null) Canvas(Modifier.size(30.dp, 23.dp)) {
-                                    withTransform({
-                                        scale(if (frame.flipH) -1f else 1f, if (frame.flipV) -1f else 1f, center)
-                                        rotate(frame.rotation.toFloat(), center)
-                                    }) { axis(angle.toFloat(), center, 11.dp.toPx(), foreground) }
+                                    axis(frame.displayAxis(angle).toFloat(), center, 11.dp.toPx(), foreground)
                                 }
                                 Text(value.formatted(if (metric == "eccentricity") 3 else 2),
                                     style = MaterialTheme.typography.titleMedium, color = foreground)
@@ -225,6 +222,13 @@ private fun MeasureLine(label: String, value: String) {
     }
 }
 
+// The image canvas rotates first and then mirrors across the display axes.
+// An unoriented line repeats every half turn. CSV retains source coordinates.
+internal fun StarFrame.displayAxis(angle: Double): Double {
+    val rotated = angle + rotation
+    return ((if (flipH != flipV) -rotated else rotated) % 180.0 + 180.0) % 180.0
+}
+
 @Composable
 internal fun FieldReport(
     report: JsonObject?, data: JsonObject?, frame: StarFrame, model: String?, measuring: Boolean,
@@ -255,7 +259,9 @@ internal fun FieldReport(
                 selected.quantity("fwhmMajor") + " / " + selected.quantity("fwhmMinor") + " px")
             MeasureLine(stringResource(fieldName("eccentricity", selected.dbl("fwhmMajor") != null)),
                 selected.quantity("eccentricity"))
-            selected.dbl("angleDeg")?.let { MeasureLine(stringResource(Res.string.star_axis_label), it.formatted(1) + "°") }
+            selected.dbl("angleDeg")?.let {
+                MeasureLine(stringResource(Res.string.star_axis_label), frame.displayAxis(it).formatted(1) + "°")
+            }
             selected.dbl("residual")?.let { MeasureLine(stringResource(Res.string.star_residual), it.formatted(4)) }
             HorizontalDivider()
         }
@@ -293,7 +299,7 @@ internal fun FieldReport(
                 InspectionAction(onFast) { Text(stringResource(Res.string.star_model_fast)) }
             }
             data?.obj("direction")?.dbl("angleDeg")?.let {
-                MeasureLine(stringResource(Res.string.star_axis_label), it.formatted(1) + "°")
+                MeasureLine(stringResource(Res.string.star_axis_label), frame.displayAxis(it).formatted(1) + "°")
                 Text(stringResource(Res.string.star_aligned), style = MaterialTheme.typography.bodySmall)
             }
             if (!measuring && !failed && data != null && !data.interruptedMeasurement()) {

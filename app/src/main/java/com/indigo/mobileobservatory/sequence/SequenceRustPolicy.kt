@@ -326,6 +326,8 @@ internal fun SequenceSignals.toRustJson(deadlineMillis: Long? = null): JSONObjec
 private fun SequenceHfrSample.toRustJson(): JSONObject = JSONObject().apply {
     put("measurement", frame.measurement)
     put("filterKnown", frame.filterKnown)
+    put("bin", frame.acquisition?.bin ?: 1)
+    put("nextBin", nextBin)
     put("filter", frame.hfrFilterKey ?: JSONObject.NULL)
     put("frameId", frame.frameId)
     rustNumber("value", frame.hfr)

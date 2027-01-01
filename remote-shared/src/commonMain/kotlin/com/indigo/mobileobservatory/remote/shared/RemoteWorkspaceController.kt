@@ -1270,21 +1270,28 @@ class RemoteWorkspaceController(
         val currentApi = api ?: return null
         val credential = controlCredential ?: return null
         val current = _state.value
-        if (!current.canControl || sizePx !in 64..1024) return null
+        if (!foreground || !current.canControl || sizePx !in 64..1024) return null
         if (current.snapshot?.supports("files.preview") != true) return null
         val entry = current.files.files.firstOrNull { it.id == fileId } ?: return null
+        fun stillCurrent(): Boolean {
+            val state = _state.value
+            return !closed && foreground && currentApi === api && controlCredential == credential &&
+                state.canControl && state.snapshot?.control?.epoch == current.snapshot.control.epoch &&
+                (state.files.files === current.files.files || state.files.files.any {
+                    it.id == fileId && it.contentRevision == entry.contentRevision
+                })
+        }
         val kind = entry.kind.uppercase()
         val previewable = kind in setOf("FIT", "FITS", "FTS", "SER", "PSER", "MP4", "JPG", "JPEG", "PNG", "WEBP")
         if (!previewable) return null
         foregroundPreviewActive.first { !it }
         return previewSemaphore.withPermit {
-            if (api !== currentApi || controlCredential != credential || !_state.value.canControl) {
-                return@withPermit null
-            }
+            if (!stillCurrent()) return@withPermit null
             try {
                 val bytes = currentApi.fetchFileThumbnail(entry.id, sizePx, credential, entry.contentRevision)
                     ?: return@withPermit null
-                decodeThumbnailImage(bytes, sizePx)
+                if (!stillCurrent()) return@withPermit null
+                decodeThumbnailImage(bytes, sizePx)?.takeIf { stillCurrent() }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Throwable) {

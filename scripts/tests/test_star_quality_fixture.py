@@ -29,7 +29,7 @@ class StarQualityFixtureTest(unittest.TestCase):
         self.host = QualityHost(pathlib.Path(temp.name), CAPABILITIES).start()
         self.addCleanup(self.host.stop)
         self.host.jpeg_by_side = {side: f"fixture-{side}".encode() for side in (128, 256, 768, 960)}
-        self.host.png_by_side = {side: f"tiles-{side}".encode() for side in (128, 256, 768, 960)}
+        self.host.png_by_side = {side: f"tiles-{side}".encode() for side in (128, 192, 256, 768, 960)}
         state = self.host.state
         self.controller = state.open_session(state.control_token, "web")
         self.viewer = state.open_session(state.view_token, "web")
@@ -101,7 +101,7 @@ class StarQualityFixtureTest(unittest.TestCase):
     def test_cancel_does_not_wait_for_the_read_slot_and_requires_its_own_epoch(self):
         self.host.live = self.host.hold_next_pin = True
         with ThreadPoolExecutor(max_workers=1) as pool:
-            first = pool.submit(self.inspect, "pin", source="live", request="pin-1")
+            first = pool.submit(self.inspect, "pin", source="live", request="pin-1", status=404)
             try:
                 self.assertTrue(self.host.pin_entered.wait(2))
                 self.assertEqual(self.inspect("pin", source="live", status=409)["code"], "busy")
@@ -110,7 +110,7 @@ class StarQualityFixtureTest(unittest.TestCase):
                 self.inspect("cancelOpen", request="pin-2")
                 self.assertFalse(self.host.pin_cancelled.is_set())
                 self.inspect("cancelOpen", request="pin-1")
-                self.assertEqual(first.result(timeout=2)["error"], "cancelled")
+                self.assertFalse(first.result(timeout=2)["ok"])
                 self.assertTrue(self.inspect("pin", source="live", request="pin-3")["key"])
             finally:
                 self.host.pin_cancelled.set()
@@ -164,6 +164,7 @@ class StarQualityFixtureTest(unittest.TestCase):
         valid, simulation = scans
         measured = self.inspect("focusReport", id=valid["id"])
         self.assertEqual(measured["scanId"], valid["id"])
+        self.assertEqual(measured["direction"], "inward")
         self.assertEqual(measured["plane"]["unit"], "steps")
         self.assertEqual([r["index"] for r in measured["regions"]], [0, 2, 4, 6, 8])
         self.assertEqual(len(measured["regions"][0]["samples"]), 5)
@@ -209,8 +210,8 @@ class StarQualityFixtureTest(unittest.TestCase):
 
     def test_review_selected_history_single_measurement_and_reordered_stops(self):
         selected = dict(revision=ARCHIVE["revision"], count=ARCHIVE["count"], number=57, frame="member-057")
-        self.review("open", run=GROUP, history=dict(selected, frame="member-058"), status=404)
-        self.review("open", run=GROUP, history=dict(selected, revision=-1), status=404)
+        self.review("open", run=GROUP, history=dict(selected, frame="member-058"), status=400)
+        self.review("open", run=GROUP, history=dict(selected, revision=-1), status=400)
         key = self.review("open", run=GROUP, history=selected)["key"]
         args = dict(key=key, query={"sort": "capture", "filters": {}, "descending": False, "keptOnly": False})
         initial = self.review("page", offset=0, **args)
@@ -225,16 +226,33 @@ class StarQualityFixtureTest(unittest.TestCase):
         self.assertEqual(page["frames"][56]["hfr"], report["hfr"])
         first = page["batchTicket"]
         self.review("stop", key=key, batch=first)
-        self.review("begin", batchTicket=first, **args, status=404)
+        self.review("begin", batchTicket=first, **args, status=400)
         lost = self.review("page", offset=0, **args)["batchTicket"]
         self.assertEqual(self.review("begin", batchTicket=lost, **args), {"batch": lost, "total": 1})
         current = self.review("page", offset=0, stopBatch=lost, **args)["batchTicket"]
         self.assertNotEqual(current, lost)
         self.review("begin", batchTicket=current, **args)
         self.review("stop", key=key, batch=lost)
-        self.review("next", key=key, batch=lost, index=0, status=404)
+        self.review("next", key=key, batch=lost, index=0, status=400)
         self.assertEqual(self.review("next", key=key, batch=current, index=0)["done"], 1)
         self.assertEqual(self.review("page", offset=0, **args)["unmeasured"], 0)
+
+    def test_viewer_holds_order_across_pages_until_anchor_resolves_in_new_order(self):
+        self.host.review_ids.update(f"light-{n:03d}" for n in range(61, 126))
+        key = self.review("open", run=GROUP)["key"]
+        args = dict(key=key, query=dict(sort="hfr", filters={}, descending=False, keptOnly=False))
+        before = self.review("page", offset=0, anchor="light-057", **args)
+        self.assertEqual((before["offset"], len(before["frames"])), (96, 29))
+        pin = self.inspect("pin", source="review", review=key, id="light-057")
+        self.assertTrue(self.inspect("measure", key=pin["key"])["reviewUpdated"])
+        self.inspect("release", key=pin["key"])
+        held = self.review("page", offset=96, viewing=before["revision"], **args)
+        self.assertEqual(held["revision"], before["revision"])
+        self.assertEqual([r["id"] for r in held["frames"]], [r["id"] for r in before["frames"]])
+        self.assertEqual(next(r for r in held["frames"] if r["number"] == 57)["hfr"], 2.57)
+        after = self.review("page", offset=96, anchor="light-057", **args)
+        self.assertEqual((after["offset"], after["revision"]), (0, before["revision"] + 1))
+        self.assertIn("light-057", [r["id"] for r in after["frames"]])
 
     def test_review_session_revision_and_handoff(self):
         key = self.review("open", run=GROUP)["key"]
@@ -246,10 +264,11 @@ class StarQualityFixtureTest(unittest.TestCase):
             step = self.review("next", key=key, batch=batch["batch"], index=i)
             self.assertEqual(step["done"], i + 1)
         self.review("stop", key=key, batch=batch["batch"])
-        filtered = self.review("page", key=key, query=dict(query, filters={"filter": "red"}), offset=0)
+        self.assertEqual(before["options"]["filter"], ["L", "R"])
+        filtered = self.review("page", key=key, query=dict(query, filters={"filter": "R"}), offset=0)
         self.assertEqual([frame["number"] for frame in filtered["frames"]], [35, 36, 37])
         fid = filtered["frames"][1]["id"]
-        self.assertEqual(self.inspect("reviewThumb", group=key, id=fid), b"tiles-128")
+        self.assertEqual(self.inspect("reviewThumb", group=key, id=fid), b"tiles-192")
         self.review("mark", key=key, id=fid, excluded=True)
         after = self.review("page", key=key, query=dict(query, keptOnly=True), offset=0)
         self.assertEqual((after["total"], after["excluded"], after["seconds"]), (59, 1, 1770))

@@ -5,6 +5,7 @@ import android.hardware.usb.UsbDevice
 import com.indigo.mobileobservatory.accessories.focuser.FocuserCommandQueue.Kind
 import com.indigo.mobileobservatory.accessories.zwo.ZwoEafHidTransport
 import com.indigo.mobileobservatory.accessories.zwo.ZwoEafIdentity
+import com.indigo.mobileobservatory.accessories.zwo.ZwoEafPort
 import com.indigo.mobileobservatory.accessories.zwo.ZwoEafProtocol
 import com.indigo.mobileobservatory.accessories.zwo.ZwoEafStatus
 import com.indigo.mobileobservatory.accessories.zwo.ZwoEafUsbIds
@@ -13,27 +14,26 @@ import com.indigo.mobileobservatory.util.FileLogger
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 
-class ZwoEafFocuserController : FocuserController {
+class ZwoEafFocuserController internal constructor(
+    private val transport: ZwoEafPort,
+    scope: CoroutineScope
+) : FocuserController {
+    constructor() : this(ZwoEafHidTransport(), CoroutineScope(Dispatchers.IO + SupervisorJob()))
+
     companion object {
         private const val tag = "ZWO-EAF"
     }
 
-    private val transport = ZwoEafHidTransport()
-    private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val operationLock = Any()
-    private val commands = FocuserCommandQueue(scope, operationLock)
+    private val link = FocuserConnection(scope, operationLock, ::setConnected, ::releaseTransport, ::pollLoop)
+    private val commands get() = link.commands
     override val connectionId get() = commands.connectionId
-    private var pollingJob: Job? = null
     private var identity: ZwoEafIdentity? = null
     private var lastStatus: ZwoEafStatus? = null
     private var fineStep = ZwoEafProtocol.defaultFineStep
@@ -51,54 +51,29 @@ class ZwoEafFocuserController : FocuserController {
     private val _temperature = MutableStateFlow<Float?>(null)
     override val temperature: StateFlow<Float?> = _temperature.asStateFlow()
 
-    fun open(context: Context, device: UsbDevice): Boolean {
+    fun open(context: Context, device: UsbDevice, wanted: () -> Boolean = { true }): Boolean {
         if (!ZwoEafUsbIds.isEaf(device.vendorId, device.productId)) return false
-        close()
-        if (!transport.open(context, device)) return false
-        val opened = synchronized(operationLock) {
-            val identityReport = transport.query(ZwoEafProtocol.selectorIdentity)
-            val serialReport = transport.query(ZwoEafProtocol.selectorSerial)
-            val detected = if (identityReport != null && serialReport != null) {
-                ZwoEafProtocol.parseIdentity(identityReport, serialReport)
-            } else null
-            if (detected == null) {
-                FileLogger.w(tag, "Identity query failed")
-                false
-            } else if (!ZwoEafProtocol.supportsVerifiedProtocol(detected)) {
-                FileLogger.w(
-                    tag,
-                    "Unsupported model=${detected.model} firmware=${detected.firmware} serial=${detected.serial}"
-                )
-                false
-            } else {
-                val status = readStatusLocked()
-                if (status == null) {
-                    FileLogger.w(tag, "Initial status query failed")
-                    false
-                } else {
-                    identity = detected
-                    updateStatus(status)
-                    updateInfo(status)
-                    true
-                }
-            }
-        }
-        if (!opened) {
-            transport.close()
-            return false
-        }
-        commands.connected()
-        _isConnected.value = true
-        startPolling()
-        val detected = identity ?: return false
-        FileLogger.i(
-            tag,
-            "Connected model=${detected.model} firmware=${detected.firmware} " +
-                "serial=${detected.serial} position=${_currentPosition.value} " +
-                "maxStep=${_eafInfo.value?.maxStep}"
-        )
-        return true
+        return connect(device.deviceId, wanted) { transport.open(context, device) }
     }
+
+    internal fun connect(deviceId: Int, wanted: () -> Boolean, attach: () -> Boolean): Boolean =
+        link.open(deviceId, wanted) { current ->
+            if (!attach()) return@open false
+            val identityReport = transport.query(ZwoEafProtocol.selectorIdentity, current) ?: return@open false
+            val serialReport = transport.query(ZwoEafProtocol.selectorSerial, current) ?: return@open false
+            val detected = ZwoEafProtocol.parseIdentity(identityReport, serialReport)
+            if (detected == null || !ZwoEafProtocol.supportsVerifiedProtocol(detected)) {
+                FileLogger.w(tag, "Unknown device or unsupported firmware")
+                return@open false
+            }
+            val status = readStatusLocked(current) ?: return@open false
+            identity = detected
+            updateStatus(status)
+            updateInfo(status)
+            FileLogger.i(tag, "Connected model=${detected.model} firmware=${detected.firmware} " +
+                "position=${status.position} maxStep=${status.maxStep}")
+            true
+        }
 
     override fun moveTo(position: Int, current: () -> Boolean) {
         execute("moveTo target=$position", Kind.MOVE, allowed = current) { status, valid ->
@@ -139,12 +114,24 @@ class ZwoEafFocuserController : FocuserController {
     override fun releaseRemoteMotion(epoch: Long) = enqueueStop(Kind.Released(epoch), null)
 
     private fun enqueueStop(kind: Kind, expectedConnection: UUID?) {
-        execute("halt", kind, expectedConnection) { status, valid ->
+        commands.submit(kind, expectedConnection) { valid ->
+            // The packet echoes the device settings. Every connection starts
+            // with a verified report. Never wait for a fresh status before STOP.
+            val status = checkNotNull(lastStatus)
             if (status.handControllerActive) {
                 FileLogger.w(tag, "Halt rejected while hand controller is active")
-                return@execute false
+                return@submit
             }
-            transport.command(ZwoEafProtocol.stopCommand(status), "halt", valid)
+            val stop = ZwoEafProtocol.stopCommand(status)
+            // Only STOP is idempotent. Retry a failed write once, while this
+            // command still owns the transport and the same connection.
+            repeat(2) {
+                if (!valid()) return@submit
+                val sent = runCatching { transport.command(stop, "halt", valid) }
+                    .onFailure { FileLogger.e(tag, "Halt failed", it) }.getOrDefault(false)
+                if (sent) return@submit
+            }
+            FileLogger.w(tag, "Halt write not confirmed")
         }
     }
 
@@ -190,38 +177,37 @@ class ZwoEafFocuserController : FocuserController {
         }
     }
 
-    override fun close() {
-        commands.disconnected()
-        pollingJob?.cancel()
-        pollingJob = null
-        synchronized(operationLock) { transport.close() }
+    internal fun detach(deviceId: Int) = link.close(device = deviceId)
+    override fun close() = link.close()
+    override fun destroy() = link.close(destroy = true)
+
+    private fun releaseTransport() {
+        transport.close()
         identity = null
         lastStatus = null
-        _isConnected.value = false
+    }
+
+    private fun setConnected(connected: Boolean) {
+        _isConnected.value = connected
+        if (connected) return
         _eafInfo.value = null
         _currentPosition.value = 0
         _isMoving.value = false
         _temperature.value = null
     }
 
-    override fun destroy() {
-        close()
-        scope.cancel()
-    }
-
     private fun execute(
         description: String,
         kind: Kind = Kind.SETTING,
-        expectedConnection: UUID? = null,
         allowed: (() -> Boolean)? = null,
         action: (ZwoEafStatus, () -> Boolean) -> Boolean
     ) {
-        commands.submit(kind, expectedConnection, allowed) { current ->
-            val status = readStatusLocked(current)
+        commands.submit(kind, allowed = allowed) { current ->
+            val status = readStatusLocked { current() && !commands.stopPending() }
             if (!current()) return@submit
             val success = when {
                 status == null -> false
-                !kind.stopsMotor && status.moving -> {
+                status.moving -> {
                     FileLogger.w(tag, "$description rejected while device is moving")
                     false
                 }
@@ -244,52 +230,47 @@ class ZwoEafFocuserController : FocuserController {
             if (status.handControllerActive || status.errorCode != 0) return@execute false
             if (!transport.command(command(status), description, valid)) return@execute false
             if (direction != null) backlashDirection = direction.coerceIn(0, 1)
-            val actual = readStatusLocked() ?: return@execute false
+            val actual = readStatusLocked { valid() && !commands.stopPending() } ?: return@execute false
             updateStatus(actual)
             updateInfo(actual)
             true
         }
     }
 
-    private fun readStatusLocked(current: () -> Boolean = { true }): ZwoEafStatus? {
+    private fun readStatusLocked(current: () -> Boolean): ZwoEafStatus? {
         val report = transport.query(ZwoEafProtocol.selectorStatus, current) ?: return null
         val status = ZwoEafProtocol.parseStatus(report)
         if (status == null) FileLogger.w(tag, "Invalid status report")
+        else lastStatus = status
         return status
     }
 
-    private fun startPolling() {
-        pollingJob?.cancel()
-        pollingJob = scope.launch {
-            var failures = 0
-            while (isActive && _isConnected.value) {
-                val status = synchronized(operationLock) {
-                    readStatusLocked()?.also {
-                        if (!it.moving) commands.observedIdle()
-                        updateStatus(it)
-                    }
-                }
-                if (status == null) {
-                    failures++
-                    if (failures >= 5) {
-                        FileLogger.w(tag, "Status polling failed five times; disconnecting")
-                        close()
-                        break
-                    }
-                } else {
+    private suspend fun pollLoop(current: () -> Boolean) {
+        var failures = 0
+        val canRead = { current() && !commands.stopPending() }
+        while (current()) {
+            synchronized(operationLock) {
+                if (!current()) return
+                val status = if (canRead()) readStatusLocked(canRead) else null
+                if (!current()) return
+                if (status != null) {
                     failures = 0
+                    if (!status.moving || status.handControllerActive) commands.observedIdle()
+                    updateStatus(status)
                     if (_eafInfo.value?.maxStep != status.maxStep ||
                         _eafInfo.value?.direction != (if (status.reverse) 1 else 0) ||
                         _eafInfo.value?.backlashSteps != status.backlash
                     ) updateInfo(status)
+                } else if (canRead() && ++failures >= 5) {
+                    FileLogger.w(tag, "Status polling failed five times; disconnecting")
+                    return
                 }
-                delay(if (_isMoving.value) 200 else 1_000)
             }
+            delay(if (_isMoving.value) 200 else 1_000)
         }
     }
 
     private fun updateStatus(status: ZwoEafStatus) {
-        lastStatus = status
         _currentPosition.value = status.position
         _isMoving.value = status.moving
         _temperature.value = status.temperatureC

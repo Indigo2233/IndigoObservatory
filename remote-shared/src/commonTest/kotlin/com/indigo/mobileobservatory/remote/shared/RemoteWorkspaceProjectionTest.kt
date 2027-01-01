@@ -44,6 +44,11 @@ class RemoteWorkspaceProjectionTest {
             assertEquals(3, mappings)
             assertEquals("second", source.value.workspaceInput().snapshot?.sequence?.archive?.run)
             val current = source.value
+            val foreground = current.workspaceInput().toObservatorySessionUi().media
+            val background = current.copy(pointingForeground = false).workspaceInput().toObservatorySessionUi().media
+            assertTrue(foreground.foreground)
+            assertFalse(background.foreground)
+            assertEquals(foreground, background.copy(foreground = true))
             val snapshot = requireNotNull(current.snapshot)
             listOf(
                 current.copy(pointingForeground = false), current.copy(isController = false),

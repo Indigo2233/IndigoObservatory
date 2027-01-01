@@ -27,7 +27,9 @@ data class SessionFrame(
     // Run-local filter identity. Do not send wheel or slot identifiers to a client or persist them.
     val hfrFilterKey: String? = filter,
     // Opaque, run-scoped equality only. Never use a display trend as an autofocus input.
-    val trendGroup: String? = null
+    val trendGroup: String? = null,
+    // Run-only witness to a sequence-requested bin transition. Never serialize or restore.
+    val hfrLayoutBeforeBinChange: String? = null
 )
 
 /** Recorded at exposure time, never reconstructed from a subsequently connected camera. */

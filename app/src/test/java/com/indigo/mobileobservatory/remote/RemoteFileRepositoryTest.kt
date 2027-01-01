@@ -1,5 +1,7 @@
 package com.indigo.mobileobservatory.remote
 
+import com.indigo.mobileobservatory.media.MediaEditRecipeStore
+import com.indigo.mobileobservatory.media.MediaTrash
 import com.indigo.mobileobservatory.sequence.sequenceFitsFixture
 import java.io.File
 import java.nio.file.Files
@@ -262,6 +264,43 @@ class RemoteFileRepositoryTest {
         assertEquals(frame.canonicalPath, repository.find(entry.id, nowMs = 10_001L)?.file?.canonicalPath)
         assertNull(repository.find(entry.id, nowMs = 10_000L + 10 * 60_000L + 1L))
         assertTrue(!frame.exists())
+    }
+
+    @Test
+    fun remoteCaptureUsesTheSharedTrashAndRestoresToItsExactFolder() {
+        val photo = captures.resolve("night1/M42.jpg")
+        val old = captures.resolve(".trash/legacy.jpg")
+        write(photo, "photo")
+        write(old, "existing")
+        val repository = RemoteFileRepository(captures, recordings)
+        val recipes = MediaEditRecipeStore(root.resolve("recipes"))
+        val id = repository.list("captures", 0, 10, null).files.single().id
+        repository.moveToTrash(id, recipes)
+        assertNull(repository.find(id))
+        val listed = repository.listTrash(0, 10, null).files.single()
+        val entry = requireNotNull(repository.findTrash(listed.id))
+        assertEquals(recordings.resolve(".trash/M42.jpg").canonicalFile, entry.file)
+        assertNotNull(entry.expiresAtMs)
+        val fallback = requireNotNull(remoteTrashRestoreFallback(entry, recordings, captures))
+        assertTrue(MediaTrash.restore(entry.file, fallback, listOf(recordings, captures), repository::isExcluded, recipes))
+        repository.invalidate()
+        assertEquals("photo", repository.find(id)?.file?.readText())
+        assertEquals("existing", old.readText())
+        assertTrue(repository.listTrash(0, 10, null).files.isEmpty())
+    }
+
+    @Test
+    fun remoteTrashRejectsTransientAndUnavailableStorageWithoutMovingTheFile() {
+        val file = captures.resolve("frame.fit")
+        write(file, "frame")
+        val repo = RemoteFileRepository(captures, recordings)
+        val recipes = MediaEditRecipeStore(root.resolve("recipes"))
+        val temporary = requireNotNull(repo.registerTransient(file, "captures"))
+        assertTrue(runCatching { repo.moveToTrash(temporary.id, recipes) }.isFailure)
+        val unavailable = RemoteFileRepository(captures, null)
+        val id = unavailable.list("captures", 0, 10, null).files.single().id
+        assertTrue(runCatching { unavailable.moveToTrash(id, recipes) }.isFailure)
+        assertEquals("frame", file.readText())
     }
 
     @Test

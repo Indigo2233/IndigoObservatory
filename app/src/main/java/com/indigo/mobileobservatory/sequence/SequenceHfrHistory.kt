@@ -4,16 +4,29 @@ import org.json.JSONObject
 
 internal const val HFR_TRIGGER = "AutofocusAfterHFRIncreaseTrigger"
 
-internal data class SequenceHfrSample(val frame: SessionFrame, val windows: JSONObject, val pending: JSONObject)
+internal data class SequenceHfrSample(
+    val frame: SessionFrame, val windows: JSONObject, val pending: JSONObject, val nextBin: Int
+)
 internal data class SequenceHfrUpdate(val windows: JSONObject, val pending: JSONObject, val source: String?)
 
 /** The triggering frame may precede the latest exposure when filters rotate. Recheck both at dispatch. */
 internal class SequenceHfrDecision(
     val due: List<Int>,
     val frame: SessionFrame,
-    val filterName: String?,
-    val precedingFrameId: String = frame.frameId
-)
+    filterName: String?,
+    val precedingFrameId: String = frame.frameId,
+    // A rotating sequence is still on the previous LIGHT's layout before the upcoming exposure.
+    val dispatchSignature: String? = frame.opticalSignature
+) {
+    var filterName = filterName
+        private set
+    // A later restore is allowed across only this runner's own successful sweep.
+    var committedSegment: Int? = null
+        private set
+
+    fun switchedFilter(verifiedKey: String) { filterName = verifiedKey }
+    fun committedFocus(segment: Int) { committedSegment = segment }
+}
 
 /**
  * Only a successful LIGHT grants a single read of its own result. Rust owns
@@ -29,18 +42,30 @@ internal class SequenceHfrHistory {
         val trigger: NinaNode,
         val target: NinaNode?,
         val opticalSignature: String,
+        val bin: Int,
         val version: Int
     )
 
     // Only the on-time decisions for filters not yet revisited. Keep a reference
     // to each named frame, never scan history or retain the image itself.
-    private class Deferred(val pending: JSONObject, val frames: Map<String, SessionFrame>)
+    private class Deferred(val scope: Scope, val pending: JSONObject, val frames: Map<String, SessionFrame>) {
+        fun continues(key: Scope, frame: SessionFrame): Boolean {
+            if (scope == key) return true
+            if (scope.target !== key.target || scope.version != key.version || scope.bin == key.bin) return false
+            // Crossing a bin boundary must have been witnessed by the same camera
+            // under the capture lock. Do not bridge an unrelated layout change.
+            if (scope.opticalSignature != (frame.hfrLayoutBeforeBinChange ?: key.opticalSignature)) return false
+            return frames.values.none {
+                (it.acquisition?.bin ?: 1) == key.bin && it.opticalSignature != key.opticalSignature
+            }
+        }
+    }
 
     private val windows = mutableMapOf<Scope, JSONObject>()
     private val consumed = mutableSetOf<String>()
     private var latest: Light? = null
     private var preparedFor: NinaNode? = null
-    private var deferred = emptyMap<Scope, Deferred>()
+    private var deferred = emptyMap<NinaNode, Deferred>()
     var focusSegment = 0
         private set
 
@@ -100,12 +125,17 @@ internal class SequenceHfrHistory {
             frame.measurementVersion <= 0 || frame.acquisition?.simulated == true
         ) return emptyMap()
         val signature = frame.opticalSignature?.takeIf { it.isNotBlank() } ?: return emptyMap()
-        fun scope(trigger: NinaNode) = Scope(trigger, target, signature, frame.measurementVersion)
+        val bin = frame.acquisition?.bin ?: 1
+        val binning = (next.fields["Binning"] as? NinaValue.Obj)?.node
+        val nextBin = binning?.intField("X") ?: 1
+        if (bin < 1 || nextBin < 1 || (binning?.intField("Y") ?: nextBin) != nextBin) return emptyMap()
+        fun scope(trigger: NinaNode) = Scope(trigger, target, signature, bin, frame.measurementVersion)
+        val continuing = previous.filter { (trigger, pending) -> pending.continues(scope(trigger), frame) }
         val samples = entries.map { entry ->
             if (entry.node !in light.triggers) entry else {
                 val key = scope(entry.node)
                 entry.copy(hfrSample = SequenceHfrSample(
-                    frame, windows[key] ?: JSONObject(), previous[key]?.pending ?: JSONObject()
+                    frame, windows[key] ?: JSONObject(), continuing[entry.node]?.pending ?: JSONObject(), nextBin
                 ))
             }
         }
@@ -113,12 +143,12 @@ internal class SequenceHfrHistory {
         val result = SequenceRustPolicy.triggerPlan(
             TriggerMoment.Before, next, SequenceSignals(filterName = filter), settings, samples
         )
-        val carry = mutableMapOf<Scope, Deferred>()
+        val carry = mutableMapOf<NinaNode, Deferred>()
         val decisions = mutableMapOf<Int, SequenceHfrDecision>()
         for ((index, update) in result.hfrUpdates) {
             val key = scope(entries[index].node)
             windows[key] = update.windows
-            fun resolve(id: String) = if (id == frame.frameId) frame else previous[key]?.frames?.get(id)
+            fun resolve(id: String) = if (id == frame.frameId) frame else continuing[key.trigger]?.frames?.get(id)
             if (update.pending.length() > 0) {
                 val retained = buildMap {
                     for (name in update.pending.keys()) {
@@ -126,10 +156,10 @@ internal class SequenceHfrHistory {
                         resolve(id)?.let { put(id, it) }
                     }
                 }
-                carry[key] = Deferred(update.pending, retained)
+                carry[key.trigger] = Deferred(key, update.pending, retained)
             }
             update.source?.let(::resolve)?.let { source ->
-                decisions[index] = SequenceHfrDecision(result.due, source, filter, frame.frameId)
+                decisions[index] = SequenceHfrDecision(result.due, source, filter, frame.frameId, signature)
             }
         }
         preparedFor = next

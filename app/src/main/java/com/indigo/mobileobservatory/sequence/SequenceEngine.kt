@@ -362,9 +362,23 @@ class SequenceEngine(
 
     private suspend fun runNode(node: NinaNode): Outcome {
         if (entityStatus(node) == EntityStatus.DISABLED) return Outcome.Continue
+        // Even a skipped exposure must be ordered against an in-flight HFR decision.
+        // Trigger-runner exposures already execute under the enclosing dispatch lock.
+        if (hfrConfigured && node.className == "TakeExposure" && currentCoroutineContext()[HfrDispatch.Key] == null) {
+            return hfrDispatch.withLock { dispatchNode(node, planHfr = true) }
+        }
+        return dispatchNode(node, planHfr = false)
+    }
+
+    private suspend fun dispatchNode(node: NinaNode, planHfr: Boolean): Outcome {
         control.checkpoint()
         if (control.consumeSkip(node)) {
-            if (hfrConfigured && node.className == "TakeExposure") hfrHistory.beforeExposure(node)
+            // A skipped parallel sibling did not take ownership of the optical path.
+            if (hfrConfigured && node.className == "TakeExposure" &&
+                generateSequence(parents[node]) { parents[it] }.none { it.className == "ParallelContainer" }
+            ) {
+                hfrHistory.beforeExposure(node)
+            }
             status[node] = EntityStatus.SKIPPED
             return Outcome.Continue
         }
@@ -384,17 +398,11 @@ class SequenceEngine(
         // A direct child of a parallel container bypasses runContainer's
         // before/after hooks. Decide on the actual LIGHT dispatch path, after
         // other triggers (including a possible successful AF) have run.
-        if (hfrConfigured && node.className == "TakeExposure" && currentCoroutineContext()[HfrDispatch.Key] == null) {
-            return hfrDispatch.withLock {
-                control.checkpoint()
-                if (!control.skipPending(node) && nextIsLight(node)) {
-                    val outcome = withContext(HfrDispatch) {
-                        fireTriggers(null, node, TriggerMoment.Before, hfrOnly = true)
-                    }
-                    if (outcome != Outcome.Continue) return@withLock outcome
-                }
-                executeInstruction(node, decision)
+        if (planHfr && !control.skipPending(node) && nextIsLight(node)) {
+            val outcome = withContext(HfrDispatch) {
+                fireTriggers(null, node, TriggerMoment.Before, hfrOnly = true)
             }
+            if (outcome != Outcome.Continue) return outcome
         }
         return executeInstruction(node, decision)
     }

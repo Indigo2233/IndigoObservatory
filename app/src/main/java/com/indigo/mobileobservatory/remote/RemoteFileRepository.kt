@@ -1,6 +1,8 @@
 package com.indigo.mobileobservatory.remote
 
+import com.indigo.mobileobservatory.media.MediaEditRecipeStore
 import com.indigo.mobileobservatory.media.MediaTrash
+import com.indigo.mobileobservatory.media.MediaUsageRegistry
 import com.indigo.mobileobservatory.media.mediaRevision
 import com.indigo.mobileobservatory.sequence.CompletedSequenceIndex
 import com.indigo.mobileobservatory.sequence.SequenceFeature
@@ -132,7 +134,7 @@ internal class RemoteFileRepository(
         }
     }
 
-    fun isExcluded(file: File): Boolean = isExcluded(file, excludedPaths())
+    fun isExcluded(file: File): Boolean = MediaUsageRegistry.overlaps(file, excludedFiles())
 
     private fun isSequenceMember(file: File): Boolean = runCatching {
         sequenceRoot?.let { file.canonicalFile.startsWith(it) } == true
@@ -157,6 +159,21 @@ internal class RemoteFileRepository(
 
     fun findTrash(id: String): TrashEntry? =
         trashSnapshot().firstOrNull { it.id == id && it.file.exists() }
+
+    // Both storage scopes share the local library's trash and retention worker.
+    private val trashDir get() = recordingsDir?.resolve(".trash")?.takeUnless { Files.isSymbolicLink(it.toPath()) }
+
+    fun moveToTrash(id: String, recipes: MediaEditRecipeStore) {
+        val entry = find(id) ?: error("file not found")
+        check(!entry.id.startsWith("t-")) { "file cannot be deleted" }
+        check(!isExcluded(entry.file)) { "file is in use" }
+        // Revalidate the original scope root and opaque ID against the current path.
+        val managed = findByFile(entry.file, entry.scope)?.takeIf { it.id == id }
+            ?: error("file is outside managed storage")
+        val trash = trashDir ?: error("storage unavailable")
+        check(MediaTrash.move(managed.file, trash, ::isExcluded, recipes)) { "file delete failed" }
+        invalidate()
+    }
 
     fun invalidate() {
         synchronized(lock) {
@@ -292,7 +309,7 @@ internal class RemoteFileRepository(
     }
 
     private fun trashSnapshot(): List<TrashEntry> {
-        val trash = recordingsDir?.resolve(".trash") ?: return emptyList()
+        val trash = trashDir ?: return emptyList()
         if (!trash.isDirectory) return emptyList()
         val base = runCatching { trash.canonicalFile }.getOrNull() ?: return emptyList()
         val basePrefix = base.path + File.separator

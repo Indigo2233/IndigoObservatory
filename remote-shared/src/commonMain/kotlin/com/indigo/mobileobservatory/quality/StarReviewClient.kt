@@ -22,7 +22,17 @@ private fun ReviewQuery.payload() = buildJsonObject {
 }
 
 private suspend fun StarTransport.exchange(payload: JsonObject): JsonObject = withContext(Dispatchers.Default) {
-    remoteJson.parseToJsonElement(review(payload.toString())).jsonObject
+    val request = payload.toString()
+    // Busy means the host declined the slot before invoking the handler.
+    // Keep the same opening token and never replay an edit or a submission.
+    val response = try {
+        review(request)
+    } catch (busy: RemoteApiException) {
+        if (!busy.inspectionBusy || payload.str("action") !in setOf("open", "page")) throw busy
+        delay(180)
+        review(request)
+    }
+    remoteJson.parseToJsonElement(response).jsonObject
 }
 
 private fun JsonObject.draftIssue(): ReviewIssue? {
@@ -75,13 +85,7 @@ internal class StarReviewClient(
             if (viewing != null) put("viewing", viewing)
             if (release != null) put("stopBatch", release)
         }
-        // A remote cancellation can return before the HTTP worker exits. Only
-        // retry this idempotent refresh, never begin, next, marks or submissions.
-        val root = try { fetch() } catch (busy: RemoteApiException) {
-            if (release == null || !busy.inspectionBusy) throw busy
-            delay(180)
-            fetch()
-        }
+        val root = fetch()
         currentCoroutineContext().ensureActive()
         batchTicket = root.nonEmptyString("batchTicket")
         if (releaseOnRefresh == release) releaseOnRefresh = null

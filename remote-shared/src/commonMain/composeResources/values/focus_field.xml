@@ -38,6 +38,7 @@
     <string name="focus_field_setup">The optical setup changed.</string>
     <string name="focus_field_metadata">Setup information is incomplete.</string>
     <string name="focus_field_position">Focuser position unavailable.</string>
+    <string name="focus_field_direction_changed">This point was not approached from higher steps. Check focuser travel.</string>
     <string name="focus_field_cancelled">Scan stopped.</string>
     <string name="focus_field_offline">Device disconnected during the scan.</string>
     <string name="focus_field_timeout">Scan timed out.</string>

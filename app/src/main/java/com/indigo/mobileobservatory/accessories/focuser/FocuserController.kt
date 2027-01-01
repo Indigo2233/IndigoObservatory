@@ -168,6 +168,10 @@ class FocuserControllerRouter(
     override fun setBacklash(steps: Int, direction: Int, grant: (() -> Boolean)?) =
         active.value?.setBacklash(steps, direction, grant) ?: Unit
 
+    // A physical detach already closed the matching USB ID. Closing this
+    // adapter again could retire a new device whose handshake just finished.
+    internal fun clearDetached() { active.value = null }
+
     override fun close() {
         active.value?.close()
         active.value = null

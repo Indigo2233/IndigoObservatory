@@ -62,8 +62,15 @@ internal object StarQualityReader {
         .put("version", VERSION).put("status", "unmeasurable").put("reason", reason)
 
     /** Parse only the primary linear plane. Display recipes, PNGs and edited FITS are visual-only. */
-    internal fun header(file: File): FitsHeader? =
-        if (file.extension.lowercase() in setOf("fit", "fits", "fts")) FitsHeaderParser.read(file) else null
+    internal fun header(file: File): FitsHeader? {
+        if (file.extension.lowercase() !in setOf("fit", "fits", "fts")) return null
+        return try {
+            FitsHeaderParser.read(file)
+        } catch (_: IllegalArgumentException) {
+            // An incomplete primary header has no usable plane. Keep I/O failures distinct.
+            null
+        }
+    }
 
     internal fun fitsRequest(file: File, h: FitsHeader? = header(file)): JSONObject? {
         if (h == null) return null
@@ -117,9 +124,10 @@ internal object StarQualityReader {
                 // Cancellation can beat native Budget registration, including during JNI array
                 // access. Retry only a missed token, off the caller, never after this call ends.
                 CoroutineScope(Dispatchers.IO).launch {
-                    repeat(11) { attempt ->
-                        if (finished.get() || runCatching { cancel(token) }.getOrNull() != false) return@launch
-                        if (attempt < 10) delay(1L shl attempt)
+                    var backoff = 1L
+                    while (!finished.get() && runCatching { cancel(token) }.getOrNull() == false) {
+                        delay(backoff)
+                        backoff = (backoff * 2).coerceAtMost(200L)
                     }
                 }
             }

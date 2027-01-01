@@ -188,6 +188,38 @@ class SequenceHfrTriggerTest {
     }
 
     @Test
+    fun skippedParallelSiblingCannotDiscardAnotherLightsDeferredDecision() = runTest {
+        checkSkippedParallelSibling(wrapped = false)
+        checkSkippedParallelSibling(wrapped = true)
+    }
+
+    private suspend fun checkSkippedParallelSibling(wrapped: Boolean) {
+        val skipped = light()
+        val sibling = if (wrapped) SequenceCatalog.create("SequentialContainer").apply {
+            setChildren("Items", listOf(skipped))
+        } else skipped
+        val parallel = SequenceCatalog.create("ParallelContainer").apply {
+            setChildren("Items", listOf(light(), sibling))
+        }
+        val steps = listOf(filter("L"), light(), filter("R"), light(), filter("L"), light(),
+            filter("R"), parallel, filter("L"), light())
+        val port = Replay(listOf(2.0, 4.0, 3.0, 4.0, 2.0))
+        val engine = SequenceEngine(port, world = port)
+        port.beforeRead = { n ->
+            if (n == 3) {
+                // Deliver a targeted skip while the first sibling owns HFR dispatch.
+                engine.control.setPromptOwner(skipped)
+                engine.control.requestSkip()
+                engine.control.setPromptOwner(null)
+            }
+        }
+        val result = engine.run(plan(steps))
+        assertEquals(SequencePhase.Completed, result.phase)
+        assertEquals(listOf("1", "2", "3", "4", "AF", "5"), port.events)
+        assertEquals(listOf(Triple("3", "4", "L")), port.focusSources)
+    }
+
+    @Test
     fun successfulCountFocusSuppressesThePreviousSegmentsDueHfr() = runTest {
         val count = SequenceCatalog.create("AutofocusAfterExposures")
         putExpression(count.fields, "AfterExposures", 2.0)

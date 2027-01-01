@@ -17,7 +17,10 @@ import org.json.JSONObject
 
 /** Device-private recent reports. Access is by scan ID, never by a remotely supplied path.
  * The opt-in lasts only for this local session. Remote controllers have their own switches. */
-internal class FocusFieldHistory(private val directory: () -> File) : FocusFieldSource {
+internal class FocusFieldHistory(
+    private val ui: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.Main,
+    private val directory: () -> File
+) : FocusFieldSource {
     override val key = UUID.randomUUID().toString()
     private var active by mutableStateOf(false)
     override val recording get() = active
@@ -63,8 +66,8 @@ internal class FocusFieldHistory(private val directory: () -> File) : FocusField
             val report = scan.report(previous).put("label", label.format(OffsetDateTime.now()))
             writeReviewRecord(File(directory(), scan.id + ".json"), report)
             recent.drop(LIMIT - 1).forEach { it.delete() }
-            generation++
         }
+        withContext(ui) { generation++ }
     }
 
     override suspend fun scans(): List<FocusFieldScan> = withContext(Dispatchers.IO) {

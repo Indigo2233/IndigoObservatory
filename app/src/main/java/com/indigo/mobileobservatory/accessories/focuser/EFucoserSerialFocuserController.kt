@@ -14,15 +14,11 @@ import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
@@ -41,15 +37,13 @@ class EFucoserSerialFocuserController : FocuserController {
     }
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
-    private val commands = FocuserCommandQueue(scope, this)
+    private val link = FocuserConnection(scope, this, ::setConnected, ::releaseTransport, ::pollLoop)
+    private val commands get() = link.commands
     override val connectionId get() = commands.connectionId
-    private var pollingJob: Job? = null
     private var usbConnection: UsbDeviceConnection? = null
     private var serialPort: UsbSerialPort? = null
 
-    @Volatile
-    var connectedDeviceId: Int? = null
-        private set
+    val connectedDeviceId get() = link.deviceId
 
     private val _isConnected = MutableStateFlow(false)
     override val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
@@ -70,89 +64,89 @@ class EFucoserSerialFocuserController : FocuserController {
     val lastError: StateFlow<String?> = _lastError.asStateFlow()
 
     suspend fun open(context: Context, device: UsbDevice): Boolean = withContext(Dispatchers.IO) {
-        close()
         _lastError.value = null
-        val usbManager = context.getSystemService(Context.USB_SERVICE) as UsbManager
-        val driver = UsbSerialProber.getDefaultProber()
-            .findAllDrivers(usbManager)
-            .firstOrNull { it.device.deviceId == device.deviceId }
-            ?: return@withContext fail("Unsupported USB serial adapter")
-        val connection = usbManager.openDevice(device)
-            ?: return@withContext fail("Unable to open USB serial device")
-        val port = driver.ports.firstOrNull()
-            ?: run {
-                connection.close()
-                return@withContext fail("USB serial device has no port")
-            }
-
         try {
-            port.open(connection)
-            port.setParameters(
-                BAUD_RATE,
-                UsbSerialPort.DATABITS_8,
-                UsbSerialPort.STOPBITS_1,
-                UsbSerialPort.PARITY_NONE
-            )
-            runCatching { port.setDTR(false) }
-            runCatching { port.setRTS(false) }
-            usbConnection = connection
-            serialPort = port
-            connectedDeviceId = device.deviceId
+            link.openSerial(device.deviceId, 2200, { setup(context, device) }) { current ->
+                drainInput(checkNotNull(serialPort))
+                if (!current()) return@openSerial false
 
-            delay(2200)
-            drainInput(port)
-
-            // The empty command is the EFucoser banner request. Sending "##"
-            // instead queues two of them and leaves one reply in the buffer,
-            // which then desynchronises every following exchange.
-            val identity = command("#")
-            val version = SerialAccessoryIdentity.focuserVersion(identity)
-                ?: error("Device did not identify as EFucoser: $identity")
-            require(
-                version in 1005..1099 ||
-                    version in 1103..1199 ||
-                    version in 1201..1299
-            ) {
-                "Unsupported EFucoser firmware version: $version"
-            }
-
-            var maxSteps = 20000
-            runCatching { JSONObject(command("I#")) }.getOrNull()?.let { status ->
-                maxSteps = status.optInt("maxSteps", maxSteps).coerceAtLeast(100)
-                if (status.optBoolean("tempSensorPresent", false) || status.has("lastTemp")) {
-                    _temperature.value = status.optDouble("lastTemp", Double.NaN)
-                        .takeIf { it.isFinite() }
-                        ?.toFloat()
+                // The empty command is the EFucoser banner request. Sending "##"
+                // instead queues two of them and leaves one reply in the buffer,
+                // which then desynchronises every following exchange.
+                val identity = command("#")
+                val version = SerialAccessoryIdentity.focuserVersion(identity)
+                    ?: error("Device did not identify as EFucoser: $identity")
+                require(
+                    version in 1005..1099 ||
+                        version in 1103..1199 ||
+                        version in 1201..1299
+                ) {
+                    "Unsupported EFucoser firmware version: $version"
                 }
+
+                if (!current()) return@openSerial false
+                var maxSteps = 20000
+                runCatching { JSONObject(command("I#")) }.getOrNull()?.let { status ->
+                    maxSteps = status.optInt("maxSteps", maxSteps).coerceAtLeast(100)
+                    if (status.optBoolean("tempSensorPresent", false) || status.has("lastTemp")) {
+                        _temperature.value = status.optDouble("lastTemp", Double.NaN)
+                            .takeIf { it.isFinite() }
+                            ?.toFloat()
+                    }
+                }
+                _eafInfo.value = EAFInfo(
+                    name = identity,
+                    minPosition = 0,
+                    maxPosition = maxSteps,
+                    maxStep = maxSteps,
+                    stepSize = 1,
+                    fineStep = 10,
+                    coarseStep = 50
+                )
+                if (!current()) return@openSerial false
+                updateMotionStatus(command("G#"))
+                Log.i(TAG, "Connected deviceId=${device.deviceId}: $identity")
+                true
             }
-            _eafInfo.value = EAFInfo(
-                name = identity,
-                minPosition = 0,
-                maxPosition = maxSteps,
-                maxStep = maxSteps,
-                stepSize = 1,
-                fineStep = 10,
-                coarseStep = 50
-            )
-            updateMotionStatus(command("G#"))
-            commands.connected()
-            _isConnected.value = true
-            startPolling()
-            Log.i(TAG, "Connected deviceId=${device.deviceId}: $identity")
-            true
         } catch (e: CancellationException) {
-            close()
             throw e
         } catch (e: Throwable) {
             Log.e(TAG, "Open failed", e)
-            close()
             fail(e.message ?: "EFucoser connection failed")
         }
     }
 
-    private val motion = SerialFocuserMotion(commands, { _eafInfo.value }, { _currentPosition.value }) { target, valid ->
+    private fun setup(context: Context, device: UsbDevice): Boolean {
+        val usbManager = context.getSystemService(Context.USB_SERVICE) as UsbManager
+        val driver = UsbSerialProber.getDefaultProber()
+            .findAllDrivers(usbManager)
+            .firstOrNull { it.device.deviceId == device.deviceId }
+            ?: return fail("Unsupported USB serial adapter")
+        val connection = usbManager.openDevice(device)
+            ?: return fail("Unable to open USB serial device")
+        val port = driver.ports.firstOrNull()
+            ?: run {
+                connection.close()
+                return fail("USB serial device has no port")
+            }
+
+        usbConnection = connection
+        serialPort = port
+        port.open(connection)
+        port.setParameters(
+            BAUD_RATE,
+            UsbSerialPort.DATABITS_8,
+            UsbSerialPort.STOPBITS_1,
+            UsbSerialPort.PARITY_NONE
+        )
+        runCatching { port.setDTR(false) }
+        runCatching { port.setRTS(false) }
+        return true
+    }
+
+    private val motion = SerialFocuserMotion(commands, { _eafInfo.value }, { _currentPosition.value }) { target, valid, onWritten ->
         try {
-            command("M $target#", valid)?.let { updateMotionStatus(it) } != null
+            command("M $target#", valid, onWritten)?.let { updateMotionStatus(it) } != null
         } catch (failure: Exception) {
             _lastError.value = failure.message
             Log.e(TAG, "Move failed: $target", failure)
@@ -216,46 +210,44 @@ class EFucoserSerialFocuserController : FocuserController {
             )
         }
 
-    @Synchronized
-    override fun close() {
-        commands.disconnected()
+    internal fun detach(deviceId: Int) = link.close(device = deviceId)
+    override fun close() = link.close()
+    override fun destroy() = link.close(destroy = true)
+
+    private fun releaseTransport() {
         motion.reset()
-        pollingJob?.cancel()
-        pollingJob = null
         runCatching { serialPort?.close() }
         runCatching { usbConnection?.close() }
         serialPort = null
         usbConnection = null
-        connectedDeviceId = null
-        _isConnected.value = false
+    }
+
+    private fun setConnected(connected: Boolean) {
+        _isConnected.value = connected
+        if (connected) return
         _isMoving.value = false
         _eafInfo.value = null
         _currentPosition.value = 0
         _temperature.value = null
     }
 
-    override fun destroy() {
-        close()
-        scope.cancel()
-    }
-
-    private fun startPolling() {
-        pollingJob?.cancel()
-        pollingJob = scope.launch {
-            while (isActive && _isConnected.value) {
-                try {
-                    synchronized(this@EFucoserSerialFocuserController) {
-                        updateMotionStatus(command("G#"))
-                        if (!_isMoving.value) motion.idlePositionReceived()
-                    }
-                } catch (e: Throwable) {
-                    _lastError.value = e.message
-                    Log.e(TAG, "Polling failed", e)
-                    close()
-                    break
+    private suspend fun pollLoop(current: () -> Boolean) {
+        while (current()) {
+            try {
+                synchronized(this) {
+                    if (!current()) return
+                    val response = command("G#")
+                    if (!current()) return
+                    updateMotionStatus(response)
+                    if (!_isMoving.value) motion.idlePositionReceived()
                 }
-                delay(if (_isMoving.value) 200 else 1000)
+            } catch (e: Throwable) {
+                if (!current()) return
+                _lastError.value = e.message
+                Log.e(TAG, "Polling failed", e)
+                return
             }
+            delay(if (_isMoving.value) 200 else 1000)
         }
     }
 
@@ -277,20 +269,23 @@ class EFucoserSerialFocuserController : FocuserController {
         }
     }
 
-    private fun command(rawCommand: String): String = checkNotNull(command(rawCommand) { true })
+    private fun command(rawCommand: String): String = checkNotNull(command(rawCommand, { true }))
 
     @Synchronized
-    private fun command(rawCommand: String, current: () -> Boolean): String? {
+    private fun command(rawCommand: String, current: () -> Boolean, onWritten: (() -> Unit)? = null): String? {
+        if (link.deviceId == null) throw CancellationException("Focuser disconnected")
         val port = serialPort ?: error("EFucoser serial connection is closed")
         val framed = if (rawCommand.endsWith("#")) rawCommand else "$rawCommand#"
         val bytes = framed.toByteArray(Charsets.US_ASCII)
         if (!current()) return null
         port.write(bytes, COMMAND_TIMEOUT_MS)
+        onWritten?.invoke()
 
         val response = ArrayList<Byte>(128)
         val buffer = ByteArray(256)
         val deadline = System.currentTimeMillis() + COMMAND_TIMEOUT_MS
         while (System.currentTimeMillis() < deadline) {
+            if (link.deviceId == null) throw CancellationException("Focuser disconnected")
             val timeout = (deadline - System.currentTimeMillis()).toInt().coerceIn(50, 250)
             val count = port.read(buffer, timeout)
             if (count <= 0) continue
@@ -333,6 +328,7 @@ class EFucoserSerialFocuserController : FocuserController {
         var quiet = 0
         val deadline = System.currentTimeMillis() + DRAIN_LIMIT_MS
         while (quiet < DRAIN_QUIET_READS && System.currentTimeMillis() < deadline) {
+            if (link.deviceId == null) return
             if (runCatching { port.read(buffer, 100) }.getOrDefault(0) <= 0) quiet++ else quiet = 0
         }
     }

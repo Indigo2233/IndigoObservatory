@@ -5,6 +5,7 @@ import com.indigo.mobileobservatory.camera.PixelFormat
 import com.indigo.mobileobservatory.quality.StarQualityReader
 import com.indigo.mobileobservatory.recording.FITSWriter
 import com.indigo.mobileobservatory.sequence.catalog.SequenceCatalog
+import com.indigo.mobileobservatory.sequence.catalog.attachChildren
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -215,8 +216,12 @@ class SequenceFrameCommitTest {
         val entered = CompletableDeferred<Unit>()
         val finish = CompletableDeferred<Unit>()
         var focusCalls = 0
+        val filterMoves = mutableListOf<String>()
         val hardware = object : SequenceHardware by world {
             override fun opticalSignature() = "optical"
+            override suspend fun switchFilter(name: String, fallbackPosition: Int?) {
+                filterMoves += name
+            }
             override suspend fun takeExposure(seconds: Double, gain: Int, offset: Int, destDir: File,
                                               binning: Int, imageType: String): SessionFrame =
                 SessionFrame("test.fits", "L", seconds, 2.0, frameId = "focus-$focusCalls",
@@ -231,6 +236,17 @@ class SequenceFrameCommitTest {
         val runtime = SequenceRuntime(plans, sessions, this, hardware, world)
         val explicit = SequenceCatalog.create("RunAutofocus")
         val trigger = SequenceCatalog.create("RunAutofocus")
+        suspend fun switch(decision: SequenceHfrDecision, name: String): Boolean {
+            val command = SequenceCatalog.create("SwitchFilter").apply {
+                fields["ComboBoxText"] = NinaValue.Text(name)
+            }
+            return try {
+                withContext(SequenceTriggerTarget(null, decision)) { runtime.execute(command, "SwitchFilter") }
+                true
+            } catch (_: SequenceInstructionSkipped) {
+                false
+            }
+        }
         suspend fun focus(frame: SessionFrame, filter: String = "L", target: NinaNode? = null): Boolean {
             val decision = SequenceHfrDecision(listOf(0), frame, filter)
             return try {
@@ -244,10 +260,15 @@ class SequenceFrameCommitTest {
         val old = runtime.frames.value.single()
         val first = launch(start = CoroutineStart.UNDISPATCHED) { runtime.execute(explicit, "RunAutofocus") }
         withTimeout(2_000) { entered.await() }
+        val staleRunner = SequenceHfrDecision(listOf(0), old, "L")
+        val staleSwitch = async(start = CoroutineStart.UNDISPATCHED) { switch(staleRunner, "Ha") }
         val stale = async(start = CoroutineStart.UNDISPATCHED) { focus(old) }
         finish.complete(Unit)
         first.join()
+        assertFalse(staleSwitch.await())
         assertFalse(stale.await())
+        assertFalse(switch(staleRunner, "L"))
+        assertTrue(filterMoves.isEmpty())
         runtime.execute(SequenceCatalog.create("TakeExposure"), "TakeExposure")
         val current = runtime.frames.value.last()
         assertFalse(focus(current.copy(opticalSignature = "previous camera")))
@@ -256,9 +277,14 @@ class SequenceFrameCommitTest {
         assertFalse(focus(current, target = SequenceCatalog.create("DeepSkyObjectContainer")))
         assertEquals(1, focusCalls)
         assertEquals(1, runtime.autofocus.value.size)
-        assertTrue(focus(current))
+        val winner = SequenceHfrDecision(listOf(0), current, "L")
+        withContext(SequenceTriggerTarget(null, winner)) { runtime.execute(trigger, "RunAutofocus") }
         assertEquals(2, focusCalls)
         assertEquals(2, runtime.autofocus.value.size)
+        // A second sibling sweep must invalidate even this runner's own pending restore.
+        runtime.execute(explicit, "RunAutofocus")
+        assertFalse(switch(winner, "L"))
+        assertTrue(filterMoves.isEmpty())
     }
 
     @Test fun transientDeviceFailureBeforeCommitStillUsesTheConfiguredRetry() = runBlocking {
@@ -395,5 +421,50 @@ class SequenceFrameCommitTest {
         assertTrue(runtime.autofocus.value.isEmpty())
         assertEquals(1, attempts)
         assertEquals(1, saved.size)
+    }
+
+    @Test fun timeoutAlonePersistsAMissedDecisionWhilePausedBeforeWorkerPublishes() = runBlocking {
+        val held = CountDownLatch(1)
+        val queued = CompletableDeferred<Unit>()
+        val blocker = launch(StarQualityReader.fastLane) {
+            queued.complete(Unit)
+            held.await(15, TimeUnit.SECONDS)
+        }
+        val captured = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val runtime = SequenceRuntime(plans, sessions, this, camera(::save), world, runLifetime = { run ->
+            run()
+            captured.complete(Unit)
+            release.await()
+        })
+        runtime.configure(count = 2, allowRetries = true)
+        val root = runtime.currentDocument()
+        val target = root.find("DeepSkyObjectContainer").single()
+        attachChildren(target, "Triggers", listOf(SequenceCatalog.create(HFR_TRIGGER)))
+        try {
+            withTimeout(5_000) { queued.await() }
+            runtime.start()
+            withTimeout(5_000) { captured.await() }
+            // The real engine dispatched a second LIGHT without waiting for a stalled reader.
+            assertEquals(2, attempts)
+            assertEquals(listOf(true, false), runtime.frames.value.map { it.decisionMissed })
+            // No further exposure checkpoint will rescue a failure to persist this last miss.
+            assertNull(runtime.hfrFrameBeforeLight(root.find("TakeExposure").single(), target))
+            runtime.pause()
+            withTimeout(5_000) {
+                while (!manifest.getJSONArray("frames").getJSONObject(1).optBoolean("decisionMissed")) delay(40)
+            }
+            assertEquals("Paused", manifest.getString("phase"))
+            assertEquals("pending", manifest.getJSONArray("frames").getJSONObject(1).getString("measurement"))
+            runtime.stop()
+            release.complete(Unit)
+            withTimeout(1_000) { runtime.finished() }
+            assertEquals("cancelled", manifest.getJSONArray("frames").getJSONObject(1).getString("measurement"))
+            assertTrue(runtime.autofocus.value.isEmpty())
+        } finally {
+            held.countDown()
+            release.complete(Unit)
+            blocker.join()
+        }
     }
 }

@@ -305,15 +305,18 @@ fn sensor_depth_sets_clipping_and_phase_offsets_are_not_stars() {
     assert_eq!(dispatch(&input)["reason"], "invalid_samples");
 }
 
-// Decompress app/src/test/resources/guide/imx585-field.raw8.gz to
-// target/star_quality/imx585-field.raw8 before running this optional replay.
 #[test]
-#[ignore = "requires the losslessly decompressed IMX585 fixture"]
 fn recorded_imx585() {
-    let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/star_quality/imx585-field.raw8");
+    use std::io::Read;
+    let gz = include_bytes!("../../../../../test/resources/guide/imx585-field.raw8.gz");
+    let mut image = Vec::with_capacity(1024 * 768);
+    flate2::read::GzDecoder::new(&gz[..])
+        .read_to_end(&mut image)
+        .unwrap();
+    assert_eq!(image.len(), 1024 * 768);
+    let file = Fixture::new(&image);
     let value = dispatch(
-        &json!({"path":path,"dataOffset":0,"width":1024,"height":768,
+        &json!({"path":file.0,"dataOffset":0,"width":1024,"height":768,
         "encoding":"raw_le","cfa":"RGGB","bitpix":8,"validBits":8,"details":true}),
     );
     let mut fields = value.clone();
@@ -397,6 +400,13 @@ fn benchmark_input(width: usize, height: usize) -> (Fixture, Value) {
     let input = json!({"path":fixture.0, "width":width, "height":height, "bitpix":16,
         "validBits":16,"dataOffset":2880,"bzero":32768,"cfa":"RGGB"});
     (fixture, input)
+}
+
+#[test]
+fn full_frame_scan_buffers_stay_bounded() {
+    for (w, h) in [(4000, 3000), (6000, 4000)] {
+        assert!(source::peak_scan_buffers(w, h, 2) < 4 * 1024 * 1024);
+    }
 }
 
 // cargo test --release star_quality::tests::benchmark_full_frames -- --ignored --nocapture --test-threads=1

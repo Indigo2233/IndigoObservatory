@@ -6,20 +6,19 @@ import android.hardware.usb.UsbDeviceConnection
 import android.hardware.usb.UsbManager
 import android.os.Build
 import android.os.SystemClock
-import com.indigo.mobileobservatory.accessories.focuser.FocuserCommandQueue
+import com.indigo.mobileobservatory.accessories.focuser.FocuserConnectJobs
+import com.indigo.mobileobservatory.accessories.focuser.FocuserConnection
 import com.indigo.mobileobservatory.accessories.focuser.FocuserCommandQueue.Kind
 import com.indigo.mobileobservatory.util.FileLogger
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 
 data class EAFInfo(
     val name: String,
@@ -37,19 +36,28 @@ data class EAFInfo(
 class EAFController internal constructor(
     private val sdkAaf: ToupTekAaf,
     private val scope: CoroutineScope,
+    private val sdk: SdkHandle = SdkHandle {},
     private val elapsedRealtime: () -> Long
 ) {
     constructor() : this(
-        ToupTekAaf(), CoroutineScope(Dispatchers.IO + SupervisorJob()), SystemClock::elapsedRealtime
+        ToupTekAaf(), CoroutineScope(Dispatchers.IO + SupervisorJob()), processSdk, SystemClock::elapsedRealtime
     )
 
+    // The vendor JNI exposes a single process-wide g_heaf. FocuserConnection guards
+    // generations within one adapter. This monitor also covers cross-adapter handoff.
+    internal class SdkHandle(val close: () -> Unit) {
+        var owner: EAFController? = null
+    }
+
     companion object {
+        private val processSdk = SdkHandle { ToupcamJni.eafClose() }
         private const val TAG = ToupTekAaf.TAG
         private const val MOVE_SETTLE_MS = 2_000L
         private const val MOVE_LOG_INTERVAL_MS = 5_000L
     }
 
-    private val commands = FocuserCommandQueue(scope, this)
+    private val link = FocuserConnection(scope, sdk, ::setConnected, ::releaseTransport, ::pollLoop)
+    private val commands get() = link.commands
     val connectionId get() = commands.connectionId
     private val _isConnected = MutableStateFlow(false)
     val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
@@ -80,20 +88,28 @@ class EAFController internal constructor(
         var nextLogAt = startedAt
     }
 
-    private var pollingJob: Job? = null
     private var usbConnection: UsbDeviceConnection? = null
     private var usbDeviceId: Int? = null
-    private var sdkOpened = false
     private var gsAafHid: GsAafHidTransport? = null
     private var aaf = sdkAaf
     private var move: Move? = null
     private var maxStepLimit: Int? = null
     private var movingReadFailed = false
+    private var awaitingHaltReadback = false
     private var positionReadFailed = false
 
-    @Synchronized
-    fun open(context: Context, usbDevice: UsbDevice): Boolean {
-        close()
+    // Older camera sessions still initiate an open directly from a permission
+    // broadcast. They must not acquire the SDK monitor on the receiver thread.
+    private val broadcastOpens = FocuserConnectJobs(scope, Dispatchers.IO) { link.close(device = it) }
+
+    internal fun openAsync(context: Context, device: UsbDevice) {
+        broadcastOpens.start(device.deviceId, { open(context, device) { isActive } }) {}
+    }
+
+    fun open(context: Context, usbDevice: UsbDevice, wanted: () -> Boolean = { true }): Boolean =
+        link.open(usbDevice.deviceId, wanted) { current -> openLocked(context, usbDevice, current) }
+
+    private fun openLocked(context: Context, usbDevice: UsbDevice, current: () -> Boolean): Boolean {
         val identity = ToupTekDevices.focuserUsbIdentity(usbDevice)
         val started = elapsedRealtime()
         try {
@@ -116,40 +132,50 @@ class EAFController internal constructor(
                 if (hid != null) {
                     gsAafHid = hid
                     aaf = ToupTekAaf(hid.protocol::command)
-                    if (initialize("GS-AAF", identity)) return true
+                    if (current() && initializeLocked("GS-AAF", identity, current)) return true
                 }
                 FileLogger.w(TAG, "GS-AAF HID connection failed $identity elapsedMs=${elapsedRealtime() - started}")
-                close()
                 return false
             }
             val fd = connection.fileDescriptor
-            if (fd < 0 || !ToupcamJni.eafOpen(fd, vid, pid)) {
+            if (fd < 0 || !openSdkLocked(current) { ToupcamJni.eafOpen(fd, vid, pid) }) {
                 FileLogger.w(TAG, "SDK open failed $identity fdValid=${fd >= 0} elapsedMs=${elapsedRealtime() - started}")
-                close()
                 return false
             }
-            sdkOpened = true
             FileLogger.i(TAG, "SDK handle opened $identity elapsedMs=${elapsedRealtime() - started}")
 
             val modelName = ToupcamJni.getModelName(vid, pid) ?: "ToupTek EAF"
-            return initialize(modelName, identity).also { connected ->
+            return initializeLocked(modelName, identity, current).also { connected ->
                 if (connected) {
                     runCatching { ToupcamJni.eafVersions() }
                         .onSuccess { FileLogger.i(TAG, "Device versions ${it ?: "unavailable"} $identity") }
                         .onFailure { FileLogger.w(TAG, "Device versions unavailable $identity error=${it.javaClass.simpleName}") }
-                } else {
-                    close()
                 }
             }
         } catch (e: Throwable) {
             FileLogger.e(TAG, "EAF open failed $identity elapsedMs=${elapsedRealtime() - started}", e)
-            close()
             return false
         }
     }
 
-    @Synchronized
-    internal fun initialize(modelName: String, usbIdentity: String): Boolean {
+    private fun openSdkLocked(current: () -> Boolean, open: () -> Boolean): Boolean {
+        if (!current()) return false
+        sdk.owner?.let { previous ->
+            // Never steal a live controller. If shutdown retired it but its release
+            // job has not run yet, close the retired handle before opening ours.
+            if (previous.connectionId != null) return false
+            previous.releaseTransport()
+        }
+        if (!current() || !open()) return false
+        sdk.owner = this
+        return true
+    }
+
+    internal fun initialize(modelName: String, usbIdentity: String): Boolean =
+        link.open(null) { openSdkLocked(it) { true } && initializeLocked(modelName, usbIdentity, it) }
+
+    private fun initializeLocked(modelName: String, usbIdentity: String, current: () -> Boolean): Boolean {
+        if (!current()) return false
         val position = aaf.readPosition()
         if (position == null) {
             FileLogger.w(TAG, "Initial position unavailable $usbIdentity")
@@ -164,6 +190,7 @@ class EAFController internal constructor(
             return false
         }
         val maxStep = (configuredMax ?: 0).coerceIn(0, maxStepLimit ?: Int.MAX_VALUE)
+        if (!current()) return false
         val stepSize = aaf.read(ToupcamJni.AAF_GETSTEPSIZE)?.takeIf { it > 0 } ?: 1
         val fineStep = aaf.read(ToupcamJni.AAF_GETFINE)?.takeIf { it > 0 } ?: stepSize
         val coarseStep = aaf.read(ToupcamJni.AAF_GETCOARSE)?.takeIf { it > 0 } ?: coarseStepFor(fineStep)
@@ -173,28 +200,31 @@ class EAFController internal constructor(
         _temperature.value = aaf.read(ToupcamJni.AAF_GETTEMP)?.let { it / 10f }
         _isMoving.value = moving == true
         _eafInfo.value = EAFInfo(modelName, 0, maxStep, maxStep, stepSize, fineStep, coarseStep, direction)
-        commands.connected()
-        _isConnected.value = true
         FileLogger.i(TAG, "Connected $usbIdentity model=$modelName position=$position deviceMoving=$moving " +
             "configuredMaxStep=$configuredMax maxStepLimit=$maxStepLimit movementRange=0..$maxStep " +
             "stepSize=$stepSize fine=$fineStep coarse=$coarseStep direction=$direction")
-        startPolling()
         return true
     }
 
-    @Synchronized
-    internal fun closeGsAaf(deviceId: Int) {
-        if (gsAafHid != null && usbDeviceId == deviceId) close()
+    internal fun detach(deviceId: Int) {
+        broadcastOpens.cancel(deviceId)
+        link.close(device = deviceId)
     }
 
-    @Synchronized
     fun close() {
-        commands.disconnected()
-        pollingJob?.cancel()
-        pollingJob = null
-        if (sdkOpened) {
-            runCatching { ToupcamJni.eafClose() }.onFailure { FileLogger.e(TAG, "SDK close failed", it) }
-            sdkOpened = false
+        broadcastOpens.cancel()
+        link.close()
+    }
+
+    fun destroy() {
+        broadcastOpens.cancel()
+        link.close(destroy = true)
+    }
+
+    private fun releaseTransport() {
+        if (sdk.owner === this) {
+            sdk.owner = null
+            runCatching { sdk.close() }.onFailure { FileLogger.e(TAG, "SDK close failed", it) }
         }
         gsAafHid?.let { hid ->
             runCatching { hid.release() }.onFailure { FileLogger.e(TAG, "GS-AAF HID release failed", it) }
@@ -212,7 +242,12 @@ class EAFController internal constructor(
         maxStepLimit = null
         movingReadFailed = false
         positionReadFailed = false
-        _isConnected.value = false
+        awaitingHaltReadback = false
+    }
+
+    private fun setConnected(connected: Boolean) {
+        _isConnected.value = connected
+        if (connected) return
         _eafInfo.value = null
         _currentPosition.value = 0
         _isMoving.value = false
@@ -269,6 +304,7 @@ class EAFController internal constructor(
             else hid.protocol.moveTo(target, current) >= 0
         if (sent) {
             commands.motionSent(current)
+            awaitingHaltReadback = false
             move = Move(target, finalTarget, _currentPosition.value, elapsedRealtime(), current)
             _isMoving.value = true
         } else if (current()) {
@@ -297,7 +333,8 @@ class EAFController internal constructor(
             _commandFailed.value = !aaf.write(ToupcamJni.AAF_HALT, 0)
             if (!_commandFailed.value) {
                 move = null
-                _isMoving.value = false
+                // HALT acknowledges the write only. Publish idle after fresh encoder and motion reads.
+                awaitingHaltReadback = _isMoving.value
             }
         }
     }
@@ -372,30 +409,27 @@ class EAFController internal constructor(
         movingReadFailed = it == null
     }
 
-    private fun startPolling() {
-        pollingJob?.cancel()
-        pollingJob = scope.launch {
-            val job = coroutineContext[Job]
-            while (true) {
-                val interval = synchronized(this@EAFController) {
-                    if (pollingJob !== job || !_isConnected.value) return@launch
-                    try {
-                        poll()
-                    } catch (error: Exception) {
-                        FileLogger.e(TAG, "Status polling failed", error)
-                        close()
-                        return@launch
-                    }
-                    if (_isMoving.value) 200L else 1_000L
+    private suspend fun pollLoop(current: () -> Boolean) {
+        while (current()) {
+            val interval = synchronized(sdk) {
+                if (!current()) return
+                try {
+                    poll(current)
+                } catch (error: Exception) {
+                    if (current()) FileLogger.e(TAG, "Status polling failed", error)
+                    return
                 }
-                delay(interval)
+                if (_isMoving.value) 200L else 1_000L
             }
+            delay(interval)
         }
     }
 
-    private fun poll() {
+    private fun poll(current: () -> Boolean) {
         val moving = readMoving()
+        if (!current()) return
         val position = aaf.readPosition(logFailure = !positionReadFailed)
+        if (!current()) return
         if (positionReadFailed && position != null) FileLogger.i(TAG, "GETPOSITION recovered position=$position")
         positionReadFailed = position == null
         val changed = position != null && position != _currentPosition.value
@@ -428,13 +462,10 @@ class EAFController internal constructor(
         } else if (moving != null && moving != _isMoving.value) {
             FileLogger.i(TAG, "Motion status deviceMoving=$moving readPosition=$position")
         }
-        _isMoving.value = moving == true || move != null
-        if (moving == false && move == null) commands.observedIdle()
+        if (awaitingHaltReadback && position != null &&
+            (moving == false || aaf.movingUnsupported)) awaitingHaltReadback = false
+        _isMoving.value = moving == true || move != null || awaitingHaltReadback
+        if (!_isMoving.value && (moving == false || aaf.movingUnsupported)) commands.observedIdle()
         aaf.read(ToupcamJni.AAF_GETTEMP, logFailure = false)?.let { _temperature.value = it / 10f }
-    }
-
-    fun destroy() {
-        close()
-        scope.cancel()
     }
 }

@@ -172,6 +172,9 @@ class SequencePortraitUsabilityTest {
         val pages = mutableListOf<Int>()
         val previews = mutableListOf<String>()
         var unavailable: Int? = null
+        var pageGate: CompletableDeferred<Unit>? = null
+        var failPage = false
+        var pending: Int? = null
         var gate: CompletableDeferred<Unit>? = null
         var finishedPreview = false
 
@@ -182,13 +185,17 @@ class SequencePortraitUsabilityTest {
 
             override suspend fun page(endExclusive: Int): List<SessionFrame> {
                 pages += endExclusive
+                pageGate?.await()
+                if (failPage) error("transient disconnect")
                 return ((endExclusive - 96).coerceAtLeast(0) until endExclusive).map { index ->
                     val number = index + 1
                     SessionFrame(
                         // Repeated display names and instruction IDs deliberately cannot identify a frame.
                         "same.fits", "L", 30.0, 2.0, 42, "loop",
                         frameId = "frame-$number", capturedTime = "21:30:00",
-                        measurement = "valid", measurementVersion = 1, available = number != unavailable
+                        measurement = if (pending == number) "pending" else "valid",
+                        measurementVersion = 1, available = number != unavailable,
+                        trendGroup = "group", filterKnown = true
                     )
                 }
             }
@@ -206,8 +213,47 @@ class SequencePortraitUsabilityTest {
     }
 
     @Test
-    fun sequencePageLoadsOnlyOnDemandAndPinsTheSelectedFrameAcrossNewCaptures() {
+    fun liveHistoryStaysVisibleDuringRefreshAndStopsFetchingForSettledAnchors() {
         val history = CaptureHistoryFixture()
+        val state = mutableStateOf(SequenceWorkspaceUi(
+            phase = "running", locked = true, framesDone = 22, plannedFrames = 60,
+            history = history.source(22)
+        ))
+        fun publish(count: Int, version: Long) {
+            state.value = state.value.copy(framesDone = count, history = history.source(count, version = version))
+        }
+        compose.setContent {
+            MaterialTheme { SequencePage(state.value, SequenceWorkspaceActions(), Modifier.size(360.dp, 560.dp)) }
+        }
+        compose.onNodeWithTag("sequence-history-open").performClick()
+        compose.onNodeWithTag("sequence-history-row-22").assertIsDisplayed()
+        compose.runOnIdle {
+            history.pageGate = CompletableDeferred()
+            publish(23, 2)
+        }
+        compose.onNodeWithTag("sequence-history-list").assertIsDisplayed()
+        compose.onNodeWithTag("sequence-history-row-22").assertIsDisplayed()
+        compose.runOnIdle {
+            assertEquals(listOf(22, 23), history.pages)
+            history.failPage = true
+            history.pageGate!!.complete(Unit)
+        }
+        compose.onNodeWithTag("sequence-history-row-22").assertIsDisplayed()
+        compose.onNodeWithTag("sequence-history-chart").assertIsDisplayed()
+        compose.runOnIdle { history.failPage = false }
+        compose.onNodeWithTag("sequence-history-retry").performClick()
+        compose.onNodeWithTag("sequence-history-row-23").assertIsDisplayed()
+        compose.onNodeWithTag("sequence-history-earlier").performClick()
+        repeat(5) { tick ->
+            compose.runOnIdle { publish(24 + tick, 3L + tick) }
+            compose.onNodeWithTag("sequence-history-row-11").assertIsDisplayed()
+        }
+        compose.runOnIdle { assertEquals(listOf(22, 23, 23), history.pages) }
+    }
+
+    @Test
+    fun sequencePageLoadsOnlyOnDemandAndPinsTheSelectedFrameAcrossNewCaptures() {
+        val history = CaptureHistoryFixture().apply { pending = 18 }
         val state = mutableStateOf(SequenceWorkspaceUi(
             phase = "running", locked = true, framesDone = 30, plannedFrames = 60, statusTitle = "M42",
             draft = SimpleSequenceDraft("M42", 5.6, -5.4, rows = listOf(SimpleExposureRow("L", 30.0, 100, 0, 60))),
@@ -241,6 +287,7 @@ class SequencePortraitUsabilityTest {
         compose.onNode(hasText("Stop sequence") or hasText("停止序列")).assertIsDisplayed()
         compose.onNode(hasText("Pause") or hasText("暂停")).assertIsDisplayed()
         compose.runOnIdle {
+            history.pending = null
             state.value = state.value.copy(framesDone = 31, history = history.source(31, version = 2L))
         }
         compose.runOnIdle {

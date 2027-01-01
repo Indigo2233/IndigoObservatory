@@ -84,6 +84,7 @@ internal fun LocalMediaDetailHost(
     onImageExported: () -> Unit = {},
     onViewExported: (File) -> Unit = {},
     detached: Boolean = false,
+    isProtected: (File) -> Boolean = { false },
     startInEdit: Boolean = false,
     onStartInEditConsumed: () -> Unit = {}
 ) {
@@ -101,6 +102,7 @@ internal fun LocalMediaDetailHost(
             capturesDir = capturesDir,
             recordingsDir = recordingsDir,
             excludeFile = excludeFile,
+            isProtected = isProtected,
             onBack = onNavigateUp ?: onBack,
             onSolve = onSolve,
             onDelete = onDelete,
@@ -462,6 +464,7 @@ private fun LocalImageDetailHost(
     capturesDir: File?,
     recordingsDir: File?,
     excludeFile: File?,
+    isProtected: (File) -> Boolean,
     onBack: () -> Unit,
     onSolve: () -> Unit,
     onDelete: () -> Unit,
@@ -522,7 +525,7 @@ private fun LocalImageDetailHost(
     var linearSource by remember(fileInfo) { mutableStateOf<File?>(null) }
     var beforeBitmap by remember(fileInfo) { mutableStateOf<Bitmap?>(null) }
     val recipeStore = remember(context) {
-        MediaEditRecipeStore(File(context.filesDir, "image-recipes"))
+        MediaEditRecipeStore.forApp(context.filesDir)
     }
     val inspectionNavigation = remember(fileInfo) { MediaInspectionNavigation() }
     val nativePreview = remember(fileInfo) { MediaNativePreview() }
@@ -1024,6 +1027,7 @@ private fun LocalImageDetailHost(
                     capturesDir = capturesDir,
                     excludeFile = excludeFile,
                     recipeStore = recipeStore,
+                    isProtected = isProtected,
                     remoteRename = remoteRename
                 )
                 result.fold(

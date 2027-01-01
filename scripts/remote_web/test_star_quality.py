@@ -133,7 +133,7 @@ def mock_report(model=None):
 def focus_report(scan_id):
     scan = next((record for record in FOCUS_SCANS if record["id"] == scan_id), None)
     assert scan is not None, "unknown focus record"
-    report = dict(version=1, scanId=scan_id, label=scan["label"], filter=scan["filter"], direction="outward")
+    report = dict(version=1, scanId=scan_id, label=scan["label"], filter=scan["filter"], direction="inward")
     if scan.get("reason") == "simulated":
         return dict(report, status="unmeasurable", validated=False, simulated=True, interruption="simulated",
                     positions=0, sampleCount=0, regions=[], plane=None)
@@ -202,6 +202,7 @@ class QualityHost(CameraHost):
         self.measure_total = 0
         self.batch_ticket = self.batch = None
         self.review_ids = {f"light-{n:03d}" for n in range(1, 61)}
+        self.viewer_order = None
         self.jpeg_by_side = {}
         self.png_by_side = {}
         self.active = None
@@ -216,19 +217,20 @@ class QualityHost(CameraHost):
     def reviews(self, action):
         return [body for body in list(self.review_events) if body["action"] == action]
 
-    def review_page(self, query, offset):
-        assert offset >= 0
+    def review_page(self, query, offset, anchor=None, viewing=None, *, all_rows=False):
+        assert offset >= 0 and (anchor is None or viewing is None)
         filters = query.get("filters", {})
-        assert filters in ({}, {"filter": "red"})
+        assert filters in ({}, {"filter": "R"}, {"filter": "L"})
         rows = []
-        for n in range(1, 61):
-            if filters and n not in (35, 36, 37):
+        for frame_id in sorted(self.review_ids):
+            n = int(frame_id.split("-")[1])
+            band = "R" if n in (35, 36, 37) else "L"
+            if filters and filters["filter"] != band:
                 continue
-            frame_id = f"light-{n:03d}"
             known = n not in self.unmeasured
             rows.append({
                 "id": frame_id, "name": f"M51-{n:03d}.fits", "number": n,
-                "filter": "R" if n in (35, 36, 37) else "L", "exposureSeconds": 30,
+                "filter": band, "exposureSeconds": 30,
                 "status": "unmeasured" if not known else "few" if n == 59 else "valid",
                 "stars": None if not known else 2 if n == 59 else 24,
                 "hfr": None if not known or n == 59 else frame_hfr(n),
@@ -247,12 +249,26 @@ class QualityHost(CameraHost):
         excluded = len(rows) - kept
         if query.get("keptOnly"):
             rows = [row for row in rows if not row["excluded"]]
+        revision = self.review_revision
+        # While stepping through a viewer, retain the order but present updated metrics.
+        if self.viewer_order and self.viewer_order[:2] == (query, viewing):
+            revision = viewing
+            by_id = {row["id"]: row for row in rows}
+            rows = [by_id[fid] for fid in self.viewer_order[2]]
+        else:
+            self.viewer_order = (query, revision, [row["id"] for row in rows])
+        if anchor is not None:
+            position = next((i for i, row in enumerate(rows) if row["id"] == anchor),
+                            min(offset, max(0, len(rows) - 1)))
+            offset = position // 96 * 96
         page = {
-            "revision": self.review_revision, "total": len(rows), "frames": rows[offset:offset + 96],
-            "options": {"filter": [{"id": "red", "label": "R (3)"}, {"id": "l", "label": "L (57)"}]},
+            "revision": revision, "total": len(rows), "frames": rows if all_rows else rows[offset:offset + 96],
+            "options": {"filter": ["L", "R"]},
             "kept": kept, "excluded": excluded, "seconds": 30 * kept,
             "unmeasured": sum(row["status"] == "unmeasured" for row in rows), "canSubmit": kept > 0,
         }
+        if anchor is not None:
+            page["offset"] = offset
         if missing and not missing["excluded"]:
             page.update(canSubmit=False, issue={"id": missing["id"], "number": missing["number"], "reason": "missing"})
         return page
@@ -282,6 +298,7 @@ class QualityHost(CameraHost):
             self.batch_ticket = self.batch = None
             self.conflict = None
             self.review_key = f"session-{len(self.review_events)}"
+            self.viewer_order = None
             return {"key": self.review_key}
         assert self.review_key and body["key"] == self.review_key
         if action == "cancelReplacement":
@@ -293,12 +310,10 @@ class QualityHost(CameraHost):
                 self.stop_batch(body["stopBatch"])
             if self.batch_ticket is None:
                 self.batch_ticket = f"ticket-{len(self.review_events)}"
-            page = self.review_page(body["query"], body["offset"])
-            if "anchor" in body:
-                assert body["anchor"] in self.review_ids
-                page["offset"] = 0  # The entire 60-frame fixture fits on one page.
+            page = self.review_page(body["query"], body["offset"], body.get("anchor"), body.get("viewing"))
             return dict(page, batchTicket=self.batch_ticket)
         if action == "mark":
+            self.viewer_order = None
             self.conflict = None
             assert self.batch is None
             assert body["id"] in self.review_ids and isinstance(body["excluded"], bool)
@@ -319,6 +334,7 @@ class QualityHost(CameraHost):
             self.batch = token if self.measure_total else None
             return {"total": self.measure_total, "batch": token}
         if action == "next":
+            self.viewer_order = None
             assert self.batch and body["batch"] == self.batch and self.unmeasured
             assert body["index"] == self.measure_total - len(self.unmeasured)
             self.unmeasured.pop()
@@ -346,7 +362,7 @@ class QualityHost(CameraHost):
             if not self.conflict or self.conflict != body.get("proposal"):
                 return {"status": "stale"}
             self.conflict = None
-            page = self.review_page(body["query"], 0)
+            page = self.review_page(body["query"], 0, all_rows=True)
             self.prepared = [row["id"] for row in page["frames"]]
             return {"status": "ready"}
         if action == "close":
@@ -387,7 +403,7 @@ class QualityHost(CameraHost):
         if action == "reviewThumb":
             assert self.review_key and query["group"] == self.review_key
             assert query["id"] in self.review_ids
-            return self.png_by_side[128]
+            return self.png_by_side[192]
         if action == "pin":
             if self.hold_next_pin:
                 self.hold_next_pin = False
@@ -498,6 +514,10 @@ class QualityHost(CameraHost):
                         data = host.inspect(fields)
                 except (KeyError, TypeError, ValueError, AssertionError) as error:
                     host.rejected.append((self.path, str(error)))
+                    if not check():
+                        return
+                    if review and (action == "open" or fields.get("key") == host.review_key):
+                        return self._send_json(400, {"ok": False, "message": "invalid inspection"})
                     return self._send_json(404, {"ok": False, "message": "not found"})
                 finally:
                     if not release:
@@ -512,7 +532,7 @@ class QualityHost(CameraHost):
                     # subsequent HTTP request on this abandoned socket.
                     self.close_connection = True
                     try:
-                        self._send_json(200, data)
+                        self._send_json(404, {"ok": False, "message": "file not found"})
                     except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
                         pass
                     return
@@ -557,7 +577,7 @@ class QualityHost(CameraHost):
 
 def setup_images(page, host):
     # Only use about:blank to encode fixtures. The production page remains untouched.
-    for side in (128, 256, 320, 384, 768, 960):
+    for side in (128, 192, 256, 320, 384, 768, 960):
         data = page.evaluate("""((side) => {
             const c = document.createElement("canvas");
             c.width = c.height = side;
@@ -853,10 +873,10 @@ def exercise_review(page, host):
     assert host.reviews("begin")[0]["batchTicket"] == host.reviews("stop")[0]["batch"]
     tap(page, ("Filters", "筛选"))
     tap(page, ("Filter", "滤镜"))
-    tap(page, ("R (3)",))
+    tap(page, ("R",))
     tap(page, ("Apply", "应用"))
     see(page, ("Keep 3 · Exclude 0", "保留 3 张 · 排除 0 张"), exact=False)
-    assert host.reviews("page")[-1]["query"]["filters"] == {"filter": "red"}
+    assert host.reviews("page")[-1]["query"]["filters"] == {"filter": "R"}
     tap(page, ("M51-036.fits",))
     expect_call(host, "pin", source="review", id="light-036")
     summary(page, "1.19")

@@ -40,6 +40,27 @@ import org.junit.runner.RunWith
 class StarInspectionImageInstrumentedTest {
     @get:Rule val folder = TemporaryFolder(InstrumentationRegistry.getInstrumentation().targetContext.cacheDir)
 
+    @Test fun thumbnailCancellationAndFailedValidationRecycleOnlyUnpublishedImages() {
+        fun raw() = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888)
+        for (failure in listOf(CancellationException(), OutOfMemoryError(), IllegalStateException())) {
+            val image = raw()
+            assertSame(failure, runCatching {
+                MediaThumbnailLoader.transfer(image) { throw failure }
+            }.exceptionOrNull())
+            assertTrue(image.isRecycled)
+        }
+        val stale = raw()
+        assertNull(MediaThumbnailLoader.transfer(stale) { null })
+        assertTrue(stale.isRecycled)
+        val valid = raw()
+        assertSame(valid, MediaThumbnailLoader.transfer(valid) { it })
+        assertFalse(valid.isRecycled)
+        val smaller = MediaThumbnailLoader.transfer(valid) { MediaThumbnailLoader.centerCropSquareBitmap(it, 32) }!!
+        assertTrue(valid.isRecycled)
+        assertFalse(smaller.isRecycled)
+        smaller.recycle()
+    }
+
     private fun source(
         width: Int, height: Int, format: PixelFormat = PixelFormat.MONO8,
         rotation: Int = 0, flipH: Boolean = false, flipV: Boolean = false,

@@ -8,6 +8,9 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.indigo.mobileobservatory.camera.FrameData
 import com.indigo.mobileobservatory.camera.PixelFormat
 import com.indigo.mobileobservatory.recording.FITSWriter
+import com.indigo.mobileobservatory.stacking.DemosaicAlgorithm
+import com.indigo.mobileobservatory.stacking.FitsSequenceStackSource
+import com.indigo.mobileobservatory.stacking.StackTarget
 import com.indigo.mobileobservatory.stacking.StackMode
 import com.indigo.mobileobservatory.stacking.StackTaskPhase
 import com.indigo.mobileobservatory.ui.viewmodel.CameraViewModel
@@ -44,6 +47,7 @@ class ReviewToStackInstrumentedTest {
         val epoch = Instant.parse("2026-01-14T23:45:00Z")
         return (1..60).map { index ->
             val file = folder.newFile("light-$index.fits")
+            field[0] = index.toByte() // Pixel identity survives renaming and ordering changes.
             FITSWriter().write(file, FrameData(field, 384, 384, PixelFormat.MONO8, index.toLong(), 1),
                 30f, 80f, cameraName = "Main", filterName = if (index % 2 == 0) "L" else "R",
                 exposureStartedAt = epoch.plusSeconds(index * 30L), imageType = "LIGHT")
@@ -92,9 +96,12 @@ class ReviewToStackInstrumentedTest {
             val replacement = file.copyTo(folder.root.resolve("replacement.fits"))
             check(replacement.setLastModified(file.lastModified()))
             check(replacement.renameTo(file))
-            assertTrue(runCatching { service.record(measure, owner) { true } }.exceptionOrNull() is IllegalArgumentException)
+            // A well-formed request for a replaced file is stale (HTTP 404), not malformed (400).
+            val stale = runCatching { service.record(measure, owner) { true } }.exceptionOrNull()
+            assertTrue("Expected a stale inspection, got $stale", stale is NoSuchElementException)
             val next = service.record(pin, owner) { true }
             assertNotEquals(key, next.getString("key"))
+            assertTrue(runCatching { service.record(measure, owner) { true } }.exceptionOrNull() is NoSuchElementException)
         } finally {
             service.discard()
             instrumentation.runOnMainSync { store.clear() }
@@ -245,6 +252,15 @@ class ReviewToStackInstrumentedTest {
                 assertEquals(StackTaskPhase.READY, task.phase)
                 val source = requireNotNull(task.source)
                 assertEquals(59L, source.frames.toLong())
+                // Decode the actual coordinator selection, including its last frame. Do not
+                // reconstruct it from the expected paths or trust the identity string alone.
+                FitsSequenceStackSource(source.file, source.fitsFiles, source.identity,
+                    DemosaicAlgorithm.BILINEAR, null, 1, StackTarget.DEEP_SKY) {}.use { reader ->
+                    val markers = (0L until reader.frameCount).map { index ->
+                        (reader.readFrame(index).pixels.first() * 255f).roundToInt()
+                    }
+                    assertEquals((1..60).filterNot { it == 36 }, markers)
+                }
                 // Same source used by the VIEW endpoint and public Live, without opening a LAN listener.
                 val broadcast = vm.remoteObservatory.stackBroadcastSource
                 assertSame(vm.stacking.livePreview, broadcast)

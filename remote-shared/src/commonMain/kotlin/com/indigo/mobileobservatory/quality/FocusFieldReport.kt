@@ -37,6 +37,7 @@ private fun issue(reason: String?) = stringResource(when (reason) {
     "failed", "interrupted" -> Res.string.focus_field_aborted
     "validation_failed" -> Res.string.focus_field_validation
     "invalid_position" -> Res.string.focus_field_position
+    "non_monotonic" -> Res.string.focus_field_direction_changed
     "missing_metadata" -> Res.string.focus_field_metadata
     "setup_changed" -> Res.string.focus_field_setup
     "incomplete_regions" -> Res.string.focus_field_partial
