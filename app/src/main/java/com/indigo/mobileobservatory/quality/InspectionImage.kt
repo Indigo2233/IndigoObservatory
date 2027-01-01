@@ -99,16 +99,10 @@ internal class InspectionImage(
         val atlas = Bitmap.createBitmap(side * 3, side * 3, Bitmap.Config.ARGB_8888)
         try {
             val canvas = Canvas(atlas)
-            for (index in 0 until tiles.length()) {
-                check(!cancelled())
-                val tile = tiles.getJSONObject(index)
-                val bitmap = CameraImagePreview.renderRegion(preview, tile.region(), cancelled)
-                try {
-                    val slot = tile.getInt("index")
-                    canvas.drawBitmap(bitmap, (slot % 3 * side).toFloat(), (slot / 3 * side).toFloat(), null)
-                } finally {
-                    bitmap.recycle()
-                }
+            val regions = List(tiles.length()) { tiles.getJSONObject(it).region() }
+            CameraImagePreview.renderAtlas(preview, regions, cancelled) { index, bitmap ->
+                val slot = tiles.getJSONObject(index).getInt("index")
+                canvas.drawBitmap(bitmap, (slot % 3 * side).toFloat(), (slot / 3 * side).toFloat(), null)
             }
             return atlas
         } catch (error: Throwable) {

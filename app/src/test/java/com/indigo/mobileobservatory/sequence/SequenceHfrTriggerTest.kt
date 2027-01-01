@@ -12,6 +12,37 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SequenceHfrTriggerTest {
+    @Test fun returnFromFocusRequiresTheOriginalDestinationAndOwnedIntermediateSlot() {
+        val decision = SequenceHfrDecision(listOf(1), SessionFrame("first.fits", "Ha", 1.0, 2.0), "2:Ha")
+        assertTrue(!decision.restoresFilter("Ha", 2, "2:Ha"))
+        decision.switchedFilter("0:L", "wheel-1")
+        assertEquals(2, decision.originalSlot)
+        assertTrue(decision.matchesTrain("wheel-1"))
+        assertTrue(!decision.matchesTrain("wheel-2"))
+        assertTrue(!decision.matchesTrain(null))
+        decision.committedFocus(1)
+        assertTrue(decision.restoresFilter("ha", null, "0:L"))
+        assertTrue(decision.restoresFilter("", 2, "0:L"))
+        assertTrue(!decision.restoresFilter("OIII", 2, "0:L"))
+        assertTrue(!decision.restoresFilter("Ha", null, "3:OIII"))
+    }
+
+    @Test fun coldMediaGuardReadsOnlyTheLatestManifestHeader() {
+        val root = java.nio.file.Files.createTempDirectory("cold-sequence").toFile()
+        try {
+            val dir = root.resolve("target-123456789-abcd").apply { mkdir() }
+            val file = dir.resolve("session.json")
+            for (phase in listOf("Running", "Paused", "Interrupted", "Completed")) {
+                file.writeText("""{"runId":"test","phase":"$phase","frames":[${" ".repeat(9000)}]}""")
+                assertEquals(dir.takeUnless { phase == "Completed" }, recoverableSequenceDirectory(root))
+            }
+            file.writeText("{")
+            assertEquals(dir, recoverableSequenceDirectory(root))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
     @Test
     fun noTriggerOrDisabledTriggerNeverReadsQualityOrRunsFocus() = runTest {
         val disabled = hfr().apply { fields["Status"] = NinaValue.Num(SEQUENCE_STATUS_DISABLED.toDouble(), true) }

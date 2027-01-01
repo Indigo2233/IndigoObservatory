@@ -14,6 +14,41 @@ class MediaUsageRegistryTest {
     @get:Rule val temp = TemporaryFolder()
 
     // Check only the keys owned by this test. Do not expose mutable process leases for diagnostics.
+    @Test fun directoryAndMembersExcludeEachOtherButNotSimilarNames() {
+        val root = temp.newFolder("seq")
+        val frame = root.resolve("frame.fits").apply { writeText("pixels") }
+        val sibling = temp.newFolder("seq-other")
+        MediaUsageRegistry.acquire(frame).use {
+            assertTrue(MediaUsageRegistry.isInUse(root))
+            assertFalse(MediaUsageRegistry.withExclusiveMedia(listOf(root)) { true })
+            assertTrue(MediaUsageRegistry.withExclusiveMedia(listOf(sibling)) { true })
+        }
+        assertTrue(MediaUsageRegistry.withExclusiveMedia(listOf(root)) {
+            assertThrows(IllegalStateException::class.java) { MediaUsageRegistry.acquire(frame) }
+            true
+        })
+        assertEquals(0, retainedPaths())
+    }
+
+    @Test fun editingAnOpenRecordingProtectsItsDirectoryButAllowsIndividualFrameEdits() {
+        val root = temp.newFolder("recording")
+        val frame = root.resolve("frame.fits").apply { writeText("image") }
+        MediaUsageRegistry.acquireInterruptibly(root, pathOnly = true) {}.use {
+            MediaUsageRegistry.acquireForEditing(root).use {
+                assertFalse(MediaUsageRegistry.withExclusiveMedia(listOf(root)) { true })
+                assertFalse(MediaUsageRegistry.withExclusiveMedia(listOf(root.parentFile)) { true })
+                MediaUsageRegistry.acquire(root).use {
+                    assertFalse(MediaUsageRegistry.withExclusiveMedia(listOf(frame)) { true })
+                }
+                MediaUsageRegistry.acquire(frame).use {
+                    assertFalse(MediaUsageRegistry.withExclusiveMedia(listOf(frame)) { true })
+                }
+                assertTrue(MediaUsageRegistry.withExclusiveMedia(listOf(frame)) { true })
+            }
+        }
+        assertEquals(0, retainedPaths())
+    }
+
     private fun retainedPaths(): Int {
         val index = MediaUsageRegistry::class.java.getDeclaredField("entries")
             .apply { isAccessible = true }.get(MediaUsageRegistry) as Map<*, *>

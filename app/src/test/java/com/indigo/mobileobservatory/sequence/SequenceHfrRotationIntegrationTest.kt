@@ -115,11 +115,13 @@ class SequenceHfrRotationIntegrationTest {
         // Degrade just one filter at a time. One successful sweep resets all siblings.
         for (filter in listOf("L", "R", "G", "B")) exerciseMixedRotation(filter)
         exerciseMixedRotation("L", switchToFocusFilter = true)
+        exerciseMixedRotation("L", switchToFocusFilter = true, verificationLight = true)
         exerciseMixedRotation("L", breakContinuity = true)
     }
 
     private suspend fun exerciseMixedRotation(
-        degraded: String, switchToFocusFilter: Boolean = false, breakContinuity: Boolean = false
+        degraded: String, switchToFocusFilter: Boolean = false, breakContinuity: Boolean = false,
+        verificationLight: Boolean = false
     ) = withTimeout(30_000) {
         val filters = listOf("L", "R", "G", "B")
         val rows = filters.map {
@@ -134,7 +136,17 @@ class SequenceHfrRotationIntegrationTest {
                 fields["ComboBoxText"] = NinaValue.Text(name)
             }
             trigger.fields["TriggerRunner"] = NinaValue.Obj(triggerRunner(
-                listOf(switch("Ha"), SequenceCatalog.create("RunAutofocus"), switch(degraded))
+                buildList {
+                    add(switch("Ha"))
+                    add(SequenceCatalog.create("RunAutofocus"))
+                    if (verificationLight) add(SequenceCatalog.create("TakeExposure").apply {
+                        fields["ImageType"] = NinaValue.Text("LIGHT")
+                    })
+                    add(switch(degraded))
+                    if (!verificationLight) add(SequenceCatalog.create("MoveFocuserRelative").apply {
+                        putExpression(fields, "RelativePosition", 7.0)
+                    })
+                }
             ))
         }
         attachChildren(root.find("DeepSkyObjectContainer").single(), "Triggers", listOf(trigger))
@@ -142,6 +154,7 @@ class SequenceHfrRotationIntegrationTest {
         var bin = 1
         val taken = mutableListOf<String>()
         val sweeps = mutableListOf<Pair<Int, String>>()
+        val offsets = mutableListOf<Pair<String, Int>>()
         lateinit var runtime: SequenceRuntime
         val world = object : SequenceWorld {
             override fun filterName() = filter
@@ -149,6 +162,9 @@ class SequenceHfrRotationIntegrationTest {
         }
         val hardware = object : SequenceHardware by VirtualSequenceHardware() {
             override fun opticalSignature() = "camera/roi/$bin"
+            override fun opticalTrainSignature() = "same-camera"
+            override fun focuserPosition() = 3200
+            override suspend fun moveFocuser(position: Int) { offsets += filter to position }
 
             override suspend fun switchFilter(name: String, fallbackPosition: Int?) {
                 // Simulate the wheel settling after the preceding measurement.
@@ -188,10 +204,13 @@ class SequenceHfrRotationIntegrationTest {
         runtime.start()
         val done = runtime.state.first { it.phase != SequencePhase.Running }
         assertEquals(done.message, SequencePhase.Completed, done.phase)
-        assertEquals(filters + filters + filters, taken)
+        val expectedFrames = (filters + filters + filters).toMutableList()
+        if (verificationLight) expectedFrames.add(8 + filters.indexOf(degraded), "Ha")
+        assertEquals(expectedFrames, taken)
         assertTrue(runtime.frames.value.all { it.measurement == "valid" && !it.decisionMissed })
         val expected = (8 + filters.indexOf(degraded)) to if (switchToFocusFilter) "Ha" else degraded
         assertEquals(if (breakContinuity) emptyList() else listOf(expected), sweeps)
+        assertEquals(if (switchToFocusFilter && !verificationLight) listOf(degraded to 3207) else emptyList(), offsets)
     }
 
     private fun nineStars(sigma: Double): FrameData {

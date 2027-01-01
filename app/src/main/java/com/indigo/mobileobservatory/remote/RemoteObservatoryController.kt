@@ -883,6 +883,11 @@ class RemoteObservatoryController internal constructor(
         val autofocusProgress = viewModel.autofocusProgress.value
         val autofocus = JSONObject()
             .put("phase", autofocusProgress.phase.name)
+            .apply {
+                if (context.role == RemoteSessionRole.CONTROL && context.control.isController) {
+                    put("fieldRevision", viewModel.focusFieldHistory.revision)
+                }
+            }
             .put("samples", JSONArray(autofocusProgress.samples.map { sample ->
                 JSONObject()
                     .put("position", sample.position)

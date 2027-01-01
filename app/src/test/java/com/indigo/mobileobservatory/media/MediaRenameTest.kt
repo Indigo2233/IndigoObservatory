@@ -13,6 +13,43 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MediaRenameTest {
+    @Test fun sameStemAndDirectoryDeletionPreserveUnrelatedNotes() = directory { root ->
+        val fits = root.resolve("pair.fits").apply { writeText("original") }
+        val png = root.resolve("pair.png").apply { writeText("display") }
+        val notes = MediaLineage.sidecar(png).apply { writeText("""{"processedPng":"pair.png"}""") }
+        MediaRename.rename(fits, "linear")
+        assertTrue(notes.isFile)
+        fits.writeText("replacement")
+        assertTrue(MediaTrash.move(fits, root.resolve(".trash")))
+        assertTrue(notes.isFile)
+        assertTrue(MediaTrash.delete(root.resolve("pair").apply { mkdir() }))
+        assertEquals("""{"processedPng":"pair.png"}""", notes.readText())
+    }
+
+    @Test fun renameCannotAdoptAnotherFilesSidecar() = directory { root ->
+        val source = root.resolve("ordinary.jpg").apply { writeText("pixels") }
+        for (stem in listOf("a.jpg.capture", "rendered", "solar-scan")) {
+            val notes = root.resolve("$stem.json").apply { writeText("preserve") }
+            val error = runCatching { MediaRename.rename(source, stem) }.exceptionOrNull()
+            assertEquals("name_exists", error?.message)
+            assertTrue(source.isFile)
+            if (stem != "rendered") {
+                assertTrue(MediaTrash.delete(root.resolve("$stem.jpg").apply { writeText("pixels") }))
+                assertEquals("preserve", notes.readText())
+            }
+        }
+    }
+
+    @Test fun renameRejectsUnownedOrReservedRecipeDestinations() = directory { root ->
+        val source = root.resolve("rendered.png").apply { writeText("pixels") }
+        val recipe = MediaLineage.sidecar(source).apply { writeText("""{"schema":"indigo-edit-1"}""") }
+        root.resolve("photo.jpg").writeText("pixels")
+        for (stem in listOf("photo", "a.jpg.capture", "solar-scan")) {
+            assertEquals("name_exists", runCatching { MediaRename.rename(source, stem) }.exceptionOrNull()?.message)
+            assertTrue(source.isFile && recipe.isFile)
+        }
+    }
+
     private fun directory(block: (File) -> Unit) {
         val root = Files.createTempDirectory("media-rename").toFile()
         try { block(root) } finally { root.deleteRecursively() }
@@ -54,6 +91,26 @@ class MediaRenameTest {
             }
         }
         assertFalse(File(root, "taken.png").readText() == "pixels")
+    }
+
+    @Test fun refreshesTransitiveFitsAndPngFingerprintsInReverseLibraryOrder() = directory { root ->
+        val source = File(root, "source.png").apply { writeText("pixels") }
+        fun derive(name: String, parent: File) = File(root, "$name.fits").also { result ->
+            StackFitsWriter.write(result, LinearImage(2, 2, 1, FloatArray(4)), mapOf(
+                "source" to parent.name, "sourceFingerprint" to MediaImageEditing.fingerprint(parent)))
+        }
+        val first = derive("first", source)
+        val second = derive("second", first)
+        val png = File(root, "preview.png").apply { writeText("preview") }
+        val notes = MediaLineage.sidecar(png)
+        notes.writeText(JSONObject().put("sourceFingerprint", MediaImageEditing.fingerprint(second))
+            .put("old", "${second.absolutePath}:r2-stale").toString())
+        val indexed = listOf(png, second, first, source).map { MediaLibrary.describe(it)!! }
+        val moved = MediaRename.rename(source, "renamed", indexed)
+        assertEquals(MediaImageEditing.fingerprint(moved), StackFitsReader.readMetadata(first)["sourceFingerprint"])
+        assertEquals(MediaImageEditing.fingerprint(first), StackFitsReader.readMetadata(second)["sourceFingerprint"])
+        assertEquals(MediaImageEditing.fingerprint(second), JSONObject(notes.readText()).getString("sourceFingerprint"))
+        assertEquals("${second.absolutePath}:r2-stale", JSONObject(notes.readText()).getString("old"))
     }
 
     @Test fun renameKeepsPipeSeparatedSourceIdentityAndAlbumGrouping() = directory { root ->

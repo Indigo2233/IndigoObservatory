@@ -1033,3 +1033,35 @@ fn benchmark_quality_modes() {
         }
     }
 }
+
+#[test]
+fn adc_flat_tops_cannot_enter_hfr_or_focus_samples() {
+    for rail in [4095, 16383, 65520, 65532] {
+        let mut data = nine(2.0, 2.0, 0);
+        for pixel in &mut data {
+            *pixel = pixel.saturating_mul(12).min(rail);
+        }
+        let result = Fixture::measure(&data, 320);
+        assert_eq!(result["validStars"], 0, "{rail} {result}");
+        assert!(result["rejected"]["saturated"].as_u64().unwrap() > 0);
+        assert!(result["hfr"].is_null());
+    }
+}
+
+#[test]
+fn narrow_band_undersampling_does_not_invent_a_direction() {
+    let mut raw = vec![250; 320 * 320];
+    star(&mut raw, 320, (161.0, 160.0), 1.0, 24000.0);
+    for (i, pixel) in raw.iter_mut().enumerate() {
+        if i % 2 != 0 || i / 320 % 2 != 0 {
+            *pixel = 250;
+        }
+    }
+    let fixture = Fixture::new(&le(&raw));
+    let mut input = fixture.input(320, 320);
+    input["cfa"] = json!("RGGB");
+    let result = dispatch(&input);
+    assert_eq!(result["validStars"], 1, "{result}");
+    assert!(result["stars"][0]["eccentricity"].is_null());
+    assert!(result["stars"][0]["angleDeg"].is_null());
+}

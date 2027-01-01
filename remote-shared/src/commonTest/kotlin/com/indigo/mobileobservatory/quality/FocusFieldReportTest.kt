@@ -48,6 +48,8 @@ class FocusFieldReportTest {
         assertEquals(FocusReading(18.4, 2.7), report.leftRight)
         assertEquals(FocusReading(-11.2, 2.7), report.topBottom)
         assertEquals(FocusReading(9.0, 4.2), report.cornerCenter)
+        val saddle = parseFocusFieldReport("new", document().replace("\"diagonal\":0", "\"diagonal\":24"))
+        assertEquals(FocusReading(24.0, 1.0), saddle.diagonal)
         assertEquals("different", report.repeatStatus)
         assertEquals(3, report.repeatCount)
         val center = report.regions.getValue(4)

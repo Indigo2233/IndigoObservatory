@@ -21,6 +21,12 @@ object MediaTrash {
         fitsHeaderSidecar(file)
     )
 
+    private fun companions(from: File, to: File): List<Pair<File, File>> {
+        if (!from.isFile) return emptyList()
+        val pairs = sidecars(from).zip(sidecars(to))
+        return if (MediaLineage.ownsSidecar(from)) pairs else pairs.drop(1)
+    }
+
     private fun marker(file: File): File {
         val key = MessageDigest.getInstance("SHA-256").digest(file.name.toByteArray()).joinToString("") { "%02x".format(it.toInt() and 255) }
         return File(file.parentFile, ".entry-$key.json")
@@ -75,11 +81,13 @@ object MediaTrash {
             "${source.nameWithoutExtension.take(40)}-${UUID.randomUUID().toString().take(12)}.${source.extension}"
         else source.name
         val target = File(trash, name)
-        val companions = sidecars(source).zip(sidecars(target))
+        val companions = companions(source, target)
         if (!source.exists() || target.exists() || companions.any { it.second.exists() }) return false
         val saved = recipes?.load(source)?.sourceFingerprint
         check(trash.isDirectory || trash.mkdirs())
         val metadata = marker(target)
+        var movedSource = false
+        val moved = mutableListOf<Pair<File, File>>()
         if (metadata.exists()) {
             // A timestamped marker without its target is left by a stop before the rename.
             metadata.delete()
@@ -91,17 +99,19 @@ object MediaTrash {
                 .apply {
                     if (disambiguate) put("storedName", name).put("sequenceFrame", uniqueName)
                 }.toString())
-            check(commit { source.renameTo(target) })
-            if (source.isFile || target.isFile) {
-                companions.forEach { (from, to) -> if (from.isFile) check(from.renameTo(to)) }
+            check(commit { source.renameTo(target).also { movedSource = it } } && movedSource)
+            for ((from, to) in companions) {
+                if (!from.isFile) continue
+                check(!to.exists() && from.renameTo(to))
+                moved += from to to
             }
             if (saved != null) recipes.rename(source, target, saved)
             true
         } catch (failure: Exception) {
-            if (target.exists()) target.renameTo(source)
-            companions.forEach { (from, to) -> if (to.exists()) to.renameTo(from) }
-            metadata.delete()
-            if (saved != null) runCatching { recipes.refresh(source, saved) }
+            moved.asReversed().forEach { (from, to) -> if (!from.exists()) to.renameTo(from) }
+            val restored = movedSource && !source.exists() && target.renameTo(source)
+            if (!movedSource || restored) metadata.delete()
+            if (restored && saved != null) runCatching { recipes.refresh(source, saved) }
             if (failure is CancellationException) throw failure
             false
         }
@@ -118,7 +128,7 @@ object MediaTrash {
         val canonical = target.canonicalFile
         require(roots.any { root -> canonical.toPath().startsWith(root.canonicalFile.toPath()) && canonical != root.canonicalFile })
         require(target.name == source.name || entry?.optString("storedName") == source.name)
-        val companions = sidecars(source).zip(sidecars(target))
+        val companions = companions(source, target)
         // A frame removed from a FITS recording also changes the directory's member list.
         val recording = target.parentFile.takeIf {
             entry != null && entry.optString("storedName") == source.name && entry.optBoolean("sequenceFrame", true)
@@ -164,8 +174,13 @@ object MediaTrash {
         } == ExclusiveAccessResult.SUCCESS
 
     private fun deleteExclusive(source: File, commit: (() -> Boolean) -> Boolean): Boolean {
+        val owned = when {
+            !source.isFile -> emptyList()
+            MediaLineage.ownsSidecar(source) -> sidecars(source)
+            else -> sidecars(source).drop(1)
+        }
         if (!commit { source.deleteRecursively() }) return false
-        sidecars(source).forEach { it.delete() }
+        owned.forEach { it.delete() }
         marker(source).delete()
         return true
     }

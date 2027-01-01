@@ -17,6 +17,7 @@ import com.indigo.mobileobservatory.remote.shared.normalizeRemoteIrisQuestion
 import com.indigo.mobileobservatory.remote.shared.validRemoteIrisRequestId
 import fi.iki.elonen.NanoHTTPD
 import java.io.ByteArrayInputStream
+import com.indigo.mobileobservatory.media.MediaUsageRegistry
 import java.io.FileInputStream
 import java.io.IOException
 import java.io.InputStream
@@ -908,7 +909,7 @@ internal class RemoteHttpServer(
 
     private fun listFiles(session: IHTTPSession, context: RemoteRequestContext): Response {
         if (context.role != RemoteSessionRole.CONTROL) return forbidden("control session required")
-        if (!context.checkControl()) return conflict(controlRequiredMessage(context))
+        if (!context.checkControl()) return inspectionConflict(context)
         val port = host as? RemoteFilePort ?: return notFound()
         val scope = session.parameters["scope"]?.firstOrNull()
         val offset = session.parameters["offset"]?.firstOrNull()?.toIntOrNull() ?: 0
@@ -959,6 +960,8 @@ internal class RemoteHttpServer(
     private val previewSlot = java.util.concurrent.Semaphore(1)
     private val inspectionSlot = java.util.concurrent.Semaphore(1)
     private val reviewSlot = java.util.concurrent.Semaphore(1)
+    private val reviewOpenSlot = java.util.concurrent.Semaphore(1)
+    private val reviewThumbnailSlot = java.util.concurrent.Semaphore(1)
 
     // Allow a just-cancelled reader a short time to unwind. Cleanup and
     // device commands never queue here. Keep all other reads single-flight.
@@ -986,8 +989,11 @@ internal class RemoteHttpServer(
     private fun inspectionFailure(context: RemoteRequestContext, failure: Exception): Response {
         if (!context.checkControl()) return inspectionConflict(context)
         return when {
-            failure is java.util.concurrent.CancellationException ||
-                failure is NoSuchElementException || failure is java.io.FileNotFoundException -> notFound()
+            failure.message == "source_changed" -> secure(noStore(newFixedLengthResponse(
+                Response.Status.CONFLICT, "application/json",
+                JSONObject().put("ok", false).put("code", "source_changed").put("message", "source changed").toString())))
+            failure is java.util.concurrent.CancellationException || failure.message == "cancelled" ||
+                failure.message == "session_gone" || failure is NoSuchElementException || failure is java.io.FileNotFoundException -> notFound()
             failure.message == "memory_budget" || failure is IOException ->
                 secure(noStore(newFixedLengthResponse(Response.Status.SERVICE_UNAVAILABLE,
                     "application/json", RemoteCommandCodec.failure("inspection unavailable"))))
@@ -1009,7 +1015,8 @@ internal class RemoteHttpServer(
         val handler = review ?: return notFound()
         val action = data.optString("action")
         val cancel = action in setOf("stop", "close", "cancelReplacement")
-        if (!cancel && !reviewSlot.takeReadSlot(action == "page" || action == "open"))
+        val slot = if (action == "open") reviewOpenSlot else reviewSlot
+        if (!cancel && !slot.takeReadSlot(action == "page" || action == "open"))
             return inspectionConflict(context, "review busy".takeIf { context.checkControl() })
         try {
             if (!context.checkControl()) return inspectionConflict(context)
@@ -1018,7 +1025,7 @@ internal class RemoteHttpServer(
             if (result == null) return notFound()
             return secure(noStore(newFixedLengthResponse(Response.Status.OK, "application/json", result.toString())))
         } finally {
-            if (!cancel) reviewSlot.release()
+            if (!cancel) slot.release()
         }
     }
 
@@ -1033,7 +1040,8 @@ internal class RemoteHttpServer(
         val read = inspect ?: return notFound()
         // Waiting for a live source must not occupy the generic preview or control channel.
         val release = query["action"] in setOf("release", "cancelMeasurement", "cancelOpen")
-        if (!release && !inspectionSlot.takeReadSlot(query["action"] == "pin"))
+        val slot = if (query["action"] == "reviewThumb") reviewThumbnailSlot else inspectionSlot
+        if (!release && !slot.takeReadSlot(query["action"] in setOf("pin", "reviewThumb")))
             return inspectionConflict(context, "inspection busy".takeIf { context.checkControl() })
         try {
             if (!context.checkControl()) return inspectionConflict(context)
@@ -1041,16 +1049,16 @@ internal class RemoteHttpServer(
             if (!context.checkControl() || !request.checkControl()) return inspectionConflict(context)
             if (payload == null) return notFound()
             return secure(noStore(newFixedLengthResponse(Response.Status.OK, payload.type,
-                ByteArrayInputStream(payload.bytes), payload.bytes.size.toLong())))
+                ByteArrayInputStream(payload.bytes, 0, payload.length), payload.length.toLong())))
         } finally {
-            if (!release) inspectionSlot.release()
+            if (!release) slot.release()
         }
     }
 
     private fun previewFile(session: IHTTPSession, request: RemoteRequestContext): Response {
         val context = inspectionGrant(request)
         if (context.role != RemoteSessionRole.CONTROL) return forbidden("control session required")
-        if (!context.checkControl()) return conflict(controlRequiredMessage(context))
+        if (!context.checkControl()) return inspectionConflict(context)
         val id = session.uri.removePrefix("/api/v1/files/").removeSuffix("/preview")
         if (id.isEmpty() || '/' in id) return notFound()
         val index = session.parameters["frame"]?.singleOrNull()?.toIntOrNull()?.takeIf { it >= 0 }
@@ -1063,7 +1071,7 @@ internal class RemoteHttpServer(
             rawSize.toIntOrNull()?.takeIf { it in 64..1024 }
                 ?: return badRequest("invalid preview size")
         }
-        if (!previewSlot.tryAcquire()) return conflict("preview busy")
+        if (!previewSlot.tryAcquire()) return inspectionConflict(context, "preview busy")
         try {
             val source = (host as? RemoteFilePort)?.openRemoteFile(context, id)
             fun current() = context.checkControl() && request.checkControl()
@@ -1121,15 +1129,34 @@ internal class RemoteHttpServer(
         val file = download.file
         if (!file.isFile) return notFound()
         val encodedName = URLEncoder.encode(download.downloadName, "UTF-8").replace("+", "%20")
-        return secure(noStore(newFixedLengthResponse(
-            Response.Status.OK,
-            download.mimeType,
-            FileInputStream(file),
-            file.length()
-        ).apply {
-            addHeader("Content-Disposition", "attachment; filename*=UTF-8''$encodedName")
-            addHeader("Accept-Ranges", "none")
-        }))
+        val lease = try {
+            MediaUsageRegistry.acquire(file, waitForExclusive = false)
+        } catch (_: IllegalStateException) {
+            return conflict("source busy")
+        } catch (_: IllegalArgumentException) {
+            return notFound()
+        }
+        var handedOff = false
+        var opened: FileInputStream? = null
+        try {
+            if (!effective.checkControl()) return conflict(controlRequiredMessage(context))
+            val input = FileInputStream(file).also { opened = it }
+            val stream = object : java.io.FilterInputStream(input) {
+                override fun close() {
+                    try { super.close() } finally { lease.close() }
+                }
+            }
+            return secure(noStore(newFixedLengthResponse(
+                Response.Status.OK, download.mimeType, stream, input.channel.size()
+            ).apply {
+                addHeader("Content-Disposition", "attachment; filename*=UTF-8''$encodedName")
+                addHeader("Accept-Ranges", "none")
+            })).also { handedOff = true }
+        } catch (_: java.io.FileNotFoundException) {
+            return notFound()
+        } finally {
+            if (!handedOff) try { opened?.close() } finally { lease.close() }
+        }
     }
 
     private fun importFile(session: IHTTPSession, context: RemoteRequestContext, input: PostBody): Response {

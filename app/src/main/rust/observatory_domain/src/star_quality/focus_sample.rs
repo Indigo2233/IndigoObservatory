@@ -73,6 +73,11 @@ fn sample(
         // another band of pixels if the controller has already cancelled.
         budget.check()
     })?;
+    if request["sequenceSummary"] == true {
+        let summary = report.as_json(false, &request);
+        budget.check()?;
+        return Ok(summary);
+    }
     let points: Vec<_> = report.stars.iter().map(|star| star.point()).collect();
     let mut coverage = 0;
     let mut regions = Vec::with_capacity(5);
@@ -190,7 +195,7 @@ mod tests {
                 let request =
                     json!({"width":width,"height":height,"pixelFormat":name,"encoding":encoding});
                 let mut offset = 0;
-                let report = sample(request, bytes.len(), |band| {
+                let report = sample(request.clone(), bytes.len(), |band| {
                     assert!(band.len() < bytes.len());
                     band.copy_from_slice(&bytes[offset..offset + band.len()]);
                     offset += band.len();
@@ -201,7 +206,21 @@ mod tests {
                 assert_eq!(report["coverage"], 5, "{report}");
                 assert_eq!(report["regions"][2]["index"], 4);
                 assert_eq!(report["regions"][2]["validStars"], 3);
-                measurements.push(report);
+                let mut sequence = request;
+                sequence["sequenceSummary"] = json!(true);
+                offset = 0;
+                let summary = sample(sequence, bytes.len(), |band| {
+                    band.copy_from_slice(&bytes[offset..offset + band.len()]);
+                    offset += band.len();
+                    Ok(())
+                })
+                .unwrap();
+                assert_eq!(offset, bytes.len());
+                assert_eq!(summary["status"], "valid", "{summary}");
+                assert_eq!(summary["version"], VERSION);
+                assert!(summary["hfr"].as_f64().unwrap() > 0.0);
+                assert!(summary.get("stars").is_none());
+                measurements.push((report, summary));
             }
             assert_eq!(measurements[0], measurements[1]);
         }

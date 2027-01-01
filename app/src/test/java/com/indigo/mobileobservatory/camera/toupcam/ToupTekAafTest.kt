@@ -32,6 +32,91 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class ToupTekAafTest {
     @Test
+    fun expiredSweepRetainsFailedHaltAndLocalStopFlushesOtherQueuedMoves() = runTest {
+        val sdk = FocuserSdk()
+        val controller = EAFController(sdk.aaf, backgroundScope) { testScheduler.currentTime }
+        val adapter = ToupTekFocuserAdapter(controller)
+        assertTrue(controller.initialize("GS-AAF", "test"))
+        runCurrent()
+        val authority = RemoteControlAuthority(clock = { testScheduler.currentTime })
+        val epoch = authority.claim("client", RemoteSessionRole.CONTROL, "tab").state.epoch
+        val sweep = AutofocusMotion(adapter, Job(), authority.focuserMotionGuard("client", epoch)) { false }
+        sweep.moveTo(100) { true }
+        runCurrent()
+        authority.revoke()
+        sdk.haltStatus = -1
+        adapter.releaseRemoteMotion(epoch)
+        runCurrent()
+        assertEquals(1, sdk.halts)
+        sdk.haltStatus = 0
+        adapter.releaseRemoteMotion(epoch)
+        runCurrent()
+        assertEquals(2, sdk.halts)
+        adapter.moveTo(200)
+        sweep.cancel()
+        runCurrent()
+        assertEquals(3, sdk.halts)
+        assertEquals(listOf(100), sdk.targets)
+        sweep.cancel()
+        runCurrent()
+        assertEquals(4, sdk.halts)
+    }
+
+    @Test
+    fun passiveHaltCancelsUnsentMovesEvenWhileTheGrantIsValid() = runTest {
+        val sdk = FocuserSdk()
+        val controller = EAFController(sdk.aaf, backgroundScope) { testScheduler.currentTime }
+        val adapter = ToupTekFocuserAdapter(controller)
+        assertTrue(controller.initialize("GS-AAF", "test"))
+        runCurrent()
+        val authority = RemoteControlAuthority(clock = { testScheduler.currentTime })
+        val epoch = authority.claim("client", RemoteSessionRole.CONTROL, "tab").state.epoch
+        val sweep = AutofocusMotion(adapter, Job(), authority.focuserMotionGuard("client", epoch)) { false }
+        sweep.moveTo(100) { true }
+        sweep.halt()
+        runCurrent()
+        assertTrue(sdk.targets.isEmpty())
+        sweep.moveTo(50) { true }
+        runCurrent()
+        assertEquals(listOf(50), sdk.targets)
+    }
+
+    @Test
+    fun lossOfBothReadbacksDuringMoveAttemptsHaltBeforeDisconnect() = runTest {
+        val sdk = FocuserSdk().apply { moving = false }
+        val controller = EAFController(sdk.aaf, backgroundScope) { testScheduler.currentTime }
+        assertTrue(controller.initialize("GS-AAF", "test"))
+        runCurrent()
+        controller.moveTo(200)
+        runCurrent()
+        sdk.positionStatus = -1
+        sdk.motionStatus = -1
+        advanceTimeBy(6_000)
+        runCurrent()
+        assertEquals(1, sdk.halts)
+        assertFalse(controller.isConnected.value)
+    }
+
+    @Test
+    fun silentTransportAfterHaltRetiresInsteadOfPublishingIdle() = runTest {
+        val sdk = FocuserSdk().apply { moving = false }
+        val controller = EAFController(sdk.aaf, backgroundScope) { testScheduler.currentTime }
+        assertTrue(controller.initialize("GS-AAF", "test"))
+        runCurrent()
+        controller.moveTo(200)
+        runCurrent()
+        controller.halt()
+        runCurrent()
+        sdk.positionStatus = -1
+        advanceTimeBy(1300)
+        assertTrue(controller.isMoving.value)
+        advanceTimeBy(6000)
+        runCurrent()
+        assertFalse(controller.isConnected.value)
+        assertFalse(controller.isMoving.value)
+    }
+
+    @Test
     fun failedMotionReadAtZeroAllowsRelativeMovesAndPositionReadback() = runTest {
         val sdk = FocuserSdk()
         val controller = EAFController(sdk.aaf, backgroundScope) { testScheduler.currentTime }

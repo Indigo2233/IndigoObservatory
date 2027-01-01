@@ -146,7 +146,7 @@ impl Exposure {
                 }
             }
             let stars = hfrs.len();
-            let fraction = stars as f64 / base.len().max(field.len()) as f64;
+            let fraction = stars as f64 / base.len().min(field.len()) as f64;
             if stars < 3 || fraction < 0.5 {
                 return Err("star_mismatch");
             }

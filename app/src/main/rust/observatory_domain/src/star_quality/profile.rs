@@ -86,6 +86,7 @@ struct Patch<'a> {
     side: usize,
     raw: &'a [u16],
     light: &'a [f64],
+    signal: &'a [f64],
     noise: f64,
 }
 
@@ -111,6 +112,7 @@ impl<'a> Patch<'a> {
             top,
             side,
             raw,
+            signal: &sky.signal,
             light,
             noise,
         }
@@ -330,7 +332,10 @@ pub(super) fn measure(
             && members.len() <= 9
             && members
                 .iter()
-                .all(|&i| patch.distance(i, x as f64, y as f64) < 1.5))
+                .all(|&i| patch.distance(i, x as f64, y as f64) < 1.5)
+            // A single hot CFA site can illuminate nine interpolated samples.
+            // Independent raw neighbours distinguish a sharp stellar core.
+            && core().filter(|&i| patch.signal[i] > 5.0 * patch.noise).take(2).count() < 2)
     {
         return (star.reject("hot_pixel"), None);
     }
@@ -382,7 +387,17 @@ pub(super) fn measure(
         wy += (i / n) as f64 * weight;
     }
     star.peak = frame.physical(max_code);
-    if max_code >= frame.white {
+    // RAW16 often transports left- or right-aligned ADC codes with no
+    // useful VALIDBIT. Require a tied raw plateau at a plausible rail.
+    // A smooth half-pixel Gaussian can have four identical maxima.
+    let clipped = matches!(max_code, 1023 | 4095 | 16383 | 65472 | 65520 | 65532)
+        && aperture
+            .iter()
+            .filter(|&&i| patch.raw[i] == max_code)
+            .take(5)
+            .count()
+            == 5;
+    if max_code >= frame.white || clipped {
         star.saturated = true;
         return (star.reject("saturated"), None);
     }
@@ -413,6 +428,12 @@ pub(super) fn measure(
     star.hfr = Some(hfr);
     star.flux = Some(flux * frame.scale);
     star.fwhm = radial_width(&patch, cx, cy, radius, seed);
+    // Interpolating a narrow-band source below one CFA period can
+    // manufacture a preferred axis. Keep the observed HFR but do not
+    // publish a direction or fit a PSF on that interpolation lattice.
+    if frame.is_bayer() && hfr < 2.0 {
+        return (star, None);
+    }
     star.measure_shape(&patch, aperture, cx, cy, flux);
     let fit = model.map(|model| {
         psf::fit(
@@ -581,6 +602,7 @@ mod tests {
                 top: 0,
                 side,
                 raw: &raw,
+                signal: light,
                 light,
                 noise,
             };

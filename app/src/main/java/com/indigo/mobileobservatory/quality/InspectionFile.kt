@@ -54,7 +54,7 @@ internal class InspectionFile(
     }
     // Serialized by the frame service. A covered Android activity keeps the immutable
     // identifier, not a lease blocking media cleanup or another editor.
-    private fun acquire() = MediaUsageRegistry.acquire(listOfNotNull(file.parentFile, file), waitForExclusive = false)
+    private fun acquire() = MediaUsageRegistry.acquire(file, waitForExclusive = false)
     private var lease: AutoCloseable? = acquire()
     fun matches() = sourceCurrent() && file.starRevision() == revision
     fun reacquire() {

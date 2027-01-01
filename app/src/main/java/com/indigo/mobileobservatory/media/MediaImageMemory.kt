@@ -10,6 +10,11 @@ object MediaImageMemory {
     @Volatile private var manager: ActivityManager? = null
     fun configure(context: Context) { manager = context.applicationContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager }
 
+    internal fun hasHeapRoom(bytes: Long): Boolean {
+        val runtime = Runtime.getRuntime()
+        return admitted(bytes, 0, runtime.maxMemory() - (runtime.totalMemory() - runtime.freeMemory()), null)
+    }
+
     fun check(managedBytes: Long = 0, nativeBytes: Long = 0) {
         val runtime = Runtime.getRuntime()
         val heapFree = runtime.maxMemory() - (runtime.totalMemory() - runtime.freeMemory())

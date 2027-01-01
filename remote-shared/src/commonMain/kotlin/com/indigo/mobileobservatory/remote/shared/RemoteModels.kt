@@ -319,7 +319,8 @@ data class RemoteAutofocusInfo(
     val plannedPositions: Int = 0,
     val positionRestored: Boolean = false,
     val issue: String? = null,
-    val detail: String? = null
+    val detail: String? = null,
+    val fieldRevision: Long = 0L
 ) {
     val running: Boolean
         get() = phase.uppercase() in RUNNING_REMOTE_AUTOFOCUS_PHASES

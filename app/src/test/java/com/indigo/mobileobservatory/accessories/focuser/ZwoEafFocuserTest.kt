@@ -85,6 +85,18 @@ class ZwoEafFocuserTest {
         usb.writes.forEach { assertArrayEquals(usb.expectedStop(), it) }
     }
 
+    @Test
+    fun explicitHaltStillWritesWhenLastReportHadHandControl() = runTest {
+        val usb = FakePort().apply { status[13] = 5 }
+        val adapter = ZwoEafFocuserController(usb, backgroundScope)
+        assertTrue(adapter.connect(1, { true }) { true })
+        runCurrent()
+        usb.available = false
+        adapter.halt()
+        runCurrent()
+        assertArrayEquals(usb.expectedStop(), usb.writes.single())
+    }
+
     private class FakePort : ZwoEafPort {
         var status = byteArrayOf(
             1, 126, 90, 3, 0, 7, 0, 0, 155.toByte(), 149.toByte(), 0, 128.toByte(), 82, 1, 234.toByte(), 96

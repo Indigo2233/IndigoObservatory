@@ -1184,6 +1184,7 @@ class RemoteWorkspaceController(
     }
 
     private val inspectionPermit = Semaphore(1)
+    private val reviewThumbnailPermit = Semaphore(1)
 
     /** Bind each request to one connection and lease, including decode completion. */
     internal fun inspectionReader(capability: String, run: String? = null): InspectionReader? {
@@ -1202,7 +1203,11 @@ class RemoteWorkspaceController(
                 check(current())
                 return currentApi.inspection(query + ("epoch" to epoch.toString()), credential).also { check(current()) }
             }
-            if (query["action"] in setOf("release", "cancelMeasurement")) read() else inspectionPermit.withPermit { read() }
+            when (query["action"]) {
+                "release", "cancelMeasurement", "cancelOpen" -> read()
+                "reviewThumb" -> reviewThumbnailPermit.withPermit { read() }
+                else -> inspectionPermit.withPermit { read() }
+            }
         }
     }
 

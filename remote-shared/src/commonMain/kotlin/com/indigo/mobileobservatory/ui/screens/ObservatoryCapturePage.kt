@@ -35,7 +35,8 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Usb
-import androidx.compose.material3.AlertDialog
+import com.indigo.mobileobservatory.ui.components.WorkspaceConfirmation
+import com.indigo.mobileobservatory.ui.components.LocalSingleSurface
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -1282,12 +1283,14 @@ fun ObservatoryCapturePage(
     }
 
     if (showAutofocus) {
-        AlertDialog(
+        WorkspaceConfirmation(
             onDismissRequest = { showAutofocus = false },
+            dismissButton = {},
             title = { Text(stringResource(Res.string.autofocus_title)) },
             text = {
                 Column(
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    // The single-surface host already provides vertical scrolling.
+                    modifier = if (LocalSingleSurface.current) Modifier else Modifier.verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     SharedAutofocusPanel(state = state, actions = actions)

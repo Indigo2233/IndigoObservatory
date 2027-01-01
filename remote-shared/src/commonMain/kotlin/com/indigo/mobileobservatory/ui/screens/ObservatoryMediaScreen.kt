@@ -1219,7 +1219,7 @@ private fun MediaGridTile(
 ) {
     var menu by remember { mutableStateOf(false) }
     val cacheKey = mediaThumbnailCacheKey(item, MEDIA_GRID_THUMBNAIL_PX)
-    var thumbnail by remember(thumbnailCache, cacheKey, thumbnailRefresh) { mutableStateOf<ImageBitmap?>(null) }
+    var thumbnail by remember(thumbnailCache, cacheKey) { mutableStateOf<ImageBitmap?>(null) }
     val selectLabel = stringResource(Res.string.media_batch_select)
     val isFileEntry = mediaItemIsFile(item)
     val canRename = canControl && canWrite && isFileEntry
@@ -1237,9 +1237,9 @@ private fun MediaGridTile(
             // A changed or revoked cover leaves the type icon in place.
             null
         }
-        if (loaded != null) {
-            thumbnail = loaded
-        }
+        // Keep the previous image during a refresh of the same identity.
+        // A failed revalidation must still clear that image.
+        thumbnail = loaded
     }
 
     Box(

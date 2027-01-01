@@ -96,9 +96,10 @@ class ReviewToStackInstrumentedTest {
             val replacement = file.copyTo(folder.root.resolve("replacement.fits"))
             check(replacement.setLastModified(file.lastModified()))
             check(replacement.renameTo(file))
-            // A well-formed request for a replaced file is stale (HTTP 404), not malformed (400).
+            // A live pin whose bytes changed is a 409 conflict. Re-pinning retires the old key (404).
             val stale = runCatching { service.record(measure, owner) { true } }.exceptionOrNull()
-            assertTrue("Expected a stale inspection, got $stale", stale is NoSuchElementException)
+            assertTrue("Expected a source conflict, got $stale", stale is IllegalStateException)
+            assertEquals("source_changed", stale?.message)
             val next = service.record(pin, owner) { true }
             assertNotEquals(key, next.getString("key"))
             assertTrue(runCatching { service.record(measure, owner) { true } }.exceptionOrNull() is NoSuchElementException)

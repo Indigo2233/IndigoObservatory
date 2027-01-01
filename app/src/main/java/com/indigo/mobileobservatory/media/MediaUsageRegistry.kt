@@ -22,10 +22,39 @@ object MediaUsageRegistry {
     private class Entry(val key: String) {
         val lock = ReentrantLock()
         var references = 0 // guarded by entries
-        var leases = 0     // guarded by lock
+        var leases = 0     // guarded by entries
+        var pathLeases = 0 // a player can edit individual frames of the open directory
+
+        fun protects(path: String) =
+            (leases > 0 && intersects(key, path)) ||
+                (pathLeases > 0 && (path == key || key.startsWith(path + File.separator)))
     }
 
     private val entries = mutableMapOf<String, Entry>()
+
+    // Publish reservations under the same monitor as leases. Holding only a directory's
+    // per-path lock cannot exclude a reader opening a previously unseen member.
+    private val mutations = mutableMapOf<String, Thread>()
+
+    private fun intersects(first: String, second: String): Boolean =
+        first == second || first.startsWith(second + File.separator) || second.startsWith(first + File.separator)
+
+    private fun <T> reserve(keys: Set<String>, busy: T, action: () -> T): T {
+        val added = synchronized(entries) {
+            val owner = Thread.currentThread()
+            if (mutations.any { (root, thread) -> thread !== owner && keys.any { intersects(root, it) } } ||
+                entries.values.any { entry ->
+                    (entry.leases > 0 || entry.pathLeases > 0) && keys.any(entry::protects)
+                }
+            ) return busy
+            keys.filterNot { it in mutations }.also { roots -> roots.forEach { mutations[it] = owner } }
+        }
+        return try {
+            if (hasOpenDescriptor(keys)) busy else action()
+        } finally {
+            synchronized(entries) { added.forEach { mutations.remove(it) } }
+        }
+    }
     private fun retain(key: String) = synchronized(entries) {
         entries.getOrPut(key) { Entry(key) }.also { it.references++ }
     }
@@ -49,31 +78,41 @@ object MediaUsageRegistry {
         Thread(runnable, "media-share-lease-release").apply { isDaemon = true }
     }
 
-    fun acquire(file: File, waitForExclusive: Boolean = true): AutoCloseable = withEntry(file) { entry ->
+    fun acquire(file: File, waitForExclusive: Boolean = true): AutoCloseable =
+        acquirePath(file, waitForExclusive, pathOnly = false)
+
+    /** Keep the recording itself present without preventing per-frame edits.
+     * Exports and other read-only users retain the full subtree via acquire. */
+    internal fun acquireForEditing(file: File) = acquirePath(file, waitForExclusive = false, pathOnly = true)
+
+    private fun acquirePath(file: File, waitForExclusive: Boolean, pathOnly: Boolean): AutoCloseable = withEntry(file) { entry ->
         if (waitForExclusive) entry.lock.lock()
         else check(entry.lock.tryLock()) { "Media path is being changed." }
         try {
-            registerLease(file, entry)
+            registerLease(file, entry, pathOnly)
         } finally {
             entry.lock.unlock()
         }
     }
 
-    internal fun acquireInterruptibly(file: File, checkActive: () -> Unit): AutoCloseable = withEntry(file) { entry ->
+    internal fun acquireInterruptibly(file: File, pathOnly: Boolean = false, checkActive: () -> Unit): AutoCloseable = withEntry(file) { entry ->
         entry.lock.lockInterruptibly()
         try {
             checkActive()
-            registerLease(file, entry)
+            registerLease(file, entry, pathOnly)
         } finally {
             entry.lock.unlock()
         }
     }
 
-    private fun registerLease(file: File, entry: Entry): AutoCloseable {
+    private fun registerLease(file: File, entry: Entry, pathOnly: Boolean): AutoCloseable {
         require(file.exists()) { "Media path is no longer available." }
-        val lease = Lease(entry)
-        synchronized(entries) { entry.references++ }
-        entry.leases++
+        val lease = Lease(entry, pathOnly)
+        synchronized(entries) {
+            check(mutations.keys.none { intersects(it, entry.key) }) { "Media directory is being changed." }
+            entry.references++
+            if (pathOnly) entry.pathLeases++ else entry.leases++
+        }
         return lease
     }
 
@@ -126,10 +165,8 @@ object MediaUsageRegistry {
     ): ExclusiveAccessResult = withEntry(file) { entry ->
         entry.lock.lock()
         try {
-            when {
-                hasUsage(entry) -> ExclusiveAccessResult.BUSY
-                action() -> ExclusiveAccessResult.SUCCESS
-                else -> ExclusiveAccessResult.FAILED
+            reserve(setOf(entry.key), ExclusiveAccessResult.BUSY) {
+                if (action()) ExclusiveAccessResult.SUCCESS else ExclusiveAccessResult.FAILED
             }
         } finally {
             entry.lock.unlock()
@@ -147,11 +184,8 @@ object MediaUsageRegistry {
                     return false
                 }
                 acquired += entry
-                if (entry.leases > 0) return false
             }
-            // Scan process descriptors once even when many dependent images are renamed.
-            if (hasOpenDescriptor(keys.toHashSet())) return false
-            action()
+            reserve(keys.toHashSet(), false, action)
         } finally {
             acquired.asReversed().forEach {
                 it.lock.unlock()
@@ -161,7 +195,10 @@ object MediaUsageRegistry {
     }
 
     private fun hasUsage(entry: Entry): Boolean =
-        entry.leases > 0 || hasOpenDescriptor(setOf(entry.key))
+        synchronized(entries) {
+            entries.values.any { it.protects(entry.key) } ||
+                mutations.any { (path, owner) -> owner !== Thread.currentThread() && intersects(entry.key, path) }
+        } || hasOpenDescriptor(setOf(entry.key))
 
     private fun hasOpenDescriptor(keys: Set<String>): Boolean {
         if (keys.isEmpty()) return false
@@ -171,21 +208,23 @@ object MediaUsageRegistry {
                 Files.readSymbolicLink(descriptor.toPath()).toString()
                     .removeSuffix(" (deleted)")
             }.getOrNull() ?: return@any false
-            runCatching { identity(File(target)) in keys }.getOrDefault(false)
+            if (!target.startsWith(File.separator)) return@any false
+            val path = identity(File(target))
+            keys.any { path == it || path.startsWith(it + File.separator) }
         }
     }
 
     private fun identity(file: File): String =
         runCatching { file.canonicalPath }.getOrDefault(file.absolutePath)
 
-    private class Lease(private val entry: Entry) : AutoCloseable {
+    private class Lease(private val entry: Entry, private val pathOnly: Boolean) : AutoCloseable {
         private val closed = AtomicBoolean()
 
         override fun close() {
             if (!closed.compareAndSet(false, true)) return
             entry.lock.lock()
             try {
-                entry.leases--
+                synchronized(entries) { if (pathOnly) entry.pathLeases-- else entry.leases-- }
             } finally {
                 entry.lock.unlock()
                 release(entry)

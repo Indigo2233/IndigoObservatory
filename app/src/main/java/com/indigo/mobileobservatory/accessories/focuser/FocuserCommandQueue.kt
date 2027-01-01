@@ -95,9 +95,11 @@ internal class FocuserCommandQueue(
                 // Lease cleanup queues behind an in-flight transfer but before
                 // later moves. Unlike global STOP it cannot flush another owner.
                 if (kind is Kind.Released && moving != Motion(connection, kind.epoch)) return@Command
-                if (kind.stopsMotor) moving = null
                 if (kind == Kind.MOVE) execute(MoveGuard(connection, (allowed as? RemoteFocuserGrant)?.epoch, current))
                 else execute(current)
+                // Drivers must throw on a rejected stop. Keep the writer on failure
+                // so lease cleanup can retry. Only the driver may publish physical idle.
+                if (kind.stopsMotor) moving = null
             }
             if (kind.stopsMotor) pending.addFirst(command) else pending.addLast(command)
             if (scheduled) return

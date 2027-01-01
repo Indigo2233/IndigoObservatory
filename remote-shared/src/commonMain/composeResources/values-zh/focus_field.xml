@@ -47,4 +47,5 @@
     <string name="focus_field_crop">画面已裁切或范围不明，仅显示当前分区。</string>
     <string name="focus_field_memory">内存不足，已跳过这张。</string>
     <string name="focus_field_format">此帧的格式无法测量。</string>
+    <string name="focus_field_diagonal">两条对角线焦位差</string>
 </resources>

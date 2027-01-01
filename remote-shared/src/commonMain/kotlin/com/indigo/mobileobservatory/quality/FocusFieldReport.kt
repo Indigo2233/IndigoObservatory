@@ -86,6 +86,7 @@ internal fun FocusOverview(report: FocusFieldReport, select: (Int) -> Unit) {
             report.leftRight?.let { Difference(stringResource(Res.string.focus_field_right), it) }
             report.topBottom?.let { Difference(stringResource(Res.string.focus_field_bottom), it) }
             report.cornerCenter?.let { Difference(stringResource(Res.string.focus_field_corner), it) }
+            report.diagonal?.let { Difference(stringResource(Res.string.focus_field_diagonal), it) }
             if (report.repeatStatus != null) {
                 val repeat = when (report.repeatStatus) {
                     "consistent" -> stringResource(Res.string.focus_field_consistent, report.repeatCount)

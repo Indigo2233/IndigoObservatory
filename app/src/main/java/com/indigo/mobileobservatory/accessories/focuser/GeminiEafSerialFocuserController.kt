@@ -248,6 +248,7 @@ class GeminiEafSerialFocuserController : FocuserController {
     }
 
     private suspend fun pollLoop(current: () -> Boolean) {
+        var failures = 0
         while (current()) {
             try {
                 // Release the monitor between exchanges to let STOP through.
@@ -270,11 +271,14 @@ class GeminiEafSerialFocuserController : FocuserController {
                     if (!current()) return
                     if (temperatureAvailable) refreshTemperature()
                 }
-            } catch (e: Throwable) {
+                failures = 0
+            } catch (e: Exception) {
                 if (!current()) return
-                _lastError.value = e.message
-                Log.e(TAG, "Polling failed", e)
-                return
+                if (!commands.stopPending()) {
+                    _lastError.value = e.message
+                    Log.e(TAG, "Polling failed", e)
+                    if (++failures >= 3) return
+                }
             }
             delay(if (_isMoving.value) 200 else 1000)
         }
@@ -293,6 +297,7 @@ class GeminiEafSerialFocuserController : FocuserController {
                 if (writeOnly(cmd, current)) onSent()
             } catch (e: Throwable) {
                 _lastError.value = e.message
+                if (kind.stopsMotor) throw e
                 Log.e(TAG, "Command failed: $cmd", e)
             }
         }
@@ -311,7 +316,12 @@ class GeminiEafSerialFocuserController : FocuserController {
         val deadline = System.currentTimeMillis() + COMMAND_TIMEOUT_MS
         while (System.currentTimeMillis() < deadline) {
             if (link.deviceId == null) throw CancellationException("Focuser disconnected")
-            val timeout = (deadline - System.currentTimeMillis()).toInt().coerceIn(50, 250)
+            // Never hold the transport for an entire reply timeout in front of STOP.
+            if (commands.stopPending()) {
+                runCatching { port.purgeHwBuffers(false, true) }
+                throw java.io.InterruptedIOException("Focuser stop pending")
+            }
+            val timeout = (deadline - System.currentTimeMillis()).toInt().coerceIn(50, 100)
             val count = port.read(buffer, timeout)
             if (count <= 0) continue
             for (index in 0 until count) {
@@ -363,7 +373,7 @@ class GeminiEafSerialFocuserController : FocuserController {
     private fun drainInput(port: UsbSerialPort) {
         val buffer = ByteArray(256)
         repeat(8) {
-            if (link.deviceId == null) return
+            if (link.deviceId == null || commands.stopPending()) return
             val count = runCatching { port.read(buffer, 80) }.getOrDefault(0)
             if (count <= 0) return
         }

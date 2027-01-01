@@ -118,10 +118,9 @@ class ZwoEafFocuserController internal constructor(
             // The packet echoes the device settings. Every connection starts
             // with a verified report. Never wait for a fresh status before STOP.
             val status = checkNotNull(lastStatus)
-            if (status.handControllerActive) {
-                FileLogger.w(tag, "Halt rejected while hand controller is active")
-                return@submit
-            }
+            // A hand-controller bit from the last poll may be stale. A local STOP
+            // never starts motion. Retain hand-controller guards on moves and settings.
+            if (kind is Kind.Released && status.handControllerActive) return@submit
             val stop = ZwoEafProtocol.stopCommand(status)
             // Only STOP is idempotent. Retry a failed write once, while this
             // command still owns the transport and the same connection.
@@ -131,7 +130,7 @@ class ZwoEafFocuserController internal constructor(
                     .onFailure { FileLogger.e(tag, "Halt failed", it) }.getOrDefault(false)
                 if (sent) return@submit
             }
-            FileLogger.w(tag, "Halt write not confirmed")
+            error("Halt write not confirmed")
         }
     }
 

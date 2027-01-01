@@ -19,12 +19,41 @@ object MediaLineage {
         val sidecar = sidecar(file)
         if (sidecar.isFile && sidecar.length() <= 2 * 1024 * 1024) {
             val json = JSONObject(sidecar.readText())
-            json.keys().asSequence().associateWith { json.get(it).toString() }
+            val owner = json.optString("processedPng")
+            if (owner.isBlank() || owner == file.name) {
+                json.keys().asSequence().associateWith { json.get(it).toString() }
+            } else if (file.extension.lowercase() in listOf("fit", "fits")) StackFitsReader.readMetadata(file)
+            else emptyMap()
         } else if (file.extension.lowercase() in listOf("fit", "fits")) StackFitsReader.readMetadata(file)
         else emptyMap()
     }.getOrDefault(emptyMap())
 
     fun sidecar(file: File) = File(file.parentFile, "${file.nameWithoutExtension}.json")
+
+    internal fun reservedSidecar(notes: File) = notes.name.endsWith(".capture.json", true) ||
+        notes.name.equals("solar-scan.json", true)
+
+    // Older exports use a stem-only name. Never transfer another image's
+    // metadata on a move. With ambiguous legacy notes, leave them in place.
+    internal fun ownsSidecar(file: File): Boolean {
+        if (!file.isFile) return false
+        val notes = sidecar(file)
+        if (!notes.isFile || notes == file || reservedSidecar(notes)) return false
+        val stem = file.nameWithoutExtension
+        val sibling = file.parentFile?.listFiles { other ->
+            other != file && other != notes && other.nameWithoutExtension.equals(stem, true) && other.isFile
+        } ?: return false
+        if (sibling.isEmpty()) return true
+        val meta = if (notes.length() <= 2 * 1024 * 1024)
+            runCatching { JSONObject(notes.readText()) }.getOrNull() else null
+        val display = meta?.optString("processedPng")
+        if (!display.isNullOrBlank()) return display == file.name
+        // The app stores rendered PNG metadata alongside the image. Linear FITS
+        // metadata lives in its HDU. Unknown non-image pairs stay untouched.
+        return file.extension.equals("png", true) && sibling.all {
+            it.extension.lowercase() in setOf("fit", "fits", "fts")
+        }
+    }
 
     fun linearSource(file: File, indexed: List<VideoFileInfo>): File? {
         val display = metadata(file)

@@ -24,6 +24,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -213,11 +215,12 @@ private fun RemoteWorkspaceContent(
             state.canControl && state.snapshot?.supports("camera.preview.focus") == true
         }
         val equipmentSettingsHost = rememberRemoteEquipmentSettingsHost(controller)
-        val fieldEnabled = state.canControl && state.pointingForeground &&
+        val fieldRevision = rememberUpdatedState(state.snapshot?.autofocus?.fieldRevision ?: 0L)
+        val fieldEnabled = state.canControl &&
             state.snapshot?.supports("inspection.focus") == true
         val field = remember(controller, fieldEnabled) {
             if (!fieldEnabled) null else controller.inspectionReader("inspection.focus")?.let {
-                RemoteFocusFieldSource(it, "focus-$authority")
+                RemoteFocusFieldSource(it, "focus-$authority") { fieldRevision.value }
             }
         }
         CompositionLocalProvider(LocalSaveableStateRegistry provides null, LocalPreviewFocusMeter provides focusMeter,
@@ -234,7 +237,7 @@ private fun RemoteWorkspaceContent(
             }
             val stack = navigation.stack
             val screenKey = stack.stateKey()
-            val starsEnabled = state.canControl && state.pointingForeground &&
+            val starsEnabled = state.canControl &&
                 state.snapshot?.supports("inspection.stars") == true
             val canReview = starsEnabled && state.snapshot?.supports("inspection.review") == true
             val canCancelOpen = starsEnabled && state.snapshot?.supports("inspection.cancelOpen") == true
@@ -243,6 +246,8 @@ private fun RemoteWorkspaceContent(
                     StarWorkspace(transport) { navigation.select(ObservatoryWorkspace.MEDIA) }
                 }
             }
+            // A hidden tab suspends reads. Only a change of page/grant destroys the session.
+            SideEffect { inspection?.setViewingActive(state.pointingForeground) }
             var irisExpanded by rememberSaveable { mutableStateOf(false) }
             LaunchedEffect(state.iris.available) {
                 if (!state.iris.available) irisExpanded = false

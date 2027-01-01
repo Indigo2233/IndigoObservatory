@@ -1,6 +1,9 @@
 package com.indigo.mobileobservatory.quality
 
-import android.content.ActivityNotFoundException
+import androidx.compose.runtime.saveable.rememberSaveable
+import android.widget.Toast
+import com.indigo.mobileobservatory.remote.shared.resources.*
+import org.jetbrains.compose.resources.stringResource
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.*
@@ -18,33 +21,42 @@ fun ProvideStarCsvDestination(content: @Composable () -> Unit) {
     CompositionLocalProvider(LocalCsvSave provides destination, content = content)
 }
 
-private class PendingCsv(val text: String, val done: (Boolean?) -> Unit)
 
 @Composable
 private fun rememberDestination(): Save {
-    val resolver = LocalContext.current.contentResolver
+    val context = LocalContext.current.applicationContext
+    val resolver = context.contentResolver
+    val saved = stringResource(Res.string.star_saved)
+    val failed = stringResource(Res.string.star_save_failed)
     val scope = rememberCoroutineScope()
-    var pending by remember { mutableStateOf<PendingCsv?>(null) }
+    // Only the bounded per-frame text can survive recreation. Never persist a
+    // callback, an image or the session/credential that created the report.
+    var pending by rememberSaveable { mutableStateOf<String?>(null) }
+    var done by remember { mutableStateOf<((Boolean?) -> Unit)?>(null) }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
         val output = pending ?: return@rememberLauncherForActivityResult
+        val callback = done
         pending = null
-        if (uri == null) output.done(null)
+        done = null
+        if (uri == null) callback?.invoke(null)
         else scope.launch {
             val success = withContext(Dispatchers.IO) {
                 runCatching {
-                    requireNotNull(resolver.openOutputStream(uri, "wt")).bufferedWriter().use { it.write(output.text) }
+                    requireNotNull(resolver.openOutputStream(uri, "wt")).bufferedWriter().use { it.write(output) }
                 }.isSuccess
             }
-            output.done(success)
+            if (callback != null) callback(success)
+            else Toast.makeText(context, if (success) saved else failed, Toast.LENGTH_SHORT).show()
         }
     }
     return remember(launcher) {
         { text, callback ->
             if (pending == null) {
-                pending = PendingCsv(text, callback)
+                pending = text
+                done = callback
                 try { launcher.launch("star-quality.csv") }
-                catch (_: ActivityNotFoundException) { pending = null; callback(false) }
-            }
+                catch (_: Exception) { pending = null; done = null; callback(false) }
+            } else callback(false)
         }
     }
 }

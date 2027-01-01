@@ -298,9 +298,9 @@ class RemoteApi(
             revision?.let { "&revision=${it.encodeURLParameter()}" }.orEmpty()
         var response = get(path, credential)
         var retries = 0
-        while (response.status.value == 409 && retries < 2) {
-            response.releaseBody()
-            retries++
+        while (response.status.value == 409) {
+            val failure = apiFailure(409, response.bodyAsText())
+            if (!failure.inspectionBusy || retries++ >= 2) throw failure
             delay(180L)
             response = get(path, credential)
         }
@@ -316,9 +316,9 @@ class RemoteApi(
             revision?.let { "&revision=${it.encodeURLParameter()}" }.orEmpty()
         var response = get(path, credential)
         var retries = 0
-        while (response.status.value == 409 && retries < 2) {
-            response.releaseBody()
-            retries++
+        while (response.status.value == 409) {
+            val failure = apiFailure(409, response.bodyAsText())
+            if (!failure.inspectionBusy || retries++ >= 2) return null
             delay(180L)
             response = get(path, credential)
         }

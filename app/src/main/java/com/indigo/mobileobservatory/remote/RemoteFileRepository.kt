@@ -3,7 +3,7 @@ package com.indigo.mobileobservatory.remote
 import com.indigo.mobileobservatory.media.MediaEditRecipeStore
 import com.indigo.mobileobservatory.media.MediaTrash
 import com.indigo.mobileobservatory.media.MediaUsageRegistry
-import com.indigo.mobileobservatory.media.mediaRevision
+import com.indigo.mobileobservatory.media.mediaDisplayRevision
 import com.indigo.mobileobservatory.sequence.CompletedSequenceIndex
 import com.indigo.mobileobservatory.sequence.SequenceFeature
 import com.indigo.mobileobservatory.sequence.SequenceRuntime
@@ -115,7 +115,7 @@ internal class RemoteFileRepository(
             // Do not trust the directory snapshot for content. Only sample this requested page.
             files = filtered.drop(safeOffset).take(safeLimit).map { entry ->
                 if (entry.archive != null) entry
-                else entry.copy(contentRevision = entry.file.mediaRevision())
+                else entry.copy(contentRevision = entry.file.mediaDisplayRevision())
             },
             total = filtered.size,
             offset = safeOffset,
@@ -315,7 +315,7 @@ internal class RemoteFileRepository(
         val basePrefix = base.path + File.separator
         return base.listFiles().orEmpty().mapNotNull { file ->
             if (file.name.startsWith('.') || file.extension.equals("json", true) ||
-                file.name.endsWith(".fits.hdr", true)
+                file.name.endsWith(".fits.hdr", true) || file.name.endsWith(".solve.txt", true)
             ) return@mapNotNull null
             val canonical = runCatching { file.canonicalFile }.getOrNull() ?: return@mapNotNull null
             if (!canonical.path.startsWith(basePrefix)) return@mapNotNull null

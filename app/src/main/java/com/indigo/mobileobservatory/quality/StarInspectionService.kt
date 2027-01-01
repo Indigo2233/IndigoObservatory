@@ -42,6 +42,8 @@ internal class StarInspectionService(
 
     private class Task(val owner: Long, val key: String?, val job: Job, val request: String? = null)
     @Volatile private var task: Task? = null
+    private val cancelledMeasures = MeasurementCancellations()
+
     @Volatile private var frame: Frame? = null
 
     fun cancelOpen(owner: Long, request: String) {
@@ -90,13 +92,18 @@ internal class StarInspectionService(
             val current = { job.isActive && allowed() }
             task = Task(owner, parameters["key"], job, parameters["request"])
             try {
-                val active = frame?.takeIf { it.owner == owner && parameters["key"] == it.key && it.file.matches() }
+                if (parameters["action"] == "measure") {
+                    cancelledMeasures.check(owner, parameters["key"], parameters["request"])
+                }
+                val active = frame?.takeIf { it.owner == owner && parameters["key"] == it.key }
                     ?: throw NoSuchElementException()
-                check(current())
+                if (!current()) throw CancellationException()
+                check(active.file.matches()) { "source_changed" }
                 active.file.reacquire()
                 openings.claim(owner, active.key)
                 val result = work(active) { !current() }
-                check(current() && active.file.matches())
+                if (!current()) throw CancellationException()
+                check(active.file.matches()) { "source_changed" }
                 active.touched = SystemClock.elapsedRealtime()
                 result
             } finally {
@@ -130,7 +137,8 @@ internal class StarInspectionService(
                             else sources.open(parameters, current)
                         if (source == null) return@open JSONObject().put("error", if (parameters["source"] == "live") "no_stream" else "unavailable")
                         pending = source
-                        check(current() && source.matches())
+                        if (!current()) throw CancellationException()
+                        check(source.matches()) { "source_changed" }
                         val header = if (source.previewOnly) null else StarQualityReader.header(source.file)
                         val measurable = StarQualityReader.fitsRequest(source.file, header) != null
                         val stamp = source.stamp ?: header?.let { geometryStamp(null, it, null) }
@@ -145,7 +153,8 @@ internal class StarInspectionService(
                             sources.vm.focusFieldHistory.linkedScan(source.file, source.revision) else null
                         val image = InspectionImage.prepare(source, locked, header) { !current() }
                         unpublished = image.cachedOverview
-                        check(current() && source.matches())
+                        if (!current()) throw CancellationException()
+                        check(source.matches()) { "source_changed" }
                         val active = Frame(owner, source, image, measurable, cropped, stamp, focusScan, review)
                         if (locked != null &&
                             locked.originalWidth == image.preview.originalWidth &&
@@ -193,7 +202,7 @@ internal class StarInspectionService(
                 val hints = JSONObject().put("scales", lock.opt("fast"))
                     .put("psfScales", model?.let { lock.opt(it) })
                 val result = StarQualityReader.measure(active.file.file, active.file.revision, details = true,
-                    precise = model != null, model = model ?: "moffat4", scales = hints,
+                    precise = model != null, model = model ?: "moffat4", scales = hints, remote = owner != LOCAL,
                     rotation = active.image.rotation, flipH = active.image.flipH, flipV = active.image.flipV)
                 if (result.optString("status") in setOf("valid", "few_stars")) {
                     val review = active.review
@@ -217,6 +226,7 @@ internal class StarInspectionService(
             }
             "cancelMeasurement" -> {
                 check(allowed())
+                cancelledMeasures.cancel(owner, q["key"], q["request"])
                 task?.takeIf { it.owner == owner && it.key != null && it.key == q["key"] &&
                     it.request != null && it.request == q["request"] }?.job?.cancel()
                 JSONObject().put("ok", true)
@@ -264,5 +274,23 @@ private fun JSONObject.rememberRanges(method: String, report: JSONObject) {
         val max = map.finite("max") ?: continue
         if (max <= min) continue
         ranges.put(metric, JSONObject().put("min", min).put("max", max))
+    }
+}
+
+/** A cancel request can win the race with the worker's task registration.
+ * Keys include the grant and pin so an old cancellation cannot affect the next frame. */
+internal class MeasurementCancellations {
+    private val cancelled = linkedSetOf<Triple<Long, String, String>>()
+
+    @Synchronized fun cancel(owner: Long, key: String?, request: String?) {
+        if (key.isNullOrBlank() || request.isNullOrBlank()) return
+        cancelled.add(Triple(owner, key, request))
+        if (cancelled.size > 64) cancelled.remove(cancelled.first())
+    }
+
+    @Synchronized fun check(owner: Long, key: String?, request: String?) {
+        if (key != null && request != null && Triple(owner, key, request) in cancelled) {
+            throw CancellationException("Measurement cancelled")
+        }
     }
 }

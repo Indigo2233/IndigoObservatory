@@ -115,8 +115,7 @@ internal class FitsDraftLease(
                     invalid != null -> invalid
                     !file.isFitsImage() -> "unsupported"
                     else -> {
-                        leases += MediaUsageRegistry.acquire(listOfNotNull(file, file.parentFile),
-                            waitForExclusive = false)
+                        leases += MediaUsageRegistry.acquire(file, waitForExclusive = false)
                         val key = Files.readAttributes(file.toPath(), BasicFileAttributes::class.java,
                             LinkOption.NOFOLLOW_LINKS).fileKey() ?: file.canonicalPath
                         if (!physical.add(key)) "duplicate" else {

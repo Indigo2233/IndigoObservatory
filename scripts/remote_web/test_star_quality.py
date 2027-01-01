@@ -194,6 +194,10 @@ class QualityHost(CameraHost):
         self.stacking = False
         self.inspection_slot = threading.BoundedSemaphore(1)
         self.review_slot = threading.BoundedSemaphore(1)
+        self.open_slot = threading.BoundedSemaphore(1)
+        self.thumb_slot = threading.BoundedSemaphore(1)
+        self.cancelled_reviews = set()
+        self.open_request = None
         self.hold_next_pin = False
         self.pin_entered = threading.Event()
         self.pin_cancelled = threading.Event()
@@ -297,6 +301,9 @@ class QualityHost(CameraHost):
                 assert history == expected
             self.batch_ticket = self.batch = None
             self.conflict = None
+            self.open_request = body.get("request")
+            if self.open_request in self.cancelled_reviews:
+                return None
             self.review_key = f"session-{len(self.review_events)}"
             self.viewer_order = None
             return {"key": self.review_key}
@@ -397,7 +404,11 @@ class QualityHost(CameraHost):
         assert "inspection.stars" in self.state.extra_capabilities
         if action == "cancelOpen":
             assert "inspection.cancelOpen" in self.state.extra_capabilities
-            if query["request"] == self.pending_pin:
+            if query["request"].startswith("review-"):
+                self.cancelled_reviews.add(query["request"])
+                if query["request"] == self.open_request:
+                    self.review_key = None
+            elif query["request"] == self.pending_pin:
                 self.pin_cancelled.set()
             return {"ok": True}
         if action == "reviewThumb":
@@ -484,7 +495,9 @@ class QualityHost(CameraHost):
 
             def _authorize(self, epoch=None):
                 grant = host.state.touch_session(self._session_id())
-                if grant is None or grant.role != "control":
+                if grant is None:
+                    return 401
+                if grant.role != "control":
                     return 403
                 control = host.state.observe_control(grant, self.headers.get(CONTROL_HEADER))
                 return 200 if control["isController"] and (epoch is None or str(control["epoch"]) == str(epoch)) else 409
@@ -501,8 +514,9 @@ class QualityHost(CameraHost):
                 action = fields.get("action")
                 release = action in (("close", "stop", "cancelReplacement") if review
                                      else ("release", "cancelMeasurement", "cancelOpen"))
-                slot = host.review_slot if review else host.inspection_slot
-                if not release and not slot.acquire(timeout=0.12 if action in ("pin", "open", "page") else 0):
+                slot = (host.open_slot if review and action == "open" else host.review_slot if review
+                        else host.thumb_slot if action == "reviewThumb" else host.inspection_slot)
+                if not release and not slot.acquire(timeout=0.12 if action in ("pin", "open", "page", "reviewThumb") else 0):
                     return self._send_json(409, {"ok": False, "code": "busy",
                                                 "message": "review busy" if review else "inspection busy"})
                 try:
@@ -524,6 +538,8 @@ class QualityHost(CameraHost):
                         slot.release()
                 if not check():
                     return
+                if data is None:
+                    return self._send_json(404, {"ok": False, "message": "not found"})
                 if isinstance(data, bytes):
                     mime = "image/jpeg" if action in ("cover", "preview") else "image/png"
                     return self._send_bytes(200, mime, data, no_store=True)
@@ -559,10 +575,13 @@ class QualityHost(CameraHost):
                 query = dict(urllib.parse.parse_qsl(url.query, keep_blank_values=True))
                 try:
                     if url.path.startswith("/api/v1/files/"):
-                        assert self._authorize() == 200
-                        assert url.path in (f"/api/v1/files/{FITS}/preview", f"/api/v1/files/{JPEG}/preview")
-                        assert query.get("frame") == "0"
-                        assert query.get("revision") == (FITS_REVISION if FITS in url.path else None)
+                        status = self._authorize()
+                        if status != 200:
+                            return self._send_json(status, {"ok": False, "code": "control_lost"})
+                        if (url.path not in (f"/api/v1/files/{FITS}/preview", f"/api/v1/files/{JPEG}/preview")
+                                or query.get("frame") != "0"
+                                or query.get("revision") != (FITS_REVISION if FITS in url.path else None)):
+                            return self._send_json(404, {"ok": False, "message": "not found"})
                         host.preview_requests.append(url.path)
                         return self._send_bytes(200, "image/jpeg", host.jpeg_by_side[256],
                                                 extra_headers={"X-Indigo-Frame-Count": "1"}, no_store=True)
@@ -810,6 +829,9 @@ def exercise_media(page, host):
         tap(page, ("Grid view", "九宫格视图"))
     expect_call(host, "cover", run=GROUP)
     tap(page, ("List view", "列表视图"))
+    # Wait for the list semantics before using the row coordinates. The same
+    # filename can still be exposed at its old grid position during the switch.
+    see(page, ("Grid view", "九宫格视图"))
     assert not host.calls("history") and not host.calls("preview")
     tap(page, ("M31.fits",))
     tap(page, QUALITY)
@@ -1007,6 +1029,21 @@ def start_autofocus(page, host, *, recorded=False):
         assert "recordField" not in payload, payload
 
 
+def exercise_capture_focus(page, host):
+    tap(page, CAPTURE)
+    tap(page, PREVIEW_TOOLS)
+    tap(page, ("Autofocus", "自动对焦"))
+    page.wait_for_target(FOCUS_RECORD, exact=False, timeout=10, scroll_into_view=True)
+    tap(page, FOCUS_RECORD, exact=False)
+    see(page, FOCUS_CONFIRM)
+    tap_tagged(page, "focus-field-cancel", ("Cancel", "取消"))
+    tap(page, FOCUS_REPORT)
+    expect_call(host, "focusList")
+    tap_tagged(page, "focus-field-close", ("Close", "关闭"))
+    see(page, FOCUS_START)
+    assert not host.state.snapshot_commands(command_types=(AUTOFOCUS,))
+
+
 def exercise_focus(page, host):
     open_focuser(page)
     page.wait_for_target(FOCUS_RECORD, exact=False, timeout=10, scroll_into_view=True)
@@ -1121,6 +1158,7 @@ CASES = {
     "media": exercise_media,
     "review": exercise_review,
     "focus": exercise_focus,
+    "capture-focus": exercise_capture_focus,
     "focus-legacy": exercise_focus_legacy,
     "viewer": exercise_viewer,
     "legacy": exercise_legacy,

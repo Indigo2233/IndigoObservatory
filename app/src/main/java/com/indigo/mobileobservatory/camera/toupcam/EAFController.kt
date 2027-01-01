@@ -96,6 +96,7 @@ class EAFController internal constructor(
     private var maxStepLimit: Int? = null
     private var movingReadFailed = false
     private var awaitingHaltReadback = false
+    private var missingReadbacks = 0
     private var positionReadFailed = false
 
     // Older camera sessions still initiate an open directly from a permission
@@ -242,6 +243,7 @@ class EAFController internal constructor(
         maxStepLimit = null
         movingReadFailed = false
         positionReadFailed = false
+        missingReadbacks = 0
         awaitingHaltReadback = false
     }
 
@@ -330,8 +332,10 @@ class EAFController internal constructor(
         commands.submit(kind, expectedConnection) {
             FileLogger.i(TAG, "Halt requested position=${_currentPosition.value} target=${move?.target}")
             move?.let { it.finalTarget = it.target }
-            _commandFailed.value = !aaf.write(ToupcamJni.AAF_HALT, 0)
-            if (!_commandFailed.value) {
+            val sent = aaf.write(ToupcamJni.AAF_HALT, 0)
+            _commandFailed.value = !sent
+            check(sent) { "Focuser halt rejected" }
+            if (it()) {
                 move = null
                 // HALT acknowledges the write only. Publish idle after fresh encoder and motion reads.
                 awaitingHaltReadback = _isMoving.value
@@ -414,9 +418,19 @@ class EAFController internal constructor(
             val interval = synchronized(sdk) {
                 if (!current()) return
                 try {
-                    poll(current)
+                    if (!commands.stopPending()) poll(current)
+                    // Lose the connection rather than report that an unobservable motor stopped.
+                    // A pending STOP always gets a chance to write before retirement.
+                    if (missingReadbacks >= 5 && !commands.stopPending()) {
+                        haltBeforeRetiring(current)
+                        FileLogger.w(TAG, "Lost focuser readback, retiring connection")
+                        return
+                    }
                 } catch (error: Exception) {
-                    if (current()) FileLogger.e(TAG, "Status polling failed", error)
+                    if (current()) {
+                        haltBeforeRetiring(current)
+                        FileLogger.e(TAG, "Status polling failed", error)
+                    }
                     return
                 }
                 if (_isMoving.value) 200L else 1_000L
@@ -425,13 +439,29 @@ class EAFController internal constructor(
         }
     }
 
+    // Read failure does not imply that the write endpoint is gone. The SDK
+    // lock and generation still belong to this session until the poller exits.
+    private fun haltBeforeRetiring(current: () -> Boolean) {
+        val pending = move ?: return
+        pending.finalTarget = pending.target
+        if (!current()) return
+        _commandFailed.value = true
+        runCatching { check(aaf.write(ToupcamJni.AAF_HALT, 0)) }
+            .onFailure { FileLogger.e(TAG, "Halt on lost readback failed", it) }
+    }
+
     private fun poll(current: () -> Boolean) {
         val moving = readMoving()
-        if (!current()) return
+        if (!current() || commands.stopPending()) return
         val position = aaf.readPosition(logFailure = !positionReadFailed)
         if (!current()) return
         if (positionReadFailed && position != null) FileLogger.i(TAG, "GETPOSITION recovered position=$position")
         positionReadFailed = position == null
+        val motionKnown = moving != null || aaf.movingUnsupported
+        val reliable = position != null && motionKnown
+        val lost = !motionKnown && (position == null || _isMoving.value)
+        if (lost || (!reliable && awaitingHaltReadback)) missingReadbacks++ else missingReadbacks = 0
+        if (commands.stopPending()) return
         val changed = position != null && position != _currentPosition.value
         if (position != null) _currentPosition.value = position
         val pending = move
@@ -439,7 +469,7 @@ class EAFController internal constructor(
             val now = elapsedRealtime()
             val elapsed = now - pending.startedAt
             if (changed || moving == true) pending.lastProgressAt = now
-            if (moving != true && position == pending.target) {
+            if (motionKnown && moving != true && position == pending.target) {
                 move = null
                 if (pending.target == pending.finalTarget) {
                     FileLogger.i(TAG, "Move reached target=${pending.target} position=$position elapsedMs=$elapsed")
@@ -447,7 +477,7 @@ class EAFController internal constructor(
                     FileLogger.i(TAG, "Backlash target reached position=$position nextTarget=${pending.finalTarget} elapsedMs=$elapsed")
                     startMove(pending.finalTarget, pending.finalTarget, pending.current)
                 }
-            } else if (now - pending.lastProgressAt >= MOVE_SETTLE_MS) {
+            } else if (motionKnown && now - pending.lastProgressAt >= MOVE_SETTLE_MS) {
                 move = null
                 _commandFailed.value = true
                 FileLogger.w(TAG, "Move did not reach target=${pending.target} finalTarget=${pending.finalTarget} " +
@@ -464,8 +494,10 @@ class EAFController internal constructor(
         }
         if (awaitingHaltReadback && position != null &&
             (moving == false || aaf.movingUnsupported)) awaitingHaltReadback = false
-        _isMoving.value = moving == true || move != null || awaitingHaltReadback
-        if (!_isMoving.value && (moving == false || aaf.movingUnsupported)) commands.observedIdle()
+        _isMoving.value = moving == true || move != null || awaitingHaltReadback ||
+            (!motionKnown && _isMoving.value)
+        if (!_isMoving.value && reliable) commands.observedIdle()
+        if (commands.stopPending()) return
         aaf.read(ToupcamJni.AAF_GETTEMP, logFailure = false)?.let { _temperature.value = it / 10f }
     }
 }

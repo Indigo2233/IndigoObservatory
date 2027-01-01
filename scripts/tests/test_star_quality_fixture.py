@@ -93,10 +93,17 @@ class StarQualityFixtureTest(unittest.TestCase):
         self.assertEqual(archived[-1]["capturedTime"], "00:14:30")
         self.inspect("history", run=RUN, end=60, viewer=True, status=403)
         self.inspect("history", run=RUN, end=60, epoch=self.epoch - 1, status=409)
-        self.request(f"/api/v1/files/{GROUP}/preview?frame=0", status=403)
+        self.request(f"/api/v1/files/{GROUP}/preview?frame=0", status=404)
+        self.request(f"/api/v1/files/{GROUP}/preview?frame=0", viewer=True, status=403)
         self.review("open", run=GROUP, viewer=True, status=403)
         self.review("open", run=GROUP, epoch=self.epoch - 1, status=409)
         self.assertFalse(self.host.review_events)
+
+    def test_cancel_may_precede_a_review_open(self):
+        self.inspect("cancelOpen", request="review-early")
+        self.review("open", request="review-early", run=GROUP, status=404)
+        self.assertIsNone(self.host.review_key)
+        self.assertIn("key", self.review("open", request="review-later", run=GROUP))
 
     def test_cancel_does_not_wait_for_the_read_slot_and_requires_its_own_epoch(self):
         self.host.live = self.host.hold_next_pin = True

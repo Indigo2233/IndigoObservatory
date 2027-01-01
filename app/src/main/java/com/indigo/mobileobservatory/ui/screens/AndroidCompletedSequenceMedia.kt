@@ -31,7 +31,7 @@ internal class AndroidCompletedSequenceMedia(
     suspend fun cover(context: Context, item: ObservatoryMediaItem, sizePx: Int): ImageBitmap? =
         withContext(Dispatchers.IO) {
             val file = index.resolveCover(item.id) ?: return@withContext null
-            MediaUsageRegistry.acquire(listOfNotNull(file.parentFile, file), waitForExclusive = false).use {
+            MediaUsageRegistry.acquire(file, waitForExclusive = false).use {
                 if (file != index.resolveCover(item.id)) return@use null
                 val bitmap = MediaThumbnailLoader.loadSquareThumbnail(context, file, sizePx)
                 bitmap.takeIf { isActive && file == index.resolveCover(item.id) }
@@ -56,7 +56,7 @@ internal class AndroidCompletedSequenceMedia(
             override suspend fun preview(frameId: String): ImageBitmap? = withContext(Dispatchers.IO) {
                 val archive = archive() ?: return@withContext null
                 val file = archive.resolve(frameId) ?: return@withContext null
-                MediaUsageRegistry.acquire(listOf(archive.directory, file), waitForExclusive = false).use {
+                MediaUsageRegistry.acquire(file, waitForExclusive = false).use {
                     fun current() = isActive && index.isCurrent(runId) && file == archive.resolve(frameId)
                     if (!current()) return@use null
                     val bitmap = CameraImagePreview.prepare(file, settings(), 1280) { !isActive }.bitmap

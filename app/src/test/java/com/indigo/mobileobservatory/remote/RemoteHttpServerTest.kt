@@ -90,12 +90,18 @@ class RemoteHttpServerTest {
         }
         val server = RemoteHttpServer(
             0, RemoteCredentials("control-token", "view-token"), host, "<html></html>",
-            inspect = { _, query ->
+            inspect = inspect@{ _, query ->
                 check(query["request"] == "pin-a")
+                if (query["action"] == "png") return@inspect RemoteInspectionPayload(
+                    "image/png", byteArrayOf(1, 2, 3, 99, 100), 3
+                )
                 when (query["action"]) {
                     "io" -> throw java.io.IOException("private file")
                     "budget" -> throw IllegalArgumentException("memory_budget")
                     "missing" -> throw NoSuchElementException()
+                    "changed" -> error("source_changed")
+                    "gone" -> error("session_gone")
+                    "reviewThumb" -> throw NoSuchElementException()
                     "invalid" -> throw IllegalArgumentException()
                     "cancelled" -> throw java.util.concurrent.CancellationException()
                 }
@@ -122,6 +128,8 @@ class RemoteHttpServerTest {
             )
             val pending = pool.submit(Callable { send("pin").first })
             assertTrue(entered.await(3, TimeUnit.SECONDS))
+            // The thumbnail is dispatched even while a pin holds the inspection permit.
+            assertEquals(404, send("reviewThumb").first)
             val busy = send("pin")
             assertEquals(409, busy.first)
             assertEquals("busy", JSONObject(busy.second.body).getString("code"))
@@ -134,6 +142,11 @@ class RemoteHttpServerTest {
             assertEquals(200, pending.get(3, TimeUnit.SECONDS))
             assertEquals(404, send("missing").first)
             assertEquals(404, send("cancelled").first)
+            assertTrue(send("png").second.bytes.contentEquals(byteArrayOf(1, 2, 3)))
+            assertEquals(404, send("gone").first)
+            val changed = send("changed")
+            assertEquals(409, changed.first)
+            assertEquals("source_changed", JSONObject(changed.second.body).getString("code"))
             assertEquals(400, send("invalid").first)
             assertEquals(503, send("budget").first)
             val failed = send("io")

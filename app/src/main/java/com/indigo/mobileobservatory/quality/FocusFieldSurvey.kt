@@ -1,6 +1,8 @@
 package com.indigo.mobileobservatory.quality
 
 import com.indigo.mobileobservatory.camera.Camera
+import com.indigo.mobileobservatory.camera.qhyccd.QhyCamera
+import com.indigo.mobileobservatory.camera.zwo.ZwoAsiCamera
 import com.indigo.mobileobservatory.camera.CameraCfaLayout
 import com.indigo.mobileobservatory.domain.callObservatoryDomain
 import com.indigo.mobileobservatory.domain.callObservatoryDomainFocusSample
@@ -116,6 +118,16 @@ internal class FocusFieldSurvey(
                 .put("scale", camera.roiSensorScale).put("softwareBin", softwareBin)
                 .put("cropX", crop.offsetX).put("cropY", crop.offsetY)
                 .put("outputWidth", roi.width).put("outputHeight", roi.height)
+                .apply {
+                    when (camera) {
+                        is QhyCamera -> {
+                            val area = camera.readoutArea
+                            put("activeX", area.x).put("activeY", area.y)
+                        }
+                        is ZwoAsiCamera -> put("asiAligned", true)
+                        else -> Unit
+                    }
+                }
         }
     }
 }

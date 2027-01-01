@@ -18,13 +18,29 @@ internal class SequenceHfrDecision(
     // A rotating sequence is still on the previous LIGHT's layout before the upcoming exposure.
     val dispatchSignature: String? = frame.opticalSignature
 ) {
+    private val originalFilter = filterName
+    val originalSlot = originalFilter?.substringBefore(':')?.toIntOrNull()
+    private var train: String? = null
+    fun matchesTrain(current: String?) = train != null && train == current
     var filterName = filterName
         private set
     // A later restore is allowed across only this runner's own successful sweep.
     var committedSegment: Int? = null
         private set
 
-    fun switchedFilter(verifiedKey: String) { filterName = verifiedKey }
+    // A verification LIGHT can advance the frame cursor after AF. Permit only
+    // the paired return to the original slot while we still own the intermediate one.
+    fun restoresFilter(name: String, slot: Int?, current: String?): Boolean {
+        val original = originalFilter ?: return false
+        if (filterName == original || current != filterName) return false
+        return if (name.isNotBlank()) name.equals(original.substringAfter(':'), ignoreCase = true)
+        else slot != null && slot == original.substringBefore(':').toIntOrNull()
+    }
+
+    fun switchedFilter(verifiedKey: String, trainSignature: String) {
+        filterName = verifiedKey
+        train = trainSignature
+    }
     fun committedFocus(segment: Int) { committedSegment = segment }
 }
 
@@ -80,7 +96,7 @@ internal class SequenceHfrHistory {
         focusSegment = committed
     }
 
-    private fun resetWindow() {
+    fun resetWindow() {
         latest = null
         preparedFor = null
         deferred = emptyMap()

@@ -98,7 +98,10 @@ class OasisHidFocuserController internal constructor(private val transport: Oasi
                     connectionId
                 }
             } finally {
-                if (!installed) transport.close()
+                if (!installed) {
+                    synchronized(lifecycle) { if (generationId == ticket) openingDevice = null }
+                    transport.close()
+                }
             }
         }
     }
@@ -322,7 +325,10 @@ class OasisHidFocuserController internal constructor(private val transport: Oasi
                     commands.motionSent(current)
                     synchronized(lifecycle) { if (current()) _isMoving.value = true }
                 }
-            } else if (current()) FileLogger.w(tag, "Oasis focuser command failed")
+            } else if (current()) {
+                check(!kind.stopsMotor) { "Oasis halt rejected" }
+                FileLogger.w(tag, "Oasis focuser command failed")
+            }
         }
     }
 }

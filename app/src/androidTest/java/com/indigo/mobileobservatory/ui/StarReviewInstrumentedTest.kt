@@ -194,6 +194,8 @@ class StarReviewInstrumentedTest {
     @Test
     fun viewerButtonsSkipMissingRowsPreserveScaleAndReturnToTheVisibleFrame() {
         val pins = CopyOnWriteArrayList<Pair<String, String?>>()
+        val closedPins = CopyOnWriteArrayList<String>()
+        val ended = CopyOnWriteArrayList<String>()
         val tiles = (0..8).joinToString { index ->
             """{"index":$index,"displayIndex":$index,"left":${index % 3 * 96},"top":${index / 3 * 96},
                 "width":96,"height":96}"""
@@ -225,7 +227,8 @@ class StarReviewInstrumentedTest {
                 "window" -> ImageBitmap(96, 96)
                 else -> null
             }
-            override fun close(key: String) = Unit
+            override fun close(key: String) { closedPins.add(key) }
+            override fun endReview(key: String, batch: String?) { ended.add(key) }
         }
         val workspace = StarWorkspace(transport) {}.apply { review("session") }
         val field = FocusFieldInstrumentedTest.Source()
@@ -282,6 +285,14 @@ class StarReviewInstrumentedTest {
         compose.onNodeWithTag("star-back").performClick() // return to the list
         compose.onNodeWithTag("star-inspection").assertDoesNotExist()
         compose.onNodeWithTag("review-select-1").assertIsSelected()
+        // Finish the actual navigation flow while the Compose owner is still
+        // resumed, before the instrumentation activity starts tearing down.
+        compose.onNodeWithTag("review-back").performClick()
+        compose.onNodeWithTag("star-review").assertDoesNotExist()
+        compose.runOnIdle {
+            assertEquals("a", closedPins.last())
+            assertEquals(listOf("session"), ended.toList())
+        }
     }
 
     @Test

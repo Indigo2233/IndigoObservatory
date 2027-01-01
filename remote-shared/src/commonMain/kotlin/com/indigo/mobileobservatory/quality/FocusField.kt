@@ -51,6 +51,7 @@ internal data class FocusFieldReport(
     val leftRight: FocusReading?,
     val topBottom: FocusReading?,
     val cornerCenter: FocusReading?,
+    val diagonal: FocusReading?,
     val repeatStatus: String?,
     val repeatCount: Int
 )
@@ -126,7 +127,7 @@ internal fun parseFocusFieldReport(scanId: String, text: String, interruption: S
         },
         regions = regions,
         leftRight = plane?.reading("leftRight"), topBottom = plane?.reading("topBottom"),
-        cornerCenter = center,
+        cornerCenter = center, diagonal = plane?.reading("diagonal"),
         repeatStatus = repeats?.str("status"),
         repeatCount = repeats?.integer("count") ?: 0
     )

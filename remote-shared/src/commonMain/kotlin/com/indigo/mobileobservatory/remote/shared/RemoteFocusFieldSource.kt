@@ -10,8 +10,10 @@ import kotlinx.serialization.json.JsonObject
 /** Scoped to one foreground grant. Idle clients never poll for curves or change host settings. */
 internal class RemoteFocusFieldSource(
     private val reader: InspectionReader,
-    override val key: String
+    override val key: String,
+    private val generation: () -> Long = { 0L }
 ) : FocusFieldSource {
+    override val revision get() = generation()
     private var armed by mutableStateOf(false)
     override val recording get() = armed
     override fun setRecording(enabled: Boolean) { armed = enabled }

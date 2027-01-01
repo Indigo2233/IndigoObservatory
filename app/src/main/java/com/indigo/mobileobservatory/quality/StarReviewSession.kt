@@ -97,10 +97,10 @@ internal class StarReviewSession(
     private fun refreshMarks() {
         val change = notes.change
         if (marksVersion == change.version) return
-        val single = change.version == marksVersion + 1
+        val ids = notes.changesSince(marksVersion)?.mapTo(HashSet()) { it.id }
         var changed = false
         for (member in index.members) {
-            if (single && member.markId != change.id) continue
+            if (ids != null && member.markId !in ids) continue
             val excluded = notes.isExcluded(member.markId)
             if (excluded != member.excluded) {
                 member.markExcluded(excluded)
@@ -239,13 +239,13 @@ internal class StarReviewSession(
         active.job = job
         fun live() = batch === active && job.isActive && allowed() && current()
         try {
-            check(live())
+            if (!live()) throw CancellationException("Review no longer active")
             val result = if (!member.valid()) null else try {
                 StarQualityReader.measure(requireNotNull(member.file), requireNotNull(member.revision),
                     details = false, background = true)
             } catch (cancel: CancellationException) { throw cancel }
             catch (_: Exception) { null }
-            check(live())
+            if (!live()) throw CancellationException("Review no longer active")
             when {
                 !member.valid() -> member.missing()
                 result == null -> member.measurementFailed()
@@ -283,6 +283,7 @@ internal class StarReviewSession(
         invalidateSources(invalid)?.let { return status("stale").put("issue", it) }
         if (kept.isEmpty() || kept.any { !it.light || it.excluded || notes.isExcluded(it.markId) })
             return status("stale")
+        val markIds = index.members.mapTo(HashSet()) { it.markId }
         fun response(result: FitsDraftResult): JSONObject {
             // The file could have changed during preflight, staging or final verification.
             val changed = result.failures.mapNotNull { failure ->
@@ -291,7 +292,7 @@ internal class StarReviewSession(
                 else null
             }
             invalidateSources(changed)?.let { return status("stale").put("issue", it) }
-            if (result.status != "ready" && notes.change.version != marksVersion) return status("stale")
+            if (result.status != "ready" && !notes.unchanged(marksVersion, markIds)) return status("stale")
             val issue = result.failures.firstNotNullOfOrNull { failure ->
                 failure.frameId?.let { index.byId[it] }?.draftIssue(failure.reason)
             }
@@ -300,13 +301,13 @@ internal class StarReviewSession(
         val members = kept.map(StarReviewMember::forDraft)
         // The coordinator invokes current while holding its monitor. Do not do file I/O there.
         val valid = {
-            job.isActive && !closed && index.revision == revision && notes.change.version == marksVersion && allowed()
+            job.isActive && !closed && index.revision == revision && notes.unchanged(marksVersion, markIds) && allowed()
         }
         if (!valid() || !current()) return status("stale")
         val replace = request.getBoolean("replace")
         val token = if (replace) {
             val proposal = pending ?: return status("stale")
-            if (request.has("proposal") && request.getString("proposal") != proposal.id) return status("stale")
+            if (request.optString("proposal") != proposal.id) return status("stale")
             proposal.token
         } else {
             forgetPending()
@@ -323,7 +324,7 @@ internal class StarReviewSession(
         }
         return try {
             if (!current()) return status("stale")
-            val commit = FitsDraftCommit(::current) { install -> notes.publishIfUnchanged(marksVersion, install) }
+            val commit = FitsDraftCommit(::current) { install -> notes.publishIfUnchanged(marksVersion, markIds, install) }
             response(drafts.confirm(token, members, replace, commit, valid))
         } finally { forgetPending() }
     }

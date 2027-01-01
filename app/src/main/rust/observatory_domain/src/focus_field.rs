@@ -123,15 +123,32 @@ fn full_coverage(source: &Value, size: Option<(usize, usize)>) -> bool {
         let Some(delivered) = geometry[output].as_u64().filter(|&v| v >= 4) else {
             return false;
         };
+        let Some(full) = geometry[sensor]
+            .as_u64()
+            .filter(|v| (4..=65_536).contains(v))
+        else {
+            return false;
+        };
+        // ASISetROIFormat rounds the full hardware-bin readout down to 8x2.
+        // Accept only the exact native or driver maximum, never a tolerance.
+        let alignment = if roi == "width" { 8 } else { 2 };
+        let aligned = geometry["asiAligned"] == true && n == (full / scale / alignment) * alignment;
         // SoftwareBinning drops only the incomplete final bin on each edge.
         delivered == n / software_bin
             && actual.is_none_or(|v| v as u64 == delivered)
-            && n.checked_mul(scale)
-                .is_some_and(|pixels| geometry[sensor].as_u64() == Some(pixels))
+            && (aligned || n.checked_mul(scale) == Some(full))
     };
-    ["x", "y", "cropX", "cropY"]
-        .iter()
-        .all(|&key| geometry[key].as_u64() == Some(0))
+    // QHY reports the ROI relative to the effective area, but CropInfo
+    // includes its offset inside the chip (including overscan columns).
+    let origin = |active: &str, crop: &str| {
+        let offset = geometry.get(active).map_or(Some(0), Value::as_u64);
+        offset.is_some_and(|n| n <= 65_536 && geometry[crop].as_u64() == Some(n))
+    };
+    origin("activeX", "cropX")
+        && origin("activeY", "cropY")
+        && ["x", "y"]
+            .iter()
+            .all(|&key| geometry[key].as_u64() == Some(0))
         && dimension("width", "outputWidth", "sensorWidth", size.map(|v| v.0))
         && dimension("height", "outputHeight", "sensorHeight", size.map(|v| v.1))
 }

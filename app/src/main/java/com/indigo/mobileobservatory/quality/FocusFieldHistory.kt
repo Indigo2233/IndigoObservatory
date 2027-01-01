@@ -89,7 +89,7 @@ internal class FocusFieldHistory(
         "focusList" -> JSONObject().put("scans", JSONArray(scans().map {
             JSONObject().put("id", it.id).put("label", it.label).put("filter", it.filter).put("reason", it.reason)
         }))
-        "focusReport" -> JSONObject(requireNotNull(report(query.getValue("id")))).apply {
+        "focusReport" -> JSONObject(report(query.getValue("id")) ?: throw NoSuchElementException()).apply {
             // The opaque optical identity is for local repeatability checks only.
             remove("signature")
         }

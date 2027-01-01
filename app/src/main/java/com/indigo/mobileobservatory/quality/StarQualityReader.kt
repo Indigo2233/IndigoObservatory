@@ -4,6 +4,7 @@ import com.indigo.mobileobservatory.domain.callObservatoryDomain
 import com.indigo.mobileobservatory.media.MediaUsageRegistry
 import com.indigo.mobileobservatory.media.MediaImageMemory
 import com.indigo.mobileobservatory.media.mediaRevision
+import com.indigo.mobileobservatory.media.mediaDisplayRevision
 import com.indigo.mobileobservatory.sequence.FrameQuality
 import com.indigo.mobileobservatory.sequence.SessionFrame
 import com.indigo.mobileobservatory.util.FitsHeader
@@ -32,17 +33,25 @@ internal object StarQualityReader {
     private val nextToken = AtomicLong()
     // Batch jobs cannot queue ahead of the next sequence exposure.
     private val inspection = Dispatchers.IO.limitedParallelism(1)
+    // One current controller and one local viewer. Do not queue the local view
+    // behind a remote PSF fit. The sequence lane stays independent of both.
+    private val remoteInspection = Dispatchers.IO.limitedParallelism(1)
     // A 65,536-pixel FITS row can need 7.7 MiB for the band alone, before candidate buffers.
     const val FAST_NATIVE_BYTES = 12L shl 20
     val fastLane = Dispatchers.IO.limitedParallelism(1)
 
     suspend fun measure(file: File, revision: String, details: Boolean, precise: Boolean = false,
                         model: String = "moffat4", background: Boolean = false, scales: JSONObject? = null,
-                        rotation: Int = 0, flipH: Boolean = false, flipV: Boolean = false): JSONObject =
-        withContext(if (details || precise || background) inspection else fastLane) {
+                        rotation: Int = 0, flipH: Boolean = false, flipV: Boolean = false,
+                        remote: Boolean = false): JSONObject =
+        withContext(when {
+            remote -> remoteInspection
+            details || precise || background -> inspection
+            else -> fastLane
+        }) {
             MediaUsageRegistry.acquire(file, waitForExclusive = false).use {
                 ensureActive()
-                require(file.starRevision() == revision) { "source_changed" }
+                require(file.mediaDisplayRevision() == revision) { "source_changed" }
                 val input = fitsRequest(file) ?: return@withContext unavailable("unsupported_format")
                 if (precise) input.put("model", model)
                 input.put("rotation", rotation).put("flipH", flipH).put("flipV", flipV)
@@ -142,9 +151,15 @@ internal object StarQualityReader {
         }
     }
 
-    suspend fun measureFrame(file: File, frame: SessionFrame): SessionFrame = try {
+    suspend fun measureFrame(file: File, frame: SessionFrame, summary: JSONObject? = null): SessionFrame = try {
         val revision = requireNotNull(frame.acquisition?.revision)
-        val result = measure(file, revision, details = false)
+        val result = if (summary == null) measure(file, revision, details = false) else {
+            MediaUsageRegistry.acquire(file, waitForExclusive = false).use {
+                currentCoroutineContext().ensureActive()
+                require(file.starRevision() == revision) { "source_changed" }
+                summary
+            }
+        }
         require(result.getInt("version") == VERSION)
         val status = when (result.getString("status")) {
             "valid" -> "valid"

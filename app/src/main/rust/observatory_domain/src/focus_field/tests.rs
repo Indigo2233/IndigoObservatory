@@ -558,3 +558,47 @@ fn diagonal_threshold_uses_both_measurement_uncertainties() {
         );
     }
 }
+
+#[test]
+fn camera_alignment_and_overscan_are_not_arbitrary_crop_tolerances() {
+    let mut v = json!({"fieldCoverage": {
+        "scale":2, "sensorWidth":6248, "sensorHeight":4176, "width":3120, "height":2088,
+        "x":0,"y":0,"cropX":0,"cropY":0,"outputWidth":3120,"outputHeight":2088
+    }});
+    assert!(!full_coverage(&v, None));
+    v["fieldCoverage"]["asiAligned"] = json!(true);
+    assert!(full_coverage(&v, None));
+    v["fieldCoverage"]["sensorWidth"] = json!(6264);
+    assert!(!full_coverage(&v, None));
+    v["fieldCoverage"]["asiAligned"] = json!(false);
+    v["fieldCoverage"]["sensorWidth"] = json!(6240);
+    v["fieldCoverage"]["cropX"] = json!(18);
+    assert!(!full_coverage(&v, None));
+    v["fieldCoverage"]["activeX"] = json!(18);
+    assert!(full_coverage(&v, None));
+    v["fieldCoverage"]["x"] = json!(1);
+    assert!(!full_coverage(&v, None));
+}
+
+#[test]
+fn dim_wing_can_retain_three_of_eight_reference_stars() {
+    let mut input = field("scan", 0.0, 0.0, 0.0);
+    for (i, frame) in input["samples"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .enumerate()
+    {
+        let stars = frame["regions"][0]["stars"].as_array_mut().unwrap();
+        if i == 4 {
+            for j in 0..4 {
+                let mut extra = stars[j].clone();
+                extra[1] = json!(extra[1].as_f64().unwrap() + 30.0);
+                stars.push(extra);
+            }
+        } else {
+            stars.truncate(3);
+        }
+    }
+    assert_eq!(solve(&input)["status"], "valid");
+}

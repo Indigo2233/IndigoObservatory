@@ -39,14 +39,24 @@ internal class StarReviewService(private val sources: InspectionSources, private
             sources.vm.stacking.confirmFitsDraft(token, members, replace, commit, current)
         override fun cancel(token: String) { sources.vm.stacking.cancelFitsDraft(token) }
     }
+    // Opening can inspect thousands of files. Serialize competing opens, but
+    // leave the previous group usable until the replacement is ready.
+    private val opening = Mutex()
     private val mutex = Mutex()
+    private val thumbnails = java.util.concurrent.ConcurrentHashMap<Job, StarReviewSession>()
+
+    private fun retire(session: StarReviewSession) {
+        thumbnails.forEach { (job, owner) -> if (owner === session) job.cancel() }
+        session.close()
+    }
+
     private val group = java.util.concurrent.atomic.AtomicReference<StarReviewSession?>(null)
 
     fun discard(owner: Long?, key: String? = null, batch: String? = null) {
         if (key == null) openings.revoke(owner)
         val old = group.get() ?: return
         if (owner != null && old.owner != owner || key != null && old.key != key) return
-        if (batch != null) old.stop(batch) else if (group.compareAndSet(old, null)) old.close()
+        if (batch != null) old.stop(batch) else if (group.compareAndSet(old, null)) retire(old)
     }
 
     private fun active(owner: Long, key: String): StarReviewSession =
@@ -71,16 +81,28 @@ internal class StarReviewService(private val sources: InspectionSources, private
         owner: Long, query: Map<String, String>, allowed: () -> Boolean, consume: (Bitmap) -> R
     ): R = withContext(Dispatchers.IO) {
         val session = active(owner, query.getValue("group"))
-        check(allowed())
-        session.inspect(query.getValue("id")).use { member ->
-            check(member.matches() && allowed())
-            val image = requireNotNull(MediaThumbnailLoader.loadSquareThumbnail(app, member.file, 192)).asAndroidBitmap()
-            MediaThumbnailLoader.transfer(image) {
-                ensureActive()
-                check(group.get() === session && member.matches() && allowed())
-                it
+        val job = currentCoroutineContext().job
+        thumbnails[job] = session
+        fun verify() {
+            job.ensureActive()
+            if (group.get() !== session || !allowed()) throw CancellationException("Review closed")
+        }
+        try {
+            verify()
+            session.inspect(query.getValue("id")).use { member ->
+                verify()
+                val image = requireNotNull(MediaThumbnailLoader.loadSquareThumbnail(app, member.file, 192)).asAndroidBitmap()
+                try {
+                    verify()
+                    check(member.matches()) { "source_changed" }
+                    consume(image)
+                } catch (error: Throwable) {
+                    if (!image.isRecycled) image.recycle()
+                    throw error
+                }
             }
-            consume(image)
+        } finally {
+            thumbnails.remove(job)
         }
     }
 
@@ -121,7 +143,7 @@ internal class StarReviewService(private val sources: InspectionSources, private
                     val version = requireNotNull(file.recordingRevision())
                     directories[file] = requireNotNull(file.recordingRevision(includeContents = false))
                     files.addAll(inspectionMembers(file))
-                    check(file.recordingRevision() == version && file.lastModified() == stamp)
+                    check(file.recordingRevision() == version && file.lastModified() == stamp) { "source_changed" }
                 } else {
                     if (input.has("contentRevision")) expected[file] = input.getString("contentRevision")
                     files.add(file)
@@ -144,7 +166,7 @@ internal class StarReviewService(private val sources: InspectionSources, private
             } }
         }
         checkActive()
-        check(current())
+        check(current()) { "source_changed" }
         return StarReviewSession(owner, StarReviewIndex(entries), notes, drafts, marksVersion, checkPageMembers, current)
     }
 
@@ -168,18 +190,22 @@ internal class StarReviewService(private val sources: InspectionSources, private
                     discard(owner, request.getString("key"), token)
                     JSONObject().put("ok", true)
                 }
-                "open" -> mutex.withLock {
+                "open" -> opening.withLock {
                     val token = if (request.isNull("request")) null else request.getString("request")
                     openings.open(owner, token) {
                         val next = resolve(owner, request, ::checkActive)
-                        checkActive()
-                        group.getAndSet(next)?.close()
+                        var published = false
                         try {
-                            next.expireWhenIdle(scope) { discard(owner, next.key) }
-                            checkActive()
-                            JSONObject().put("key", next.key)
+                            mutex.withLock {
+                                checkActive()
+                                group.getAndSet(next)?.let(::retire)
+                                published = true
+                                next.expireWhenIdle(scope) { discard(owner, next.key) }
+                                checkActive()
+                                JSONObject().put("key", next.key)
+                            }
                         } catch (e: Exception) {
-                            discard(owner, next.key)
+                            if (published) discard(owner, next.key) else next.close()
                             throw e
                         }
                     }

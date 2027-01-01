@@ -13,7 +13,13 @@ import com.indigo.mobileobservatory.sequence.historyJson
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal data class RemoteInspectionPayload(val type: String, val bytes: ByteArray) {
+private class EncodedImage(estimate: Int) : ByteArrayOutputStream(estimate) {
+    // Transfer this buffer once. Never reuse or expose the unused capacity to HTTP.
+    fun finish() = RemoteInspectionPayload("image/png", buf, count)
+}
+
+internal class RemoteInspectionPayload(val type: String, val bytes: ByteArray, val length: Int = bytes.size) {
+    init { require(length in 0..bytes.size) }
     constructor(data: JSONObject) : this("application/json; charset=utf-8", data.toString().toByteArray())
 }
 
@@ -33,7 +39,7 @@ internal fun SequenceRuntime.inspectHistory(
     if (!SequenceFeature.ENABLED || !authorized()) return null
     if (group && query["action"] == "cover") {
         val file = completed?.resolveCover(id) ?: return null
-        MediaUsageRegistry.acquire(listOfNotNull(file.parentFile, file), waitForExclusive = false).use {
+        MediaUsageRegistry.acquire(file, waitForExclusive = false).use {
             val jpeg = renderRemoteFilePreview(file, 0, ::authorized, 256)?.jpeg ?: return null
             if (!authorized() || completed.resolveCover(id) != file) return null
             return RemoteInspectionPayload("image/jpeg", jpeg)
@@ -51,7 +57,7 @@ internal fun SequenceRuntime.inspectHistory(
         "preview" -> {
             val frameId = query["frame"] ?: return null
             val file = archive.resolve(frameId) ?: return null
-            MediaUsageRegistry.acquire(listOf(archive.directory, file), waitForExclusive = false).use {
+            MediaUsageRegistry.acquire(file, waitForExclusive = false).use {
                 if (archive.resolve(frameId) != file) return null
                 val jpeg = preview(file, 0, ::authorized)?.jpeg ?: return null
                 if (archive.resolve(frameId) != file) return null
@@ -74,9 +80,9 @@ internal fun StarInspectionService.remoteResponse(context: RemoteRequestContext,
                 try {
                     val bytes = bitmap.width.toLong() * bitmap.height * 4
                     MediaImageMemory.check(bytes * 3, 2L shl 20)
-                    val output = ByteArrayOutputStream(bytes.toInt())
+                    val output = EncodedImage(minOf(bytes, 256L shl 10).toInt())
                     require(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output))
-                    RemoteInspectionPayload("image/png", output.toByteArray())
+                    output.finish()
                 } finally {
                     if (query["action"] != "overview") bitmap.recycle()
                 }

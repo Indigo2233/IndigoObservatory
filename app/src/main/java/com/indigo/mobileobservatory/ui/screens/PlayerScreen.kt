@@ -183,11 +183,15 @@ fun PlayerScreen(
             val jobContext = currentCoroutineContext()
             val recording = try {
                 runInterruptible(Dispatchers.IO) {
-                    lease = MediaUsageRegistry.acquireInterruptibly(file) { jobContext.ensureActive() }
-                    selection.format == "FITS" && file.isDirectory
+                    val editable = selection.format == "FITS" && file.isDirectory
+                    lease = MediaUsageRegistry.acquireInterruptibly(file, pathOnly = editable) { jobContext.ensureActive() }
+                    editable
                 }
             } catch (_: IllegalArgumentException) {
                 // The original path may have been removed while the request was waiting.
+                false
+            } catch (busy: IllegalStateException) {
+                currentCoroutineContext().ensureActive()
                 false
             }
             if (selectedFile != selection || mediaLeaseRevision != leaseRevision) return@LaunchedEffect
@@ -259,7 +263,7 @@ fun PlayerScreen(
         var editorLeaseHeld by remember(path) { mutableStateOf(false) }
         DisposableEffect(path) {
             val lease = runCatching {
-                MediaUsageRegistry.acquire(file, waitForExclusive = false)
+                MediaUsageRegistry.acquireForEditing(file)
             }.getOrNull()
             if (lease == null) {
                 Toast.makeText(context, R.string.media_frame_edit_unavailable, Toast.LENGTH_LONG).show()

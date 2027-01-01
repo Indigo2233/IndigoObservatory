@@ -33,6 +33,7 @@ internal class AutofocusMotion(
         if (grant?.epoch == epoch) owner.cancel()
     }
     private var needsHalt = false
+    @Volatile private var stopGeneration = 0L
     @Volatile private var cancelled = false
     var moved = false
         private set
@@ -44,14 +45,19 @@ internal class AutofocusMotion(
         needsHalt = true
         // A STOP can win between this call and enqueue, during a status read or
         // between backlash legs. The adapter rechecks at each physical write.
-        val valid = { sameFocuser && sameSetup() && !interrupted }
+        val generation = stopGeneration
+        val valid = { generation == stopGeneration && sameFocuser && sameSetup() && !interrupted }
         focuser.moveTo(position, if (grant == null) valid else RemoteFocuserGrant(grant.epoch, valid))
     }
 
     @Synchronized
-    fun halt(retry: Boolean = false) {
+    fun halt(retry: Boolean = false, explicit: Boolean = false) {
         if (connectionId == null || !(needsHalt || retry)) return
-        if (grant != null && !grant()) focuser.releaseRemoteMotion(grant.epoch)
+        // A still-authorized sweep can also unwind before its first MOVE is issued.
+        ++stopGeneration
+        // Explicit local/global STOP invalidates queued moves even after this lease expired.
+        // Passive unwinding is scoped to the original writer, including a concurrent takeover.
+        if (!explicit && grant != null) focuser.releaseRemoteMotion(grant.epoch)
         else focuser.halt(connectionId)
         needsHalt = false
     }
@@ -60,7 +66,7 @@ internal class AutofocusMotion(
         cancelled = true
         // Drivers enqueue the halt. A successful enqueue does not mean the USB write
         // succeeded. Every explicit STOP can retry on this same physical connection.
-        halt(retry)
+        halt(retry, explicit = true)
     }
 
     fun cancel() {

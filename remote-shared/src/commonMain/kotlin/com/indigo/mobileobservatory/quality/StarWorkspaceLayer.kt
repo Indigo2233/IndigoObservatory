@@ -287,7 +287,7 @@ private fun InspectionScreen(
         }
     }
     val live = liveFieldPadding != null
-    if (workspace.visible) Column(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize()) {
         // The title shares the top row with pause and camera tools. Keep Back,
         // Refresh and Options fixed while modes and scale slide between them.
         if (live) {
@@ -327,7 +327,7 @@ private fun InspectionScreen(
                 color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             InspectionView(
                 transport, active, mode, position, selection, block, markers, directions, model, zoom, showDetails,
-                epoch = epoch,
+                epoch = epoch, visible = workspace.visible,
                 metric = if (model != null && metric == "hfr") "fwhm" else metric, onMetric = { metric = it },
                 onMeasured = { updated.value = true },
                 requested = measure, attempt = attempt, onMeasure = { measure = true; attempt++ },
@@ -356,7 +356,7 @@ private fun InspectionScreen(
 private fun InspectionView(
     transport: StarTransport, frame: StarFrame, mode: FieldMode, position: CropPosition?, selection: JsonObject?,
     block: Int, markers: Boolean, directions: Boolean, model: String?, zoom: ObservatoryImageZoomState, details: Boolean,
-    epoch: Int, metric: String, onMetric: (String) -> Unit,
+    epoch: Int, visible: Boolean, metric: String, onMetric: (String) -> Unit,
     onMeasured: () -> Unit,
     requested: Boolean, attempt: Int, onMeasure: () -> Unit, onCancel: () -> Unit,
     onMode: (FieldMode) -> Unit, onPosition: (CropPosition?, JsonObject?) -> Unit, onDetails: (Boolean) -> Unit,
@@ -364,9 +364,13 @@ private fun InspectionView(
     liveToolbar: (@Composable (@Composable () -> Unit) -> Unit)?, liveFieldPadding: PaddingValues?,
     modifier: Modifier
 ) {
-    var report by remember(frame.key, epoch) { mutableStateOf<JsonObject?>(null) }
+    // Numerical results and the CSV result callback survive the document picker.
+    // The image buffers and in-flight reads remain visibility-scoped.
+    var report by remember(frame.key) { mutableStateOf<JsonObject?>(null) }
     val enabled = frame.canMeasure && requested
-    var measuring by remember(frame.key, epoch, model, attempt, enabled) { mutableStateOf(enabled) }
+    var measuring by remember(frame.key, epoch, model, attempt, enabled) {
+        mutableStateOf(enabled && !report.hasReusableMeasurement(model))
+    }
     var measurementFailed by remember(frame.key, epoch, model, attempt) { mutableStateOf(false) }
     var layout by remember(frame.key, epoch, block, position) { mutableStateOf<FieldLayout?>(null) }
     var bitmap by remember(frame.key, epoch, block, position, mode) { mutableStateOf<ImageBitmap?>(null) }
@@ -375,7 +379,12 @@ private fun InspectionView(
     // One display surface, not a frame history. Returning from a tile or a star should
     // not re-read nine windows or make another round trip for the same overview.
     var backdrop by remember(frame.key, epoch, block, mode) { mutableStateOf<Pair<FieldLayout, ImageBitmap>?>(null) }
-    LaunchedEffect(frame.key, epoch, block, position, mode) {
+    LaunchedEffect(frame.key, epoch, block, position, mode, visible) {
+        if (!visible) {
+            bitmap = null
+            backdrop = null
+            return@LaunchedEffect
+        }
         try {
             if (position == null) backdrop?.let { (baseLayout, pixels) ->
                 layout = baseLayout
@@ -400,9 +409,9 @@ private fun InspectionView(
         finally { if (bitmap != null || regionError != null || mode == FieldMode.REGIONS && layout != null) firstShown = true }
     }
     // Show pixels first. Neither zoom nor changing the display mode requests another fit.
-    LaunchedEffect(frame.key, epoch, model, attempt, enabled) {
-        if (enabled) {
-            val token = "$attempt-${model ?: "fast"}"
+    LaunchedEffect(frame.key, epoch, model, attempt, enabled, visible) {
+        if (enabled && visible) {
+            val token = "$epoch-$attempt-${model ?: "fast"}"
             try {
                 if (report.hasReusableMeasurement(model)) return@LaunchedEffect
                 snapshotFlow { firstShown }.first { it }

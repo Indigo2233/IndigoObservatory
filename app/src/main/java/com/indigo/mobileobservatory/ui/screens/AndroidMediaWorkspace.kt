@@ -34,7 +34,7 @@ import com.indigo.mobileobservatory.media.MediaBatchViewModel
 import com.indigo.mobileobservatory.media.MediaEditRecipeStore
 import com.indigo.mobileobservatory.media.MediaRename
 import com.indigo.mobileobservatory.media.MediaThumbnailLoader
-import com.indigo.mobileobservatory.media.mediaRevision
+import com.indigo.mobileobservatory.media.mediaDisplayRevision
 import com.indigo.mobileobservatory.media.MediaTrash
 import com.indigo.mobileobservatory.media.MediaUsageRegistry
 import com.indigo.mobileobservatory.recording.MediaCategory
@@ -271,7 +271,7 @@ internal fun AndroidMediaLibraryHost(
                     .filter { file ->
                         !file.name.startsWith('.') &&
                             !file.extension.equals("json", true) &&
-                            !file.name.endsWith(".fits.hdr", true)
+                            !file.name.endsWith(".fits.hdr", true) && !file.name.endsWith(".solve.txt", true)
                     }
                     .sortedByDescending(File::lastModified)
                     .filter { needle.isEmpty() || it.name.contains(needle, ignoreCase = true) }
@@ -687,7 +687,7 @@ internal fun AndroidMediaLibraryHost(
 
         override suspend fun thumbnailRevision(item: ObservatoryMediaItem): String? {
             if (remoteActive || !mediaItemIsFile(item)) return item.contentRevision
-            return withContext(Dispatchers.IO) { File(item.id).mediaRevision() }
+            return withContext(Dispatchers.IO) { File(item.id).mediaDisplayRevision() }
         }
 
         override suspend fun loadThumbnail(item: ObservatoryMediaItem, sizePx: Int): ImageBitmap? {

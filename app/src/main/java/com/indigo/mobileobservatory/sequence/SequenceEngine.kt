@@ -261,6 +261,7 @@ class SequenceEngine(
     private var filterAtAutofocus: String? = null
     private val hfrHistory = SequenceHfrHistory()
     private val hfrDispatch = Mutex()
+    private val runnerOptics = Mutex()
     private var hfrConfigured = false
     private var runStartedAt = 0L
     private var currentNodeId: String? = null
@@ -363,9 +364,19 @@ class SequenceEngine(
     private suspend fun runNode(node: NinaNode): Outcome {
         if (entityStatus(node) == EntityStatus.DISABLED) return Outcome.Continue
         // Even a skipped exposure must be ordered against an in-flight HFR decision.
-        // Trigger-runner exposures already execute under the enclosing dispatch lock.
-        if (hfrConfigured && node.className == "TakeExposure" && currentCoroutineContext()[HfrDispatch.Key] == null) {
-            return hfrDispatch.withLock { dispatchNode(node, planHfr = true) }
+        // Serialize changes to the optical path with the HFR decision and its runner.
+        // A custom runner can contain parallel children. They share the outer lock,
+        // but still need to order their own filter changes, verification shots and AF.
+        if (hfrConfigured) {
+            when (node.className) {
+                "TakeExposure", "RunAutofocus", "SwitchFilter", "MoveFocuserAbsolute", "MoveFocuserRelative",
+                "SlewScopeToRaDec", "SlewScopeToAltAz" ->
+                    return if (currentCoroutineContext()[HfrDispatch.Key] != null) {
+                        runnerOptics.withLock { dispatchNode(node, planHfr = false) }
+                    } else {
+                        hfrDispatch.withLock { dispatchNode(node, planHfr = node.className == "TakeExposure") }
+                    }
+            }
         }
         return dispatchNode(node, planHfr = false)
     }
@@ -609,7 +620,6 @@ class SequenceEngine(
     }
 
     private suspend fun executeInstruction(node: NinaNode, decision: SequenceNodeDecision): Outcome {
-        if (hfrConfigured && node.className == "TakeExposure") hfrHistory.beforeExposure(node)
         control.instructionStarted(node)
         try {
             return runInstructionAttempts(node, decision)
@@ -633,9 +643,14 @@ class SequenceEngine(
                 status[node] = EntityStatus.SKIPPED
                 return Outcome.Continue
             }
+            if (attempt == 0 && hfrConfigured && node.className == "TakeExposure") hfrHistory.beforeExposure(node)
             currentNodeId = node.id
             publish(SequencePhase.Running, node.className)
             try {
+                if (hfrConfigured && (node.className == "MoveFocuserAbsolute" || node.className == "MoveFocuserRelative" ||
+                        node.className == "SlewScopeToRaDec" || node.className == "SlewScopeToAltAz")) {
+                    hfrHistory.resetWindow()
+                }
                 if (node.className == "RunAutofocus") {
                     var completed = false
                     try {

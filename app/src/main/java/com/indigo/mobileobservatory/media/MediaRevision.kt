@@ -31,17 +31,34 @@ private fun Path.stamp(): Stamp? {
     return if (a.isRegularFile) Stamp(a.size(), a.lastModifiedTime(), a.fileKey(), a.creationTime()) else null
 }
 
+// Cache hints for display and speculative reads only. Every measurement and
+// write/transfer still verifies actual bytes before the result can escape.
+private val recentRevisions = object : LinkedHashMap<String, Pair<Stamp, String>>(256, .75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Stamp, String>>) = size > 512
+}
+
+internal fun File.mediaDisplayRevision(): String? = readRevision(allowHint = true)
+
 /**
  * File I/O only. Opaque revision for a known path, never a file locator. Bound reads to
  * 12 KiB even for multi-GB recordings. This is a change detector, not a full-file checksum.
  * Never cache by stat alone: in-place writes can preserve both the inode and mtime.
  */
-internal fun File.mediaRevision(): String? {
+internal fun File.mediaRevision(): String? = readRevision(allowHint = false)
+
+private fun File.readRevision(allowHint: Boolean): String? {
     val path = toPath()
     return try {
         val before = path.stamp() ?: return null
         val size = before.size
         if (size <= 0) return null
+        // File creation time on Basic-only providers is not change time.
+        val cacheable = before.key != null && before.changed != null &&
+            "unix" in path.fileSystem.supportedFileAttributeViews() && before.changed.toInstant().nano != 0
+        if (allowHint && cacheable) {
+            val hint = synchronized(recentRevisions) { recentRevisions[absolutePath] }
+            if (hint?.first == before) return hint.second
+        }
         val digest = MessageDigest.getInstance("SHA-256")
         digest.update("$size|${before.modified}|${before.key}|${before.changed}\u0000".toByteArray())
         FileChannel.open(path, READ, NOFOLLOW_LINKS).use { input ->
@@ -65,7 +82,9 @@ internal fun File.mediaRevision(): String? {
             }
         }
         if (before != path.stamp()) return null
-        "r2-" + Base64.getUrlEncoder().withoutPadding().encodeToString(digest.digest())
+        val token = "r2-" + Base64.getUrlEncoder().withoutPadding().encodeToString(digest.digest())
+        if (cacheable) synchronized(recentRevisions) { recentRevisions[absolutePath] = before to token }
+        token
     } catch (_: IOException) {
         null
     } catch (_: SecurityException) {

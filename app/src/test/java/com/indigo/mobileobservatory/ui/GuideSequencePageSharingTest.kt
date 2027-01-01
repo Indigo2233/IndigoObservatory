@@ -129,7 +129,8 @@ class GuideSequencePageSharingTest {
     fun dedicatedGuideAndSequenceResourcesHaveEnglishAndChineseCopies() {
         val resources = File("../remote-shared/src/commonMain/composeResources")
         val pattern = Regex("name=\"([A-Za-z0-9_]+)\"")
-        for (file in listOf("guide_sequence_parity.xml", "sequence_capture_history.xml")) {
+        for (file in listOf("guide_sequence_parity.xml", "sequence_capture_history.xml", "focus_field.xml",
+            "media_fits_recording.xml", "media_sequences.xml", "star_inspection.xml", "star_review.xml")) {
             val en = File(resources, "values/$file")
             val zh = File(resources, "values-zh/$file")
             assertTrue(en.isFile)

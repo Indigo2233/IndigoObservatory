@@ -31,6 +31,7 @@ class CameraSequenceHardware(
     private val viewModel: CameraViewModel
 ) : SequenceHardware {
     override fun opticalSignature(): String? = viewModel.sequenceOpticalSignature()
+    override fun opticalTrainSignature(): String? = viewModel.sequenceOpticalSignature(includeSampling = false)
 
     override suspend fun awaitExposureReady() = viewModel.awaitPendingDither()
 
@@ -61,6 +62,7 @@ class CameraSequenceHardware(
         awaitDevice("filter wheel", 60_000, { viewModel.filterWheelConnected.value }) {
             !viewModel.filterWheelMoving.value && viewModel.filterWheelPosition.value == index
         }
+        viewModel.wheelSettledForExposure()
     }
 
     override suspend fun cool(targetC: Double, durationMinutes: Double) {

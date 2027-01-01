@@ -16,6 +16,23 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class FocuserCommandQueueTest {
+    @Test fun stopWriterSurvivesExceptionsButDoesNotOutliveSuccessfulRetry() = runTest {
+        val failures = mutableListOf<Exception>()
+        val queue = FocuserCommandQueue(this, Any()) { failures += it }
+        queue.connected()
+        queue.submit(Kind.MOVE, allowed = RemoteFocuserGrant(4) { true }) { queue.motionSent(it) }
+        testScheduler.runCurrent()
+        queue.submit(Kind.Released(4)) { error("unconfirmed") }
+        testScheduler.runCurrent()
+        var attempts = 0
+        repeat(2) {
+            queue.submit(Kind.Released(4)) { attempts++ }
+            testScheduler.runCurrent()
+        }
+        assertEquals(1, failures.size)
+        assertEquals(1, attempts)
+    }
+
     @Test fun oasisCloseAndDestroyDoNotWaitForTheUsbPollLock() {
         val transport = OasisHidTransport()
         val controller = OasisHidFocuserController(transport)

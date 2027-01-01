@@ -34,7 +34,7 @@
 | [`PHONE_WIDE_FIELD_SOLVER_IMPLEMENTATION.md`](PHONE_WIDE_FIELD_SOLVER_IMPLEMENTATION.md) | `[~]` | 实拍 P6、资源、功耗和主相机并发证据 |
 | [`DSLR_MIRRORLESS_CAMERA_PLAN.md`](DSLR_MIRRORLESS_CAMERA_PLAN.md) | `[~]` | Nikon PTP 真机 go/no-go，Canon/Sony 和 RAW/B 门 |
 | [`DSO_SEQUENCE_PLAN.md`](DSO_SEQUENCE_PLAN.md) | `[~]` | M7 夜间验收、HFR 测量和历史入口回归 |
-| [`STAR_QUALITY_AND_ABERRATION_PLAN.md`](STAR_QUALITY_AND_ABERRATION_PLAN.md) | `[x]` | 序列 HFR、原片九宫格、星点画质、筛片与分区焦点 |
+| [`STAR_QUALITY_AND_ABERRATION_PLAN.md`](STAR_QUALITY_AND_ABERRATION_PLAN.md) | `[~]` | 真机长序列的 HFR 时限、低内存切图、滤镜与调焦器急停、夜空焦面复测 |
 | [`NINA_ADVANCED_SEQUENCER_PLAN.md`](NINA_ADVANCED_SEQUENCER_PLAN.md) | `[~]` | N6 真机和导入导出验收 |
 | [`IRIS_FIELD_ASSISTANT.md`](IRIS_FIELD_ASSISTANT.md) | `[~]` | API、现场设备和角色交互验证 |
 | [`IRIS_CAPABILITY_INVENTORY.md`](IRIS_CAPABILITY_INVENTORY.md) | `[~]` | 20 项功能已登记并通过覆盖审计，七类状态资源与三项本机确认动作已接入，其余绑定待继续补齐 |

@@ -55,8 +55,10 @@ object MediaRename {
         val targetCapture = captureSidecar(target)
         val sourceFitsHdr = StillFitsMetadata.fitsHeaderSidecar(file)
         val targetFitsHdr = StillFitsMetadata.fitsHeaderSidecar(target)
-        val companions = listOf(
-            sourceSidecar to targetSidecar,
+        val moveNotes = MediaLineage.ownsSidecar(file)
+        require(!moveNotes || !MediaLineage.reservedSidecar(targetSidecar)) { "name_exists" }
+        val companions = listOfNotNull(
+            (sourceSidecar to targetSidecar).takeIf { moveNotes },
             sourceSolveLog to targetSolveLog,
             sourceCapture to targetCapture,
             sourceFitsHdr to targetFitsHdr
@@ -66,23 +68,75 @@ object MediaRename {
         val fits = linkedSetOf<File>()
         val sidecars = linkedSetOf<File>()
         val affected = linkedSetOf(file, target)
+        // Record only revision-bearing links during the existing discovery pass.
+        // Resolve them against the indexed library, never against a path supplied by metadata.
+        val dependents = HashMap<String, MutableSet<File>>()
+        val noteOwners = HashMap<File, File>()
+        fun record(entry: File, parent: String) {
+            dependents.getOrPut(parent) { linkedSetOf() }.add(entry)
+        }
         for (candidate in indexed.asSequence().map { it.file.absoluteFile }.distinct()) {
             if (candidate == file.absoluteFile || !candidate.isFile) continue
-            if (candidate.isFits() && rewriteFits(candidate, file, target, null, null)) {
+            if (candidate.isFits() && rewriteFits(candidate, file, target, null, null) { record(candidate, it) }) {
                 fits += candidate
                 affected += candidate
             }
             val sidecar = MediaLineage.sidecar(candidate)
-            if (sidecar.isFile && rewriteJson(sidecar, file, target, null, null)) {
+            if (sidecar.isFile && rewriteJson(sidecar, file, target, null, null) {
+                    noteOwners[sidecar] = candidate
+                    record(sidecar, it)
+                }) {
                 affected += candidate
-                if (sidecar != sourceSidecar.absoluteFile) sidecars += sidecar
+                if (sidecar != sourceSidecar.absoluteFile || companions.none { it.first == sourceSidecar }) sidecars += sidecar
             }
         }
-        val paths = affected + sidecars + companions.flatMap { listOf(it.first, it.second) }
+        // A change to a FITS metadata HDU changes that file's own revision.
+        // Walk downstream once, then refresh parents before their children.
+        val edges = linkedMapOf<File, Set<File>>()
+        val degree = HashMap<File, Int>()
+        val pending = ArrayDeque(fits)
+        while (pending.isNotEmpty()) {
+            val parent = pending.removeFirst()
+            val children = dependents[parent.absolutePath].orEmpty() + dependents[parent.canonicalPath].orEmpty()
+            edges[parent] = children
+            for (child in children) {
+                if (child.isFits()) {
+                    if (fits.add(child)) pending.addLast(child)
+                    degree[child] = (degree[child] ?: 0) + 1
+                    affected += child
+                } else {
+                    sidecars += child
+                    affected += noteOwners.getValue(child)
+                }
+            }
+        }
+        pending.addAll(fits.filter { it !in degree })
+        val ordered = ArrayList<File>()
+        while (pending.isNotEmpty()) {
+            val parent = pending.removeFirst()
+            ordered += parent
+            for (child in edges.getValue(parent)) {
+                val count = degree[child] ?: continue
+                degree[child] = count - 1
+                if (count == 1) pending.addLast(child)
+            }
+        }
+        check(ordered.size == fits.size) { "rename_fits_metadata" }
+        val paths = affected + sidecars + targetSidecar + companions.flatMap { listOf(it.first, it.second) }
         check(MediaUsageRegistry.withExclusiveMedia(paths) {
             check(affected.none(isProtected)) { BUSY }
-            check(!target.exists() && companions.none { it.second.exists() }) { "name_exists" }
+            check(!target.exists() && !targetSidecar.exists() && companions.none { it.second.exists() }) { "name_exists" }
+            if (moveNotes) {
+                // A newly moved stem-only recipe must not attach to a pre-existing sibling.
+                check(target.parentFile?.listFiles { other ->
+                    other.isFile && other.nameWithoutExtension.equals(stem, true) &&
+                        !(target.extension.equals("png", true) && other.isFits())
+                }?.isEmpty() == true) { "name_exists" }
+            }
             check(file.isFile && file.mediaRevision() == revision) { "source_changed" }
+            val before = ordered.filter { edges.getValue(it).isNotEmpty() }.associateWith {
+                checkNotNull(it.mediaRevision()) { "source_changed" }
+            }
             val journal = RenameJournal(recipes)
             try {
                 journal.move(file, target)
@@ -90,8 +144,18 @@ object MediaRename {
                 // Sidecars referencing the new path need the final FITS fingerprint.
                 if (target.isFits()) rewriteFits(target, file, target, revision, journal)
                 for (candidate in fits) rewriteFits(candidate, file, target, revision, journal)
-                if (targetSidecar.isFile) rewriteJson(targetSidecar, file, target, revision, journal)
+                if (companions.any { it.second == targetSidecar } && targetSidecar.isFile) {
+                    rewriteJson(targetSidecar, file, target, revision, journal)
+                }
                 for (sidecar in sidecars) rewriteJson(sidecar, file, target, revision, journal)
+                for (parent in ordered) {
+                    val old = before[parent] ?: continue
+                    if (parent.mediaRevision() == old) continue
+                    for (child in edges.getValue(parent)) {
+                        if (child.isFits()) rewriteFits(child, parent, parent, old, journal)
+                        else rewriteJson(child, parent, parent, old, journal)
+                    }
+                }
                 if (revision != null) recipes?.rename(file, target, "${file.absolutePath}:$revision")
                 journal.commit()
                 true
@@ -162,9 +226,10 @@ object MediaRename {
 
     private fun captureSidecar(file: File): File = File(file.parentFile, "${file.name}.capture.json")
 
-    private fun rewriteJson(sidecar: File, oldFile: File, newFile: File, revision: String?, journal: RenameJournal?): Boolean {
+    private fun rewriteJson(sidecar: File, oldFile: File, newFile: File, revision: String?, journal: RenameJournal?,
+                            record: ((String) -> Unit)? = null): Boolean {
         val json = runCatching { JSONObject(sidecar.readText(Charsets.UTF_8)) }.getOrNull() ?: return false
-        if (!rewriteJsonObject(json, oldFile, newFile, revision)) return false
+        if (!rewriteJsonObject(json, oldFile, newFile, revision, record)) return false
         if (journal == null) return true
         journal.backup(sidecar, 0L, sidecar.length())
         val temporary = File(sidecar.parentFile, ".${sidecar.name}.rename.partial")
@@ -181,7 +246,8 @@ object MediaRename {
         return true
     }
 
-    private fun rewriteJsonObject(json: JSONObject, oldFile: File, newFile: File, revision: String?): Boolean {
+    private fun rewriteJsonObject(json: JSONObject, oldFile: File, newFile: File, revision: String?,
+                                  record: ((String) -> Unit)?): Boolean {
         var changed = false
         val oldAbs = oldFile.absolutePath
         val newAbs = newFile.absolutePath
@@ -199,15 +265,21 @@ object MediaRename {
         }
 
         fun value(text: String): String {
-            if (text == oldFile.name) {
+            if (record != null) {
+                when {
+                    ":r2-" in text -> record(text.substringBeforeLast(":r2-"))
+                    "|r2-" in text -> record(text.substringBefore('|'))
+                }
+            }
+            if (oldFile != newFile && text == oldFile.name) {
                 changed = true
                 return newFile.name
             }
-            if (text == oldAbs) {
+            if (oldFile != newFile && text == oldAbs) {
                 changed = true
                 return newAbs
             }
-            if (text == oldCanonical) {
+            if (oldFile != newFile && text == oldCanonical) {
                 changed = true
                 return newCanonical
             }
@@ -224,6 +296,7 @@ object MediaRename {
                 return "$newCanonical|${newFile.length()}|${newFile.lastModified()}|$next|" +
                     text.substringAfter("|$revision|")
             }
+            if (oldFile == newFile) return text
             replacePath(text, oldAbs, newAbs)?.let { return it }
             replacePath(text, oldCanonical, newCanonical)?.let { return it }
             return text
@@ -253,7 +326,8 @@ object MediaRename {
      * otherwise rewrite the file through a same-directory temporary and atomically
      * replace the original.
      */
-    private fun rewriteFits(file: File, oldFile: File, newFile: File, revision: String?, journal: RenameJournal?): Boolean {
+    private fun rewriteFits(file: File, oldFile: File, newFile: File, revision: String?, journal: RenameJournal?,
+                            record: ((String) -> Unit)? = null): Boolean {
         val layout = RandomAccessFile(file, "r").use { reader ->
             val primary = runCatching { FitsHeaderParser.read(reader) }.getOrNull() ?: return false
             val primaryBytes = fitsDataBytes(primary) ?: return false
@@ -281,7 +355,7 @@ object MediaRename {
             reader.readFully(oldBytes)
             val parsed = runCatching { JSONObject(String(oldBytes, Charsets.UTF_8)) }.getOrNull()
                 ?: error("rename_fits_metadata")
-            if (!rewriteJsonObject(parsed, oldFile, newFile, revision)) return false
+            if (!rewriteJsonObject(parsed, oldFile, newFile, revision, record)) return false
             if (journal == null) return true
             val header = ByteArray((layout.extensionDataStart - layout.extensionHeaderStart).toInt())
             reader.seek(layout.extensionHeaderStart)

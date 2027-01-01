@@ -133,6 +133,7 @@ data class SequenceMosaicPlan(
 interface SequenceHardware {
     suspend fun awaitExposureReady() = Unit
     fun opticalSignature(): String? = null
+    fun opticalTrainSignature(): String? = opticalSignature()
 
     suspend fun takeExposure(
         seconds: Double,
@@ -200,6 +201,7 @@ class SequenceRuntime(
     private val opticalPathMutex = Mutex()
     private var runId = ""
     private var manifestRows = SequenceManifestRows()
+    private val quickScan = SequenceQuickScan(scope)
     @Volatile private var qualityQueue: SequenceQualityQueue? = null
     private var delayedCheckpoint: Job? = null
     private var latestTarget: NinaNode? = null
@@ -871,7 +873,7 @@ class SequenceRuntime(
                 setLocalState(_state.value.copy(phase = SequencePhase.Interrupted, framesDone = _frames.value.size))
                 throw cancelled
             } catch (interrupted: SequenceRunInterrupted) {
-                finishMeasurements(false)
+                withContext(NonCancellable) { finishMeasurements(false) }
                 val phase = if (control.isStopped) SequencePhase.Stopped else SequencePhase.Interrupted
                 val interruptedState = _state.value.copy(phase = phase, framesDone = _frames.value.size, message = interrupted.message)
                 try {
@@ -892,7 +894,7 @@ class SequenceRuntime(
                     else setLocalState(interruptedState)
                 } else setLocalState(interruptedState)
             } catch (failure: Exception) {
-                finishMeasurements(false)
+                withContext(NonCancellable) { finishMeasurements(false) }
                 val failed = _state.value.copy(phase = SequencePhase.Failed, framesDone = _frames.value.size, message = failure.message)
                 try {
                     writeSession(root, failed.phase, failed.message)
@@ -915,7 +917,15 @@ class SequenceRuntime(
         if (!canRestoreAutomatically()) return false
         val (directory, saved) = withContext(Dispatchers.IO) {
             val latest = latestSessionManifest() ?: return@withContext null
-            val recovered = readInterruptedManifest(latest) ?: return@withContext null
+            val recovered = try {
+                readInterruptedManifest(latest)
+            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                // A damaged manifest cannot authorize recovery. Keep the original
+                // and its frames intact for explicit inspection or repair.
+                null
+            } ?: return@withContext null
             checkNotNull(latest.parentFile) to recovered
         } ?: return false
         // The directory is part of the restored state. An old scan must never redirect
@@ -992,6 +1002,7 @@ class SequenceRuntime(
 
     fun stopLocal() {
         control.stop()
+        quickScan.stop()
         qualityQueue?.stop()
     }
     fun skip() {
@@ -1026,12 +1037,7 @@ class SequenceRuntime(
             synchronized(recoveryScanLock) {
                 if (!recoveryCandidateScanned) {
                     recoveryCandidate = runCatching {
-                        latestSessionManifest()?.let { manifest ->
-                            val phaseName = JSONObject(manifest.readText()).optString("phase")
-                            manifest.parentFile.takeIf {
-                                phaseName in setOf("Running", "Paused", "Interrupted")
-                            }
-                        }
+                        recoverableSequenceDirectory(sessionsDir)
                     }.getOrNull()
                     recoveryCandidateScanned = true
                 }
@@ -1040,15 +1046,7 @@ class SequenceRuntime(
         return recoveryCandidate
     }
 
-    private fun latestSessionManifest(): File? =
-        sessionsDir.listFiles()?.asSequence()?.filter { it.isDirectory }
-            ?.map { File(it, "session.json") }?.filter { it.isFile }
-            // Oreo can report the same whole-second mtime for successive runs.
-            // Break ties using the start time in <title>-<epochMillis>-<random>.
-            ?.maxWithOrNull(compareBy<File> { it.lastModified() }.thenBy {
-                it.parentFile?.name?.substringBeforeLast('-', "")
-                    ?.substringAfterLast('-', "")?.toLongOrNull() ?: 0L
-            })
+    private fun latestSessionManifest() = latestSequenceManifest(sessionsDir)
 
     internal fun runRequiresEquipment(): Boolean {
         fun requiresEquipment(node: NinaNode): Boolean {
@@ -1161,7 +1159,7 @@ class SequenceRuntime(
                     if (guidingWanted && !hardware.guidingLocked()) throw GuideLost()
                 }
                 val type = instruction.textField("ImageType")?.ifBlank { null }?.uppercase() ?: "LIGHT"
-                val commit = SavedSequenceExposure()
+                val commit = SavedSequenceExposure(if (session != null) quickScan else null)
                 try {
                     withContext(commit) {
                         commit.saved = hardware.takeExposure(
@@ -1174,7 +1172,10 @@ class SequenceRuntime(
                 } catch (failure: Exception) {
                     // The dispatcher can fail to restore preview after successfully saving.
                     // Once committed, a retry would expose a second, unrelated frame.
-                    if (commit.saved == null) throw failure
+                    if (commit.saved == null) {
+                        commit.quick?.cancel()
+                        throw failure
+                    }
                     throwNonRetryable(failure)
                 } finally {
                     commit.saved?.let { frame ->
@@ -1187,14 +1188,18 @@ class SequenceRuntime(
                         withContext(NonCancellable + Dispatchers.IO) {
                             try {
                                 val row = frame.indexed(dir, instruction.id, dso?.let(::dsoTargetName),
-                                    type, x, _autofocus.value.size, targetId = dso?.id, runId = runId)
+                                    type, x, _autofocus.value.size, targetId = dso?.id, runId = runId,
+                                    savedRevision = commit.savedRevision)
                                 manifestMutex.withLock {
                                     latestTarget = dso
-                                    publishFrames(_frames.value + row)
+                                    // Let the scan overlap the mandatory checkpoint. Its result cannot
+                                    // publish until we release this lock. A full queue needs no second
+                                    // lock, frame-list copy or manifest write.
+                                    val admitted = if (row.measurement == "pending" && runRoot != null &&
+                                        !control.isStopped && !offerMeasurement(dir, row, commit)
+                                    ) row.copy(measurement = "timeout") else row
+                                    publishFrames(_frames.value + admitted)
                                     runRoot?.let { checkpoint(it, SequencePhase.Running) }
-                                }
-                                if (row.measurement == "pending" && runRoot != null && !control.isStopped) {
-                                    scheduleMeasurement(dir, row)
                                 }
                             } catch (failure: Exception) {
                                 throwNonRetryable(failure)
@@ -1208,9 +1213,20 @@ class SequenceRuntime(
                 val name = instruction.textField("ComboBoxText")?.takeIf(String::isNotBlank) ?: oldFilter?.textField("_name")
                 // A custom HFR runner may switch to a focus filter and then restore the
                 // original. Only its own successful switch advances the expected slot.
-                if (trigger?.hfrDecision != null) verifyHfrDecision(trigger, switchingFilter = true)
-                hardware.switchFilter(name.orEmpty(), oldFilter?.intField("_position"))
-                trigger?.hfrDecision?.switchedFilter(world.hfrFilterKey() ?: throw DeviceUnavailable("filter wheel"))
+                val slot = oldFilter?.intField("_position")
+                val decision = trigger?.hfrDecision
+                if (decision == null) {
+                    hardware.switchFilter(name.orEmpty(), slot)
+                } else {
+                    val train = hardware.opticalTrainSignature() ?: throw SequenceInstructionSkipped()
+                    val restore = decision.restoresFilter(name.orEmpty(), slot, world.hfrFilterKey())
+                    verifyHfrDecision(trigger, afterFocus = true, restore = restore)
+                    // A duplicated filter name must not return us to a different slot.
+                    val exact = decision.originalSlot.takeIf { restore }
+                    hardware.switchFilter(if (exact == null) name.orEmpty() else "", exact ?: slot)
+                    if (train != hardware.opticalTrainSignature()) throw DeviceUnavailable("filter wheel")
+                    decision.switchedFilter(world.hfrFilterKey() ?: throw DeviceUnavailable("filter wheel"), train)
+                }
             }
             "CoolCamera" -> hardware.cool(
                 targetC = expressionNumber(instruction, "Temperature") ?: 0.0,
@@ -1287,12 +1303,13 @@ class SequenceRuntime(
             "SetBrightness" -> hardware.flatBrightness(
                 (expressionNumber(instruction, "Brightness") ?: 0.0).toInt()
             )
-            "MoveFocuserAbsolute" -> hardware.moveFocuser(
-                (expressionNumber(instruction, "Position") ?: 0.0).toInt()
-            )
-            "MoveFocuserRelative" -> hardware.moveFocuser(
-                hardware.focuserPosition() + (expressionNumber(instruction, "RelativePosition") ?: 0.0).toInt()
-            )
+            "MoveFocuserAbsolute", "MoveFocuserRelative" -> {
+                if (trigger?.hfrDecision != null) verifyHfrDecision(trigger, afterFocus = true)
+                val destination = if (className == "MoveFocuserAbsolute") {
+                    (expressionNumber(instruction, "Position") ?: 0.0).toInt()
+                } else hardware.focuserPosition() + (expressionNumber(instruction, "RelativePosition") ?: 0.0).toInt()
+                hardware.moveFocuser(destination)
+            }
             "RunAutofocus" -> {
                 // A parallel branch may have focused, changed filters or replaced the optical
                 // path while the runner waited. Recheck under the lock, without polling quality again.
@@ -1645,8 +1662,14 @@ class SequenceRuntime(
             it.className == "DeepSkyObjectContainer"
         } ?: root
         val trigger = triggerNode(className, LinkedHashMap<String, NinaValue>().also { fields ->
-            putExpression(fields, "AfterExposures", 3.0)
-            putExpression(fields, "Amount", 30.0)
+            if (className.substringAfterLast('.') == HFR_TRIGGER) {
+                putExpression(fields, "Amount", 5.0)
+                putExpression(fields, "SampleSize", 10.0)
+                fields["TrendPerFilter"] = NinaValue.Bool(true)
+            } else {
+                putExpression(fields, "AfterExposures", 3.0)
+                putExpression(fields, "Amount", 30.0)
+            }
         })
         trigger.fields["Parent"] = NinaValue.Ref(target.id ?: return)
         val existing = target.fields["Triggers"] as? NinaValue.Collection
@@ -1777,13 +1800,14 @@ class SequenceRuntime(
 
     override fun committedFocusSegment(): Int = _autofocus.value.size
 
-    private fun verifyHfrDecision(trigger: SequenceTriggerTarget, switchingFilter: Boolean = false) {
+    private fun verifyHfrDecision(trigger: SequenceTriggerTarget, afterFocus: Boolean = false, restore: Boolean = false) {
         val decision = checkNotNull(trigger.hfrDecision)
-        val segment = if (switchingFilter) decision.committedSegment ?: decision.frame.focusSegment
+        val segment = if (afterFocus) decision.committedSegment ?: decision.frame.focusSegment
             else decision.frame.focusSegment
-        if (segment != _autofocus.value.size || trigger.dso !== latestTarget ||
-            decision.precedingFrameId != _frames.value.lastOrNull()?.frameId ||
-            decision.dispatchSignature == null || decision.dispatchSignature != hardware.opticalSignature() ||
+        val samePath = if (restore) decision.matchesTrain(hardware.opticalTrainSignature())
+            else decision.precedingFrameId == _frames.value.lastOrNull()?.frameId &&
+                decision.dispatchSignature != null && decision.dispatchSignature == hardware.opticalSignature()
+        if (!samePath || segment != _autofocus.value.size || trigger.dso !== latestTarget ||
             decision.filterName != world.hfrFilterKey()
         ) throw SequenceInstructionSkipped()
     }
@@ -1833,13 +1857,13 @@ class SequenceRuntime(
         }
     }
 
-    private suspend fun scheduleMeasurement(directory: File, row: SessionFrame) {
+    private fun offerMeasurement(directory: File, row: SessionFrame, commit: SavedSequenceExposure): Boolean {
         val owner = runId
         val queue = qualityQueue ?: SequenceQualityQueue(scope, directory) { result ->
             mergeMeasurement(owner, result)
         }.also { qualityQueue = it }
         if (control.isStopped) queue.stop()
-        else if (!queue.offer(row)) mergeMeasurement(owner, row.copy(measurement = "timeout"))
+        return queue.offer(row, commit.quick).also { if (!it) commit.quick?.cancel() }
     }
 
     private suspend fun mergeMeasurement(owner: String, result: SessionFrame) = manifestMutex.withLock {
@@ -1874,6 +1898,7 @@ class SequenceRuntime(
 
     private suspend fun finishMeasurements(drain: Boolean) {
         qualityQueue?.finish(drain && !control.isStopped)
+        quickScan.stop()
         manifestMutex.withLock {
             qualityQueue = null
             delayedCheckpoint?.cancel()
@@ -2124,4 +2149,38 @@ private fun recoverSessionFrames(directory: File, manifest: JSONArray): List<Ses
     // Unlisted files are history only. Never infer an instruction ID or a retry.
     frames += CompletedSequenceIndex.readUnlistedFrames(directory, remaining.asSequence())
     return frames
+}
+
+internal fun latestSequenceManifest(sessionsDir: File): File? =
+        sessionsDir.listFiles()?.asSequence()?.filter { it.isDirectory }
+            ?.map { File(it, "session.json") }?.filter { it.isFile }
+            // Oreo can report the same whole-second mtime for successive runs.
+            // Break ties using the start time in <title>-<epochMillis>-<random>.
+            ?.maxWithOrNull(compareBy<File> { it.lastModified() }.thenBy {
+                it.parentFile?.name?.substringBeforeLast('-', "")
+                    ?.substringAfterLast('-', "")?.toLongOrNull() ?: 0L
+            })
+
+// Use the same tie breaker and recovery rules before the sequence UI has ever opened.
+internal fun recoverableSequenceDirectory(sessionsDir: File): File? {
+    val manifest = latestSequenceManifest(sessionsDir) ?: return null
+    // The writer puts phase before the sequence and frame array. Never load
+    // thousands of rows just to protect a cold session during a media action.
+    val phase = runCatching {
+        manifest.bufferedReader().use { input ->
+            val header = CharArray(4096)
+            val count = input.read(header)
+            if (count <= 0) return@use null
+            val reader = org.json.JSONTokener(String(header, 0, count))
+            if (reader.nextClean() != '{') return@use null
+            do {
+                val key = reader.nextValue()
+                if (reader.nextClean() != ':') return@use null
+                val value = reader.nextValue()
+                if (key == "phase") return@use value as? String
+            } while (reader.nextClean() == ',')
+            null
+        }
+    }.getOrNull()
+    return manifest.parentFile.takeIf { phase == null || phase in setOf("Running", "Paused", "Interrupted") }
 }

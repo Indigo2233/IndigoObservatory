@@ -108,6 +108,39 @@ object CameraImagePreview {
         require(prepared.fingerprint == MediaImageEditing.fingerprint(prepared.source)) { "source_changed" }
         // Reuse the full-image range. Never scan a floating FITS again for each small tile.
         val decoded = read(prepared.source, region = region, rangeHint = prepared.sourceRange) { MediaImageEditing.checkCancelled(cancelled) }
+        val image = renderDecoded(prepared, region, decoded, cancelled)
+        try {
+            require(prepared.fingerprint == MediaImageEditing.fingerprint(prepared.source)) { "source_changed" }
+            return image
+        } catch (failure: Throwable) { image.recycle(); throw failure }
+    }
+
+    internal fun renderAtlas(prepared: CameraRegionSource, regions: List<MediaImageRegion>,
+                             cancelled: () -> Boolean, accept: (Int, Bitmap) -> Unit) {
+        val check = { MediaImageEditing.checkCancelled(cancelled) }
+        fun render(index: Int, decoded: MediaImageFitsCodec.CameraImage) {
+            val image = renderDecoded(prepared, regions[index], decoded, cancelled)
+            try { accept(index, image) } finally { image.recycle() }
+        }
+        check()
+        require(prepared.fingerprint == MediaImageEditing.fingerprint(prepared.source)) { "source_changed" }
+        if (prepared.source.extension.lowercase() in listOf("fit", "fits", "fts")) {
+            MediaImageFitsCodec.cameraRegions(prepared.source, prepared.sourceRange, regions, check, ::render)
+        } else {
+            openMediaSource(prepared.source, check = check).use { source ->
+                regions.forEachIndexed { index, region ->
+                    check()
+                    val data = source.read(region, check).cameraFrame(displayNormalized = source.displayNormalized, check = check)
+                    render(index, MediaImageFitsCodec.CameraImage(data, source.width, source.height, region))
+                }
+            }
+        }
+        check()
+        require(prepared.fingerprint == MediaImageEditing.fingerprint(prepared.source)) { "source_changed" }
+    }
+
+    private fun renderDecoded(prepared: CameraRegionSource, region: MediaImageRegion,
+                              decoded: MediaImageFitsCodec.CameraImage, cancelled: () -> Boolean): Bitmap {
         val frame = decoded.snapshot.frame
         MediaImageMemory.check(frame.width.toLong() * frame.height * 8, frame.width.toLong() * frame.height * 4)
         var image = FrameProcessor(bitmapBufferCount = 1, downsample = false).apply {
@@ -123,7 +156,6 @@ object CameraImagePreview {
             }
             require(image.width == region.outputWidth && image.height == region.outputHeight) { "memory_budget" }
             MediaImageEditing.checkCancelled(cancelled)
-            require(prepared.fingerprint == MediaImageEditing.fingerprint(prepared.source)) { "source_changed" }
             return image
         } catch (failure: Throwable) { image.recycle(); throw failure }
     }

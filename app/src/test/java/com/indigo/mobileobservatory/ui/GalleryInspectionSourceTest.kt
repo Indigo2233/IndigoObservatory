@@ -84,7 +84,8 @@ class GalleryInspectionSourceTest {
         try {
             Files.createSymbolicLink(link.toPath(), external.toPath())
             Files.createSymbolicLink(dir.resolve("alias.fit").toPath(), external.resolve("a.fit").toPath())
-        } catch (failure: Exception) {
+        } catch (failure: java.nio.file.FileSystemException) {
+            if (!System.getProperty("os.name").orEmpty().startsWith("Windows")) throw failure
             assumeNoException(failure)
         }
         assertNull(describe(link))

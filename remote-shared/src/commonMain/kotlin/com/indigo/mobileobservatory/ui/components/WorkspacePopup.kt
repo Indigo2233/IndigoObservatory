@@ -31,7 +31,10 @@ import kotlin.math.roundToInt
 // (CMP-10623). Keep these overlays within the workspace, below the global STOP.
 // Android retains platform menus, windows, focus handling and transition animations.
 internal val LocalSingleSurface = staticCompositionLocalOf { false }
-private class Layer(val render: @Composable () -> Unit)
+private val LocalParentLayer = staticCompositionLocalOf<Layer?> { null }
+private class Layer(val parent: Layer?, val render: @Composable (Layer) -> Unit) {
+    fun inside(root: Layer): Boolean = this === root || parent?.inside(root) == true
+}
 private class Layers {
     val items = mutableStateListOf<Layer>()
 
@@ -39,7 +42,7 @@ private class Layers {
     fun Render() {
         for (item in items) key(item) {
             Box(Modifier.fillMaxSize().zIndex(10f).focusProperties { canFocus = items.lastOrNull() === item }) {
-                item.render()
+                item.render(item)
             }
         }
     }
@@ -69,8 +72,11 @@ private fun Layers.Show(onDismiss: () -> Unit, dim: Boolean, content: @Composabl
     val context by rememberUpdatedState(currentCompositionLocalContext)
     val draw by rememberUpdatedState(content)
     val dismiss by rememberUpdatedState(onDismiss)
-    DisposableEffect(this) {
-        val entry = Layer {
+    val parent = LocalParentLayer.current
+    // Publish on the UI dispatcher, outside the parent composition's apply pass.
+    // A disposed dialog removes its entire branch, including a pending chooser.
+    LaunchedEffect(this, parent) {
+        val entry = Layer(parent) { self ->
             CompositionLocalProvider(context) {
                 val focus = remember { FocusRequester() }
                 Box(Modifier.fillMaxSize().focusRequester(focus).focusGroup(),
@@ -79,13 +85,15 @@ private fun Layers.Show(onDismiss: () -> Unit, dim: Boolean, content: @Composabl
                     Box(Modifier.matchParentSize()
                         .background(if (dim) MaterialTheme.colorScheme.scrim.copy(alpha = .42f) else Color.Transparent)
                         .pointerInput(Unit) { detectTapGestures { dismiss() } })
-                    draw()
+                    CompositionLocalProvider(LocalParentLayer provides self) { draw() }
                 }
                 LaunchedEffect(Unit) { focus.requestFocus() }
             }
         }
+        if (parent != null && parent !in items) return@LaunchedEffect
         items.add(entry)
-        onDispose { items.remove(entry) }
+        try { kotlinx.coroutines.awaitCancellation() }
+        finally { items.removeAll { it.inside(entry) } }
     }
 }
 

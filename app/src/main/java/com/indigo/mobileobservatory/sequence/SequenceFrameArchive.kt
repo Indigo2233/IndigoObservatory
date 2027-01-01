@@ -1,5 +1,7 @@
 package com.indigo.mobileobservatory.sequence
 
+import com.indigo.mobileobservatory.camera.CameraCfaLayout
+import kotlinx.coroutines.Deferred
 import com.indigo.mobileobservatory.quality.finite
 import com.indigo.mobileobservatory.quality.reviewId
 import com.indigo.mobileobservatory.quality.starRevision
@@ -18,9 +20,30 @@ import org.json.JSONObject
  * A camera dispatcher may be cancelled after committing the FITS but before withContext
  * returns the result. The non-cancellable ledger update still needs that exact frame.
  */
-internal class SavedSequenceExposure : AbstractCoroutineContextElement(Key) {
+internal class SavedSequenceExposure(private val scanner: SequenceQuickScan? = null) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<SavedSequenceExposure>
     @Volatile var saved: SessionFrame? = null
+    @Volatile var quick: Deferred<JSONObject?>? = null
+        private set
+
+    fun startMeasurement(snapshot: CameraCfaLayout.Snapshot) {
+        quick = scanner?.start(snapshot)
+    }
+
+    @Volatile var savedRevision: String? = null
+        private set
+
+    fun bindMeasurement(output: File) {
+        if (quick != null) {
+            // Stamp immediately after the atomic publication while the writer still owns
+            // the frame. Reject the result if the file changes during preview restart.
+            savedRevision = output.starRevision()
+            if (savedRevision == null) {
+                quick?.cancel()
+                quick = null
+            }
+        }
+    }
 }
 
 internal data class SequenceFrameArchive(
@@ -61,10 +84,11 @@ internal fun SessionFrame.indexed(
     bin: Int,
     segment: Int,
     targetId: String? = null,
-    runId: String = directory.name
+    runId: String = directory.name,
+    savedRevision: String? = null
 ): SessionFrame {
     val file = sequenceMember(directory, name)
-    val revision = file?.starRevision()
+    val revision = file?.let { savedRevision ?: it.starRevision() }
     val zone = ZoneId.systemDefault()
     val timestamp = capturedAtMillis ?: file?.lastModified()
     val sample = (acquisition ?: FrameAcquisition(bin = bin)).copy(revision = revision, zoneId = zone.id)

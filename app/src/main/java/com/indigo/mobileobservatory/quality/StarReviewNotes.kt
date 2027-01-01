@@ -18,39 +18,71 @@ internal class StarReviewNotes(files: File, cache: File) {
     private val measurements = File(cache, "star-summaries-v" + StarQualityReader.VERSION)
     private val marks = File(files, "star-review")
 
-    // Local and remote services share the same app-private marks directory but have
-    // independent page locks. Publish the last committed edit for a cheap single-row refresh.
     data class MarkChange(val version: Long, val id: String)
-    private companion object {
+
+    // Even partially overlapping sets of files share marks. Keep a small journal so
+    // committing one set does not invalidate an unrelated set. On overflow revalidate.
+    private class Shared {
+        val writers = ReentrantLock()
+        val journal = ArrayDeque<MarkChange>()
         @Volatile var latest = MarkChange(0, "")
-        val edits = ReentrantLock()
+        var writing: String? = null
+        val cacheLock = ReentrantLock()
+        var inspected = 0
     }
 
-    val change get() = latest
+    private companion object {
+        private val stores = mutableMapOf<File, java.lang.ref.WeakReference<Shared>>()
+
+        @Synchronized fun forDirectory(directory: File): Shared {
+            stores[directory]?.get()?.let { return it }
+            stores.entries.removeAll { it.value.get() == null }
+            return Shared().also { stores[directory] = java.lang.ref.WeakReference(it) }
+        }
+    }
+
+    private val shared = forDirectory(marks.absoluteFile)
+    val change get() = shared.latest
     fun isExcluded(id: String) = File(marks, "$id.json").isFile
-    fun mark(id: String, excluded: Boolean, current: () -> Boolean): MarkChange = edits.withLock {
+
+    fun mark(id: String, excluded: Boolean, current: () -> Boolean): MarkChange = shared.writers.withLock {
         val file = File(marks, "$id.json")
-        if (excluded) writeReviewRecord(file, JSONObject().put("excluded", true), current)
-        else {
-            check(current())
-            Files.deleteIfExists(file.toPath())
+        synchronized(shared) { shared.writing = id }
+        try {
+            if (excluded) writeReviewRecord(file, JSONObject().put("excluded", true), current)
+            else {
+                check(current())
+                Files.deleteIfExists(file.toPath())
+            }
+            synchronized(shared) {
+                MarkChange(change.version + 1, id).also {
+                    if (shared.journal.size >= 128) shared.journal.removeFirst()
+                    shared.journal.addLast(it)
+                    shared.latest = it
+                }
+            }
+        } finally {
+            synchronized(shared) { shared.writing = null }
         }
-        MarkChange(latest.version + 1, id).also { latest = it }
     }
 
-    // The stack monitor must never wait for disk I/O or acquire locks in reverse order.
-    // A writer in the rename/delete window invalidates this attempt even before it has
-    // published the new version. Only the final in-memory install runs under both locks.
-    fun publishIfUnchanged(version: Long, install: () -> Unit): Boolean {
-        if (!edits.tryLock()) return false
-        try {
-            if (version != latest.version) return false
-            install()
-            return true
-        } finally {
-            edits.unlock()
-        }
+    fun changesSince(version: Long): List<MarkChange>? = synchronized(shared) {
+        if (change.version - version > shared.journal.size) null
+        else shared.journal.filter { it.version > version }
     }
+
+    // No file I/O and no waiting on the writers lock inside the stack monitor.
+    fun unchanged(version: Long, members: Set<String>): Boolean = synchronized(shared) {
+        shared.writing?.let(members::contains) != true && change.version - version in 0L..shared.journal.size.toLong() &&
+            (version == change.version || shared.journal.none { it.version > version && it.id in members })
+    }
+
+    fun publishIfUnchanged(version: Long, members: Set<String>, install: () -> Unit): Boolean =
+        synchronized(shared) {
+            if (!unchanged(version, members)) return false
+            install()
+            true
+        }
 
     fun cached(id: String): JSONObject? = runCatching {
         val file = File(measurements, "$id.json")
@@ -63,21 +95,22 @@ internal class StarReviewNotes(files: File, cache: File) {
         val record = JSONObject()
         for (name in listOf("version", "method", "status", "hfr", "fwhm", "eccentricity", "validStars", "coverage"))
             record.put(name, summary.opt(name))
-        runCatching { writeReviewRecord(File(measurements, "$id.json"), record, current) }
+        shared.cacheLock.withLock { runCatching { writeReviewRecord(File(measurements, "$id.json"), record, current) } }
     }
 
     // Single-frame reviews have no end-of-batch callback. Amortize cache
     // maintenance across explicit measurements, never across captured frames.
-    private var inspected = 0
     fun storeInspection(id: String, summary: JSONObject, current: () -> Boolean) {
         store(id, summary, current)
-        if (++inspected >= 64) {
-            inspected = 0
-            runCatching { trim() }
+        shared.cacheLock.withLock {
+            if (++shared.inspected >= 64) {
+                shared.inspected = 0
+                runCatching { trim() }
+            }
         }
     }
 
-    fun trim() {
+    fun trim() = shared.cacheLock.withLock {
         val files = measurements.listFiles().orEmpty()
         if (files.size > 2048) files.filter { it.extension == "json" }.map { it to it.lastModified() }
             .sortedByDescending { it.second }.drop(2048).forEach { it.first.delete() }

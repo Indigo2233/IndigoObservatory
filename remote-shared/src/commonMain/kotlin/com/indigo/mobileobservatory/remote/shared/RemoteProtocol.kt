@@ -620,6 +620,7 @@ private fun parseAutofocus(obj: JsonObject?): RemoteAutofocusInfo? {
         sampledPositions = obj.integer("sampledPositions")?.coerceAtLeast(0) ?: samples.size,
         plannedPositions = obj.integer("plannedPositions")?.coerceAtLeast(0) ?: 0,
         positionRestored = obj.bool("positionRestored") == true,
+        fieldRevision = obj.long("fieldRevision") ?: 0L,
         issue = obj.nonEmptyString("issue")?.uppercase(),
         detail = obj.nonEmptyString("detail")
     )

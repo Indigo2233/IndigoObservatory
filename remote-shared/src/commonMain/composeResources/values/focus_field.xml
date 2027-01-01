@@ -47,4 +47,5 @@
     <string name="focus_field_crop">Cropped or unknown field. Only the measured regions are shown.</string>
     <string name="focus_field_memory">Not enough memory to measure this frame.</string>
     <string name="focus_field_format">This frame format cannot be measured.</string>
+    <string name="focus_field_diagonal">Diagonal difference</string>
 </resources>

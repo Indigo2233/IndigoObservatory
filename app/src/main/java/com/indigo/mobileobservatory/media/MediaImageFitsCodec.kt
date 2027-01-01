@@ -56,8 +56,25 @@ object MediaImageFitsCodec {
     fun readCameraImage(file: File, maximumSide: Int = 1600, region: MediaImageRegion? = null,
                         includeHalo: Boolean = false, rangeHint: MediaImageWindow? = null,
                         check: () -> Unit = {}): CameraImage = RandomAccessFile(file, "r").use { input ->
+        cameraImage(FitsSource(input, rangeHint, check), maximumSide, region, includeHalo, check)
+    }
+
+    /** Read all inspection windows with one handle, header and range. The consumer
+     * releases each tile before the next one is decoded. */
+    internal fun cameraRegions(file: File, rangeHint: MediaImageWindow?, regions: List<MediaImageRegion>,
+                               check: () -> Unit, accept: (Int, CameraImage) -> Unit) {
+        RandomAccessFile(file, "r").use { input ->
+            val source = FitsSource(input, rangeHint, check)
+            regions.forEachIndexed { index, region ->
+                check()
+                accept(index, cameraImage(source, 1600, region, true, check))
+            }
+        }
+    }
+
+    private fun cameraImage(source: FitsSource, maximumSide: Int, region: MediaImageRegion?,
+                            includeHalo: Boolean, check: () -> Unit): CameraImage {
         require(maximumSide > 0)
-        val source = FitsSource(input, rangeHint, check)
         val step = ceil(maxOf(source.width, source.height).toDouble() / maximumSide).toInt().coerceAtLeast(1)
         var selected = region ?: MediaImageRegion(0, 0, source.width, source.height, step)
         require(selected.left.toLong() + selected.width <= source.width && selected.top.toLong() + selected.height <= source.height)
@@ -67,7 +84,7 @@ object MediaImageFitsCodec {
             val bottom = (selected.top.toLong() + selected.height + 2).coerceAtMost(source.height.toLong()).toInt()
             selected = MediaImageRegion(left, top, right - left, bottom - top)
         }
-        CameraImage(source.cameraFrame(selected, check), source.width, source.height, selected, source.range)
+        return CameraImage(source.cameraFrame(selected, check), source.width, source.height, selected, source.range)
     }
 
     fun open(file: File, rangeHint: MediaImageWindow? = null, check: () -> Unit = {}): MediaPixelSource {

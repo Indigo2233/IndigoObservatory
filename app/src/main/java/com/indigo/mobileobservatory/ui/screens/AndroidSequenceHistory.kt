@@ -37,7 +37,7 @@ internal fun SequenceRuntime.readSequencePreview(
 ): Bitmap? {
     fun current() = localArchive()?.takeIf { it.runId == run }
     val file = current()?.resolve(frame) ?: return null
-    return MediaUsageRegistry.acquire(listOfNotNull(file.parentFile, file), waitForExclusive = false).use {
+    return MediaUsageRegistry.acquire(file, waitForExclusive = false).use {
         if (current()?.resolve(frame) != file || cancelled()) return@use null
         val bitmap = CameraImagePreview.prepare(file, settings, 1280) { cancelled() || current() == null }.bitmap
         if (current()?.resolve(frame) == file && !cancelled()) bitmap else {

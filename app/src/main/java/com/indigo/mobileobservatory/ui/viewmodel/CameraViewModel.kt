@@ -1652,6 +1652,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 private fun current(): SequenceHardware = if (_virtualObservation.value != null) realHardware else fallback
                 override suspend fun awaitExposureReady() = current().awaitExposureReady()
                 override fun opticalSignature(): String? = current().opticalSignature()
+                override fun opticalTrainSignature(): String? = current().opticalTrainSignature()
                 override suspend fun takeExposure(seconds: Double, gain: Int, offset: Int, destDir: File, binning: Int, imageType: String): SessionFrame =
                     current().takeExposure(seconds, gain, offset, destDir, binning, imageType)
                 override suspend fun switchFilter(name: String, fallbackPosition: Int?) = current().switchFilter(name, fallbackPosition)
@@ -1771,6 +1772,24 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     // HFR continuity depends on the camera train, not on grid/constellation visibility.
     private val qualityOpticsRevision = AtomicLong()
     private val wheelMotionRevision = AtomicLong()
+    private val wheelSampleLock = Any()
+    private var sampledWheel: Triple<Boolean, Int, Boolean>? = null
+
+    // Read the actual controller synchronously. A delayed combine emission for an
+    // earlier wheel step must never invalidate the next exposure or restart its SDK.
+    private fun observeWheel(): Boolean = synchronized(wheelSampleLock) {
+        val wheel = fwController
+        val snapshot = Triple(wheel.isMoving.value, wheel.currentPosition.value, wheel.isConnected.value)
+        if (sampledWheel == snapshot) return@synchronized false
+        sampledWheel = snapshot
+        wheelMotionRevision.incrementAndGet()
+        true
+    }
+
+    internal fun wheelSettledForExposure() {
+        observeWheel()
+    }
+
     private val rotatorPointingGuard = com.indigo.mobileobservatory.pointing.RotatorPointingGuard {
         qualityOpticsRevision.incrementAndGet()
         // The primary camera's eccentricity is not measured; do not assume rotation preserves
@@ -2070,7 +2089,15 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    fun getActiveSequenceSessionDirectory(): File? = initializedSequenceRuntime()?.activeSessionDirectory()
+    private val coldSequenceDirectory by lazy {
+        com.indigo.mobileobservatory.sequence.recoverableSequenceDirectory(File(getCapturesDir(), "Sequences"))
+    }
+
+    fun getActiveSequenceSessionDirectory(): File? {
+        val runtime = initializedSequenceRuntime()
+        if (runtime != null) return runtime.activeSessionDirectory()
+        return coldSequenceDirectory
+    }
 
     fun openPlanetaryStack(file: File) {
         if (file.absoluteFile == currentRecordingFile?.absoluteFile) {
@@ -2168,10 +2195,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             combine(filterWheelMoving, filterWheelPosition, filterWheelConnected) { moving, position, connected ->
                 Triple(moving, position, connected)
-            }.distinctUntilChanged().drop(1).collect { (moving, _, _) ->
-                wheelMotionRevision.incrementAndGet()
+            }.distinctUntilChanged().drop(1).collect {
+                if (!observeWheel() || primaryCaptureOwner.get() != null) return@collect
                 invalidateStackSettings()
-                if (!moving) cameraManager.activeCamera?.let { cam -> changeCaptureSettings(cam) {} }
+                if (!fwController.isMoving.value) cameraManager.activeCamera?.let { cam -> changeCaptureSettings(cam) {} }
             }
         }
         viewModelScope.launch {
@@ -2300,7 +2327,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         var appliedFocuserId: String? = null
         viewModelScope.launch {
             eafInfo.collect { info ->
-                val deviceId = info?.name ?: return@collect
+                val deviceId = info?.name ?: run {
+                    appliedFocuserId = null
+                    return@collect
+                }
                 if (deviceId != appliedFocuserId) {
                     appliedFocuserId = deviceId
                     if (deviceSettings.hasFocuserDefaults(deviceId)) {
@@ -4397,7 +4427,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
         when {
             centeringReserved -> app.getString(R.string.field_mount_equipment_busy)
             guideUsesPhysicalCamera(cam) -> app.getString(R.string.capture_camera_in_use_by_guider)
-            isGuideCamera(cam, auxiliaryOrSolarCamera) -> app.getString(R.string.polar_capture_busy)
+            primaryCaptureOwner.get() != null || isGuideCamera(cam, auxiliaryOrSolarCamera) ->
+                app.getString(R.string.polar_capture_busy)
             else -> {
                 pendingPrimaryWrites.add(cam)
                 null
@@ -6078,6 +6109,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             check(synchronized(guideOperationLock) { !guideUsesPhysicalCamera(cam) }) {
                 app.getString(R.string.capture_camera_in_use_by_guider)
             }
+            check(primaryCaptureOwner.get() == null) { app.getString(R.string.polar_capture_busy) }
             // DSLR/mirrorless Live View (!recordsLiveViewAsScience) is a framing preview, not
             // recorded science frames; stopping/restarting capture on every Exposure/ISO/LX edit
             // would send EndLiveView + StartLiveView and slam the DSLR reflex mirror up and down.
@@ -7051,7 +7083,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             remoteSubmit(RemoteCommand.SetFilterWheelPosition(pos))
             return
         }
-        if (!filterWheelMoving.value && pos == filterWheelPosition.value) return
+        if (!fwController.isMoving.value && pos == fwController.currentPosition.value) return
+        wheelMotionRevision.incrementAndGet()
         invalidateStackSettings()
         fwController.setPosition(pos)
     }
@@ -7062,6 +7095,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             return
         }
         invalidateStackSettings()
+        wheelMotionRevision.incrementAndGet()
         fwController.resetWheel()
     }
 
@@ -7112,7 +7146,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             remoteSubmit(RemoteCommand.MoveFocuserAbsolute(position))
             return
         }
-        if (!autofocusProgress.value.running) eafCtrl.moveTo(position, manualFocusGuard(grant))
+        if (!autofocusProgress.value.running) {
+            qualityOpticsRevision.incrementAndGet()
+            eafCtrl.moveTo(position, manualFocusGuard(grant))
+        }
     }
     private fun manualFocusGuard(grant: (() -> Boolean)?): () -> Boolean {
         val connection = eafCtrl.connectionId
@@ -7137,7 +7174,10 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
             remoteSubmit(RemoteCommand.MoveFocuserRelative(steps))
             return
         }
-        if (!autofocusProgress.value.running) eafCtrl.moveRelative(steps, manualFocusGuard(grant))
+        if (!autofocusProgress.value.running) {
+            qualityOpticsRevision.incrementAndGet()
+            eafCtrl.moveRelative(steps, manualFocusGuard(grant))
+        }
     }
     fun eafHalt() {
         if (remoteActive()) {
@@ -9031,7 +9071,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     internal fun sequenceOpticalSignature(includeSampling: Boolean = true): String? {
         val cam = cameraManager.activeCamera?.takeIf { it.isOpen.value } ?: return null
         val wheel = fwController
-        if (rotatorMoving.value || (wheel.isConnected.value && currentHfrFilterKey() == null)) return null
+        if (eafCtrl.isMoving.value || rotatorMoving.value || (wheel.isConnected.value && currentHfrFilterKey() == null)) return null
         // Stable only for this connection and optical configuration. Never persist a serial number.
         val layout = if (includeSampling) cameraCfaLayoutIdentity(cam) else
             "${cam.currentPixelFormat}|${cam.currentReadoutMode}|${(cam as? CameraNativeReadoutModeCapable)?.currentNativeReadoutModeId}"
@@ -9108,6 +9148,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                 val roi = cam.currentRoi
                 val info = cam.cameraInfo
                 val subframe = cam.fitsSubframe(roi)
+                observeWheel()
                 val wheelRevision = wheelMotionRevision.get()
                 val filterName = currentFilterName()
                 val filterKey = currentHfrFilterKey()
@@ -9131,6 +9172,9 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                     focusScan = priorScan?.takeIf { it === recordedField && it.matches(signature, filterKey) }?.id,
                     cropped = subframe != null
                 )
+                if (verified && !isVirtualCamera && normalizedImageType == "LIGHT") {
+                    commit?.startMeasurement(captured.snapshot)
+                }
                 val output = com.indigo.mobileobservatory.sequence.writeSequenceFits(destDir, stem) { temp ->
                     fitsWriter.write(file = temp, frame = frame, exposureSeconds = exposure / 1_000_000f,
                         gain = actualGain, gainKind = cam.gainCapability.kind, gainLabel = cam.gainCapability.label,
@@ -9142,6 +9186,7 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
                         focalLengthMm = prefs.getFloat("plate_focal_length_mm", 0f).takeIf { it > 0f },
                         exposureStartedAt = captured.exposureStartedAt)
                 }
+                commit?.bindMeasurement(output)
                 SessionFrame(
                     name = output.name, filter = filterName, exposureSeconds = exposure / 1_000_000.0,
                     hfr = null, capturedAtMillis = captured.exposureStartedAt.toEpochMilli(),
@@ -9244,7 +9289,8 @@ class CameraViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     private fun stopLocalAutofocus() {
-        if (!cancelAutofocusSweep() && eafMoving.value) eafCtrl.halt()
+        val connection = eafCtrl.connectionId
+        if (!cancelAutofocusSweep() && connection != null) eafCtrl.halt(connection)
     }
 
     private fun cancelAutofocusSweep(): Boolean {

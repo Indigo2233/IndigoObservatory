@@ -28,6 +28,15 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 class StarReviewSessionTest {
+    @Test fun cancellationBeforeRegistrationIsScopedToTheExactLeaseFrameAndRequest() {
+        val gate = MeasurementCancellations()
+        gate.cancel(1L, "a", "m")
+        gate.check(2L, "a", "m")
+        gate.check(1L, "b", "m")
+        gate.check(1L, "a", "n")
+        assertTrue(runCatching { gate.check(1L, "a", "m") }.exceptionOrNull() is java.util.concurrent.CancellationException)
+    }
+
     @Test fun explicitOriginsDistinguishASubframeFromBayerPhaseOrUnknownCoverage() {
         fun crop(vararg cards: Pair<String, String>) =
             com.indigo.mobileobservatory.util.FitsHeader(mapOf(*cards), 2880L).hasSubframeOrigin()
@@ -167,7 +176,12 @@ class StarReviewSessionTest {
         query.put("filters", JSONObject().put("group", b.row.getString("group")))
         assertTrue(session.call("page", JSONObject().put("offset", 0)).getBoolean("canSubmit"))
         assertEquals("stale", session.call("submit", data).getString("status"))
-        assertEquals("conflict", session.call("submit", data.put("replace", false)).getString("status"))
+        assertEquals("conflict", session.call("submit", data.put("replace", false)).also {
+            data.put("proposal", it.getString("proposal"))
+        }.getString("status"))
+        assertEquals("stale", session.call("submit", JSONObject(data.toString()).put("replace", true)
+            .apply { remove("proposal") }).getString("status"))
+        assertNull(drafts.confirmed)
         assertEquals("ready", session.call("submit", data.put("replace", true)).getString("status"))
         assertEquals(listOf(b.id), drafts.confirmed!!.map { it.frameId })
     }
@@ -227,7 +241,9 @@ class StarReviewSessionTest {
         val data = JSONObject().put("revision", first.getLong("revision")).put("replace", false)
         assertEquals("stale", session.call("submit", data).getString("status"))
         data.put("revision", selected.getLong("revision"))
-        assertEquals("conflict", session.call("submit", data).getString("status"))
+        assertEquals("conflict", session.call("submit", data).also {
+            data.put("proposal", it.getString("proposal"))
+        }.getString("status"))
         assertNull(drafts.confirmed)
         assertEquals("ready", session.call("submit", data.put("replace", true)).getString("status"))
         assertEquals(rows.filterNot { it === row }.map { it.id }, drafts.confirmed!!.map { it.frameId })
@@ -243,7 +259,9 @@ class StarReviewSessionTest {
         query.put("keptOnly", true)
         val first = page()
         val submit = JSONObject().put("revision", first.getLong("revision")).put("replace", false)
-        assertEquals("conflict", session.call("submit", submit).getString("status"))
+        assertEquals("conflict", session.call("submit", submit).also {
+            submit.put("proposal", it.getString("proposal"))
+        }.getString("status"))
         val bad = rows[2]
         assertTrue(requireNotNull(bad.file).delete())
         val reply = session.call("submit", submit.put("replace", true))
@@ -265,7 +283,9 @@ class StarReviewSessionTest {
         val remaining = page()
         assertEquals(4, remaining.getInt("total"))
         submit.put("revision", remaining.getLong("revision")).put("replace", false)
-        assertEquals("conflict", session.call("submit", submit).getString("status"))
+        assertEquals("conflict", session.call("submit", submit).also {
+            submit.put("proposal", it.getString("proposal"))
+        }.getString("status"))
         assertEquals("ready", session.call("submit", submit.put("replace", true)).getString("status"))
         assertEquals(rows.filterNot { it === bad }.map { it.id }, drafts.confirmed!!.map { it.frameId })
     }
@@ -294,13 +314,31 @@ class StarReviewSessionTest {
         assertFalse(galleryRow().excluded)
     }
 
+    @Test fun unrelatedMarkCanBeWritingOrCommittedWhilePublishingThisGroup() {
+        val version = notes.change.version
+        val remote = StarReviewNotes(folder.root.resolve("files"), folder.root.resolve("cache"))
+        val mine = setOf("in-my-group")
+        val other = setOf("other")
+        var count = 0
+        remote.mark("other", true) {
+            assertTrue(notes.publishIfUnchanged(version, mine) { count++ })
+            assertFalse(notes.publishIfUnchanged(version, other) { count++ })
+            true
+        }
+        assertTrue(notes.publishIfUnchanged(version, mine) { count++ })
+        assertFalse(notes.publishIfUnchanged(version, other) { count++ })
+        assertEquals(2, count)
+    }
+
     @Test fun inFlightMarkBlocksPublicationEvenBeforeItsVersionIsVisible() = runBlocking {
         val row = member(folder.newFile("concurrent.fits").also { writeStarFixture(it) }, 1)
         val local = group(listOf(row))
         val remote = StarReviewNotes(folder.root.resolve("files"), folder.root.resolve("cache"))
         query.put("keptOnly", true)
         val data = JSONObject().put("revision", local.index.revision).put("replace", false)
-        assertEquals("conflict", local.call("submit", data).getString("status"))
+        assertEquals("conflict", local.call("submit", data).also {
+            data.put("proposal", it.getString("proposal"))
+        }.getString("status"))
         val begin = CountDownLatch(1)
         val locked = CountDownLatch(1)
         val finish = CountDownLatch(1)
@@ -339,8 +377,13 @@ class StarReviewSessionTest {
             remote.call("mark", JSONObject().put("id", other.id).put("excluded", excluded))
         }
         suspend fun page() = local.call("page", JSONObject().put("offset", 0))
-        suspend fun submit(preview: JSONObject, replace: Boolean = false) = local.call("submit",
-            JSONObject().put("revision", preview.getLong("revision")).put("replace", replace)).getString("status")
+        var proposal: String? = null
+        suspend fun submit(preview: JSONObject, replace: Boolean = false): String {
+            val reply = local.call("submit", JSONObject().put("revision", preview.getLong("revision"))
+                .put("replace", replace).put("proposal", if (replace) checkNotNull(proposal) else null))
+            proposal = if (reply.has("proposal")) reply.getString("proposal") else null
+            return reply.getString("status")
+        }
 
         query.put("keptOnly", true)
         val both = page()
@@ -623,7 +666,9 @@ class StarReviewSessionTest {
         val single = group(listOf(light))
         query.put("keptOnly", true)
         val submit = JSONObject().put("revision", 1).put("replace", false)
-        assertEquals("conflict", single.call("submit", submit).getString("status"))
+        assertEquals("conflict", single.call("submit", submit).also {
+            submit.put("proposal", it.getString("proposal"))
+        }.getString("status"))
         light.file!!.appendBytes(byteArrayOf(0))
         val denied = single.call("submit", submit.put("replace", true))
         assertEquals("stale", denied.getString("status"))

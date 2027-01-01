@@ -8,6 +8,8 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.indigo.mobileobservatory.media.MediaImageFitsCodec
+import com.indigo.mobileobservatory.sequence.SequenceQuickScan
 import com.indigo.mobileobservatory.sequence.FrameAcquisition
 import com.indigo.mobileobservatory.sequence.SequenceQualityQueue
 import com.indigo.mobileobservatory.sequence.SessionFrame
@@ -91,6 +93,32 @@ class SequenceQualityPerformanceInstrumentedTest {
         const val NS = 1_000_000L
         const val DECISION_MS = 70L // SequenceRuntime.hfrFrameBeforeLight
         fun now() = SystemClock.elapsedRealtimeNanos()
+    }
+
+    @Test fun ownedStillAndArchivedFitsUseIdenticalMetrics() = runBlocking {
+        val directory = InstrumentationRegistry.getInstrumentation().targetContext.cacheDir
+        for (bayer in listOf(false, true)) {
+            val file = File.createTempFile("quality-parity-", ".fits", directory)
+            try {
+                writeSequencePerformanceFits(file, 4000, 3000, bayer)
+                val snapshot = MediaImageFitsCodec.readCameraImage(file, 4000).snapshot
+                val scanner = SequenceQuickScan(this)
+                check(scanner.start(snapshot.copy(traits = null)) == null)
+                val result = checkNotNull(scanner.start(snapshot)?.await())
+                val revision = checkNotNull(file.starRevision())
+                val archived = StarQualityReader.measure(file, revision, false)
+                check(result.getString("status") == "valid") { result }
+                check(result.summary() == archived.summary()) { "$result vs $archived" }
+                check(result.getInt("validStars") == archived.getInt("validStars"))
+                val row = SessionFrame(name = file.name, filter = null, exposureSeconds = 5.0,
+                    hfr = null, acquisition = FrameAcquisition(revision = revision))
+                check(StarQualityReader.measureFrame(file, row, result).measurement == "valid")
+                file.appendBytes(byteArrayOf(1))
+                check(!StarQualityReader.measureFrame(file, row, result).available)
+            } finally {
+                file.delete()
+            }
+        }
     }
 
     private class Attempt(val input: SessionFrame) {

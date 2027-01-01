@@ -232,6 +232,7 @@ class EFucoserSerialFocuserController : FocuserController {
     }
 
     private suspend fun pollLoop(current: () -> Boolean) {
+        var failures = 0
         while (current()) {
             try {
                 synchronized(this) {
@@ -241,11 +242,14 @@ class EFucoserSerialFocuserController : FocuserController {
                     updateMotionStatus(response)
                     if (!_isMoving.value) motion.idlePositionReceived()
                 }
-            } catch (e: Throwable) {
+                failures = 0
+            } catch (e: Exception) {
                 if (!current()) return
-                _lastError.value = e.message
-                Log.e(TAG, "Polling failed", e)
-                return
+                if (!commands.stopPending()) {
+                    _lastError.value = e.message
+                    Log.e(TAG, "Polling failed", e)
+                    if (++failures >= 3) return
+                }
             }
             delay(if (_isMoving.value) 200 else 1000)
         }
@@ -264,6 +268,7 @@ class EFucoserSerialFocuserController : FocuserController {
                 command(command, current)?.let(onResponse)
             } catch (e: Throwable) {
                 _lastError.value = e.message
+                if (kind.stopsMotor) throw e
                 Log.e(TAG, "Command failed: $command", e)
             }
         }
@@ -286,7 +291,12 @@ class EFucoserSerialFocuserController : FocuserController {
         val deadline = System.currentTimeMillis() + COMMAND_TIMEOUT_MS
         while (System.currentTimeMillis() < deadline) {
             if (link.deviceId == null) throw CancellationException("Focuser disconnected")
-            val timeout = (deadline - System.currentTimeMillis()).toInt().coerceIn(50, 250)
+            // Never hold the transport for an entire reply timeout in front of STOP.
+            if (commands.stopPending()) {
+                runCatching { port.purgeHwBuffers(false, true) }
+                throw java.io.InterruptedIOException("Focuser stop pending")
+            }
+            val timeout = (deadline - System.currentTimeMillis()).toInt().coerceIn(50, 100)
             val count = port.read(buffer, timeout)
             if (count <= 0) continue
             for (index in 0 until count) {
