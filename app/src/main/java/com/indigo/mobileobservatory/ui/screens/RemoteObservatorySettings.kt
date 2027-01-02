@@ -351,6 +351,7 @@ internal fun RemoteObservatorySettingsPage(viewModel: CameraViewModel) {
             }
         }
         SharedRemoteHostStatusCard(hostSummary)
+        RemoteHostGuardSettingsCard(hostPhase = state.phase)
 
         when (state.phase) {
             RemoteHostPhase.STOPPED, RemoteHostPhase.ERROR -> {

@@ -1553,4 +1553,29 @@
     <string name="remote_live_action_failed">直播操作失败，请重试。</string>
     <string name="remote_offline_edit_unsupported">当前客户端不支持离线编辑，请下载后处理。</string>
     <string name="remote_host_not_connected">未连接主机</string>
+    <string name="remote_host_guard_title">机头驻守与旁路供电（实验性）</string>
+    <string name="remote_host_guard_untested_notice">说明：当前仅完成代码与单元测试，尚未上 Root 真机与供电扩展坞实测；旁路供电内置掉电自动回退保护，异常停止下次启动会自动还原系统节点。</string>
+    <string name="remote_host_guard_tier_none">当前权限：普通模式（未检出 Shizuku 或 Root）</string>
+    <string name="remote_host_guard_tier_shizuku">当前权限：Shizuku 已就绪（UID 2000 · 支持免杀白名单与面板物理断电）</string>
+    <string name="remote_host_guard_tier_root">当前权限：Root 已就绪（UID 0 · 支持旁路供电、OOM 免死与 USB 防休眠）</string>
+    <string name="remote_host_guard_typec_role">Type-C 接口角色：数据=%1$s · 供电=%2$s</string>
+    <string name="remote_host_guard_battery_current">实时电池电流：%1$d mA</string>
+    <string name="remote_host_guard_authorize_shizuku">请求 Shizuku 授权</string>
+    <string name="remote_host_guard_reprobe">重新检测 Root / Shizuku</string>
+    <string name="remote_host_guard_antifreeze_title">防断网与防系统墓碑冻结</string>
+    <string name="remote_host_guard_antifreeze_hint">开启低延迟 Wi-Fi 锁与零音量静音音轨，防止机头息屏后网卡省电掉包或被国产系统后台冻结。</string>
+    <string name="remote_host_guard_privileged_title">Shizuku / Root 深度驻守</string>
+    <string name="remote_host_guard_privileged_hint">自动刷入 Doze 白名单、关闭安卓 12+ 幻影进程杀手（防后台 ASTAP 解析被杀）；有 Root 时额外锁定 OOM 免死与禁止 USB 自动挂起。</string>
+    <string name="remote_host_guard_powerkeeper_title">临时冻结小米电神（PowerKeeper）</string>
+    <string name="remote_host_guard_powerkeeper_hint">仅在澎湃/MIUI 机头整晚仍被强杀时开启；停止远程或重启应用时自动恢复启用。</string>
+    <string name="remote_host_guard_blackout_label">机头灭屏防杀方式</string>
+    <string name="remote_host_guard_blackout_system">允许正常锁屏</string>
+    <string name="remote_host_guard_blackout_oled">纯黑假息屏（免权限防断网）</string>
+    <string name="remote_host_guard_blackout_hardware">屏幕面板物理断电（Shizuku/Root）</string>
+    <string name="remote_host_guard_blackout_now">立即进入黑屏驻守</string>
+    <string name="remote_host_guard_blackout_wake_hint">机头黑屏驻守运行中 · 双击或长按任意位置唤醒屏幕</string>
+    <string name="remote_host_guard_bypass_title">Root 强开旁路供电（充电分离）</string>
+    <string name="remote_host_guard_bypass_hint">需 Root 且插着外部 PD 电源。达标后停充由电源直供主板降温；若检出电池反而在掉电会自动回退恢复充电。</string>
+    <string name="remote_host_guard_bypass_preset_60">≥60% 切旁路 / ≤45% 恢复充电</string>
+    <string name="remote_host_guard_bypass_preset_80">≥80% 切旁路 / ≤65% 恢复充电</string>
 </resources>

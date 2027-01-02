@@ -1553,4 +1553,29 @@
     <string name="remote_live_action_failed">Live broadcast action failed. Try again.</string>
     <string name="remote_offline_edit_unsupported">Offline editing is unavailable. Download the file to edit it.</string>
     <string name="remote_host_not_connected">Host not connected</string>
+    <string name="remote_host_guard_title">Host Keep-Alive &amp; Bypass Power (Experimental)</string>
+    <string name="remote_host_guard_untested_notice">Experimental draft: unit-tested only, not yet field-verified across rooted phones and USB-C PD hubs. Auto-rollback is enabled if battery drain is detected.</string>
+    <string name="remote_host_guard_tier_none">Privilege status: Standard (No Shizuku / Root)</string>
+    <string name="remote_host_guard_tier_shizuku">Privilege status: Shizuku Shell ready (UID 2000)</string>
+    <string name="remote_host_guard_tier_root">Privilege status: Root ready (UID 0 · Bypass &amp; OOM lock available)</string>
+    <string name="remote_host_guard_typec_role">Type-C port role: data=%1$s · power=%2$s</string>
+    <string name="remote_host_guard_battery_current">Live battery current: %1$d mA</string>
+    <string name="remote_host_guard_authorize_shizuku">Authorize Shizuku</string>
+    <string name="remote_host_guard_reprobe">Re-check Root / Shizuku</string>
+    <string name="remote_host_guard_antifreeze_title">Anti-freeze &amp; low-latency Wi-Fi lock</string>
+    <string name="remote_host_guard_antifreeze_hint">Holds a low-latency WifiLock and silent PCM stream so OEM ROMs do not put Wi-Fi to sleep or freeze the host in the background.</string>
+    <string name="remote_host_guard_privileged_title">Shizuku / Root deep persistence</string>
+    <string name="remote_host_guard_privileged_hint">Whitelists Doze, disables Android 12+ Phantom Process Killer (protects ASTAP plate-solve subprocesses), and locks OOM / USB autosuspend when rooted.</string>
+    <string name="remote_host_guard_powerkeeper_title">Temporarily freeze Xiaomi PowerKeeper</string>
+    <string name="remote_host_guard_powerkeeper_hint">Only turn on if HyperOS/MIUI still kills the host overnight. Automatically re-enabled when hosting stops.</string>
+    <string name="remote_host_guard_blackout_label">Host screen-off strategy</string>
+    <string name="remote_host_guard_blackout_system">Normal lock screen</string>
+    <string name="remote_host_guard_blackout_oled">Pure-black fake screen-off</string>
+    <string name="remote_host_guard_blackout_hardware">Hardware panel power-off (Shizuku/Root)</string>
+    <string name="remote_host_guard_blackout_now">Enter black-screen guard now</string>
+    <string name="remote_host_guard_blackout_wake_hint">Host fake screen-off active · Double-tap or long-press anywhere to wake display</string>
+    <string name="remote_host_guard_bypass_title">Root forced bypass charging (Idle power-path)</string>
+    <string name="remote_host_guard_bypass_hint">Requires Root + USB-C PD external power. Stops battery charging so power runs the motherboard directly; auto-reverts if battery discharge is detected.</string>
+    <string name="remote_host_guard_bypass_preset_60">Engage ≥60% / Recharge ≤45%</string>
+    <string name="remote_host_guard_bypass_preset_80">Engage ≥80% / Recharge ≤65%</string>
 </resources>
