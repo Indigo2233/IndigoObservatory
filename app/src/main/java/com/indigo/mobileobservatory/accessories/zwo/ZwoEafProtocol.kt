@@ -42,7 +42,7 @@ data class ZwoEafStatus(
 )
 
 /**
- * Packet codec for the 16-byte HID reports used by the ZWO EAFN firmware.
+ * Packet codec for the 16-byte HID reports used by ZWO EAF firmware 3.3.6+.
  * Report ID 3 is written and report ID 1 is read.
  */
 object ZwoEafProtocol {
@@ -64,12 +64,12 @@ object ZwoEafProtocol {
         ).observatoryBytes()
     }
 
-    fun parseIdentity(identityReport: ByteArray, serialReport: ByteArray): ZwoEafIdentity? {
+    fun parseIdentity(identityReport: ByteArray, serialReport: ByteArray? = null): ZwoEafIdentity? {
         return callObservatoryDomain(
             "zwoEaf.parseIdentity",
             JSONObject()
                 .put("identityReport", identityReport.toObservatoryJson())
-                .put("serialReport", serialReport.toObservatoryJson())
+                .put("serialReport", serialReport?.toObservatoryJson() ?: JSONObject.NULL)
         ).observatoryObject()?.let { identity ->
             ZwoEafIdentity(
                 model = identity.getString("model"),

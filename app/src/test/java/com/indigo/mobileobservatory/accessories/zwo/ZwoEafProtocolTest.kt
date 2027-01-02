@@ -103,6 +103,35 @@ class ZwoEafProtocolTest {
         assertTrue(ZwoEafProtocol.supportsVerifiedProtocol(requireNotNull(identity)))
     }
 
+    @Test
+    fun acceptsClassicEaf338WithBlankOrMissingSerialAndRejectsPre336() {
+        val identityReport = byteArrayOf(
+            1, 126, 90, 4, 3, 3, 8, 65,
+            'E'.code.toByte(), 'A'.code.toByte(), 'F'.code.toByte(), '-'.code.toByte(),
+            '0'.code.toByte(), '-'.code.toByte(), '0'.code.toByte(), 0
+        )
+        val zeroSerialReport = byteArrayOf(
+            1, 126, 90, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+        )
+
+        val withZeroSerial = ZwoEafProtocol.parseIdentity(identityReport, zeroSerialReport)
+        assertNotNull(withZeroSerial)
+        assertEquals("EAF-0-0", withZeroSerial?.model)
+        assertEquals("3.3.8", withZeroSerial?.firmware)
+        assertEquals("", withZeroSerial?.serial)
+        assertTrue(ZwoEafProtocol.supportsVerifiedProtocol(requireNotNull(withZeroSerial)))
+
+        val withoutSerial = ZwoEafProtocol.parseIdentity(identityReport, null)
+        assertNotNull(withoutSerial)
+        assertEquals("EAF-0-0", withoutSerial?.model)
+        assertEquals("", withoutSerial?.serial)
+        assertTrue(ZwoEafProtocol.supportsVerifiedProtocol(requireNotNull(withoutSerial)))
+
+        val legacy = requireNotNull(withZeroSerial).copy(firmwarePatch = 5)
+        assertFalse(ZwoEafProtocol.supportsVerifiedProtocol(legacy))
+        assertFalse(ZwoEafProtocol.supportsVerifiedProtocol(legacy.copy(model = "EFW", firmwarePatch = 8)))
+    }
+
     private fun bytesToU16(high: Byte, low: Byte): Int =
         ((high.toInt() and 0xFF) shl 8) or (low.toInt() and 0xFF)
 }

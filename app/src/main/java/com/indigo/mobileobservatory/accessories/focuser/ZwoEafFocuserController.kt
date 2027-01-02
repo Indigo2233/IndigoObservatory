@@ -54,7 +54,7 @@ class ZwoEafFocuserController : FocuserController {
         val opened = synchronized(operationLock) {
             val identityReport = transport.query(ZwoEafProtocol.selectorIdentity)
             val serialReport = transport.query(ZwoEafProtocol.selectorSerial)
-            val detected = if (identityReport != null && serialReport != null) {
+            val detected = if (identityReport != null) {
                 ZwoEafProtocol.parseIdentity(identityReport, serialReport)
             } else null
             if (detected == null) {
@@ -63,7 +63,8 @@ class ZwoEafFocuserController : FocuserController {
             } else if (!ZwoEafProtocol.supportsVerifiedProtocol(detected)) {
                 FileLogger.w(
                     tag,
-                    "Unsupported model=${detected.model} firmware=${detected.firmware} serial=${detected.serial}"
+                    "Unsupported model=${detected.model} firmware=${detected.firmware} " +
+                        "serial=${detected.serial.ifEmpty { "none" }}"
                 )
                 false
             } else {
@@ -86,11 +87,13 @@ class ZwoEafFocuserController : FocuserController {
         _isConnected.value = true
         startPolling()
         val detected = identity ?: return false
+        val initial = lastStatus
         FileLogger.i(
             tag,
             "Connected model=${detected.model} firmware=${detected.firmware} " +
-                "serial=${detected.serial} position=${_currentPosition.value} " +
-                "maxStep=${_eafInfo.value?.maxStep}"
+                "serial=${detected.serial.ifEmpty { "none" }} position=${_currentPosition.value} " +
+                "maxStep=${_eafInfo.value?.maxStep} backlash=${initial?.backlash} " +
+                "reverse=${initial?.reverse} beep=${initial?.beep} temp=${initial?.temperatureC}"
         )
         return true
     }

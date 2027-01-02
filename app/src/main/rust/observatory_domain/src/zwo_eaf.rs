@@ -70,22 +70,33 @@ pub fn query(input: &Value) -> Result<Value, String> {
 
 pub fn parse_identity(input: &Value) -> Result<Value, String> {
     let identity_report = report(input, "identityReport")?;
-    let serial_report = report(input, "serialReport")?;
-    if !is_reply(&identity_report, SELECTOR_IDENTITY) || !is_reply(&serial_report, SELECTOR_SERIAL)
-    {
+    if !is_reply(&identity_report, SELECTOR_IDENTITY) {
         return Ok(Value::Null);
     }
+    let serial = match input.get("serialReport") {
+        None | Some(Value::Null) => String::new(),
+        Some(raw) => {
+            let serial_report = bytes(raw)?;
+            if !is_reply(&serial_report, SELECTOR_SERIAL) {
+                return Ok(Value::Null);
+            }
+            if serial_report[4..12].iter().all(|byte| *byte == 0) {
+                String::new()
+            } else {
+                serial_report[4..12]
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect::<String>()
+            }
+        }
+    };
     let model_bytes = identity_report[8..16]
         .iter()
         .copied()
         .take_while(|byte| *byte != 0)
         .collect::<Vec<_>>();
     let model = String::from_utf8_lossy(&model_bytes).trim().to_string();
-    let serial = serial_report[4..12]
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
-    if model.is_empty() || serial.bytes().all(|byte| byte == b'0') {
+    if model.is_empty() {
         return Ok(Value::Null);
     }
     Ok(json!({
@@ -128,7 +139,13 @@ pub fn supports_verified_protocol(input: &Value) -> Result<Value, String> {
         })
         .and_then(|value| value.checked_add(patch))
         .ok_or_else(|| "invalid ZWO EAF firmware number".to_string())?;
-    Ok(Value::Bool(model == "EAFN" && number >= 30_306))
+    // Firmware 3.3.6+ uses the 24-bit position 16-byte HID layout across EAF variants
+    // (for example EAFN and classic EAF-0-0). Reject older firmware and non-EAF models.
+    let supported_model = model.starts_with("EAF")
+        && model
+            .bytes()
+            .all(|byte| byte.is_ascii_graphic() || byte == b' ');
+    Ok(Value::Bool(supported_model && number >= 30_306))
 }
 
 pub fn parse_status(input: &Value) -> Result<Value, String> {
@@ -332,6 +349,63 @@ mod tests {
         assert_eq!(
             supports_verified_protocol(&json!({"identity": identity})).unwrap(),
             true
+        );
+    }
+
+    #[test]
+    fn identity_accepts_classic_eaf_without_serial_and_rejects_old_firmware() {
+        let classic = parse_identity(&json!({
+            "identityReport": [1,126,90,4,3,3,8,65,69,65,70,45,48,45,48,0],
+            "serialReport": [1,126,90,12,0,0,0,0,0,0,0,0,0,0,0,0]
+        }))
+        .unwrap();
+        assert_eq!(classic["model"], "EAF-0-0");
+        assert_eq!(classic["firmwareMajor"], 3);
+        assert_eq!(classic["firmwareMinor"], 3);
+        assert_eq!(classic["firmwarePatch"], 8);
+        assert_eq!(classic["serial"], "");
+        assert_eq!(
+            supports_verified_protocol(&json!({"identity": classic})).unwrap(),
+            true
+        );
+
+        let missing_serial = parse_identity(&json!({
+            "identityReport": [1,126,90,4,3,3,8,65,69,65,70,45,48,45,48,0],
+            "serialReport": null
+        }))
+        .unwrap();
+        assert_eq!(missing_serial["model"], "EAF-0-0");
+        assert_eq!(missing_serial["serial"], "");
+
+        let malformed_serial = parse_identity(&json!({
+            "identityReport": [1,126,90,4,3,3,8,65,69,65,70,45,48,45,48,0],
+            "serialReport": [1,126,90,3,0,0,0,0,0,0,0,0,0,0,0,0]
+        }))
+        .unwrap();
+        assert_eq!(malformed_serial, Value::Null);
+
+        let legacy_fw = json!({
+            "model": "EAF-0-0",
+            "firmwareMajor": 3,
+            "firmwareMinor": 3,
+            "firmwarePatch": 5,
+            "serial": ""
+        });
+        assert_eq!(
+            supports_verified_protocol(&json!({"identity": legacy_fw})).unwrap(),
+            false
+        );
+
+        let non_eaf = json!({
+            "model": "EFW",
+            "firmwareMajor": 3,
+            "firmwareMinor": 3,
+            "firmwarePatch": 8,
+            "serial": "0102030405060708"
+        });
+        assert_eq!(
+            supports_verified_protocol(&json!({"identity": non_eaf})).unwrap(),
+            false
         );
     }
 }
